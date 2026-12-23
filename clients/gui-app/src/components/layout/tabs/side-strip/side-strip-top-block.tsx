@@ -6,7 +6,6 @@ import {
   PanelRightClose,
   PanelRightOpen,
 } from "lucide-react";
-import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { WINDOW_LEADING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
@@ -25,6 +24,7 @@ import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
 import {
   SideStripNavRows,
+  StripNotifications,
   SideStripNewTask,
   SideStripTasksLabel,
 } from "./side-strip-nav-rows";
@@ -157,7 +157,7 @@ function TaskListControls(props: {
         )}
       >
         {props.toggle}
-        <HeaderNotificationsBell />
+        <StripNotifications inbox={null} />
         <HistoryButton />
       </div>
     );
@@ -359,7 +359,7 @@ function ListEndControls({
 function BellAndHistory(): ReactNode {
   return (
     <div className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-      <HeaderNotificationsBell />
+      <StripNotifications inbox={null} />
       <HistoryButton />
     </div>
   );

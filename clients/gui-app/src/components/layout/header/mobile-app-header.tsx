@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
@@ -125,20 +126,20 @@ export function MobileAppHeader(): ReactNode {
           "app" variant), and giving both up to the footer when it is on. They come before the surface-provided actions so a
           surface's own controls (e.g. the epic overflow) land outermost. */}
       <div className="flex shrink-0 items-center gap-1">
-        {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
-        {showGlobalResourceMonitor ? (
-          // The owner of `app.resources.open` on this viewport while the
-          // footer is off; with the footer on, this glyph is not drawn and the
-          // footer's own readout takes the chord.
-          <ResourceMonitorPopover
-            trigger="header-button"
-            form="glyph"
-            claimsOpenAction
-          />
-        ) : null}
-        {/* Last of the global controls, matching the desktop header's order
-            (rate limit -> resource monitor -> bell). */}
-        {stripMounted ? null : <MobileNotificationsButton />}
+        <MobileHeaderControls tabId={collapsed || taskInert ? null : epicTabId}>
+          {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
+          {showGlobalResourceMonitor ? (
+            // The owner of `app.resources.open` on this viewport while the
+            // footer is off; with the footer on, this glyph is not drawn and the
+            // footer's own readout takes the chord.
+            <ResourceMonitorPopover
+              trigger="header-button"
+              form="glyph"
+              claimsOpenAction
+            />
+          ) : null}
+          {stripMounted ? null : <MobileNotificationsButton />}
+        </MobileHeaderControls>
         <span className="contents" inert={taskInert}>
           {epicId === null ? null : (
             <MobileArtifactSyncControl key={epicId} epicId={epicId} />

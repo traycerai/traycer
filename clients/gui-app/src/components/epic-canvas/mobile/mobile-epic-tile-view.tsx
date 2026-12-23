@@ -210,6 +210,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
       <MobileTilePane
         epicId={epicId}
         tabId={tabId}
+        split={secondary !== null}
         slot="primary"
         selection={selection}
         form={form}
@@ -242,6 +243,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         <MobileTilePane
           epicId={epicId}
           tabId={tabId}
+          split
           slot="secondary"
           selection={secondary}
           form={form}
@@ -417,12 +419,14 @@ function MobileTilePane(props: {
   readonly keyboardOpen: boolean;
   readonly engaged: boolean;
   readonly onEngage: (slot: MobileTileSlot) => void;
+  readonly split: boolean;
   readonly trailing: ReactNode;
   readonly children: ReactNode;
 }) {
   const { epicId, tabId, slot, selection, form, engaged, onEngage } = props;
   const { keyboardInset, keyboardOpen, trailing, children } = props;
   const readOnly = useRepointReadOnly();
+  const paneVisible = usePaneVisible();
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const openTarget = useMemo(
@@ -476,6 +480,11 @@ function MobileTilePane(props: {
           // it, with the tile's minimap at its end.
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
+          railPane={
+            paneVisible && !readOnly
+              ? { split: props.split, engaged }
+              : undefined
+          }
           trailing={trailing}
         />
       </div>

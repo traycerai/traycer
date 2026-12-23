@@ -1,3 +1,13 @@
+import { StripNotifications } from "@/components/layout/tabs/side-strip/side-strip-nav-rows";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { useState } from "react";
+import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
+import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
+import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
+import { MobileTileSplitButton } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { setMobileAppPlatform, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -70,6 +80,16 @@ const RESOLVED_THEME = {
 const params = new URLSearchParams(window.location.search);
 const width = params.get("width");
 
+const duo = params.has("duo");
+if (duo) {
+  useAuthStore.setState({ status: "signed-in" });
+  useNeedsYouTaskCountStore.setState({ count: 2 });
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+  document.documentElement.style.setProperty("--safe-area-inset-right", "84px");
+  window.dispatchEvent(new Event("resize"));
+}
+
 const TILE: EpicCanvasTileRef = {
   id: "fixture-spec",
   instanceId: "fixture-spec-inst",
@@ -102,6 +122,65 @@ export function TileBarSurface(): React.ReactElement {
       onSwitch={() => undefined}
       trailing={null}
     />
+  );
+}
+
+function RailFixture() {
+  const [split, setSplit] = useState(false);
+  const [second, setSecond] = useState(false);
+  const [selected, setSelected] = useState("");
+  return (
+    <>
+      <nav>
+        <StripNotifications inbox={null} />
+      </nav>
+      <MobileHeaderControls tabId="fixture-tab">
+        <RateLimitIconButton form="glyph" />
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="glyph"
+          claimsOpenAction
+        />
+      </MobileHeaderControls>
+      <button
+        type="button"
+        onClick={() =>
+          setNativeKeyboardState({ open: true, transitioning: false })
+        }
+      >
+        Open keyboard
+      </button>
+      <MobileCurrentTileBar
+        epicId={EPIC_ID}
+        tabId="fixture-tab"
+        tile={TILE}
+        inHeader={false}
+        railPane={{ split, engaged: !second }}
+        onSwitch={() => setSelected("first")}
+        trailing={
+          split ? null : (
+            <MobileTileSplitButton onSplit={() => setSplit(true)} />
+          )
+        }
+      />
+      {split ? (
+        <MobileCurrentTileBar
+          epicId={EPIC_ID}
+          tabId="fixture-tab"
+          tile={{ ...TILE, instanceId: "other", id: "other", name: "Other" }}
+          inHeader={false}
+          railPane={{ split, engaged: second }}
+          onSwitch={() => setSelected("second")}
+          trailing={null}
+        />
+      ) : null}
+      {split ? (
+        <button type="button" onClick={() => setSecond(true)}>
+          Focus other pane
+        </button>
+      ) : null}
+      <output>{selected}</output>
+    </>
   );
 }
 
@@ -146,7 +225,7 @@ createRoot(container).render(
                   style={width === null ? undefined : { width: `${width}px` }}
                   data-testid="fixture-container"
                 >
-                  <TileBarSurface />
+                  {duo ? <RailFixture /> : <TileBarSurface />}
                 </div>
               </EpicSessionContext.Provider>
             </ResolvedThemeContext.Provider>
