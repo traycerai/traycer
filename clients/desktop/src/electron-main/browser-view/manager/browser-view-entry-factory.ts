@@ -137,6 +137,8 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     press: GuestFramePress,
   ) => void;
+  /** A page embedded in the guest's may be new. */
+  readonly findClosedFrames: (entry: BrowserViewEntry) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -200,6 +202,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     press: GuestFramePress,
   ) => void;
+  private readonly findClosedFrames: (entry: BrowserViewEntry) => void;
   private readonly isRemoteDebuggingOn: () => boolean;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -228,6 +231,7 @@ export class BrowserViewEntryFactory {
     this.observeGuestMouse = options.observeGuestMouse;
     this.takeGuestMouse = options.takeGuestMouse;
     this.takeMisroutedPress = options.takeMisroutedPress;
+    this.findClosedFrames = options.findClosedFrames;
     this.observeNavigation = options.observeNavigation;
     this.isRemoteDebuggingOn = options.isRemoteDebuggingOn;
     this.userActivation = options.userActivation;
@@ -368,10 +372,13 @@ export class BrowserViewEntryFactory {
             isMainFrame,
           );
           if (isMainFrame) this.observeNavigation(entry, "commit");
+          this.findClosedFrames(entry);
         },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
           this.observeNavigation(entry, "stop");
+          // Until then a loading page answers no script of main's.
+          this.findClosedFrames(entry);
         },
         [READY_TO_COMMIT_EVENT]: (
           _event: Event,

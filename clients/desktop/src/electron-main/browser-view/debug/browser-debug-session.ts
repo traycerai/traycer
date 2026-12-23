@@ -49,6 +49,7 @@ import {
   DesktopTouchGestures,
   type DesktopTouchGesturesObserverSink,
 } from "./desktop-touch-gestures";
+import { registerClosedFrames } from "./browser-closed-frames";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 import { isNear } from "../manager/browser-view-mouse-aim";
@@ -1632,6 +1633,21 @@ export class BrowserDebugSession {
     else this.webContents.reload();
   }
 
+  /** For a command that no domain gates, on the attachment as it is. */
+  private readonly sendBare = (
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> =>
+    this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(method, params, undefined),
+      "Browser debugger detached during command",
+    );
+
+  /** Has the pages embedded in closed shadow roots answer `question`. */
+  registerClosedFrames(question: string): Promise<void> {
+    return registerClosedFrames(this.sendBare, question);
+  }
+
   /**
    * The fresh visit, under a bare lease, when a form reached the page:
    * `location.replace` from an isolated world of the main frame, over CDP,
@@ -1644,11 +1660,7 @@ export class BrowserDebugSession {
     try {
       lease = this.acquireBare();
       await lease.ready();
-      const send = (method: string, params: Record<string, unknown>) =>
-        this.raceWithAttachmentEnd(
-          this.webContents.debugger.sendCommand(method, params, undefined),
-          "Browser debugger detached during command",
-        );
+      const send = this.sendBare;
       const url = formPageAddress(await send("Page.getNavigationHistory", {}));
       if (url === null) return false;
       const frameId = recordValue(

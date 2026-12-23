@@ -643,6 +643,7 @@ export class BrowserViewManager {
         this.viewport.takeGuestMouse(entry, mouse, pressSender),
       takeMisroutedPress: (entry, press) =>
         this.viewport.takeMisroutedPress(entry, press),
+      findClosedFrames: (entry) => this.viewport.findClosedFrames(entry),
       popups: this.popups,
       chords: this.chords,
       observePrimaryProfileOrigin: options.observePrimaryProfileOrigin,
