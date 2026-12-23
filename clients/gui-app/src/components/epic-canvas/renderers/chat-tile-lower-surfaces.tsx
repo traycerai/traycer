@@ -1468,7 +1468,9 @@ function courierWorkPhase(working: boolean, workers: number): CourierWorkPhase {
 /**
  * A bot chat's pending question as the conversation's own card, while it is
  * one that card can ask and the person has not chosen to answer it some other
- * way; `null` leaves it to the full question card.
+ * way; `null` leaves it to the full question card. So does a question whose
+ * session has ended: the host takes no message before it is answered or
+ * skipped, and the full card stands in place of the message box.
  */
 function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
   const courierSkin = useCourierSkin();
@@ -1479,6 +1481,7 @@ function useCourierQuestionCard(model: ComposerSurfaceModel): ReactNode {
   if (
     pending === null ||
     !courierSkin ||
+    model.turn.activeTurnStatus === null ||
     fullQuestionBlockId === pending.blockId ||
     !courierAsksSimply(pending.questions)
   ) {
