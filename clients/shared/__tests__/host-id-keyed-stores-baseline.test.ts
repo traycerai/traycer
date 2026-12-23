@@ -205,6 +205,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/debug/desktop-touch-frames.ts::touchEnabledSessions":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The embedded pages of one tab whose debugger session has touch turned on, by that session's id; not a host or mint answer",
+    },
   "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
     {
       class: "NOT-AN-ANSWER",
