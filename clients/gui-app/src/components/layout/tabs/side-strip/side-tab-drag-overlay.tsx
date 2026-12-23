@@ -240,7 +240,7 @@ function OverlayMember(props: {
 /**
  * What the dragged row draws in the Activity view, from the drag's captured
  * indicator and the live prompts and agents, so the thing under the pointer is
- * the section row that was picked up; `null` in the Layered view and the rail. The time a
+ * the section row that was picked up; `null` in a list with no sections and in the rail. The time a
  * To review row shows is not carried, only the section's own data is.
  */
 function useOverlayStripRow(

@@ -1000,7 +1000,7 @@ describe("external thread titles and links", () => {
     expect(opened.inBotsPaneOnLeft).toEqual([]);
   });
 
-  it("rejects known parent host or owner mismatches and keeps legacy bare-id navigation", () => {
+  it("rejects a known parent owner mismatch, and keeps navigation to a parent on another host and legacy bare-id navigation", () => {
     addThreadProjection(
       chatProjection("other-host-parent", {
         title: "Other host parent",
@@ -1069,19 +1069,29 @@ describe("external thread titles and links", () => {
     );
 
     const headers = screen.getAllByTestId("courier-thread-header");
-    for (const title of [
-      "Other host parent thread",
-      "Other owner parent thread",
-    ]) {
+    const headerOf = (title: string) => {
       const header = headers.find((item) => item.textContent.includes(title));
       if (header === undefined) throw new Error(`Missing header for ${title}`);
-      const openButton = within(header).getByRole("button", {
-        name: "Open Bot",
-      });
-      expect(openButton.hasAttribute("disabled")).toBe(true);
-      expect(header.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
-    }
+      return header;
+    };
+    const otherOwner = headerOf("Other owner parent thread");
+    expect(
+      within(otherOwner)
+        .getByRole("button", { name: "Open Bot" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(otherOwner.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(opened.inBotsPaneOnLeft).toEqual([]);
+
+    fireEvent.click(
+      within(headerOf("Other host parent thread")).getByRole("button", {
+        name: "Open Other host parent",
+      }),
+    );
+    expect(opened.inBotsPaneOnLeft.map(({ ref }) => ref)).toMatchObject([
+      { id: "other-host-parent", hostId: "host-b" },
+    ]);
+    opened.inBotsPaneOnLeft.length = 0;
 
     const legacyHeader = headers.find((item) =>
       item.textContent.includes("Legacy parent thread"),
@@ -1137,7 +1147,7 @@ describe("external thread titles and links", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     const parent = handle.store.getState().chats.byId["mutable-parent"];
-    Object.assign(parent, { hostId: "host-b" });
+    Object.assign(parent, { userId: "another-user" });
     fireEvent.click(button);
 
     expect(opened.inBotsPaneOnLeft).toEqual([]);

@@ -19,7 +19,7 @@ const AGENT: StripAgent = {
 function renderOptions(onChange: (id: string) => void): void {
   render(
     <PicturedOptions
-      label="Side tab view"
+      label="Reading style"
       value="tabs"
       disabled={false}
       labelPlacement="above"
@@ -27,13 +27,13 @@ function renderOptions(onChange: (id: string) => void): void {
       options={[
         {
           id: "tabs",
-          label: "Tabs only",
+          label: "Compact",
           picture: <span>tabs</span>,
         },
         {
           // A real leaf: the strip's agent row is a `<button>`.
           id: "activity",
-          label: "Tabs and agents",
+          label: "Detailed",
           picture: (
             <StripAgentRow
               agent={AGENT}
@@ -60,7 +60,7 @@ describe("PicturedOptions", () => {
   it("picks the option its radio names", () => {
     const onChange = vi.fn();
     renderOptions(onChange);
-    fireEvent.click(screen.getByRole("radio", { name: "Tabs and agents" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Detailed" }));
     expect(onChange).toHaveBeenCalledWith("activity");
   });
 });

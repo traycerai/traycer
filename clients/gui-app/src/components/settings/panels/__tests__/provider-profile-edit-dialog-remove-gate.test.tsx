@@ -487,6 +487,20 @@ function renderDialogWithOauthGate(
   oauthUnavailableHint: string | null,
 ) {
   const profile = profileOfKind("managed");
+  return renderSwitchAccountDialog(
+    opencodeState(profile),
+    profile,
+    canOauth,
+    oauthUnavailableHint,
+  );
+}
+
+function renderSwitchAccountDialog(
+  state: ProviderCliState,
+  profile: ProviderProfile,
+  canOauth: boolean,
+  oauthUnavailableHint: string | null,
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -497,7 +511,7 @@ function renderDialogWithOauthGate(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ProfileEditDialog
-          state={opencodeState(profile)}
+          state={state}
           profile={profile}
           profiles={[profile]}
           canOauth={canOauth}
@@ -558,4 +572,38 @@ describe("<ProfileEditDialog /> Switch account tooltip", () => {
     expect(button.disabled).toBe(false);
     expect(tooltipTextNear(button)).toBeNull();
   });
+
+  it.each([
+    [
+      "off while the computer's own CLI is signed in",
+      "ambient",
+      "oauth-personal",
+      true,
+    ],
+    ["on while that CLI is not signed in", "ambient", undefined, false],
+    ["on for an added profile", "managed", "oauth-personal", false],
+  ] as const)(
+    "Antigravity's Switch account is %s",
+    (_label, kind, antigravityAuthMethod, held) => {
+      const profile: ProviderProfile = {
+        ...profileOfKind(kind),
+        antigravityAuthMethod,
+      };
+      renderSwitchAccountDialog(
+        { ...opencodeState(profile), providerId: "antigravity" },
+        profile,
+        true,
+        null,
+      );
+      const button = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Switch account",
+      });
+      expect(button.disabled).toBe(held);
+      expect(tooltipTextNear(button)).toBe(
+        held
+          ? "To use another account, sign out in the Antigravity CLI or add a profile."
+          : null,
+      );
+    },
+  );
 });

@@ -40,6 +40,7 @@ function Harness(props: HarnessOptions): ReactNode {
   const form = useBotChannelsForm({
     bot: props.bot,
     botName: props.botName,
+    teamBot: props.teamBot,
     saved: BLUE_SAVED,
     mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,

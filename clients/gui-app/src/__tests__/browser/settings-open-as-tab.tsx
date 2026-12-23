@@ -35,12 +35,10 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -366,9 +364,6 @@ function seedViewerListing(): void {
 }
 
 useSettingsStore.getState().setTheme("dark");
-useLayoutStore.setState({
-  arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
-});
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useSideTabStripStore.getState().resetWidth();
 useSideTabStripStore.getState().setCollapsed(false);

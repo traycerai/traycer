@@ -63,7 +63,7 @@ export function SideStripTabRow(props: {
   readonly joined: SheetJoin | null;
   /** The agents nested under this row, whose chevron and state it carries. */
   readonly group: StripTaskGroup | null;
-  /** The Activity view's section and what it draws on this row; `null` in the Layered view. */
+  /** The strip's section and what it draws on this row; `null` in a list with no sections. */
   readonly section: StripTaskRow | null;
 }): ReactNode {
   const { item, input, rootRef } = props;
@@ -78,7 +78,7 @@ export function SideStripTabRow(props: {
   // counted number, so the desktop rail's tile does too.
   const phone = useMobileStripForm() !== null;
   const tileNeedsYou = phone || needsYou?.counted === true ? needsYou : null;
-  // The Activity view shows a task's agents and state in the strip itself, so
+  // A strip listing its agents shows a task's state in the strip itself, so
   // its card is only the full title of a name the row cuts short.
   const titleOnlyCard = useLiveAgentsInStrip();
   const badge = railBadgeOf(item.indicatorState);

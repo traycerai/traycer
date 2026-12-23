@@ -73,6 +73,7 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
+import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
@@ -647,11 +648,13 @@ function BotSettingsFormWithConnectors(
     ? props.mascot
     : (props.chat.appearance ?? null);
   const mentions = useBotMentions(bot, canEdit);
+  const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
     mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
+    teamBot,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),

@@ -424,7 +424,6 @@ function seedState(): void {
     arrangement: {
       ...DEFAULT_ARRANGEMENT,
       tabStripPlacement: "left",
-      sideStripView: "layered",
     },
   });
   useSideTabStripStore.setState({

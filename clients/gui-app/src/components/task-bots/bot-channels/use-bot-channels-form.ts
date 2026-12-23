@@ -9,9 +9,10 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type {
-  ConnectorBotAudience,
-  ConnectorBotAudienceResponse,
+import {
+  connectorBotWhoCanMessageSchema,
+  type ConnectorBotAudienceResponse,
+  type ConnectorBotWhoCanMessage,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
@@ -154,7 +155,7 @@ interface Draft {
   } | null;
   readonly edits: ChannelEdits;
   readonly added: ReadonlyArray<AddedChannel>;
-  readonly audienceEdit: ConnectorBotAudience | null;
+  readonly audienceEdit: ConnectorBotWhoCanMessage | null;
 }
 
 export interface BotChannelsForm {
@@ -197,8 +198,10 @@ export interface BotChannelsForm {
   readonly addChannel: (scopeKey: string) => void;
   readonly removeChannel: (id: string) => void;
   readonly setSelection: (id: string, selection: SlackChannelSelection) => void;
-  readonly audienceValue: ConnectorBotAudience | null;
-  readonly setAudience: (audience: ConnectorBotAudience) => void;
+  readonly audienceValue: ConnectorBotWhoCanMessage | null;
+  /** What the person may pick, the value shown always among them. */
+  readonly audienceChoices: ReadonlyArray<ConnectorBotWhoCanMessage>;
+  readonly setAudience: (audience: ConnectorBotWhoCanMessage) => void;
   /** What Save writes for this section, in the order they are listed. */
   readonly writes: ReadonlyArray<BotSettingsFieldWrite>;
   /**
@@ -274,6 +277,8 @@ export function useBotChannelsForm(args: {
   readonly mentionOpen: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  /** The bot is on a team's computer, so it may be opened to anyone. */
+  readonly teamBot: boolean;
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
@@ -302,6 +307,9 @@ export function useBotChannelsForm(args: {
   );
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
+  const audienceValue =
+    draft.audienceEdit ??
+    (audience.data === undefined ? null : storedChoice(audience.data));
   const rows =
     channelList === "ready"
       ? channelRows(bindings.data ?? [], draft.edits, draft.added)
@@ -325,7 +333,7 @@ export function useBotChannelsForm(args: {
     queryClient,
     bot,
     update: updateLater,
-    restrictAudience: draft.audienceEdit === "bot_access",
+    restriction: draft.audienceEdit === "anyone" ? null : draft.audienceEdit,
   };
   const channelUpdatePending =
     useIsMutatingOf({
@@ -507,7 +515,13 @@ export function useBotChannelsForm(args: {
         };
       });
     },
-    audienceValue: draft.audienceEdit ?? audience.data?.audience ?? null,
+    audienceValue,
+    audienceChoices: connectorBotWhoCanMessageSchema.options.filter(
+      (choice) =>
+        choice !== "anyone" ||
+        audienceValue === "anyone" ||
+        (args.teamBot && audience.data?.whoCanMessage !== undefined),
+    ),
     setAudience: (audienceEdit) =>
       update((current) => ({ ...current, audienceEdit })),
     writes,
@@ -763,7 +777,11 @@ interface WriteContext {
   readonly viewer: BotConnectorViewer;
   readonly queryClient: QueryClient;
   readonly bot: ConnectorBotKey;
-  readonly restrictAudience: boolean;
+  /**
+   * The audience this Save sets, confirmed before it opens a channel. The one
+   * shown may be out of date, so any pick but the widest may narrow it.
+   */
+  readonly restriction: ConnectorBotWhoCanMessage | null;
   /** Changes the draft these writes were made from, and no later one. */
   readonly update: (change: (current: Draft) => Draft) => void;
 }
@@ -980,36 +998,48 @@ async function writeHandle(
   }
 }
 
+/** The stored choice; a server that knows only two answers it as `audience`. */
+function storedChoice(
+  read: ConnectorBotAudienceResponse,
+): ConnectorBotWhoCanMessage {
+  return read.whoCanMessage ?? read.audience;
+}
+
 function audienceWrites(
   context: WriteContext,
   read: ConnectorBotAudienceResponse | undefined,
-  audience: ConnectorBotAudience | null,
+  audience: ConnectorBotWhoCanMessage | null,
 ): BotSettingsFieldWrite[] {
-  if (read === undefined || audience === null || audience === read.audience) {
+  if (
+    read === undefined ||
+    audience === null ||
+    audience === storedChoice(read)
+  ) {
     return [];
   }
   return [
     {
       field: AUDIENCE_FIELD,
-      ...(audience === "bot_access" ? { phase: "restriction" as const } : {}),
+      ...(context.restriction === null
+        ? {}
+        : { phase: "restriction" as const }),
       write: () => writeAudience(context, audience, read),
     },
   ];
 }
 
 function pendingRestriction(
+  context: WriteContext,
   installs: Draft["installs"],
-  audience: ConnectorBotAudience | null,
-): ConnectorBotAudience | null {
-  return audience === "bot_access" &&
-    Object.values(installs).some((edit) => edit.enabled)
-    ? audience
+): ConnectorBotWhoCanMessage | null {
+  return Object.values(installs).some((edit) => edit.enabled)
+    ? context.restriction
     : null;
 }
 
 function audienceConfirmed(
   context: WriteContext,
-  audience: ConnectorBotAudience,
+  audience: ConnectorBotWhoCanMessage,
 ): boolean {
   const saved = context.queryClient.getQueryState<ConnectorBotAudienceResponse>(
     botConnectorQueryKeys.audience(context.viewer, context.bot),
@@ -1018,13 +1048,14 @@ function audienceConfirmed(
     saved?.status === "success" &&
     !saved.isInvalidated &&
     saved.fetchStatus === "idle" &&
-    saved.data?.audience === audience
+    saved.data !== undefined &&
+    storedChoice(saved.data) === audience
   );
 }
 
 async function writeAudience(
   context: WriteContext,
-  audience: ConnectorBotAudience,
+  audience: ConnectorBotWhoCanMessage,
   read: ConnectorBotAudienceResponse,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
@@ -1047,7 +1078,7 @@ async function writeAudience(
     // until the last activation so a concurrent widening remains retryable.
     context.update((current) => ({
       ...current,
-      audienceEdit: pendingRestriction(current.installs, current.audienceEdit),
+      audienceEdit: pendingRestriction(context, current.installs),
     }));
     return true;
   } catch {
@@ -1424,8 +1455,8 @@ function installWrites(
       return false;
     if (
       change.enabled &&
-      context.restrictAudience &&
-      !audienceConfirmed(context, "bot_access")
+      context.restriction !== null &&
+      !audienceConfirmed(context, context.restriction)
     )
       return false;
     const slack = change.provider === "slack" && change.enabled;
@@ -1438,9 +1469,10 @@ function installWrites(
         return {
           ...current,
           installs: next,
-          audienceEdit: context.restrictAudience
-            ? pendingRestriction(next, current.audienceEdit)
-            : current.audienceEdit,
+          audienceEdit:
+            context.restriction === null
+              ? current.audienceEdit
+              : pendingRestriction(context, next),
         };
       });
     } catch (error) {

@@ -1113,59 +1113,6 @@ describe("Settings - Layout", () => {
       expect(shrink.getAttribute("aria-checked")).toBe("true");
     });
 
-    it("opens the Tabs tab with Side tab view, disabled at the top and writable once vertical (D8)", async () => {
-      useLayoutStore.setState({
-        ...DEFAULT_LAYOUT_SNAPSHOT,
-        arrangement: {
-          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-          tabStripPlacement: "top",
-        },
-      });
-      const user = userEvent.setup();
-      renderPanel();
-      await goToSurfaceTab(user, "topBar");
-
-      const tabs = surface("topBar");
-      const view = tabs.querySelector(
-        "[data-settings-anchor='layout-side-strip-view']",
-      );
-      expect(view?.textContent).toContain("Side tab view");
-      const viewGroup = within(tabs).getByRole("radiogroup", {
-        name: "Side tab view",
-      });
-      expect(
-        within(viewGroup)
-          .getAllByRole<HTMLButtonElement>("radio")
-          .every((option) => option.disabled),
-      ).toBe(true);
-      const reason = within(tabs).getByText(
-        "Set Placement to Left or Right to use this.",
-      );
-      expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-      expect(
-        viewGroup.closest("fieldset")?.getAttribute("aria-describedby"),
-      ).toBe(reason.id);
-
-      await user.click(
-        within(
-          screen.getByRole("radiogroup", { name: "Tab placement" }),
-        ).getByRole("radio", { name: "Left" }),
-      );
-
-      expect(
-        within(viewGroup)
-          .getAllByRole<HTMLButtonElement>("radio")
-          .every((option) => option.disabled),
-      ).toBe(false);
-      await user.click(
-        within(viewGroup).getByRole("radio", { name: "Tabs and agents" }),
-      );
-
-      expect(useLayoutStore.getState().arrangement.sideStripView).toBe(
-        "activity",
-      );
-    });
-
     it("opens the Sidebar tab with Side, which writes the sidebar's side", async () => {
       const user = userEvent.setup();
       renderPanel();
@@ -1202,9 +1149,6 @@ describe("Settings - Layout", () => {
 
       expect(
         screen.queryByRole("radiogroup", { name: "Tab placement" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("radiogroup", { name: "Side tab view" }),
       ).toBeNull();
       // No tab strip on the phone, so nothing for overflow to fit.
       expect(
@@ -1273,24 +1217,6 @@ describe("Settings - Layout", () => {
         }).map((result) => result.entry.anchor);
 
         expect(anchors).toContain("layout-tab-strip-placement");
-      },
-    );
-
-    it.each(["activity", "live agents", "needs you"])(
-      "finds View when searching %s (D8)",
-      (query) => {
-        const anchors = searchSettings(query, {
-          runnerHost: null,
-          featureSettings: null,
-          mobileApp: false,
-          phoneLayout: false,
-          soundtrackOffered: false,
-          soundtrackRecordingOffered: false,
-          soundtrackSetPiecesOffered: false,
-          soundtrackOn: false,
-        }).map((result) => result.entry.anchor);
-
-        expect(anchors).toContain("layout-side-strip-view");
       },
     );
   });

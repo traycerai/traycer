@@ -390,6 +390,78 @@ describe("the picture a Save of a changed look sends", () => {
     },
   );
 
+  it("sends the picture beside a refused who can message, which the next Save sends at the version the picture moved before it turns a channel on", async () => {
+    const server = newServer({
+      channels: [
+        ENABLED_SLACK,
+        {
+          provider: "discord",
+          state: "connected",
+          installKey: "D1",
+          enabled: false,
+        },
+      ],
+      optionsByProvider: {
+        discord: { root: [{ key: "channel:D1", label: "announcements" }] },
+      },
+      audience: {
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+        updatedAt: STAMP,
+      },
+      audienceUpdateFailure: { kind: "stale" },
+    });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add channel" }),
+    );
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
+        "button",
+        { name: "Discord" },
+      ),
+    );
+    await user.click(
+      await screen.findByRole("checkbox", { name: "announcements" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Close Discord" }));
+    await user.click(
+      within(dialog).getByRole("combobox", { name: "Who can message" }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
+        name: "Everyone in the environment",
+      }),
+    );
+    await pickOtherMascot(user, dialog);
+    server.state.audience = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: LATER,
+    };
+    server.state.picture = { ...server.state.picture, updatedAt: LATER };
+
+    await user.click(saveButton());
+
+    await screen.findByText(/Couldn't save/);
+    expect(server.state.picture.pictureId).toBe("picture-1");
+    expect(opsOf(server, "channels.update")).toEqual([]);
+
+    server.state.audienceUpdateFailure = null;
+    const moved = server.state.picture.updatedAt;
+    await user.click(saveButton());
+
+    await closed();
+    expect(
+      opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
+    ).toEqual([STAMP, moved]);
+    expect(server.state.audience.whoCanMessage).toBe("environment");
+    expect(opsOf(server, "channels.update")).toMatchObject([
+      { write: { provider: "discord", enabled: true } },
+    ]);
+  });
+
   /** Slack was shown on, its picture is another look's, and the Save is held. */
   async function heldSave(
     server: Server,

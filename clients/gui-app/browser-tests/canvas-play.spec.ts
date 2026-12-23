@@ -40,6 +40,10 @@ interface PinWatchResult {
 interface PinWatcherWindow extends Window {
   __stopPinWatcher?: () => PinWatchResult;
 }
+interface LaggingSchedulerWindow extends Window {
+  __lagNextPassiveTurns?: (turns: number) => void;
+  __deferredPassiveTurns?: () => number;
+}
 
 function board(page: Page, title: string) {
   return page.frameLocator(`iframe[title="${title}"]`);
@@ -2647,5 +2651,121 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     expect(afterFullscreen.scale).toBeCloseTo(beforeFullscreen.scale, 2);
     expect(Math.abs(afterFullscreen.x - beforeFullscreen.x)).toBeLessThan(4);
     expect(Math.abs(afterFullscreen.y - beforeFullscreen.y)).toBeLessThan(4);
+  });
+
+  test("clicking a board pin still refits when animation frames run ahead of React's passive viewport sync", async ({
+    page,
+  }) => {
+    // React commits a frame's viewport and schedules passive effects (including
+    // xyflow's `useViewportSync`) via MessageChannel from inside that work turn.
+    // On a loaded runner BeginMainFrame ticks the next animation frame before
+    // that passive-effect macrotask runs; deferring a bounded count of passive
+    // flushes planted from inside a scheduler turn behind one animation frame
+    // reproduces that order without relying on wall-clock duration.
+    await page.addInitScript(() => {
+      let remainingDeferrals = 0;
+      let deferredTurns = 0;
+      const probeWindow = window as LaggingSchedulerWindow;
+      probeWindow.__lagNextPassiveTurns = (turns: number): void => {
+        remainingDeferrals = turns;
+      };
+      probeWindow.__deferredPassiveTurns = (): number => deferredTurns;
+      const OriginalChannel = window.MessageChannel;
+      class LaggingPassiveChannel extends OriginalChannel {
+        constructor() {
+          super();
+          let inSchedulerTurn = false;
+          let deferNext = false;
+          const postToPort2 = this.port2.postMessage.bind(this.port2);
+          this.port2.postMessage = (message: unknown): void => {
+            if (inSchedulerTurn && remainingDeferrals > 0) {
+              remainingDeferrals -= 1;
+              deferNext = true;
+            }
+            postToPort2(message);
+          };
+          const descriptor = Object.getOwnPropertyDescriptor(
+            MessagePort.prototype,
+            "onmessage",
+          );
+          if (descriptor?.set !== undefined) {
+            const port1 = this.port1;
+            const setOnMessage = descriptor.set.bind(port1);
+            let currentHandler:
+              | ((this: MessagePort, ev: MessageEvent) => void)
+              | null = null;
+            Object.defineProperty(port1, "onmessage", {
+              configurable: true,
+              get() {
+                return currentHandler;
+              },
+              set(fn: ((this: MessagePort, ev: MessageEvent) => void) | null) {
+                currentHandler = fn;
+                if (fn === null) {
+                  setOnMessage(null);
+                  return;
+                }
+                setOnMessage((ev: MessageEvent) => {
+                  const run = (): void => {
+                    inSchedulerTurn = true;
+                    try {
+                      fn.call(port1, ev);
+                    } finally {
+                      inSchedulerTurn = false;
+                    }
+                  };
+                  if (deferNext) {
+                    deferNext = false;
+                    deferredTurns += 1;
+                    window.requestAnimationFrame(() => {
+                      window.setTimeout(run, 0);
+                    });
+                    return;
+                  }
+                  run();
+                });
+              },
+            });
+          }
+        }
+      }
+      window.MessageChannel = LaggingPassiveChannel;
+    });
+
+    await open(page);
+    await expect(commentsSidebar(page)).toBeHidden();
+    const stageBefore = await boxOf(stage(page));
+
+    await page.evaluate(() => {
+      const target = document.querySelector('[aria-label="Canvas workspace"]');
+      if (target === null) throw new Error("missing canvas workspace");
+      const initial = target.getBoundingClientRect().width;
+      const observer = new ResizeObserver((entries) => {
+        if ((entries[0]?.contentRect.width ?? initial) < initial) {
+          observer.disconnect();
+          (window as LaggingSchedulerWindow).__lagNextPassiveTurns?.(8);
+        }
+      });
+      observer.observe(target);
+    });
+    await commentPin(page, 2).click();
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect
+      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .toBeLessThan(stageBefore.width);
+    await waitForRevealCentred(page, boardOffCentre, 8);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as LaggingSchedulerWindow).__deferredPassiveTurns?.() ?? 0,
+      ),
+    ).toBeGreaterThan(0);
+
+    const stageBox = await boxOf(stage(page));
+    const boardBox = await boxOf(page.locator('iframe[title="B"]'));
+    expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
+    expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(
+      stageBox.x + stageBox.width,
+    );
   });
 });

@@ -97,7 +97,6 @@ function ProviderLimitsPick(props: {
       // too wide for its row goes on its own line, which is the
       // prototype's own answer for the same shape (`.srow.stacked`).
       stacked
-      selected={false}
       availability={availability}
       depth={0}
       label={USAGE_PROVIDER_LEVEL.limitsLabel}

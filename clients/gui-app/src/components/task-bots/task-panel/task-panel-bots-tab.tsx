@@ -1337,27 +1337,26 @@ function ArchivedBotRow(props: {
       taskPanelRestoreKey: `archived:${bot.chat.id}`,
     },
     mutationFn: async () => {
-      const target = (chatId: string) => restoreTarget(hostId, chatId);
+      const target = (chat: Pick<TaskChatRow, "id" | "hostId">) =>
+        restoreTarget(chat.hostId ?? hostId, chat.id);
       const [restored] = await archiveChats.mutateAsync({
         epicId,
         archived: false,
-        chats: [target(bot.chat.id)],
+        chats: [target(bot.chat)],
       });
       if (restored.status !== "fulfilled") return;
       if (bot.threadIds.length > 0) {
         await archiveChats.mutateAsync({
           epicId,
           archived: false,
-          chats: bot.threadIds.map(target),
+          chats: bot.threads.map(target),
         });
       }
       if (bot.agents.length > 0) {
         await archiveChats.mutateAsync({
           epicId,
           archived: false,
-          chats: bot.agents.map((agent) =>
-            restoreTarget(agent.hostId ?? hostId, agent.id),
-          ),
+          chats: bot.agents.map(target),
         });
       }
     },
@@ -1872,8 +1871,8 @@ function ArchivedThreadsRow(props: {
       await archiveChats.mutateAsync({
         epicId,
         archived: false,
-        chats: bot.archivedThreadIds.map((chatId) =>
-          restoreTarget(hostId, chatId),
+        chats: bot.archivedThreads.map((thread) =>
+          restoreTarget(thread.hostId ?? hostId, thread.id),
         ),
       });
     },

@@ -422,7 +422,8 @@ export function viewerThreadsAt(
         continue;
       const bot = chats[threadOf];
       if (
-        hostId !== bot.hostId ||
+        // A row that states no computer cannot be placed beside one that does.
+        (hostId === null) !== (bot.hostId === null) ||
         !threadListedUnderBot({ threadOf, hostId, userId }, bot)
       )
         continue;

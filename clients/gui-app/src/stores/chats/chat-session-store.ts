@@ -298,6 +298,9 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { endedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { isChatMovingOrMovedAwayFromHost } from "@/lib/chats/chat-live-move-state";
+import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import { queryClient } from "@/lib/query-client";
 import {
   liveChatCompletionAcknowledgementMatches,
   liveChatCompletionAcknowledgements,
@@ -16336,6 +16339,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolSessionId !== null &&
         reason?.kind === "fatalError" &&
         ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
+      // A fenced old host closing a migrating or already-moved tab with
+      // `CHAT_NOT_VISIBLE` is an expected handoff: the tab follows the bot to
+      // its new host silently without raising a stream-failure toast or badge.
+      const movedAwayNotVisibleClose = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "CHAT_NOT_VISIBLE" &&
+        (isChatMovingOrMovedAwayFromHost(
+          options.epicId,
+          options.chatId,
+          options.hostId,
+        ) ||
+          resolveCurrentChatOwnerHostId({
+            queryClient,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            staleHostId: options.hostId,
+            ownerUserId: undefined,
+          }) !== null);
       // A sandbox a member destroyed ends its session as a revocation; the
       // chat says who destroyed it, and nothing needs attention. A refused
       // open by address closes its own tile with its own notice.
@@ -16343,6 +16364,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolIndexCloseCode(reason) !== null ||
         endedSandboxHost(options.hostId) !== null ||
         poolExpectationClose(reason) ||
+        movedAwayNotVisibleClose(reason) ||
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));

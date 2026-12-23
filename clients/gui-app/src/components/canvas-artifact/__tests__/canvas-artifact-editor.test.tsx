@@ -2196,6 +2196,34 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
+  it("keeps the newer viewport and settles its boards when a lagging {sync: true} end replaces the real move-end", () => {
+    const { sourceForBoard } = mountWheelEditor();
+    const opening = flow.viewport;
+    if (opening === null) throw new Error("the canvas never opened");
+
+    // Pan by hand onto FAR without delivering the mouseup's own onMoveEnd:
+    // xyflow shares one 0ms end timer across real moves and syncs, so a lagging
+    // sync clears the real end timer and delivers only its own `{ sync: true }` end.
+    const panned = { x: -400, y: 100, zoom: 0.6 };
+    act(() => {
+      flow.onMoveStart?.(new MouseEvent("mousedown"), opening);
+      flow.onMove?.(new MouseEvent("mousemove"), panned);
+    });
+    expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
+
+    const onMove = flow.onMove;
+    const onMoveEnd = flow.onMoveEnd;
+    if (onMove === null || onMoveEnd === null)
+      throw new Error("the canvas never wired its move handlers");
+    act(() => {
+      Reflect.apply(onMove, undefined, [{ sync: true }, opening]);
+      Reflect.apply(onMoveEnd, undefined, [{ sync: true }, opening]);
+    });
+
+    expect(flow.viewport).toEqual(panned);
+    expect(sourceForBoard).toHaveBeenCalledWith(FAR);
+  });
+
   it("hands React Flow a queued pan when the settle comes before any animation frame", () => {
     // A hidden window or a compositor waiting on the GPU delivers no frame
     // while timers keep running.

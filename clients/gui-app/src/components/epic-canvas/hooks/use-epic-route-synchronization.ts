@@ -39,6 +39,7 @@ import {
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import type {
+  EpicCanvasState,
   EpicCanvasTileRef,
   TileLayoutNode,
 } from "@/stores/epics/canvas/types";
@@ -60,6 +61,12 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  replaceMovedChatTabsInEpic,
+  resolveMovedChatOwnerHostId,
+  unseenTransferDeltaRefetchKey,
+} from "@/lib/chats/chat-tab-ownership";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
   CHAT_OPEN_EXPECTATION_REFUSED,
@@ -1180,6 +1187,169 @@ export function useEpicRouteSynchronization(
     tabId,
     closeCanvasTab,
   ]);
+
+  useReconcileMovedChatTabs({
+    epicId,
+    tabId,
+    handle,
+    cloudChats: cloudChats.data?.chats,
+    cloudChatsFetching: cloudChats.isFetching,
+    refetchCloudChats: cloudChats.refetch,
+    armChats,
+  });
+}
+
+function useReconcileMovedChatTabs(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly handle: OpenEpicStoreHandle;
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+  readonly cloudChatsFetching: boolean;
+  readonly refetchCloudChats: () => Promise<unknown>;
+  readonly armChats: readonly CloudChatSummary[];
+}): void {
+  const {
+    epicId,
+    tabId,
+    handle,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+  } = input;
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const canvas = useEpicCanvas(tabId);
+  const refetchedMoveRef = useRef<{
+    epicId: string;
+    keys: Set<string>;
+  }>({ epicId, keys: new Set() });
+
+  useEffect(() => {
+    const reconcile = (epicState: OpenEpicState): void => {
+      const latestCanvas =
+        useEpicCanvasStore.getState().canvasByTabId[tabId] ?? canvas;
+      reconcileMovedChatTabsInCanvas({
+        epicId,
+        canvas: latestCanvas,
+        epicState,
+        viewerUserId,
+        cloudChats,
+        cloudChatsFetching,
+        refetchCloudChats,
+        armChats,
+        refetchedMoveRef,
+      });
+    };
+    reconcile(handle.store.getState());
+    return handle.store.subscribe((state, previous) => {
+      if (
+        state.chats !== previous.chats ||
+        state.chatRecordRefs !== previous.chatRecordRefs
+      ) {
+        reconcile(state);
+      }
+    });
+  }, [
+    epicId,
+    tabId,
+    handle,
+    canvas,
+    viewerUserId,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+  ]);
+}
+
+function recordUnseenTransferRefetchKey(
+  ref: { current: { epicId: string; keys: Set<string> } },
+  epicId: string,
+  refetchKey: string | null,
+): boolean {
+  if (ref.current.epicId !== epicId) {
+    ref.current = { epicId, keys: new Set() };
+  }
+  if (refetchKey === null || ref.current.keys.has(refetchKey)) return false;
+  ref.current.keys.add(refetchKey);
+  return true;
+}
+
+function reconcileMovedChatTabsInCanvas(input: {
+  readonly epicId: string;
+  readonly canvas: EpicCanvasState;
+  readonly epicState: OpenEpicState;
+  readonly viewerUserId: string | null;
+  readonly cloudChats: readonly CloudChatSummary[] | undefined;
+  readonly cloudChatsFetching: boolean;
+  readonly refetchCloudChats: () => Promise<unknown>;
+  readonly armChats: readonly CloudChatSummary[];
+  readonly refetchedMoveRef: { current: { epicId: string; keys: Set<string> } };
+}): void {
+  const {
+    epicId,
+    canvas,
+    epicState,
+    viewerUserId,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    armChats,
+    refetchedMoveRef,
+  } = input;
+  let shouldRefetchCloudChats = false;
+  for (const pane of collectPanes(canvas.root)) {
+    for (const instanceId of pane.tabInstanceIds) {
+      const tile = canvas.tilesByInstanceId[instanceId];
+      if (tile?.type !== "chat") continue;
+      const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
+        ? epicState.chats.byId[tile.id]
+        : null;
+      const movedHostId = resolveMovedChatOwnerHostId({
+        epicId,
+        chatId: tile.id,
+        tileHostId: tile.hostId,
+        tileOwnerUserId: tile.ownerUserId,
+        viewerUserId,
+        projectedChat,
+        chatRecordRefs: epicState.chatRecordRefs.byKey,
+        cloudChats,
+        cloudChatsFetching,
+        armChats,
+        witnessOwnerHostId: undefined,
+      });
+      if (movedHostId !== null) {
+        replaceMovedChatTabsInEpic({
+          epicId,
+          chatId: tile.id,
+          ownerHostId: movedHostId,
+          sourceHostId: tile.hostId,
+          ownerUserId: tile.ownerUserId,
+          name: projectedChat?.title,
+        });
+      }
+      if (!cloudChatsFetching) {
+        const refetchKey = unseenTransferDeltaRefetchKey({
+          epicId,
+          chatId: tile.id,
+          tileOwnerUserId: tile.ownerUserId,
+          viewerUserId,
+          chatRecordRefs: epicState.chatRecordRefs.byKey,
+          cloudChats,
+        });
+        // Once per unseen transfer delta, so a lagging cloud list catches up
+        // from the server without looping.
+        if (
+          recordUnseenTransferRefetchKey(refetchedMoveRef, epicId, refetchKey)
+        ) {
+          shouldRefetchCloudChats = true;
+        }
+      }
+    }
+  }
+  if (shouldRefetchCloudChats) {
+    void refetchCloudChats();
+  }
 }
 
 /**
