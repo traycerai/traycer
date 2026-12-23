@@ -246,9 +246,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords at the pending-row minor, the public-id minors, the bot-facts minor, the description minor, the external-thread minor and the select minor above them", () => {
+  it("installs epic.listChatRecords at the pending-row minor, the public-id minors, the bot-facts minor, the description minor, the external-thread minor, the select minor and the coverage-preference minor above them", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(13);
+    expect(majorLine.latestMinor).toBe(14);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -257,6 +257,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "11",
       "12",
       "13",
+      "14",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -286,6 +287,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[13]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 13,
+    });
+    // @1.14 adds the coverage preference to `select`.
+    expect(majorLine.versions[14].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 14,
     });
   });
 });

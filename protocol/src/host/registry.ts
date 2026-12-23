@@ -958,6 +958,8 @@ import {
   epicListChatRecordsV112,
   epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV113,
+  epicListChatRecordsUpgradeV113ToV114,
+  epicListChatRecordsV114,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsV10,
@@ -11350,10 +11352,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
   // unchanged. @1.11 adds the bot's description and @1.12 the external
   // conversation of a thread, each an optional added key. @1.13 adds the
-  // request's `select` and a reply arm for each select.
+  // request's `select` and a reply arm for each select. @1.14 adds a coverage
+  // preference that reuses the whole and unarchived reply arms.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11390,6 +11393,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           // 1.13 caller can send: an older caller's request upgrades with none,
           // and is answered `snapshot` or `unchanged`.
           responseGrowthProjectionGated: true,
+        },
+        14: {
+          contract: epicListChatRecordsV114,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
         },
       },
       downgradePathsFromLatest: {},

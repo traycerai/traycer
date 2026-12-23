@@ -214,8 +214,10 @@ import {
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
   CHAT_RECORD_SELECT_LIST_MINOR,
+  CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR,
   listChatRecordsRequestV13Schema,
   listChatRecordsRequestV113Schema,
+  listChatRecordsRequestV114Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
@@ -2232,6 +2234,27 @@ export const epicListChatRecordsUpgradeV112ToV113 = defineUpgradePath<
 >({
   from: epicListChatRecordsV112.schemaVersion,
   to: epicListChatRecordsV113.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListChatRecordsV114 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV114Schema,
+  responseSchema: listChatRecordsResponseV113Schema,
+});
+
+/** Existing requests and replies retain their exact meanings at `@1.14`. */
+export const epicListChatRecordsUpgradeV113ToV114 = defineUpgradePath<
+  typeof epicListChatRecordsV113,
+  typeof epicListChatRecordsV114
+>({
+  from: epicListChatRecordsV113.schemaVersion,
+  to: epicListChatRecordsV114.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
