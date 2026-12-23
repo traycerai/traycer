@@ -59,6 +59,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -951,12 +952,6 @@ export function useEpicHasFreshCloudSyncStatus(): boolean {
  */
 export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
-}
-
-function actingPermissionRole(
-  state: Pick<OpenEpicState, "permissionRole" | "confirmedPermissionRole">,
-): PermissionRole | null {
-  return state.permissionRole ?? state.confirmedPermissionRole;
 }
 
 export function useEpicSnapshotLoaded(): boolean {
