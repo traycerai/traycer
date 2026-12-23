@@ -135,6 +135,30 @@ async function clickWhenBoardOwnsPoint(
     .toBe("owned");
 }
 
+/** The centre of an element of a board's page, where the canvas draws it. */
+async function pointOnBoard(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<{ readonly x: number; readonly y: number }> {
+  const frameBox = await boxOf(page.locator(`iframe[title="${title}"]`));
+  const inBoard = await board(page, title)
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+        viewportWidth: innerWidth,
+      };
+    });
+  const scale = frameBox.width / inBoard.viewportWidth;
+  return {
+    x: frameBox.x + inBoard.x * scale,
+    y: frameBox.y + inBoard.y * scale,
+  };
+}
+
 test.describe("fullscreen keeps the same running board", () => {
   test("entering and leaving fullscreen never reloads the board", async ({
     page,
@@ -420,6 +444,43 @@ test.describe("per-board Play vs. editing", () => {
     await expect(
       page.getByRole("button", { name: "Play B on canvas" }),
     ).toBeVisible();
+  });
+});
+
+/** How far the one selection outline is centred from `point`, on the screen. */
+async function selectionDistanceFrom(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+): Promise<number> {
+  const outline = page.locator("[data-canvas-selection-outline].ring-1");
+  if ((await outline.count()) !== 1) return Number.POSITIVE_INFINITY;
+  const box = await boxOf(outline);
+  return Math.hypot(
+    box.x + box.width / 2 - point.x,
+    box.y + box.height / 2 - point.y,
+  );
+}
+
+test.describe("picking elements on different boards", () => {
+  // The browser sends the pointer's release, which picks, and then the click,
+  // which selects the element's board.
+  test("one click on another board's element selects it", async ({ page }) => {
+    await open(page);
+    const onA = await pointOnBoard(page, "A", '[data-tid="token"]');
+    const onB = await pointOnBoard(page, "B", '[data-tid="token"]');
+    // Each board's first pick is retried, as its page may still be starting.
+    for (const point of [onB, onA]) {
+      await expect(async () => {
+        await page.mouse.click(point.x, point.y);
+        await expect
+          .poll(() => selectionDistanceFrom(page, point), { timeout: 1000 })
+          .toBeLessThan(2);
+      }).toPass();
+    }
+
+    await page.mouse.click(onB.x, onB.y);
+
+    await expect.poll(() => selectionDistanceFrom(page, onB)).toBeLessThan(2);
   });
 });
 
@@ -1674,24 +1735,8 @@ async function openUnmarkedBoardADraft(
   await commentsToggle(page).click();
   await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
 
-  const frame = page.locator('iframe[title="A"]');
-  const frameBox = await frame.boundingBox();
-  if (frameBox === null) throw new Error("board A has no box");
-  const unmarked = await board(page, "A")
-    .locator("#unmarked")
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / unmarked.viewportWidth;
-  await page.mouse.click(
-    frameBox.x + unmarked.x * scale,
-    frameBox.y + unmarked.y * scale,
-  );
+  const unmarked = await pointOnBoard(page, "A", "#unmarked");
+  await page.mouse.click(unmarked.x, unmarked.y);
 
   const dialog = page.getByRole("dialog", { name: "New comment" });
   await expect(dialog).toBeVisible();
