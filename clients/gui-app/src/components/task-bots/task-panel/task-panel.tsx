@@ -1,3 +1,4 @@
+import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenMenuItem } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
   useCallback,
@@ -466,6 +467,17 @@ export function TaskPanelMoreMenu(props: {
   );
 }
 
+function TaskMuteIndicator({ epicId }: { readonly epicId: string }) {
+  return useEpicSnapshotLoaded() ? (
+    <NotificationWatch
+      surface="indicator"
+      epicId={epicId}
+      chatId={null}
+      hostId={null}
+    />
+  ) : null;
+}
+
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -494,6 +506,7 @@ function TaskPanelMoreMenuBody(props: {
           if (open) chosenDialog.current = null;
         }}
       >
+        <TaskMuteIndicator epicId={epicId} />
         <TooltipWrapper
           label={mark?.text ?? "More"}
           side="bottom"
@@ -553,6 +566,12 @@ function TaskPanelMoreMenuBody(props: {
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
+              <NotificationWatch
+                surface="dropdown"
+                epicId={epicId}
+                chatId={null}
+                hostId={null}
+              />
               <TaskDashboardAction
                 surface="menu"
                 onSelect={() => {
