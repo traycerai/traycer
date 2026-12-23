@@ -2573,8 +2573,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
   },
-  // What the app on a computer ships changes only when that app updates: read
-  // when asked, never polled.
   "environment.move.accept": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
