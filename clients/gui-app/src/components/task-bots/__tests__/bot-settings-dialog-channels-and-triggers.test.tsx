@@ -40,6 +40,7 @@ import {
   ENABLED_SLACK,
   LATER,
   NOT_CONNECTED_SLACK,
+  STAMP,
   binding,
   createServer,
   opsOf,
@@ -52,6 +53,11 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -284,63 +290,87 @@ describe("the bot settings dialog's Channels section", () => {
     ]);
   });
 
-  it("retries a narrower audience before activating the selected Discord channel", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
-        },
-      ],
-      options: [{ key: "channel:D1", label: "announcements" }],
-      audience: {
+  it.each([
+    {
+      pick: "People with access to this bot",
+      failure: { kind: "unavailable" },
+      shown: { audience: "environment", updatedAt: STAMP },
+      stored: { audience: "environment", updatedAt: STAMP },
+    },
+    {
+      pick: "Everyone in the environment",
+      failure: { kind: "stale" },
+      shown: {
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+        updatedAt: STAMP,
+      },
+      stored: {
         audience: "environment",
-        updatedAt: "2026-12-12T08:30:00.000Z",
+        whoCanMessage: "anyone",
+        updatedAt: LATER,
       },
-      audienceUpdateFailure: { kind: "unavailable" },
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-    const dialog = await screen.findByRole("dialog");
+    },
+  ] as const)(
+    "activates the selected Discord channel only once $pick is saved, after a $failure.kind answer",
+    async ({ pick, failure, shown, stored }) => {
+      const server = createServer({
+        channels: [
+          {
+            provider: "discord",
+            state: "connected",
+            installKey: "D1",
+            enabled: false,
+          },
+        ],
+        options: [{ key: "channel:D1", label: "announcements" }],
+        audience: shown,
+        audienceUpdateFailure: failure,
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
 
-    await user.click(within(dialog).getByRole("button", { name: "Discord" }));
-    await user.click(
-      await screen.findByRole("checkbox", { name: "announcements" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Discord" }));
-    await user.click(
-      await screen.findByRole("combobox", { name: "Who can message" }),
-    );
-    await user.click(
-      await screen.findByRole("option", {
-        name: "People with access to this bot",
-      }),
-    );
+      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
+      await user.click(
+        await screen.findByRole("checkbox", { name: "announcements" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Close Discord" }));
+      await user.click(
+        await screen.findByRole("combobox", { name: "Who can message" }),
+      );
+      await user.click(
+        await screen.findByRole("option", {
+          name: pick,
+        }),
+      );
 
-    await user.click(saveButton());
-    await screen.findByText(/Couldn't save/);
-    expect(opsOf(server, "audience.update")).toHaveLength(1);
-    expect(opsOf(server, "channels.update")).toEqual([]);
+      server.state.audience = stored;
+      await user.click(saveButton());
+      await screen.findByText(/Couldn't save/);
+      expect(opsOf(server, "audience.update")).toHaveLength(1);
+      expect(opsOf(server, "channels.update")).toEqual([]);
 
-    server.state.audienceUpdateFailure = null;
-    await user.click(saveButton());
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "audience.update")).toHaveLength(2);
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      {
-        write: {
-          provider: "discord",
-          installKey: "D1",
-          enabled: true,
-          scopeKey: "channel:D1",
+      server.state.audienceUpdateFailure = null;
+      await user.click(saveButton());
+      await waitFor(() =>
+        expect(opsOf(server, "channels.update")).toHaveLength(1),
+      );
+      expect(
+        opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
+      ).toEqual([STAMP, stored.updatedAt]);
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        {
+          write: {
+            provider: "discord",
+            installKey: "D1",
+            enabled: true,
+            scopeKey: "channel:D1",
+          },
         },
-      },
-    ]);
-  });
+      ]);
+    },
+  );
 
   it("re-reads shared bindings before enabling a switched Slack install", async () => {
     const server = createServer({ channels: [ENABLED_SLACK], bindings: [] });
@@ -390,108 +420,148 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "bindings.remove")).toEqual([]);
   });
 
-  it("re-sends the refreshed restriction and activates only Teams after Discord widens the audience", async () => {
-    const server = createServer({
-      channels: [
-        {
-          provider: "discord",
-          state: "connected",
-          installKey: "D1",
-          enabled: false,
+  it.each([
+    [undefined, "People with access to this bot", "bot_access"],
+    ["anyone", "Everyone in the environment", "environment"],
+  ] as const)(
+    "re-sends the refreshed restriction and activates only Teams after Discord widens the audience (stored: %s, pick: %s)",
+    async (whoCanMessage, pick, sent) => {
+      const server = createServer({
+        channels: [
+          {
+            provider: "discord",
+            state: "connected",
+            installKey: "D1",
+            enabled: false,
+          },
+          {
+            provider: "teams",
+            state: "connected",
+            installKey: "M1",
+            enabled: false,
+          },
+        ],
+        audience: {
+          audience: "environment",
+          whoCanMessage,
+          updatedAt: "2026-12-12T08:30:00.000Z",
         },
+        optionsByProvider: {
+          discord: { root: [{ key: "channel:D1", label: "announcements" }] },
+          teams: {
+            root: [{ key: "team:alpha", label: "Alpha" }],
+            "team:alpha": [{ key: "channel:M1", label: "general" }],
+          },
+        },
+        widenAudienceAfterProvider: "discord",
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "Discord" }));
+      await user.click(
+        await screen.findByRole("checkbox", { name: "announcements" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Close Discord" }));
+      await user.click(
+        within(dialog).getByRole("button", { name: "Add channel" }),
+      );
+      await user.click(
+        within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
+          "button",
+          { name: "Teams" },
+        ),
+      );
+      await user.click(
+        await screen.findByRole("checkbox", { name: "general" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Close Teams" }));
+      await user.click(
+        await screen.findByRole("combobox", { name: "Who can message" }),
+      );
+      await user.click(
+        await screen.findByRole("option", {
+          name: pick,
+        }),
+      );
+
+      await user.click(saveButton());
+      await screen.findByText(/Couldn't save/);
+      expect(opsOf(server, "audience.update")).toEqual([
         {
+          op: "audience.update",
+          write: {
+            taskId: KEY.taskId,
+            botOwnerKey: KEY.botOwnerKey,
+            botChatId: KEY.botChatId,
+            audience: sent,
+            updatedAt: "2026-12-12T08:30:00.000Z",
+          },
+        },
+      ]);
+      expect(opsOf(server, "channels.update")).toMatchObject([
+        {
+          write: { provider: "discord", enabled: true, scopeKey: "channel:D1" },
+        },
+      ]);
+
+      await user.click(saveButton());
+      await waitFor(() =>
+        expect(opsOf(server, "channels.update")).toHaveLength(2),
+      );
+      expect(
+        opsOf(server, "audience.update").map(
+          (request) => request.write.updatedAt,
+        ),
+      ).toEqual(["2026-12-12T08:30:00.000Z", LATER]);
+      expect(
+        opsOf(server, "channels.update").map(
+          (request) => request.write.provider,
+        ),
+      ).toEqual(["discord", "teams"]);
+      expect(
+        new Set(
+          opsOf(server, "options.list")
+            .filter((request) => request.query.provider === "teams")
+            .map((request) => request.query.cursor ?? null),
+        ),
+      ).toEqual(new Set([null, "team:alpha"]));
+      expect(opsOf(server, "channels.update")[1]).toMatchObject({
+        write: {
           provider: "teams",
-          state: "connected",
-          installKey: "M1",
-          enabled: false,
+          enabled: true,
+          teamKey: "team:alpha",
+          scopeKey: "channel:M1",
         },
-      ],
+      });
+    },
+  );
+
+  it("offers anyone under Who can message for a bot on a team's computer", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-a", name: "Alpha" }),
+    ]);
+    onTestFinished(resetHostDirectoryRows);
+    const server = createServer({
+      channels: [ENABLED_SLACK],
       audience: {
-        audience: "environment",
-        updatedAt: "2026-12-12T08:30:00.000Z",
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+        updatedAt: LATER,
       },
-      optionsByProvider: {
-        discord: { root: [{ key: "channel:D1", label: "announcements" }] },
-        teams: {
-          root: [{ key: "team:alpha", label: "Alpha" }],
-          "team:alpha": [{ key: "channel:M1", label: "general" }],
-        },
-      },
-      widenAudienceAfterProvider: "discord",
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Discord" }));
-    await user.click(
-      await screen.findByRole("checkbox", { name: "announcements" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Close Discord" }));
-    await user.click(
-      within(dialog).getByRole("button", { name: "Add channel" }),
-    );
-    await user.click(
-      within(screen.getByRole("dialog", { name: "Add channel" })).getByRole(
-        "button",
-        { name: "Teams" },
-      ),
-    );
-    await user.click(await screen.findByRole("checkbox", { name: "general" }));
-    await user.click(screen.getByRole("button", { name: "Close Teams" }));
+
     await user.click(
       await screen.findByRole("combobox", { name: "Who can message" }),
     );
-    await user.click(
+
+    expect(
       await screen.findByRole("option", {
-        name: "People with access to this bot",
+        name: "Anyone who can comment or post",
       }),
-    );
-
-    await user.click(saveButton());
-    await screen.findByText(/Couldn't save/);
-    expect(opsOf(server, "audience.update")).toEqual([
-      {
-        op: "audience.update",
-        write: {
-          taskId: KEY.taskId,
-          botOwnerKey: KEY.botOwnerKey,
-          botChatId: KEY.botChatId,
-          audience: "bot_access",
-          updatedAt: "2026-12-12T08:30:00.000Z",
-        },
-      },
-    ]);
-    expect(opsOf(server, "channels.update")).toMatchObject([
-      { write: { provider: "discord", enabled: true, scopeKey: "channel:D1" } },
-    ]);
-
-    await user.click(saveButton());
-    await waitFor(() =>
-      expect(opsOf(server, "channels.update")).toHaveLength(2),
-    );
-    expect(
-      opsOf(server, "audience.update").map(
-        (request) => request.write.updatedAt,
-      ),
-    ).toEqual(["2026-12-12T08:30:00.000Z", LATER]);
-    expect(
-      opsOf(server, "channels.update").map((request) => request.write.provider),
-    ).toEqual(["discord", "teams"]);
-    expect(
-      new Set(
-        opsOf(server, "options.list")
-          .filter((request) => request.query.provider === "teams")
-          .map((request) => request.query.cursor ?? null),
-      ),
-    ).toEqual(new Set([null, "team:alpha"]));
-    expect(opsOf(server, "channels.update")[1]).toMatchObject({
-      write: {
-        provider: "teams",
-        enabled: true,
-        teamKey: "team:alpha",
-        scopeKey: "channel:M1",
-      },
-    });
+    ).toBeDefined();
   });
 
   it("requires the retained disabled Slack rules read before Save can reactivate the install", async () => {

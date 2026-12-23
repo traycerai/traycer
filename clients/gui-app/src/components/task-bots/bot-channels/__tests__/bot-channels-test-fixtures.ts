@@ -9,7 +9,10 @@ import type {
   BotWebhook,
   IssuedBotWebhook,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type {
+  ConnectorBotAudienceResponse,
+  ConnectorBotWhoCanMessage,
+} from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   ConnectorMentionChoice,
@@ -351,7 +354,13 @@ function answerChannelUpdate(
     current.provider === channel.provider ? channel : current,
   );
   if (state.widenAudienceAfterProvider === write.provider) {
-    state.audience = { audience: "environment", updatedAt: LATER };
+    state.audience = {
+      audience: "environment",
+      ...(state.audience.whoCanMessage === undefined
+        ? {}
+        : { whoCanMessage: "anyone" }),
+      updatedAt: LATER,
+    };
     state.widenAudienceAfterProvider = null;
   }
   return { kind: "ok", answer: { op: "channels.update", channel } };
@@ -506,10 +515,17 @@ function answerBindingRemove(
 
 function answerAudienceUpdate(
   state: ServerState,
-  audience: ConnectorBotAudienceResponse["audience"],
+  choice: ConnectorBotWhoCanMessage,
 ): BotConnectorSettingsResult {
   if (state.audienceUpdateFailure !== null) return state.audienceUpdateFailure;
-  state.audience = { audience, updatedAt: LATER };
+  const knowsAnyone = state.audience.whoCanMessage !== undefined;
+  // A server that knows two choices refuses the third.
+  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
+  state.audience = {
+    audience: choice === "anyone" ? "environment" : choice,
+    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
+    updatedAt: LATER,
+  };
   state.picture = { ...state.picture, updatedAt: LATER };
   return {
     kind: "ok",
@@ -1069,6 +1085,7 @@ export interface HarnessOptions {
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
 }
@@ -1128,6 +1145,7 @@ export const EDITABLE: HarnessOptions = {
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",
+  teamBot: false,
   canEdit: true,
   saving: false,
 };

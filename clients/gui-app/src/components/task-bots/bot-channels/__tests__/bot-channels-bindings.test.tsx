@@ -1,3 +1,4 @@
+import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
@@ -588,6 +589,109 @@ describe("who can message the bot", () => {
     expect(
       screen.getByRole("combobox", { name: "Who can message" }).textContent,
     ).toContain("Everyone in the environment");
+  });
+
+  /** The names of the choices the field lists, once it shows `value`. */
+  async function choicesUnder(user: UserEvent, value: string) {
+    const select = await screen.findByRole("combobox", {
+      name: "Who can message",
+    });
+    await waitFor(() => expect(select.textContent).toBe(value));
+    await user.click(select);
+    return (await screen.findAllByRole("option")).map(
+      (option) => option.textContent,
+    );
+  }
+
+  const BOT_ACCESS = "People with access to this bot";
+  const ENVIRONMENT = "Everyone in the environment";
+  const ANYONE = "Anyone who can comment or post";
+  const TEAM_BOT = { ...EDITABLE, teamBot: true };
+  const OPEN: ConnectorBotAudienceResponse = {
+    audience: "environment",
+    whoCanMessage: "anyone",
+    updatedAt: STAMP,
+  };
+
+  it.each([
+    ["a team bot", TEAM_BOT, "bot_access", [BOT_ACCESS, ENVIRONMENT, ANYONE]],
+    ["a person's own bot", EDITABLE, "bot_access", [BOT_ACCESS, ENVIRONMENT]],
+    [
+      "a team bot on a server without the choice",
+      TEAM_BOT,
+      undefined,
+      [BOT_ACCESS, ENVIRONMENT],
+    ],
+  ] as const)(
+    "lists the choices of %s",
+    async (_name, options, whoCanMessage, choices) => {
+      const server = createServer({
+        channels: [ENABLED_SLACK],
+        audience: { audience: "bot_access", whoCanMessage, updatedAt: STAMP },
+      });
+      const user = userEvent.setup();
+      mount(server, options);
+
+      expect(await choicesUnder(user, BOT_ACCESS)).toEqual(choices);
+    },
+  );
+
+  it.each([
+    ["anyone", "bot_access", BOT_ACCESS, ANYONE],
+    ["environment", "anyone", ANYONE, ENVIRONMENT],
+  ] as const)("saves a pick of %s", async (sent, stored, from, to) => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      audience: {
+        audience: stored === "anyone" ? "environment" : stored,
+        whoCanMessage: stored,
+        updatedAt: STAMP,
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, TEAM_BOT);
+
+    await choicesUnder(user, from);
+    await user.click(screen.getByRole("option", { name: to }));
+    await pressSave(user, "Who can message:true");
+
+    expect(opsOf(server, "audience.update")).toEqual([
+      {
+        op: "audience.update",
+        write: { ...BOT, audience: sent, updatedAt: STAMP },
+      },
+    ]);
+    await waitFor(() => expect(pendingFields()).toBe(""));
+    expect(
+      screen.getByRole("combobox", { name: "Who can message" }).textContent,
+    ).toBe(to);
+  });
+
+  it("keeps the person's pick of anyone, unsaved, when the server no longer knows it", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      audience: {
+        ...OPEN,
+        audience: "bot_access",
+        whoCanMessage: "bot_access",
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, TEAM_BOT);
+    await choicesUnder(user, BOT_ACCESS);
+    await user.click(screen.getByRole("option", { name: ANYONE }));
+    server.state.audience = { audience: "bot_access", updatedAt: STAMP };
+
+    await pressSave(user, "Who can message:false");
+
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get").length).toBeGreaterThan(1);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Who can message" }).textContent,
+    ).toBe(ANYONE);
+    expect(pendingFields()).toBe("Who can message");
+    expect(server.state.audience.audience).toBe("bot_access");
   });
 
   it("is drawn for a bot whose Slack is not connected, and read only once something is offered", async () => {
