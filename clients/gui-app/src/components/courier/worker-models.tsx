@@ -1,4 +1,6 @@
+import { QueryClientContext } from "@tanstack/react-query";
 import {
+  use,
   useId,
   useLayoutEffect,
   useMemo,
@@ -12,6 +14,7 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CourierWorker,
+  CourierWorkerLists,
   WorkerModels,
 } from "@/components/courier/courier-worker-lists";
 import {
@@ -44,7 +47,9 @@ type SettingsRequest = HostRequestSpec<
 >;
 type ModelsRequest = HostRequestSpec<HostRpcRegistry, "agent.gui.listModels">;
 
-const NO_LABELS: ReadonlyMap<string, string> = new Map();
+type WorkerLabels = ReadonlyMap<string, string | null>;
+
+const NO_LABELS: WorkerLabels = new Map();
 
 interface HostWorkerChunks {
   readonly hostId: string;
@@ -59,8 +64,8 @@ interface HostWorkerChunks {
  * activates each chunk once a worker in it is mounted during this opening,
  * fetched fresh even where an earlier opening's answer is cached. Nothing else
  * asks again while the list stays open: an already-read chunk is not re-read on
- * scroll, and a worker that joins later or a model chosen meanwhile shows the
- * next time the list opens. A closed list asks nothing.
+ * scroll, and a model chosen meanwhile shows the next time the list opens. A
+ * worker that joins later is named by `WorkerModelsPreload`.
  *
  * Only a host that advertises the batched read is asked; a worker on any other
  * host shows no model. A model's name comes only from the model list of the
@@ -94,6 +99,63 @@ export function WorkerModelsReader(props: {
       onModels={onModels}
     />
   ));
+}
+
+interface PreloadBatch {
+  readonly key: string;
+  readonly workers: ReadonlyArray<CourierWorker>;
+}
+
+/**
+ * Reads the listed workers' models before the list opens: the first batch's
+ * worth of the lists, then only the workers that join, each once while it
+ * stays listed. The open list reads its own fresh names over these. Draws
+ * nothing.
+ */
+export function WorkerModelsPreload(props: {
+  readonly epicId: string;
+  readonly lists: CourierWorkerLists;
+  readonly onModels: Dispatch<SetStateAction<WorkerModels>>;
+}): ReactNode {
+  const { epicId, lists, onModels } = props;
+  const queryClient = use(QueryClientContext);
+  const [batches, setBatches] = useState<ReadonlyArray<PreloadBatch>>([]);
+  const next = nextPreloadBatches(batches, lists);
+  if (next !== batches) setBatches(next);
+  if (queryClient === undefined) return null;
+  return next.map((batch) => (
+    <WorkerModelsReader
+      key={batch.key}
+      epicId={epicId}
+      workers={batch.workers}
+      activeWorkerIds={null}
+      onModels={onModels}
+    />
+  ));
+}
+
+/** `batches` itself while no listed worker joined and no batch emptied. */
+function nextPreloadBatches(
+  batches: ReadonlyArray<PreloadBatch>,
+  lists: CourierWorkerLists,
+): ReadonlyArray<PreloadBatch> {
+  const listed = new Map(
+    [...lists.working, ...lists.failed].map((worker) => [worker.id, worker]),
+  );
+  const kept = batches.filter((batch) =>
+    batch.workers.some((worker) => listed.has(worker.id)),
+  );
+  const read = new Set(
+    kept.flatMap((batch) => batch.workers.map((worker) => worker.id)),
+  );
+  const joined = [...listed.values()]
+    .slice(0, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS)
+    .filter((worker) => !read.has(worker.id));
+  if (joined.length === 0) {
+    return kept.length === batches.length ? batches : kept;
+  }
+  // A worker is in one batch at a time, so its first worker names a batch.
+  return [...kept, { key: joined[0].id, workers: joined }];
 }
 
 function hostWorkerChunks(
@@ -251,13 +313,13 @@ function HostWorkerModelsReader(props: {
     sameLabels,
   );
   useLayoutEffect(() => {
-    onModels((previous) => withHostModels(previous, hostId, labels));
-  }, [hostId, labels, onModels]);
+    onModels((previous) => withHostModels(previous, host, labels));
+  }, [host, labels, onModels]);
   useLayoutEffect(
     () => () => {
-      onModels((previous) => withHostModels(previous, hostId, NO_LABELS));
+      onModels((previous) => withHostModels(previous, host, NO_LABELS));
     },
-    [hostId, onModels],
+    [host, onModels],
   );
   return null;
 }
@@ -268,12 +330,12 @@ function HostWorkerModelsReader(props: {
  */
 function settledSettings(
   reads: ReadonlyArray<HostQueryResult<SettingsBatch>>,
-): ReadonlyMap<string, ChatRunSettings> {
-  const settings = new Map<string, ChatRunSettings>();
+): ReadonlyMap<string, ChatRunSettings | null> {
+  const settings = new Map<string, ChatRunSettings | null>();
   for (const read of reads) {
     if (read.status !== "success") continue;
     for (const entry of read.data.entries) {
-      if (entry.settings !== null) settings.set(entry.chatId, entry.settings);
+      settings.set(entry.chatId, entry.settings);
     }
   }
   return settings;
@@ -284,10 +346,11 @@ function settledSettings(
  * identity while that set of lists is the same.
  */
 function useModelsRequests(
-  settings: ReadonlyMap<string, ChatRunSettings>,
+  settings: ReadonlyMap<string, ChatRunSettings | null>,
 ): ReadonlyArray<ModelsRequest> {
   const requests = new Map<string, ModelsRequest>();
   for (const tuple of settings.values()) {
+    if (tuple === null) continue;
     requests.set(modelsSlot(tuple), {
       method: "agent.gui.listModels",
       params: {
@@ -320,15 +383,15 @@ function modelsSlot(settings: ChatRunSettings): string {
 }
 
 /**
- * Each worker's model name as the composer's model picker shows it, where its
- * settings and its harness and account's model list were both read and the
- * list has the model.
+ * Each worker's model name as the composer's model picker shows it, once its
+ * settings and its harness and account's model list were both read; `null`
+ * where they name no model.
  */
 function modelLabels(
-  settings: ReadonlyMap<string, ChatRunSettings>,
+  settings: ReadonlyMap<string, ChatRunSettings | null>,
   requests: ReadonlyArray<ModelsRequest>,
   reads: ReadonlyArray<HostQueryResult<ModelList>>,
-): ReadonlyMap<string, string> {
+): WorkerLabels {
   const lists = new Map<string, ModelList["models"]>();
   requests.forEach((request, index) => {
     const read = reads.at(index);
@@ -336,8 +399,12 @@ function modelLabels(
     const { harnessId, profileId } = request.params;
     lists.set(`${harnessId} ${profileId ?? ""}`, read.data.models);
   });
-  const labels = new Map<string, string>();
+  const labels = new Map<string, string | null>();
   for (const [chatId, tuple] of settings) {
+    if (tuple === null) {
+      labels.set(chatId, null);
+      continue;
+    }
     const models = lists.get(modelsSlot(tuple));
     if (models === undefined) continue;
     const selection = {
@@ -346,8 +413,12 @@ function modelLabels(
       profileId: tuple.profileId,
     };
     const model = findSelectedModel(models, selection);
-    if (model !== null)
-      labels.set(chatId, modelPickerLabel(selection, modelDisplayLabel(model)));
+    labels.set(
+      chatId,
+      model === null
+        ? null
+        : modelPickerLabel(selection, modelDisplayLabel(model)),
+    );
   }
   return labels;
 }
@@ -362,23 +433,29 @@ function chunks(
   );
 }
 
+/**
+ * `models` with `labels` as all that is known of `host`'s own workers; names
+ * another reader gave the same computer's other workers stay.
+ */
 function withHostModels(
   models: WorkerModels,
-  hostId: string,
-  labels: ReadonlyMap<string, string>,
+  host: HostWorkerChunks,
+  labels: WorkerLabels,
 ): WorkerModels {
+  const { hostId, chunkIndexByChatId } = host;
   const current = models.get(hostId) ?? NO_LABELS;
-  if (sameLabels(current, labels)) return models;
+  const merged = new Map([
+    ...[...current].filter(([chatId]) => !chunkIndexByChatId.has(chatId)),
+    ...labels,
+  ]);
+  if (sameLabels(current, merged)) return models;
   const next = new Map(models);
-  if (labels.size === 0) next.delete(hostId);
-  else next.set(hostId, labels);
+  if (merged.size === 0) next.delete(hostId);
+  else next.set(hostId, merged);
   return next;
 }
 
-function sameLabels(
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>,
-): boolean {
+function sameLabels(left: WorkerLabels, right: WorkerLabels): boolean {
   if (left === right) return true;
   if (left.size !== right.size) return false;
   for (const [chatId, label] of left) {

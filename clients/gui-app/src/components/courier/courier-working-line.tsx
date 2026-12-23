@@ -54,6 +54,8 @@ import {
 import { useCourierBotDoing } from "@/components/courier/courier-skin-context";
 import {
   NO_WORKER_MODELS,
+  overlayWorkerModels,
+  PreloadedWorkerModelsContext,
   workerModel,
   type CourierWorker,
   type CourierWorkerLists,
@@ -1086,7 +1088,12 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
   const stopAvailability = use(WorkerStopAvailabilityContext);
-  const [models, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const preloaded = use(PreloadedWorkerModelsContext);
+  const [fresh, setModels] = useState<WorkerModels>(NO_WORKER_MODELS);
+  const models = useMemo(
+    () => overlayWorkerModels(preloaded, fresh),
+    [preloaded, fresh],
+  );
   const listRef = useRef<HTMLDivElement | null>(null);
   const [focusedWorkerId, setFocusedWorkerId] = useState<string | null>(null);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
