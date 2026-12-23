@@ -745,6 +745,7 @@ export const BASE: MountOptions = {
 function Harness(props: MountOptions) {
   const openedEditButtons = useRef(new WeakSet<HTMLButtonElement>());
   const controller = useBotTriggers({
+    removalsOnly: false,
     bot: props.bot,
     services: props.services,
     now,

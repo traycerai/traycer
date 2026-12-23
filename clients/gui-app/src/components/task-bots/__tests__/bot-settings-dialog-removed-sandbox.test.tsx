@@ -2,6 +2,7 @@ import {
   HOST_ID,
   OWNER_ID,
   STORED,
+  dialogState,
   host,
   openDialogAtTab,
   saveButton,
@@ -24,10 +25,12 @@ import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import {
   buttonOf,
   createServer,
+  DISABLED_SLACK,
   ENABLED_SLACK,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 
 const REMOVED = "This bot's sandbox was removed.";
@@ -90,19 +93,21 @@ function serverOf(
   });
 }
 
+const TELEGRAM = {
+  provider: "telegram",
+  state: "connected",
+  installKey: "TG1",
+  enabled: true,
+  handle: "triage_bot",
+} as const;
+
 /** Slack, GitHub mentions and a GitHub trigger; GitLab and a webhook offered. */
 function connectedServer(): Server {
   return createServer({
     channels: [
       ENABLED_SLACK,
       { provider: "discord", state: "not_connected" },
-      {
-        provider: "telegram",
-        state: "connected",
-        installKey: "TG1",
-        enabled: true,
-        handle: "triage_bot",
-      },
+      TELEGRAM,
     ],
     bindings: [STORED, G1_ROW],
     descriptors: [
@@ -123,6 +128,53 @@ function connectedServer(): Server {
     ],
     mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
   });
+}
+
+/** The sandbox goes while the settings are open; every read is sent again. */
+async function removeSandbox(): Promise<void> {
+  taskHosts.view = listed(REMOVED_SANDBOX);
+  await act(async () => {
+    await dialogState.queryClient.invalidateQueries();
+  });
+}
+
+/** Types a mention name for GitHub while the sandbox still exists. */
+async function renameMention(text: string) {
+  taskHosts.view = listed(SANDBOX);
+  const server = connectedServer();
+  server.state.mentions = [
+    {
+      provider: "github",
+      state: "everywhere",
+      scopes: [],
+      names: [
+        {
+          installKey: "G1",
+          scopeKey: null,
+          mentionName: "Reviewer",
+          workspaceKey: "a".repeat(64),
+          workspaceLabel: "acme-org",
+          followsDisplayName: false,
+        },
+      ],
+    },
+  ];
+  openDialogAtTab(server, OWNER_ID, false, "channels");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "GitHub" }));
+  const github = await screen.findByRole("dialog", { name: "GitHub" });
+  await user.click(
+    within(github).getByRole("button", { name: "Edit mention name" }),
+  );
+  const field = await within(github).findByRole("textbox", {
+    name: "Mention name",
+  });
+  await user.clear(field);
+  if (text !== "") {
+    await user.type(field, `${text}{Enter}`);
+    await waitFor(() => expect(field.isConnected).toBe(false));
+  }
+  return { server, user, github };
 }
 
 function buttonNames(panel: HTMLElement): readonly string[] {
@@ -288,15 +340,22 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
     const user = userEvent.setup();
 
-    await user.click(await screen.findByTestId("bot-webhook-remove"));
+    const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
+    await user.click(
+      await within(triggers).findByRole("button", { name: "Remove" }),
+    );
 
     await waitFor(() =>
       expect(opsOf(server, "webhook.remove")).toHaveLength(1),
     );
     await waitFor(() =>
-      expect(screen.queryByTestId("bot-webhook-remove")).toBeNull(),
+      expect(
+        within(triggers).queryByRole("button", { name: "Remove" }),
+      ).toBeNull(),
     );
-    expect(screen.queryByTestId("bot-webhook-create")).toBeNull();
+    expect(
+      within(triggers).queryByRole("button", { name: "Create" }),
+    ).toBeNull();
   });
 
   it("still offers everything while the sandbox is only offline", async () => {
@@ -310,7 +369,9 @@ describe("a bot whose sandbox was removed", () => {
     expect(buttonOf(add).disabled).toBe(false);
     const triggers = showTriggers();
     expect(buttonNames(triggers)).toContain("Add by hand");
-    expect(within(triggers).getByTestId("bot-webhook-create")).not.toBeNull();
+    expect(
+      within(triggers).getByRole("button", { name: "Create" }),
+    ).not.toBeNull();
     expect(screen.queryByText(REMOVED)).toBeNull();
   });
 
@@ -346,7 +407,7 @@ describe("a bot whose sandbox was removed", () => {
     ["Channels", UNAVAILABLE, NOT_FOUND],
     ["descriptors", NOT_FOUND, UNAVAILABLE],
   ])(
-    "keeps Retry while the %s read fails for another reason",
+    "keeps Retry beside the line while the %s read fails for another reason",
     async (_name, channelsFailure, descriptorsFailure) => {
       taskHosts.view = listed(REMOVED_SANDBOX);
       const server = serverOf(channelsFailure, descriptorsFailure);
@@ -362,9 +423,155 @@ describe("a bot whose sandbox was removed", () => {
       expect(
         (await screen.findAllByRole("button", { name: "Retry" })).length,
       ).toBeGreaterThan(0);
-      expect(screen.queryByText(REMOVED)).toBeNull();
-      showTriggers();
-      expect(screen.queryByText(REMOVED)).toBeNull();
+      const channels = screen.getByRole("tabpanel", { name: "Channels" });
+      expect(channels.textContent).toContain(REMOVED);
+      expect(showTriggers().textContent).toContain(REMOVED);
     },
   );
+
+  it("keeps the line and offers nothing when a refresh fails", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = connectedServer();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await within(channels).findByRole("button", { name: "GitHub" });
+
+    server.state.descriptorsFailure = UNAVAILABLE;
+    await removeSandbox();
+
+    await within(channels).findByRole("button", { name: "Retry" });
+    expect(channels.textContent).toContain(REMOVED);
+    expect(buttonNames(channels)).toEqual(["Retry", "Slack", "Telegram"]);
+    const triggers = showTriggers();
+    expect(triggers.textContent).toContain(REMOVED);
+    expect(buttonNames(triggers)).toEqual(["Retry"]);
+  });
+
+  it("drops an unfinished new trigger and saves a removal beside it", async () => {
+    taskHosts.view = listed(SANDBOX);
+    const server = connectedServer();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    const draft = await openService("GitHub (acme-org)");
+    // Its branch is still missing, so this trigger alone would hold back Save.
+    await user.click(within(draft).getByRole("checkbox", { name: "Push" }));
+
+    await removeSandbox();
+
+    await waitFor(() => expect(draft.isConnected).toBe(false));
+    const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
+    await user.click(within(triggers).getByRole("button", { name: "Edit" }));
+    await user.click(within(triggers).getByRole("button", { name: "Remove" }));
+    await user.click(saveButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      opsOf(server, "bindings.remove").map((op) => op.query.bindingId),
+    ).toEqual([G1_ROW.id]);
+    expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it("removes mentions whose name was left empty", async () => {
+    const { server, user, github } = await renameMention("");
+
+    await removeSandbox();
+    const remove = within(github).getByRole("button", {
+      name: "Remove GitHub",
+    });
+    await waitFor(() => expect(buttonOf(remove).disabled).toBe(false));
+    await user.click(remove);
+    await user.click(saveButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+  });
+
+  it("removes Slack beside a new mention name that was never saved", async () => {
+    const { server, user } = await renameMention("Renamed");
+    server.state.mentionNameFailure = NOT_FOUND;
+    server.state.mentionNameUpdateFailure = NOT_FOUND;
+
+    await removeSandbox();
+    fireEvent.click(screen.getByRole("button", { name: "Slack" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Remove Slack" }),
+    );
+    await user.click(saveButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opsOf(server, "channels.update").map((op) => op.write)).toEqual([
+      expect.objectContaining({ provider: "slack", enabled: false }),
+    ]);
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("does not offer to take the events from a trigger that also has a mention", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const [github] = connectedServer().state.descriptors;
+    const mention = {
+      ...github.bindingSchema.triggers[0],
+      kind: "comment.mention",
+      label: "Mention",
+      addressesBot: true,
+      parameters: [],
+    };
+    const server = createServer({
+      descriptors: [
+        {
+          ...github,
+          bindingSchema: {
+            ...github.bindingSchema,
+            triggers: [...github.bindingSchema.triggers, mention],
+          },
+        },
+      ],
+      bindings: [
+        {
+          ...G1_ROW,
+          triggers: [
+            ...G1_ROW.triggers,
+            { kind: "comment.mention", parameters: {} },
+          ],
+        },
+      ],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const triggers = screen.getByRole("tabpanel", { name: "Triggers" });
+    const user = userEvent.setup();
+
+    await user.click(
+      await within(triggers).findByRole("button", { name: "Edit" }),
+    );
+
+    const remove = within(triggers).getByRole("button", { name: "Remove" });
+    expect(buttonOf(remove).disabled).toBe(true);
+  });
+
+  it("turns Telegram off without the Slack that was never saved", async () => {
+    taskHosts.view = listed(SANDBOX);
+    const server = createServer({ channels: [DISABLED_SLACK, TELEGRAM] });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const user = userEvent.setup();
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await user.click(
+      await within(channels).findByRole("button", { name: "Add channel" }),
+    );
+    const picker = await screen.findByRole("dialog", { name: "Add channel" });
+    await user.click(within(picker).getByRole("button", { name: "Slack" }));
+    await user.click(await screen.findByRole("button", { name: "Add Slack" }));
+    await within(channels).findByRole("button", { name: "Slack" });
+
+    await removeSandbox();
+    await waitFor(() => expect(buttonNames(channels)).toEqual(["Telegram"]));
+    fireEvent.click(within(channels).getByRole("button", { name: "Telegram" }));
+    await user.click(
+      await screen.findByRole("switch", { name: "Direct messages" }),
+    );
+    await user.click(saveButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opsOf(server, "channels.update").map((op) => op.write)).toEqual([
+      expect.objectContaining({ provider: "telegram", enabled: false }),
+    ]);
+  });
 });

@@ -238,6 +238,21 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     audienceEdit: null,
   };
 }
+
+function onlyRemovals(draft: Draft): Draft {
+  return {
+    ...draft,
+    installs: Object.fromEntries(
+      Object.entries(draft.installs).filter(([, edit]) => !edit.enabled),
+    ),
+    edits: Object.fromEntries(
+      Object.entries(draft.edits).filter(([, edit]) => edit === "removed"),
+    ),
+    added: [],
+    handleEdit: null,
+    audienceEdit: null,
+  };
+}
 function channelsFormSave(args: {
   readonly canEdit: boolean;
   readonly channelsErrored: boolean;
@@ -282,6 +297,8 @@ export function useBotChannelsForm(args: {
   /** The bot's look as saved, whose picture a Connect sends when needed. */
   readonly saved: SavedBotLook;
   readonly canEdit: boolean;
+  /** Drops every held edit except turning a channel off or removing one. */
+  readonly removalsOnly: boolean;
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
@@ -299,12 +316,16 @@ export function useBotChannelsForm(args: {
     channelOffered(args.mentionRows, channels.data),
   );
 
-  const { draft, update, updateLater, discardUnavailable } = useChannelDraft(
-    viewer,
-    stamp,
-    channels,
-    { rows: args.mentionRows === true, open: args.mentionOpen },
-  );
+  const {
+    draft: held,
+    update,
+    updateLater,
+    discardUnavailable,
+  } = useChannelDraft(viewer, stamp, channels, {
+    rows: args.mentionRows === true,
+    open: args.mentionOpen,
+  });
+  const draft = args.removalsOnly ? onlyRemovals(held) : held;
   const channelList = readStatusOf(bindings);
   const audienceRead = readStatusOf(audience);
   const audienceValue =

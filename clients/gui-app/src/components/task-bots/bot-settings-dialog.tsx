@@ -74,7 +74,6 @@ import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-descri
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import {
   useHostSupportsMethod,
@@ -649,7 +648,13 @@ function BotSettingsFormWithConnectors(
   const appearance = supportsLook
     ? props.mascot
     : (props.chat.appearance ?? null);
-  const mentions = useBotMentions(bot, canEdit);
+  // Only the task's own record proves a destroyed sandbox: a host list that is
+  // still loading, or that lost another kind of computer, reads the same.
+  // Edits left from before can no longer be saved or corrected, and one of
+  // them could hold back a removal, so the sections drop all but removals.
+  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
+  const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
+  const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
   const teamBot = useHostOwnerTeamId(props.chat.hostId) !== null;
   const channels = useBotChannelsForm({
     mentionRows: mentions.installed.length > 0,
@@ -662,6 +667,7 @@ function BotSettingsFormWithConnectors(
       look: chatMascot(props.chat.id, appearance),
     },
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
   const triggers = useBotTriggers({
     bot,
@@ -669,17 +675,8 @@ function BotSettingsFormWithConnectors(
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
     canEdit,
+    removalsOnly: sandboxRemoved,
   });
-  // Only the task's own record proves a destroyed sandbox: a host list that is
-  // still loading, or that lost another kind of computer, reads the same. A
-  // read that failed for another reason keeps its own message and Retry.
-  const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
-  const sandboxRemoved =
-    props.chat.ownedByViewer &&
-    host.kind === "ended" &&
-    (mentions.notFound || !mentions.failed) &&
-    (!channels.channels.isError ||
-      isBotConnectorNotFound(channels.channels.error));
   return (
     <BotSettingsForm
       {...formProps}

@@ -804,10 +804,10 @@ function MentionStatus({
     <>
       {" "}
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions?.failed && !sandboxRemoved ? (
+      {mentions?.failed && !(sandboxRemoved && mentions.notFound) ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
-      {mentions?.pending && !sandboxRemoved ? (
+      {mentions?.pending ? (
         <span role="status" className="text-ui-xs text-muted-foreground">
           Loading mentions…
         </span>

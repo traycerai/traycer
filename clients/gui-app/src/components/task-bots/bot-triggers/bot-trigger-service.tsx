@@ -325,7 +325,8 @@ function ExistingTrigger(props: {
             size="xs"
             variant="destructive-ghost"
             className="self-start"
-            disabled={props.removeDisabled}
+            // Keeping the mention is an edit, so it is locked as the others are.
+            disabled={mentions === null ? props.removeDisabled : props.disabled}
             data-testid={`bot-trigger-remove-${draft.bindingId}`}
             onClick={() =>
               props.onDraft(
