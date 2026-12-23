@@ -587,15 +587,29 @@ function theirsThenOurs(
   // Words only this window shows cannot be written next to for the server.
   if (served?.(seed) === false) return [seed, authored];
   if (served !== undefined) {
-    const landed = typedTextLanded(base, authored, seed, {
+    const kept = keepLanded(base, authored, seed, {
       last: last?.(authored.id) ?? null,
       previous: previous?.get(authored.id)?.kind,
     });
-    if (landed ?? holdsAuthoredText(base, authored, seed))
-      return keepLandedText(base, authored, seed, landed);
+    if (kept) return kept;
   }
   const joined = base && joinTextblock(base, authored, seed, null);
   return joined ? [joined] : [seed, authored];
+}
+
+/** The seed's paragraph where it already has this edit, `null` where not. */
+function keepLanded(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+  held: HeldText,
+): Block[] | null {
+  if (correctionLanded(base, authored, seed, held))
+    return coalesce(authored, seed);
+  const landed = typedTextLanded(base, authored, seed, held);
+  return (landed ?? holdsAuthoredText(base, authored, seed))
+    ? keepLandedText(base, authored, seed, landed)
+    : null;
 }
 
 /** The seed's paragraph, with the marks the writer changed beside the text of
@@ -613,6 +627,13 @@ function keepLandedText(
   return marked ? [marked] : coalesce(authored, seed);
 }
 
+/** The key of the writer's block after their last edit, and what became of
+ * their edit before this one. */
+interface HeldText {
+  readonly last: string | null;
+  readonly previous: BodyBlockTarget["kind"] | undefined;
+}
+
 /** Equal letters two people type at one place by chance are fewer. */
 const LANDED_LETTERS = 3;
 
@@ -628,13 +649,7 @@ function typedTextLanded(
   base: Block | undefined,
   authored: Block,
   seed: Block,
-  {
-    last,
-    previous,
-  }: {
-    readonly last: string | null;
-    readonly previous: BodyBlockTarget["kind"] | undefined;
-  },
+  { last, previous }: HeldText,
 ): Range | false | null {
   const before = base && textAndBreaks(base);
   const ours = textAndBreaks(authored);
@@ -672,6 +687,49 @@ function typedTextLanded(
         marks.every((mark) => mark.isInSet(kept[landed.from + index] ?? [])),
       );
   return holds ? typed : false;
+}
+
+/** The letters an edit typed, or took back, at one place, as that `place` in
+ * the text `without` them. `null` for any other edit. */
+function letterEdit(before: readonly string[], ours: readonly string[]) {
+  const changes = textChanges(before, ours);
+  if (changes.length !== 1) return null;
+  const [{ baseFrom, baseTo, from, to }] = changes;
+  if (baseFrom === baseTo)
+    return { typed: true, without: before, place: baseFrom };
+  return from === to ? { typed: false, without: ours, place: from } : null;
+}
+
+/**
+ * Whether the seed is already past this edit of text the writer corrected
+ * later, such as a wrong letter or the backspace that took it back. A person's
+ * edits arrive in order, so it is where the seed has what they typed there in
+ * the end.
+ */
+function correctionLanded(
+  base: Block | undefined,
+  authored: Block,
+  seed: Block,
+  { last, previous }: HeldText,
+): boolean {
+  const before = base && textAndBreaks(base);
+  const ours = textAndBreaks(authored);
+  const theirs = textAndBreaks(seed);
+  if (!before || !ours || !theirs || last === null || previous === "write")
+    return false;
+  const edit = letterEdit(before, ours);
+  if (edit === null) return false;
+  const rest = Array.from(textOfKey(last));
+  const final = textChanges(edit.without, rest).find(
+    ({ baseFrom, baseTo }) => baseFrom <= edit.place && edit.place <= baseTo,
+  );
+  if (!final || final.from === final.to) return false;
+  // Letters that are still there in the end are `typedTextLanded`'s to find.
+  if (edit.typed && final.baseFrom === final.baseTo) return false;
+  const enough =
+    previous === "peer-match" ||
+    letterCount(rest.slice(final.from, final.to)) >= LANDED_LETTERS;
+  return enough && placeOfAll(theirs, rest, final) !== null;
 }
 
 /** Where `seed` holds the `typed` part of the writer's text in one piece, if it
