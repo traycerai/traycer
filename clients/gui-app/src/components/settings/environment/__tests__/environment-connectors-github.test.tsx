@@ -300,12 +300,10 @@ describe("GitHub accounts on the Connectors page", () => {
       [4, "All repositories"],
       [5, "Manage repositories"],
     ] as const) {
-      const button = within(accountItem(github, `octo-${n}`)).getByRole(
-        "button",
-        {
-          name: label,
-        },
-      );
+      const account = accountItem(github, `octo-${n}`);
+      const button = within(account).getByRole("button", { name: label });
+      // The words stand on the button alone, not in the line as well.
+      expect(accountLine(account, `octo-${n}`)).toBe(`octo-${n}Connected`);
       expect(
         document.getElementById(button.getAttribute("aria-describedby") ?? "")
           ?.textContent,
