@@ -678,6 +678,7 @@ import {
 } from "./chat-pre-content";
 import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
 import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
+import { useReopenRefusedChat } from "./use-reopen-refused-chat";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
@@ -1751,6 +1752,13 @@ function LiveChatTile(props: ChatTileProps) {
     fatalClose,
     reachabilityStatus: reachability.status,
     leaseStatus: lease?.status,
+  });
+  useReopenRefusedChat({
+    handle,
+    epicId,
+    chatId: node.id,
+    hostId: tabHostId,
+    fatalClose,
   });
   const ownerRetryAction = useChatOriginalComputerRetryAction(
     { ...servingKey, instanceId: node.instanceId },

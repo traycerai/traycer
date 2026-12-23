@@ -959,6 +959,25 @@ function actingPermissionRole(
   return state.permissionRole ?? state.confirmedPermissionRole;
 }
 
+/**
+ * Whether the task itself has answered that this person has no access. False
+ * before its first answer.
+ */
+export function taskRefusesAccess(
+  state: Pick<
+    OpenEpicState,
+    | "accessLost"
+    | "snapshotLoaded"
+    | "permissionRole"
+    | "confirmedPermissionRole"
+  >,
+): boolean {
+  return (
+    state.accessLost ||
+    (state.snapshotLoaded && actingPermissionRole(state) === null)
+  );
+}
+
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
 }

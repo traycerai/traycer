@@ -1368,6 +1368,10 @@ import {
   inputRequest,
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import {
   hostRefusesEpicStore,
@@ -8060,6 +8064,113 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Rebuilt pool copy")).toBeTruthy();
     },
   );
+
+  describe("a chat refused with no access", () => {
+    function refuseChat(): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "EPIC_ACCESS_DENIED",
+              reason: "The caller does not have access to this epic",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+    }
+
+    function reportWorking(agentIds: string[]): void {
+      act(() => {
+        __setAgentActivityStateForTests(
+          { [EPIC_ID]: { working: agentIds, turn: agentIds } },
+          "cloud",
+          "connected",
+        );
+      });
+    }
+
+    const body = () => screen.getByTestId("chat-tile-pre-content-chat-1");
+
+    beforeEach(() => {
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(SEED, "editor");
+      chatHarness.installDeferred();
+      __resetAgentActivityStoreForTests();
+      __resetAppLocalNotificationsStoreForTests();
+      useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+    });
+
+    afterEach(() => {
+      __resetAgentActivityStoreForTests();
+      __resetAppLocalNotificationsStoreForTests();
+    });
+
+    it("waits while the task grants access, and shows the chat once its computer has it open", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+
+      expect(body().dataset.arm).not.toBe("failed");
+      expect(
+        screen.queryByText("You don't have access to this task."),
+      ).toBeNull();
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      expect(chatHarness.streamCreations()).toBe(1);
+
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(2);
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(callbacks, "owner", [], null);
+      });
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+    });
+
+    it("asks once each time the chat starts to work, however often it is refused", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(2);
+
+      reportWorking([]);
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(3);
+    });
+
+    it("says so at once, and does not ask again, when the task refuses too", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+          accessLost: true,
+        });
+      });
+      refuseChat();
+
+      expect(body().textContent).toContain(
+        "You don't have access to this task.",
+      );
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
+        1,
+      );
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+  });
 
   it("notifies when an ordinary tagged pool read is denied before its first snapshot", async () => {
     poolChatRoutingTestState.enabled = true;
