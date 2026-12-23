@@ -8684,11 +8684,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       epicId,
       chatId: taskId,
       botView: courierSkin,
+      visible,
       atEndRef: isAtEndRef,
       transcriptRef: visibleTailTranscriptRef,
       getScroller,
     }),
-    [courierSkin, epicId, getScroller, taskId],
+    [courierSkin, epicId, getScroller, taskId, visible],
   );
 
   // The controller does not diff message arrays to decide scrolling - append,

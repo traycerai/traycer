@@ -246,14 +246,25 @@ describe("ChatTranscriptPlaceholderRow", () => {
 describe("placeholder paint log", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  function paintRow(atEnd: boolean) {
-    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "performance"] });
+  function mountRow(reader: { atEnd: boolean; visible: boolean }) {
+    vi.useFakeTimers({ toFake: ["performance"] });
     const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 100, 100),
+    const reports: Array<(onScreen: boolean) => void> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(
+          report: (entries: { readonly isIntersecting: boolean }[]) => void,
+        ) {
+          reports.push((isIntersecting) => report([{ isIntersecting }]));
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
     );
     const view = render(
       <PlaceholderPaintLogContext
@@ -261,7 +272,8 @@ describe("placeholder paint log", () => {
           epicId: "epic-1",
           chatId: "chat-1",
           botView: true,
-          atEndRef: { current: atEnd },
+          visible: reader.visible,
+          atEndRef: { current: reader.atEnd },
           transcriptRef: { current: emptyTranscriptWindow() },
           getScroller: () => document.body,
         }}
@@ -273,31 +285,48 @@ describe("placeholder paint log", () => {
         />
       </PlaceholderPaintLogContext>,
     );
-    vi.advanceTimersByTime(16);
-    vi.advanceTimersByTime(250);
-    view.unmount();
-    return info;
+    return {
+      info,
+      unmount: view.unmount,
+      reportOnScreen: (onScreen: boolean) =>
+        reports.forEach((report) => report(onScreen)),
+    };
   }
 
-  it("records what a reader at the end saw and for how long", () => {
-    const info = paintRow(true);
-    expect(info.mock.calls).toEqual([
-      [
-        "[transcript] placeholder on screen",
-        expect.objectContaining({
-          chatId: "chat-1",
-          ordinal: 3,
-          botView: true,
-        }),
-      ],
-      [
-        "[transcript] placeholder cleared",
-        expect.objectContaining({ rowId: "row-1", shownMs: 250 }),
-      ],
-    ]);
+  const shown: unknown[] = [
+    "[transcript] placeholder on screen",
+    expect.objectContaining({ chatId: "chat-1", ordinal: 3, botView: true }),
+  ];
+  const clearedAfter = (shownMs: number): unknown[] => [
+    "[transcript] placeholder cleared",
+    expect.objectContaining({ rowId: "row-1", shownMs }),
+  ];
+
+  it("records what a reader at the end saw until the row loads", () => {
+    const row = mountRow({ atEnd: true, visible: true });
+    row.reportOnScreen(true);
+    vi.advanceTimersByTime(250);
+    row.unmount();
+    expect(row.info.mock.calls).toEqual([shown, clearedAfter(250)]);
   });
 
-  it("records nothing for a reader who scrolled into history", () => {
-    expect(paintRow(false)).not.toHaveBeenCalled();
+  it("stops counting when the row leaves the screen before it loads", () => {
+    const row = mountRow({ atEnd: true, visible: true });
+    row.reportOnScreen(true);
+    vi.advanceTimersByTime(250);
+    row.reportOnScreen(false);
+    vi.advanceTimersByTime(1000);
+    row.unmount();
+    expect(row.info.mock.calls).toEqual([shown, clearedAfter(250)]);
+  });
+
+  it.each([
+    ["who scrolled into history", { atEnd: false, visible: true }],
+    ["whose chat is concealed", { atEnd: true, visible: false }],
+  ])("records nothing for a reader %s", (_case, reader) => {
+    const row = mountRow(reader);
+    row.reportOnScreen(true);
+    row.unmount();
+    expect(row.info).not.toHaveBeenCalled();
   });
 });

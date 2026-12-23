@@ -7,6 +7,8 @@ interface PlaceholderPaintLogSource {
   readonly epicId: string;
   readonly chatId: string;
   readonly botView: boolean;
+  /** False while the chat is concealed, which leaves its rows laid out. */
+  readonly visible: boolean;
   /** Whether the reader is at the end, so scrolling did not bring the row. */
   readonly atEndRef: RefObject<boolean>;
   readonly transcriptRef: RefObject<TranscriptWindow | null>;
@@ -16,13 +18,6 @@ interface PlaceholderPaintLogSource {
 /** Null on a surface that draws rows outside a live transcript. */
 export const PlaceholderPaintLogContext =
   createContext<PlaceholderPaintLogSource | null>(null);
-
-function isOnScreen(row: HTMLElement, scroller: HTMLElement | null): boolean {
-  if (scroller === null) return false;
-  const view = scroller.getBoundingClientRect();
-  const box = row.getBoundingClientRect();
-  return box.bottom > view.top && box.top < view.bottom;
-}
 
 /**
  * Records a placeholder painted in front of a reader at the end of the chat:
@@ -38,17 +33,12 @@ export function usePlaceholderPaintLog(
   const rowId = entry?.rowId ?? null;
   const role = entry?.role ?? null;
   useEffect(() => {
-    if (source === null) return;
+    const row = rowRef.current;
+    if (source === null || !source.visible || row === null) return;
     let clear: (() => void) | null = null;
-    // The list places a new row after it mounts; by the next frame it stands
-    // where the reader sees it.
-    const frame = requestAnimationFrame(() => {
-      const row = rowRef.current;
+    const show = (): void => {
       const transcript = source.transcriptRef.current;
-      if (row === null || transcript === null || !source.atEndRef.current) {
-        return;
-      }
-      if (!isOnScreen(row, source.getScroller())) return;
+      if (transcript === null || !source.atEndRef.current) return;
       const fields = {
         epicId: source.epicId,
         chatId: source.chatId,
@@ -61,17 +51,27 @@ export function usePlaceholderPaintLog(
         invalidated: transcript.invalidated,
         skeletonComplete: transcript.skeletonComplete,
       };
-      const paintedAt = performance.now();
+      const shownAt = performance.now();
       appLogger.info("[transcript] placeholder on screen", fields);
       clear = () => {
+        clear = null;
         appLogger.info("[transcript] placeholder cleared", {
           ...fields,
-          shownMs: Math.round(performance.now() - paintedAt),
+          shownMs: Math.round(performance.now() - shownAt),
         });
       };
-    });
+    };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const onScreen = entries.at(-1)?.isIntersecting === true;
+        if (!onScreen) clear?.();
+        else if (clear === null) show();
+      },
+      { root: source.getScroller() },
+    );
+    observer.observe(row);
     return () => {
-      cancelAnimationFrame(frame);
+      observer.disconnect();
       clear?.();
     };
   }, [ordinal, role, rowId, rowRef, source]);
