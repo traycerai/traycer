@@ -44,7 +44,6 @@ import type { HostQueryResult } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { A2aReviewSessionEntry } from "@/lib/a2a-review/a2a-review-desk";
 import type { A2aReviewPageAnswer } from "@/lib/a2a-review/a2a-review-desk-state";
-import { messageReviewEditorSupported } from "@/lib/a2a-review/message-review-gate";
 import {
   a2aReviewRowIds,
   a2aReviewShortIds,
@@ -206,7 +205,7 @@ interface A2aReviewQueueNames {
   /** The queue's team, by the name the app already has for it. */
   readonly teamLabel: string | null;
   /** This viewer may edit the team's message review in Settings. */
-  readonly rulesHint: boolean;
+  readonly settingsHint: boolean;
 }
 
 /**
@@ -241,11 +240,7 @@ function useA2aReviewQueueNames(args: {
   return {
     environmentLabels,
     teamLabel: environmentLabels.get(args.environmentId) ?? null,
-    // Shown exactly where Settings shows the message review editor
-    // (`TeamMessageReview`): this build offers it, the session is verified,
-    // and the team's role is Admin. Only there does the hint lead anywhere.
-    rulesHint:
-      messageReviewEditorSupported() && session !== null && role === "admin",
+    settingsHint: session !== null && role === "admin",
     naming: {
       viewerId: args.viewerId,
       teamLabels: a2aReviewTeamLabels(environments),
@@ -615,7 +610,7 @@ function A2aReviewQueueDialog(props: {
               pendingDecision={
                 decide.isPending ? decide.variables.request.decision : null
               }
-              rulesHint={names.rulesHint}
+              settingsHint={names.settingsHint}
               refreshing={refreshing}
               onRefresh={refresh}
               onLoadMore={() => {

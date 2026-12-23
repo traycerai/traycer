@@ -754,18 +754,6 @@ export function readRefusalKind(error: unknown): string {
   return error.kind;
 }
 
-export function bumpCachedServicesSequence(client: QueryClient): void {
-  const found = client.getQueryCache().findAll({ queryKey: scopeKey() });
-  if (found.length !== 1) throw new Error("expected one services query");
-  const query = found[0];
-  const answer = client.getQueryData<{
-    readonly value: EnvironmentConnectorsResponse;
-    readonly sequence: number;
-  }>(query.queryKey);
-  if (answer === undefined) throw new Error("missing services answer");
-  query.state.data = { value: answer.value, sequence: answer.sequence + 1 };
-}
-
 export function githubServices(
   accounts: readonly GithubConnectorAccount[],
 ): Response {

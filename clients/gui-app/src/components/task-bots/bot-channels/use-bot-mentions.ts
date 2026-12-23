@@ -1,14 +1,12 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import {
-  connectorMentionProviderSchema,
-  type ConnectorMentionChoice,
-} from "@traycer/protocol/environment/connector-mentions";
+import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   botConnectorReadsOf,
+  isBotConnectorNotFound,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -23,6 +21,7 @@ import {
   mentionWrite,
   sameChoice,
   type MentionDraft,
+  type MentionListing,
   type MentionProvider,
   type MentionScope,
   type MentionService,
@@ -43,6 +42,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
+  /** The descriptors read, which Triggers shares, answered not found. */
+  readonly notFound: boolean;
   readonly pending: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
@@ -57,6 +58,7 @@ export interface BotMentionsForm {
     service: MentionService,
     state: MentionDraft["state"],
     scopes: MentionDraft["scopes"],
+    connecting: MentionScope | null,
   ) => void;
 }
 
@@ -83,9 +85,13 @@ function useMentionReads(bot: ConnectorBotKey) {
       meta: signInReadMeta(viewer.userId, null),
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
-      queryFn: async () =>
-        (await sendBotConnectorRead(viewer, { op: "mentions.list", bot }))
-          .mentions,
+      queryFn: async (): Promise<MentionListing> => {
+        const { mentions, gitlabProjects } = await sendBotConnectorRead(
+          viewer,
+          { op: "mentions.list", bot },
+        );
+        return { mentions, gitlabProjects };
+      },
     }),
   );
   const rows =
@@ -104,6 +110,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
+    notFound: isBotConnectorNotFound(descriptors.error),
     pending,
     live: rows ?? [],
   };
@@ -131,6 +138,8 @@ function useMentionDraft(stamp: string, live: readonly MentionService[]) {
     const change = pending?.identity === row.identity ? pending : row.choice;
     return {
       ...row,
+      connecting:
+        pending?.identity === row.identity ? pending.connecting : null,
       choice: {
         ...row.choice,
         state: change.state,
@@ -161,6 +170,7 @@ export function useBotMentions(
     queryKey,
     stamp,
     failed,
+    notFound,
     pending,
     live,
   } = useMentionReads(bot);
@@ -185,10 +195,9 @@ export function useBotMentions(
     }
     const current =
       client.getQueryData<ConnectorTriggerDescriptors>(descriptorKey);
-    const choices =
-      client.getQueryData<readonly ConnectorMentionChoice[]>(queryKey);
-    return current && choices
-      ? (mentionServices(current.providers, choices) ?? [])
+    const listing = client.getQueryData<MentionListing>(queryKey);
+    return current && listing
+      ? (mentionServices(current.providers, listing) ?? [])
       : [];
   }
   const mayEdit = (identity: string) =>
@@ -210,7 +219,7 @@ export function useBotMentions(
   const unavailable =
     names.unavailable ||
     [...draft.changes.values()].some((change) => !valid(change));
-  const refreshNames = () => refreshBotConnectorReads(client, { queryKey });
+  const refreshMentions = () => refreshBotConnectorReads(client, { queryKey });
   const refresh = () =>
     refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
 
@@ -229,6 +238,7 @@ export function useBotMentions(
     service: MentionService,
     state: MentionDraft["state"],
     scopes: MentionDraft["scopes"],
+    connecting: MentionScope | null,
   ) {
     const { provider, identity } = service;
     const original = live.find((item) => item.identity === identity)?.choice;
@@ -238,12 +248,12 @@ export function useBotMentions(
       .map((item) => item.installKey)
       .sort()[0];
     if (!original || !installKey || !mayEdit(identity)) return;
-    const change = { identity, state, scopes, installKey };
+    const change = { identity, state, scopes, installKey, connecting };
     if (state === "removed") names.discardProvider(provider);
     update((current) => {
       const changes = new Map(current.changes);
       const labels = new Map(current.labels);
-      for (const scope of scopes)
+      for (const scope of connecting ? [...scopes, connecting] : scopes)
         if (scope.label) labels.set(labelKey(service, scope), scope.label);
       if (sameChoice(original, change)) changes.delete(provider);
       else changes.set(provider, change);
@@ -296,6 +306,19 @@ export function useBotMentions(
         await refreshBotConnectorReads(client, {
           queryKey: botConnectorQueryKeys.bindings(viewer, bot),
         });
+        // A GitLab save can connect a project or release one.
+        const gitlab = draft.changes.get("gitlab");
+        if (gitlab)
+          await Promise.all([
+            refreshMentions(),
+            refreshBotConnectorReads(client, {
+              queryKey: botConnectorQueryKeys.options(viewer, bot, {
+                provider: "gitlab",
+                installKey: gitlab.installKey,
+                scopeKind: "mention-project",
+              }),
+            }),
+          ]);
         return saved.every(Boolean);
       },
     });
@@ -305,6 +328,7 @@ export function useBotMentions(
     active,
     names,
     failed,
+    notFound,
     pending,
     unavailable,
     writes,
@@ -318,7 +342,7 @@ export function useBotMentions(
             ([provider, item]) => !mentionWrite(bot, provider, item),
           ))),
     retry: () => void refresh(),
-    refreshNames,
+    refreshNames: refreshMentions,
     discard: () => {
       names.discardUnavailable();
       update((current) => ({

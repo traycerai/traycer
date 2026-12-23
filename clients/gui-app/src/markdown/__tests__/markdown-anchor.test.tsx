@@ -34,6 +34,10 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import {
+  epicScope,
+  fakePrepareOpenTab,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 /**
  * Every link surface below reaches the external-link bridge mutation, which
@@ -175,9 +179,11 @@ function renderMarkdownWithBrowserRoutingAndLinkPolicy(
     errorMessage: null,
     retry: () => undefined,
     openTab,
-    prepareOpenTab: () => {
-      throw new Error("not used in this test");
-    },
+    prepareOpenTab: fakePrepareOpenTab({
+      hostId: () => SOURCE_TILE.hostId,
+      scope: epicScope("epic-markdown"),
+      openTab: openTab,
+    }),
     closeTab: () => Promise.resolve(),
     attachTab: () => Promise.reject(new Error("not used")),
     moveTab: () => Promise.reject(new Error("not used")),

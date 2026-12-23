@@ -28,6 +28,7 @@ const LIST_HOST = "host-list";
 const OTHER_HOST = "host-b";
 const USER_ID = "user-test";
 const TASK_ID = "task-open";
+const OPEN_TASKS = [TASK_ID];
 
 const listPage = vi.hoisted(
   (): { tasks: unknown[]; hostId: string | null } => ({
@@ -203,5 +204,19 @@ describe("an open task whose serving computer has not answered about it", () => 
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
       PERSONAL_SECTION,
     ]);
+  });
+
+  it("keeps what the listing last said of a task kept only on the list's computer for that computer alone", () => {
+    listPage.tasks = [listedTask(TASK_ID, "local")];
+    const { result, rerender } = renderHook(
+      ({ serving }) => useOpenTaskFacts(OPEN_TASKS, serving),
+      { initialProps: { serving: new Map([[TASK_ID, LIST_HOST]]) } },
+    );
+    listPage.tasks = [];
+    rerender({ serving: new Map([[TASK_ID, LIST_HOST]]) });
+    expect(result.current.byId.get(TASK_ID)?.localHostId).toBe(LIST_HOST);
+
+    rerender({ serving: new Map([[TASK_ID, OTHER_HOST]]) });
+    expect(result.current.byId.has(TASK_ID)).toBe(false);
   });
 });

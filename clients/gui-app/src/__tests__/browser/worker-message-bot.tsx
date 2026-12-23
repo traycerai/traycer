@@ -1,6 +1,5 @@
 import { signInComposerViewer } from "./composer-viewer";
 import { useSyncExternalStore, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -47,6 +46,7 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A WORKER'S READ-ONLY BAR WITH "MESSAGE <BOT>", in real Chrome.
@@ -130,9 +130,7 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 
 const messengerFactory = createFixtureMessengerFactory({

@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
@@ -27,6 +26,7 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A THREAD'S HEADER, in real Chrome.
@@ -58,9 +58,7 @@ const TILE: ThreadStartTile = {
 };
 const NOW = Date.now();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const PARAMS = new URLSearchParams(window.location.search);
 const START_PARAM = PARAMS.get("start");
 const START: ThreadStart | null =

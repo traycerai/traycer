@@ -144,7 +144,6 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
   ChatAccumulatedFileChangeSummary,
-  ChatIndexChange,
   OpenChatRangeResponse,
   ChatTranscriptDerived,
   InterviewAnswerability,
@@ -200,13 +199,16 @@ import {
   applyWindowedSnapshot,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
+  classifyRewrittenRows,
+  currentRangePart,
   EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
+  heldMessageCopy,
   hydratedRecords,
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
-  isActiveTurnStreamingEcho,
+  isOrdinalSeated,
   isStaleSnapshotEpoch,
   isTailHydrated,
   mapWindowMessages,
@@ -223,6 +225,7 @@ import {
   partialRewriteMatcher,
   refreshSeatedRows,
   restreamBodyObservations,
+  retireRows,
   refreshDeferredTurn,
   skeletonOrdinalByRowId,
   streamWindowMessage,
@@ -239,6 +242,7 @@ import {
   type OrdinalRange,
   type RangeBodyAuthority,
   type RecordLedger,
+  type RewrittenRows,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -2070,6 +2074,12 @@ export interface ChatSessionState {
    * reached the agent yet (`chat.subscribe@1.54`). Empty on an older line.
    */
   readonly pendingRequests: ReadonlyArray<ChatRequest>;
+  /**
+   * The settlements the stream has told this client, by request id. A closed
+   * request leaves {@link pendingRequests} before its settled row is read, and
+   * a settlement is final, so a card reads it here until the row says so.
+   */
+  readonly settledRequests: ReadonlyMap<string, ChatRequestSettlement>;
   /**
    * Requests whose "Interrupt now" the host refused: there was no turn left to
    * end. Only a refusal drops the button, so a reconnect that lost the
@@ -8343,6 +8353,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly chargedTurnRounds: ReadonlyMap<string, number> | null;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
+      /** Rows rewritten since that joined the running turn. */
+      joinedRewrites: Set<number> | null;
       wait: HydrationRequest | null;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
@@ -9938,6 +9950,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         completeIndex: get().transcriptWindow.skeletonComplete,
         writtenTurns: null,
         partialRewrites: null,
+        joinedRewrites: null,
       };
       const chargedTurnRounds = chargeCatchUpRepairForRange(
         requestId,
@@ -10195,13 +10208,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     const supersedeInFlightHydration = (
       input: {
         readonly epoch: number;
-        readonly changes: readonly ChatIndexChange[];
+        /** The rewritten rows the delta stream does not mirror. */
+        readonly bodyInvalidated: readonly number[] | "all";
       },
       accepted: TranscriptWindow,
     ): void => {
       if (!recovery.hasOpenRanges()) return;
       const before = get().transcriptWindow;
-      const bodyInvalidated = bodyInvalidatingOrdinals(input.changes);
+      const { bodyInvalidated } = input;
       if (bodyInvalidated !== "all" && !accepted.invalidated) {
         const positional = new Set(
           updatedPositionalBodyOrdinals(before, accepted, bodyInvalidated),
@@ -10244,6 +10258,67 @@ export function createChatSessionStoreWithNotificationDependencies(
           ? "all"
           : recordSharingOrdinals(before, bodyInvalidated);
       markHydrationRangesSuperseded({ epoch: input.epoch, invalidated });
+    };
+
+    /** Tell the open requests what one accepted index frame rewrote. */
+    const supersedeRewrittenRows = (
+      epoch: number,
+      /** `null` for a reindex, which leaves no answer standing. */
+      rewritten: RewrittenRows | null,
+      accepted: TranscriptWindow,
+    ): void => {
+      if (rewritten === null) {
+        supersedeInFlightHydration({ epoch, bodyInvalidated: "all" }, accepted);
+        return;
+      }
+      const { echoed, joined, other } = rewritten;
+      if (echoed.length === 0 || other.length > 0)
+        supersedeInFlightHydration({ epoch, bodyInvalidated: other }, accepted);
+      if (joined.length === 0) return;
+      for (const mark of hydrationRequestMarks.values()) {
+        mark.joinedRewrites ??= new Set();
+        for (const ordinal of joined) mark.joinedRewrites.add(ordinal);
+      }
+    };
+
+    /**
+     * Seat an answer that may predate the rewrite of a message that joined the
+     * running turn.
+     *
+     * Any row of the turn is served with every message that joined it, so an
+     * answer for other rows can carry the older copy too. A copy already held
+     * stays, since the answer may be the older of the two. The rewritten row,
+     * when the answer covers it, is then asked for again unless a later serve
+     * has already seated it.
+     */
+    const seatAroundJoinedRewrites = (
+      response: OpenChatRangeResponse,
+      sentUnderMark: HydrationRequestMark | undefined,
+      seat: (response: OpenChatRangeResponse) => TranscriptWindow,
+    ): TranscriptWindow => {
+      const rewritten = [...(sentUnderMark?.joinedRewrites ?? [])];
+      if (rewritten.length === 0) return seat(response);
+      const before = get().transcriptWindow;
+      const joinedIds = new Set(
+        rewritten.map((ordinal) => before.skeleton[ordinal]?.rowId),
+      );
+      const seated = seat({
+        ...response,
+        messages: response.messages.map((message) =>
+          joinedIds.has(message.messageId)
+            ? (heldMessageCopy(before, message.messageId) ?? message)
+            : message,
+        ),
+      });
+      return retireRows(
+        seated,
+        rewritten.filter(
+          (ordinal) =>
+            ordinal >= response.fromOrdinal &&
+            ordinal < response.fromOrdinal + response.rowIds.length &&
+            !isOrdinalSeated(before, ordinal),
+        ),
+      );
     };
 
     // A fact can repair an interview block. A durable record still needs a
@@ -10369,9 +10444,49 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /**
+     * The rows of a rejected answer that nothing rules out, or `null`.
+     *
+     * Read while the request is still tracked. A reindex, a lost request and a
+     * partial index leave no row to judge by, so those keep the whole verdict.
+     */
+    const currentPartOfRejected = (
+      response: OpenChatRangeResponse,
+      reason: string,
+    ): OpenChatRangeResponse | null => {
+      if (
+        reason !== "updated" &&
+        reason !== "indexed-record" &&
+        reason !== "finished-turn"
+      )
+        return null;
+      const { requestId } = response;
+      const rewritten = recovery.range(requestId)?.superseded;
+      const mark = hydrationRequestMarks.get(requestId);
+      if (
+        rewritten === undefined ||
+        rewritten === "all" ||
+        mark === undefined ||
+        mark.partialRewrites !== null
+      )
+        return null;
+      const writing = writingTurnId();
+      return currentRangePart(get().transcriptWindow, response, {
+        rewritten,
+        mayPredateWrite: (message) =>
+          recovery.rangeRecordBodiesAreStale(requestId, [message]) ||
+          (message.role === "assistant" &&
+            assistantTurnKey(message) !== writing &&
+            mark.writtenTurns?.has(assistantTurnKey(message)) === true),
+        writingTurnId: writing,
+      });
+    };
+
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
       const reason = rangeRejection(response);
+      const current =
+        reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
         sentUnderMark?.sentAt ??
@@ -10379,7 +10494,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       retiredRangeTimes.delete(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, sentUnderMark, sendToAnswerMs };
+      return { reason, current, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -14095,6 +14210,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
+          settledRequests: withSettledRequests(
+            get().settledRequests,
+            frame.snapshot.pendingRequests,
+          ),
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
           // A rebase replaces the coordinate space, so a pending "this row was
           // rewritten while cold" note is about rows that no longer exist under
@@ -14246,19 +14365,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the gap. That puts a trailing body on screen for a round trip rather
         // than no body for the whole turn.
         //
-        // The holds scan is gated on there being an outstanding request at
-        // all, so it never runs on the bare per-token path.
-        const streamingEcho = isActiveTurnStreamingEcho(
-          frame.changes,
-          activeTurnId,
-        );
-        const echoWhileUnheld =
-          streamingEcho &&
-          recovery.hasOpenRanges() &&
-          !holdsActiveTurnAssistantMessage(
-            get().transcriptWindow,
-            activeTurnId,
-          );
         // Folded FIRST, but not published yet - the two orderings this has to
         // satisfy pull in opposite directions and this is what satisfies both.
         //
@@ -14285,9 +14391,23 @@ export function createChatSessionStoreWithNotificationDependencies(
           changes: frame.changes,
           activeTurnId,
         });
-        if (window !== beforeFold && !streamingEcho)
-          supersedeInFlightHydration(frame, window);
-        if (streamingEcho && window !== beforeFold && activeTurnId !== null) {
+        const rewritten =
+          bodyInvalidatingOrdinals(frame.changes) === "all"
+            ? null
+            : classifyRewrittenRows(window, frame.changes, activeTurnId);
+        if (window !== beforeFold)
+          supersedeRewrittenRows(frame.epoch, rewritten, window);
+        if (
+          window !== beforeFold &&
+          activeTurnId !== null &&
+          rewritten !== null &&
+          rewritten.echoed.length > 0
+        ) {
+          // The holds scan is gated on there being an outstanding request at
+          // all, so it never runs on the bare per-token path.
+          const echoWhileUnheld =
+            recovery.hasOpenRanges() &&
+            !holdsActiveTurnAssistantMessage(beforeFold, activeTurnId);
           // Same acceptance gate as the supersede: a frame the window rejected
           // reports no write. An accepted one reports a write the host made,
           // and every write moves the mark whether or not this client had a
@@ -14298,7 +14418,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             const revised = updatedPositionalBodyOrdinals(
               beforeFold,
               window,
-              bodyInvalidatingOrdinals(frame.changes),
+              rewritten.echoed,
             );
             if (revised.length > 0) {
               recovery.observeIndexedBodies(window.skeleton, revised);
@@ -14334,7 +14454,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, sentUnderMark, sendToAnswerMs } =
+          const { reason, current, sentUnderMark, sendToAnswerMs } =
             retireRangeAnswerMark(frame.range);
           // This request is answered: it can neither be superseded nor seat
           // anything again, whichever way the staleness check just went.
@@ -14354,13 +14474,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (reason !== null) {
+          if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,
               sentUnderMark,
             );
+          }
+          if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
             appLogger.warn("[transcript] discarded a range answer as stale", {
@@ -14383,22 +14505,43 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
-          const seated = seatRangeAnswer(
-            frame.range,
-            answered,
+          if (current !== frame.range) {
+            appLogger.info(
+              "[transcript] kept the current part of a range answer",
+              {
+                ...rangeAnswerLogFields(current),
+                served: frame.range.rowIds.length,
+                reason,
+                sendToAnswerMs,
+              },
+            );
+          }
+          const seated = seatAroundJoinedRewrites(
+            current,
             sentUnderMark,
-            unconfirmedInterviewRows,
+            (range) =>
+              seatRangeAnswer(
+                range,
+                answered,
+                sentUnderMark,
+                unconfirmedInterviewRows,
+              ),
           );
           setObservedInterviewEpoch(seated.epoch);
-          settlePassiveFollowReply({
-            request: answered,
-            response: frame.range,
-            window: seated,
-            sentUnderMark: sentUnderMark?.body,
-            unconfirmedInterviewRows,
-          });
+          // A passive read vouches for the row it started from.
+          if (current.fromOrdinal === frame.range.fromOrdinal) {
+            settlePassiveFollowReply({
+              request: answered,
+              response: current,
+              window: seated,
+              sentUnderMark: sentUnderMark?.body,
+              unconfirmedInterviewRows,
+            });
+          } else {
+            reconsiderPassiveRead(answered);
+          }
           rememberSeatedInterviewProgress(
-            frame.range,
+            current,
             seated,
             beforeClock,
             undefined,
@@ -14415,7 +14558,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
-          waitingTriggers.observe(frame.range.messages, false);
+          waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
@@ -15571,6 +15714,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const next = frame.request;
           return {
+            settledRequests: withSettledRequests(state.settledRequests, [next]),
             pendingRequests: state.pendingRequests.some(
               (request) => request.id === next.id,
             )
@@ -16616,6 +16760,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingFileEditApprovals: [],
       pendingInterviews: [],
       pendingRequests: [],
+      settledRequests: new Map(),
       refusedInterruptRequestIds: [],
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
@@ -22818,6 +22963,24 @@ function reduceContentBlockDelta(
     witnesses,
   );
   if (carryoverRouted !== null) return carryoverRouted;
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while an unrelated one does. That card belongs in the settled
+  // message that holds the workflow.
+  const detachedParentBlockId = detachedParentOfNewCard(
+    state,
+    assistantIndex,
+    effectiveTurnId,
+    event,
+  );
+  if (detachedParentBlockId !== null) {
+    const routed = applyEventToOwningMessage(
+      state,
+      event,
+      detachedParentBlockId,
+      witnesses,
+    );
+    if (routed !== null) return routed;
+  }
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
@@ -22925,6 +23088,26 @@ function reduceContentBlockDelta(
       timestamp: event.timestamp,
     },
   };
+}
+
+/**
+ * The parent block a new subagent or workflow card names, when the active turn
+ * holds neither the card nor that parent. Null for every other event.
+ */
+function detachedParentOfNewCard(
+  state: ChatSessionState,
+  assistantIndex: number,
+  effectiveTurnId: string | null,
+  event: OpenRuntimeEvent,
+): string | null {
+  if (!isSubagentCardOpeningEvent(event)) return null;
+  const parentBlockId = event.parentBlockId ?? null;
+  if (parentBlockId === null) return null;
+  const activeTurnOwnsCardOrParent = [event.blockId, parentBlockId].some(
+    (blockId) =>
+      activeTurnOwnsBlock(state, assistantIndex, blockId, effectiveTurnId),
+  );
+  return activeTurnOwnsCardOrParent ? null : parentBlockId;
 }
 
 function findAssistantMessageIndex(
@@ -23252,4 +23435,18 @@ function withHostAcknowledged(
   );
   if (index === -1 || messages[index].hostAcknowledged) return messages;
   return messages.with(index, { ...messages[index], hostAcknowledged: true });
+}
+
+/** `held` with each settlement `requests` carries; `held` itself when none is new. */
+function withSettledRequests(
+  held: ReadonlyMap<string, ChatRequestSettlement>,
+  requests: ReadonlyArray<ChatRequest>,
+): ReadonlyMap<string, ChatRequestSettlement> {
+  let next: Map<string, ChatRequestSettlement> | null = null;
+  for (const { id, settlement } of requests) {
+    if (settlement === null || held.has(id)) continue;
+    next ??= new Map(held);
+    next.set(id, settlement);
+  }
+  return next ?? held;
 }

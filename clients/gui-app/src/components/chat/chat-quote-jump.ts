@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,13 +13,14 @@ import {
   type ReplyQuoteIndex,
   type ReplyQuoteTarget,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 /**
  * How a reply's quote takes the reader to the message it answers, from inside
- * a bot's conversation: the tile's transcript jump
+ * a bot's chat or thread: the tile's transcript jump
  * (`useChatTranscriptJumpStore`), the one find and the minimap use, so the
  * row is found, hydrated and landed on whether or not it is mounted.
  *
@@ -31,11 +33,16 @@ export interface ChatQuoteJump {
   /** The chat's rows as one walk, built once per change of rows. */
   readonly index: () => ReplyQuoteIndex;
   readonly subscribe: (onChange: () => void) => () => void;
+  /** Reads a member's name as the app knows it now, `null` for one it does
+   *  not; another function, told through `subscribe`, when the names change. */
+  readonly memberNames: () => MemberNameReader;
 }
 
+type MemberNameReader = (memberId: string) => string | null;
+
 /**
- * The tile's quote jump; `null` outside a bot's chat or thread drawn as its
- * conversation, where a quote is ordinary content.
+ * The tile's quote jump, in either view of a bot's chat or thread; `null` in
+ * any other chat, where a quote is ordinary content.
  */
 export const ChatQuoteJumpContext = createContext<ChatQuoteJump | null>(null);
 
@@ -54,9 +61,10 @@ export function useChatQuoteJumpValue(input: {
   readonly jump: (target: ChatTranscriptJumpTarget) => void;
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly transcriptWindow: TranscriptWindow | null;
+  readonly memberName: MemberNameReader;
 }): ChatQuoteJump | null {
-  const { enabled, jump, messages, transcriptWindow } = input;
-  const latest = useRef({ jump, messages, transcriptWindow });
+  const { enabled, jump, memberName, messages, transcriptWindow } = input;
+  const latest = useRef({ jump, memberName, messages, transcriptWindow });
   const listeners = useRef(new Set<() => void>());
   const built = useRef<{
     readonly messages: ReadonlyArray<ChatMessage>;
@@ -95,14 +103,19 @@ export function useChatQuoteJumpValue(input: {
           listeners.current.delete(onChange);
         };
       },
+      memberNames: () => latest.current.memberName,
     }),
     [],
   );
+  // Ahead of every layout effect of the commit: an open find reads the new rows
+  // in the transcript's own, which runs before this hook's.
+  useInsertionEffect(() => {
+    latest.current = { jump, memberName, messages, transcriptWindow };
+  }, [jump, memberName, messages, transcriptWindow]);
   // Before paint, so a quote never shows a frame of the rows before.
   useLayoutEffect(() => {
-    latest.current = { jump, messages, transcriptWindow };
     for (const onChange of listeners.current) onChange();
-  }, [jump, messages, transcriptWindow]);
+  }, [jump, memberName, messages, transcriptWindow]);
   return enabled ? value : null;
 }
 
@@ -144,6 +157,32 @@ export function useReplyQuotePersonAuthor(
     quoteJump === null || messageId === null
       ? undefined
       : quoteJump.index().personAuthors.get(messageId),
+  );
+}
+
+/**
+ * Who settled the request the person's answer `messageId` answers, while the
+ * rows hold the answer: `null` where the request is not loaded. `undefined`
+ * outside a bot's chat, for no message, and for any other message.
+ */
+export function useReplyQuoteAnsweredBy(
+  quoteJump: ChatQuoteJump | null,
+  messageId: string | null,
+): ChatRequestSettlement["by"] | null | undefined {
+  return useSyncExternalStore(quoteJump?.subscribe ?? subscribeToNothing, () =>
+    quoteJump === null || messageId === null
+      ? undefined
+      : quoteJump.index().answeredBy.get(messageId),
+  );
+}
+
+/** `ChatQuoteJump.memberNames`, read again when the names change. */
+export function useReplyQuoteMemberNames(
+  quoteJump: ChatQuoteJump | null,
+): MemberNameReader | null {
+  return useSyncExternalStore(
+    quoteJump?.subscribe ?? subscribeToNothing,
+    () => quoteJump?.memberNames() ?? null,
   );
 }
 

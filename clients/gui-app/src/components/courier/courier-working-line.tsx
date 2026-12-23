@@ -69,6 +69,12 @@ import { displayTitle } from "@/lib/display-title";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { cn } from "@/lib/utils";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import {
+  createVirtualRowPinStore,
+  usePinnedRowKeys,
+  VirtualRowPinContext,
+} from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   setWorkerListOpen,
@@ -832,16 +838,25 @@ function extractPinnedWorkerRange(
   range: Range,
   focusedIndex: number | undefined,
   context: WorkerFocusContext,
+  draggedIds: ReadonlySet<string>,
 ): number[] {
   const base = defaultRangeExtractor(range);
-  if (focusedIndex === undefined) return base;
+  if (focusedIndex === undefined && draggedIds.size === 0) return base;
   const pinned = new Set<number>(base);
+  context.workers.forEach((worker, index) => {
+    if (draggedIds.has(worker.id)) pinned.add(index);
+  });
+  if (focusedIndex === undefined) return sortedIndexes(pinned);
   pinned.add(focusedIndex);
   const before = findNeighborFocusableIndex(context, focusedIndex, -1);
   if (before !== null) pinned.add(before);
   const after = findNeighborFocusableIndex(context, focusedIndex, 1);
   if (after !== null) pinned.add(after);
-  return [...pinned].sort((left, right) => left - right);
+  return sortedIndexes(pinned);
+}
+
+function sortedIndexes(indexes: ReadonlySet<number>): number[] {
+  return [...indexes].sort((left, right) => left - right);
 }
 
 function resolveFocusedWorkerIndex(
@@ -973,6 +988,8 @@ function useWorkerListWindow(input: {
   readonly focusedWorkerId: string | null;
   readonly stopTargetsById: ReadonlyMap<string, AgentRow> | null;
   readonly stopAvailability: WorkerStopAvailability | null;
+  /** The worker being dragged, which stays mounted wherever the list scrolls. */
+  readonly draggedIds: ReadonlySet<string>;
 }): {
   readonly virtualItems: ReadonlyArray<VirtualItem>;
   readonly totalSize: number;
@@ -987,6 +1004,7 @@ function useWorkerListWindow(input: {
     focusedWorkerId,
     stopTargetsById,
     stopAvailability,
+    draggedIds,
   } = input;
   const focusedIndex = useMemo(
     () => resolveFocusedWorkerIndex(windowed, focusedWorkerId, workers),
@@ -1002,8 +1020,8 @@ function useWorkerListWindow(input: {
   );
   const extractWorkerRange = useCallback(
     (range: Range): number[] =>
-      extractPinnedWorkerRange(range, focusedIndex, focusContext),
-    [focusContext, focusedIndex],
+      extractPinnedWorkerRange(range, focusedIndex, focusContext, draggedIds),
+    [draggedIds, focusContext, focusedIndex],
   );
   const getScrollElement = useCallback(() => listRef.current, [listRef]);
   const getInitialScrollOffset = useCallback(
@@ -1088,6 +1106,8 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
     [list, stopTargets],
   );
   const windowed = workers.length > WORKER_LIST_WINDOW_THRESHOLD;
+  const [rowPins] = useState(createVirtualRowPinStore);
+  const draggedIds = usePinnedRowKeys(rowPins);
   const windowState = useWorkerListWindow({
     listRef,
     workers,
@@ -1095,6 +1115,7 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
     focusedWorkerId,
     stopTargetsById,
     stopAvailability,
+    draggedIds,
   });
   const renderedRows = windowed
     ? buildWindowedWorkerRows({
@@ -1182,7 +1203,9 @@ function CourierWorkerListScoped(props: CourierWorkerListProps): ReactNode {
         />
       ) : null}
       {windowState.needsStopColumnSizer ? <WorkerStopColumnSizer /> : null}
-      {renderedRows}
+      <VirtualRowPinContext value={rowPins}>
+        {renderedRows}
+      </VirtualRowPinContext>
     </div>
   );
 }
@@ -1315,11 +1338,18 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   const { epicId, worker, list, index, measure, stopTarget } = props;
   const name = displayTitle(worker.title, "agent");
   const press = useRowPress();
+  const drag = useTaskChatNameDrag({
+    chatId: worker.id,
+    hostId: worker.hostId,
+    jump: null,
+  });
+  const dragRef = drag.setNodeRef;
   const bind = useCallback(
     (element: HTMLDivElement | null) => {
       measure?.(element);
+      dragRef(element);
     },
-    [measure],
+    [dragRef, measure],
   );
   return (
     // A row of the list's shared columns. Every cell is at least the row's
@@ -1339,17 +1369,22 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
     // itself takes no role, and while the title holds keyboard focus the row
     // lights up as it does under the pointer.
     <div
-      ref={measure === null ? undefined : bind}
+      ref={bind}
       data-index={index === null ? undefined : index}
       data-worker-id={worker.id}
       role="presentation"
       className={cn(
         "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
         worker.pendingMove ? undefined : "cursor-pointer",
+        drag.cursorClass,
+        drag.isDragging && "opacity-60",
       )}
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
-      onPointerDown={press.onPointerDown}
+      onPointerDown={(event) => {
+        press.onPointerDown(event);
+        if (!inStopCell(event.target)) drag.onPointerDown?.(event);
+      }}
       onPointerUp={press.onPointerUp}
       onPointerCancel={press.onPointerCancel}
       onClick={(event) => {
@@ -1393,14 +1428,14 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
               className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
-              {workerTitleButton(name, true, () => {
+              {workerTitleButton(name, true, null, () => {
                 props.onOpenWorker(worker);
               })}
             </span>
           ) : (
             // The button itself, not a component around it: the tooltip's
             // trigger hands its hover and focus handlers to this element.
-            workerTitleButton(name, false, () => {
+            workerTitleButton(name, false, drag.cursorClass, () => {
               props.onOpenWorker(worker);
             })
           )}
@@ -1455,6 +1490,7 @@ function WorkerStopCell(props: {
 function workerTitleButton(
   name: string,
   disabled: boolean,
+  cursorClass: string | null,
   onOpen: () => void,
 ): ReactNode {
   return (
@@ -1462,7 +1498,7 @@ function workerTitleButton(
       type="button"
       variant="ghost"
       size="inline-xs"
-      className="max-w-full min-w-0 shrink-0 justify-start"
+      className={cn("max-w-full min-w-0 shrink-0 justify-start", cursorClass)}
       disabled={disabled}
       onClick={onOpen}
       data-worker-open=""
@@ -1525,6 +1561,13 @@ function onRowOpenArea(event: ReactPointerEvent<HTMLDivElement>): boolean {
   if (!event.currentTarget.contains(target)) return false;
   if (target.closest(ROW_CONTROL_SELECTOR) !== null) return false;
   return !underOpenTooltip(target.ownerDocument, event.clientX, event.clientY);
+}
+
+/** A press on Stop's cell stops a worker; it never picks up the row. */
+function inStopCell(target: EventTarget): boolean {
+  return (
+    target instanceof Element && target.closest("[data-row-control]") !== null
+  );
 }
 
 function underOpenTooltip(doc: Document, x: number, y: number): boolean {

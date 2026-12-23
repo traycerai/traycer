@@ -53,14 +53,14 @@ import {
 } from "@/__tests__/agent-activity-harness";
 import type {
   EpicCanvasArtifactTabDragData,
-  EpicCanvasGitDiffTileDragData,
+  EpicCanvasDiffTileDragData,
   EpicCanvasLeftPanelRailDragData,
   EpicCanvasManagedCommandOutputDragData,
   EpicCanvasWorkspaceFolderDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   ARTIFACT_TAB_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
@@ -189,8 +189,8 @@ describe("<EpicRootDragOverlayContent />", () => {
         repositoryLabel: "traycer",
       },
     });
-    const source: EpicCanvasGitDiffTileDragData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
+    const source: EpicCanvasDiffTileDragData = {
+      kind: DIFF_TILE_DND_TYPE,
       epicId: "epic-1",
       viewTabId: "view-tab-1",
       tile,

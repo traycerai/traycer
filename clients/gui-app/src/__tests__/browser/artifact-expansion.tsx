@@ -1,12 +1,13 @@
 import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
 import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE REAL ARTIFACT PAGES FRAME inside the real expansion, with a button and a
@@ -23,7 +24,7 @@ import "@/index.css";
  * The served document never loads here (it needs the desktop runner); only
  * boxes, hit testing, focus and the surface's own state are read.
  */
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 
 /** Raises a dialog OUTSIDE the surface, as an approval or a confirm does. */
 function raiseOutsideDialog(): void {

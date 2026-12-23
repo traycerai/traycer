@@ -3,7 +3,10 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
-import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
+import type {
+  ConnectorMentionChoice,
+  ConnectorMentionProject,
+} from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   BOT,
@@ -952,6 +955,172 @@ describe("bot mention settings", () => {
       expect(screen.queryByRole("dialog", { name: "GitLab" })).toBeNull(),
     );
     expect(opsOf(server, "mention-name.check")).toHaveLength(0);
+  });
+});
+
+const PROJECT_ONE = { key: "project:42", label: "acme/one" };
+const PROJECT_TWO = { key: "project:43", label: "acme/two" };
+const PROJECT_THREE = { key: "project:44", label: "acme/three" };
+
+function gitlabServer(gitlabProjects: ConnectorMentionProject[] | null) {
+  return createServer({
+    channels: [NOT_CONNECTED_SLACK],
+    descriptors: [GITLAB_DESCRIPTOR],
+    mentions: [GITLAB_CHOICE],
+    gitlabProjects,
+    options: [PROJECT_ONE],
+  });
+}
+
+async function openGitlab(server: Server): Promise<HTMLElement> {
+  mount(server, EDITABLE);
+  await sectionLoaded();
+  const menu = await openService("GitLab");
+  await within(menu).findByRole("button", { name: "acme/one" });
+  return menu;
+}
+
+function place(menu: HTMLElement, name: string): HTMLElement {
+  return within(menu).getByRole("button", { name });
+}
+
+/** Presses "Connect a project" and picks acme/two, which has no rule yet. */
+async function pickSecondProject(
+  server: Server,
+  user: UserEvent,
+  menu: HTMLElement,
+): Promise<void> {
+  server.state.options = [PROJECT_ONE, PROJECT_TWO];
+  await user.click(place(menu, "Connect a project"));
+  const second = await within(menu).findByRole("button", { name: "acme/two" });
+  expect(
+    within(menu).getAllByRole("button", { name: "acme/one" }),
+  ).toHaveLength(1);
+  await user.click(second);
+}
+
+function projectListReads(server: Server): number {
+  return opsOf(server, "options.list").filter(
+    (request) => request.query.scopeKind === "mention-project",
+  ).length;
+}
+
+describe("Connect a project", () => {
+  it("is not offered when the server cannot connect one", async () => {
+    const menu = await openGitlab(gitlabServer(null));
+
+    expect(
+      within(menu).queryByRole("button", { name: "Connect a project" }),
+    ).toBeNull();
+  });
+
+  it("saves one project beside All, then reads the project list again", async () => {
+    const server = gitlabServer([]);
+    const user = userEvent.setup();
+    const menu = await openGitlab(server);
+    await pickSecondProject(server, user, menu);
+
+    expect(place(menu, "acme/two").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      place(menu, "All connected projects").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(place(menu, "Connect a project").hasAttribute("disabled")).toBe(
+      true,
+    );
+
+    const reads = projectListReads(server);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByText("Code and issues:true");
+    expect(
+      opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
+    ).toEqual([["all", "project:43"]]);
+    const reopened = await openService("GitLab");
+    await within(reopened).findByRole("button", { name: "acme/two" });
+    expect(projectListReads(server)).toBe(reads + 1);
+    expect(place(reopened, "Connect a project").hasAttribute("disabled")).toBe(
+      false,
+    );
+  });
+
+  it("says why mentions don't work as soon as the project is saved", async () => {
+    const server = gitlabServer([]);
+    server.state.optionsByScopeKind = {
+      "mention-project": [PROJECT_ONE],
+      project: [PROJECT_ONE, PROJECT_TWO],
+    };
+    const user = userEvent.setup();
+    const menu = await openGitlab(server);
+    await pickSecondProject(server, user, menu);
+    server.state.gitlabProjects = [
+      {
+        installKey: GITLAB_INSTALL,
+        scopeKey: "project:43",
+        replies: "unavailable",
+      },
+    ];
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Code and issues:true");
+
+    const reopened = await openService("GitLab");
+    await within(reopened).findByText(
+      "Mentions don't work here because Traycer can't post in this project.",
+    );
+  });
+
+  it("keeps the waiting project when All is narrowed", async () => {
+    const server = gitlabServer([]);
+    const user = userEvent.setup();
+    const menu = await openGitlab(server);
+    await pickSecondProject(server, user, menu);
+
+    await user.click(place(menu, "acme/one"));
+
+    expect(
+      place(menu, "All connected projects").getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(place(menu, "acme/two").getAttribute("aria-pressed")).toBe("true");
+    expect(place(menu, "Connect a project").hasAttribute("disabled")).toBe(
+      true,
+    );
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Code and issues:true");
+    expect(
+      opsOf(server, "mentions.update").map(({ write }) =>
+        [...write.scopeKeys].sort(),
+      ),
+    ).toEqual([["project:42", "project:43"]]);
+  });
+
+  it("says why mentions don't work in a connected project", async () => {
+    const server = gitlabServer([
+      { installKey: GITLAB_INSTALL, scopeKey: "project:42", replies: "ready" },
+      {
+        installKey: GITLAB_INSTALL,
+        scopeKey: "project:43",
+        replies: "unavailable",
+      },
+      { installKey: GITLAB_INSTALL, scopeKey: "project:44", replies: "plan" },
+    ]);
+    server.state.options = [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE];
+    server.state.optionsByScopeKind = { "mention-project": [PROJECT_ONE] };
+    const menu = await openGitlab(server);
+
+    const noteOf = async (name: string) =>
+      (await within(menu).findByRole("button", { name })).nextSibling
+        ?.textContent;
+    expect(await noteOf("acme/two")).toBe(
+      "Mentions don't work here because Traycer can't post in this project.",
+    );
+    expect(await noteOf("acme/three")).toBe(
+      "Mentions don't work here because this project's GitLab plan doesn't allow project access tokens.",
+    );
+    expect(within(menu).getAllByText(/^Mentions don't work here/)).toHaveLength(
+      2,
+    );
   });
 });
 

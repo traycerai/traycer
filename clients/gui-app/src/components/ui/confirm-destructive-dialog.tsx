@@ -144,7 +144,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           // Radix runs this handler from a `setTimeout(0)`, so it fires AFTER
           // the commit in which the confirmed action re-rendered. A caller that
           // focuses something itself on that render (`repo-branch-prefix-section`
-          // does, and so does `fallback-danger-zone`) would have it stolen back
+          // does) would have it stolen back
           // a tick later - except that the reason such a caller needs its own
           // mechanism at all is that its confirmed action REPLACED the subtree
           // holding the opener. So the opener is detached exactly when the

@@ -7,12 +7,6 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import {
-  DndContext,
-  KeyboardSensor,
-  useSensor,
-  useSensors,
-} from "@dnd-kit/core";
 import type { ReactNode } from "react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import {
@@ -59,13 +53,10 @@ import { mentionAttachmentFromAttrs } from "@/lib/composer/tiptap-json-content";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
 import {
   CHAT_ARTIFACT_DND_TYPE,
-  readEpicCanvasDragSourceData,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
-import {
-  EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
-  EpicCanvasPointerSensor,
-} from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 
 const STAMP_SHA = "a".repeat(64);
@@ -524,53 +515,13 @@ function taskTree(
   );
 }
 
-/** The root DndContext's two sensors around the row, reporting what a drag carries. */
-function DragSurface(props: {
-  readonly onDrag: (source: EpicCanvasDragSourceData | null) => void;
-  readonly children: ReactNode;
-}) {
-  const sensors = useSensors(
-    useSensor(EpicCanvasPointerSensor, {
-      activationConstraint: { distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE },
-    }),
-    useSensor(KeyboardSensor),
-  );
-  return (
-    <DndContext
-      sensors={sensors}
-      onDragStart={(event) =>
-        props.onDrag(readEpicCanvasDragSourceData(event.active.data.current))
-      }
-    >
-      {props.children}
-    </DndContext>
-  );
-}
-
 function openInPanelButton(): HTMLElement {
   return screen.getByRole("button", { name: "Open in panel" });
 }
 
-/** A mouse press on Open in panel that moves past the drag distance. */
+/** A drag of Open in panel, released away from the card. */
 function dragOpenInPanel(): void {
-  fireEvent.pointerDown(openInPanelButton(), {
-    pointerType: "mouse",
-    isPrimary: true,
-    button: 0,
-    clientX: 0,
-    clientY: 0,
-  });
-  fireEvent.pointerMove(document, {
-    pointerType: "mouse",
-    clientX: 0,
-    clientY: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE * 4,
-  });
-  // A started drag makes dnd-kit stop every click on the document until a timer
-  // its release schedules. Run that here, so it cannot swallow a later test's.
-  vi.useFakeTimers();
-  fireEvent.pointerUp(document, { pointerType: "mouse" });
-  vi.runOnlyPendingTimers();
-  vi.useRealTimers();
+  dragWithMouse(openInPanelButton(), document.body);
 }
 
 function toolbarButtons(): (string | null)[] {

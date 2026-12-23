@@ -46,7 +46,7 @@ export function RequestSecretCard(props: {
 }): ReactNode {
   const { stamp, secret } = props;
   const session = useRequestSession(stamp.requestId, "secret");
-  const settlement = session.live?.settlement ?? stamp.settlement;
+  const settlement = stamp.settlement ?? session.settlement;
   if (settlement === null) {
     return (
       <OpenSecretCard

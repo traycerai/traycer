@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
@@ -8,6 +8,7 @@ import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-h
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { cn } from "@/lib/utils";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Browser fixture for the boot card's escape hatch surviving a surface swap.
@@ -136,9 +137,7 @@ export function Fixture() {
  * honest configuration here - the disclosure self-hides, `Open settings`
  * still renders, and this fixture is about the escape hatch, not the log.
  */
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 function buildRunnerHost(): MockRunnerHost {
   return new MockRunnerHost({

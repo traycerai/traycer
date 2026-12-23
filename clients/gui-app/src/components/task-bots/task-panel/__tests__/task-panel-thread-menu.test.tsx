@@ -167,6 +167,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   }) => options.select({ location: { pathname: "/epics" } }),
 }));
 
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   archiveMany: vi.fn(),
@@ -461,6 +466,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  pointer.coarse = false;
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
   coolAllEpics();
@@ -549,22 +555,40 @@ it("hides promotion if the host reconnects without branch support", async () => 
   expect(sends.placement).not.toHaveBeenCalled();
 });
 
-it("excludes descendants and moves to a thread of another bot", async () => {
+it("on touch, excludes descendants and moves to a thread of another bot", async () => {
+  pointer.coarse = true;
   warmTaskWith([
     thread("child", "Child", { originThreadId: LIVE }),
     bot("other", "Engineering", {}),
-    thread("target", "Payments", { threadOf: "other" }),
+    thread("past", "Past", { threadOf: "other", archivedAt: 1 }),
+    thread("target", "Payments", { threadOf: "other", originThreadId: "past" }),
   ]);
-  renderTab("bots", false);
-  await openMore(LIVE);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("menuitem", { name: "Move thread…" }));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(dialog.queryByRole("button", { name: /Child/ })).toBeNull();
-  await user.click(
-    dialog.getByRole("button", { name: "Engineering / Payments" }),
+  renderTab("bots", true);
+  openContext(LIVE);
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
   );
-  await user.click(dialog.getByRole("button", { name: "Move thread" }));
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Child/ })).toBeNull();
+  expect(within(picker).queryByRole("option", { name: /Past/ })).toBeNull();
+  expect(
+    within(picker).getByRole("option", { name: "Bot · Engineering" }),
+  ).not.toBeNull();
+  setAside(["other"]);
+  expect(
+    within(picker).queryByRole("option", { name: "Engineering / Payments" }),
+  ).toBeNull();
+  expect(
+    within(picker).queryByRole("option", { name: "Bot · Engineering" }),
+  ).toBeNull();
+  setAside([]);
+  await userEvent.selectOptions(
+    picker,
+    within(picker).getByRole("option", { name: "Engineering / Payments" }),
+  );
   expect(sends.placement).toHaveBeenCalledWith(
     {
       epicId: EPIC_ID,
@@ -573,6 +597,53 @@ it("excludes descendants and moves to a thread of another bot", async () => {
       newParentId: "target",
       threadAction: "move",
     },
+    expect.anything(),
+  );
+});
+
+it("focuses the inline destination picker when moving by keyboard", async () => {
+  warmTaskWith([bot("other", "Engineering", {})]);
+  renderTab("bots", false);
+  const user = userEvent.setup();
+  screen.getByTestId(`epic-sidebar-more-${LIVE}`).focus();
+  await user.keyboard("{Enter}");
+  const move = await screen.findByRole("menuitem", { name: "Move thread…" });
+  move.focus();
+  await user.keyboard("{Enter}");
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(document.activeElement).toBe(picker);
+
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(
+    screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+  );
+  expect(screen.queryByRole("combobox", { name: "Move thread to" })).toBeNull();
+  expect(sends.placement).not.toHaveBeenCalled();
+});
+
+it("moves an archived desktop row inline because it cannot drag", async () => {
+  showArchived(true);
+  renderTab("bots", false);
+  await openMore("t-old");
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Move thread…" }),
+  );
+  const picker = await screen.findByRole("combobox", {
+    name: "Move thread to",
+  });
+  expect(
+    within(picker).queryByRole("option", { name: /Retired bot/ }),
+  ).toBeNull();
+  await userEvent.selectOptions(picker, LIVE);
+  expect(sends.placement).toHaveBeenCalledWith(
+    expect.objectContaining({
+      chatId: "t-old",
+      newParentId: LIVE,
+      threadAction: "move",
+    }),
     expect.anything(),
   );
 });

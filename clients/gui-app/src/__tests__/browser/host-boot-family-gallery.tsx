@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -34,6 +34,7 @@ import { buildHostProgressView } from "@/lib/host/host-progress-copy";
 import { cn } from "@/lib/utils";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE BOOT-FAMILY GALLERY: every face a launch can show, one per page load,
@@ -138,9 +139,7 @@ function buildRunnerHost(): MockRunnerHost {
   });
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const noop = (): void => undefined;
 

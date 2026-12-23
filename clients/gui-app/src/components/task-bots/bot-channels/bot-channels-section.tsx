@@ -67,6 +67,7 @@ import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { TelegramChannel } from "./telegram-channel";
+import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
 function isOutage(error: Error): boolean {
@@ -678,6 +679,7 @@ interface ChannelSectionProps {
   readonly mentions?: BotMentionsForm;
   readonly profile?: string;
   readonly renamed?: boolean;
+  readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   readonly onConnect: (
@@ -763,10 +765,13 @@ function ChannelHeading({
 function MentionStatus({
   mentions,
   locked,
+  sandboxRemoved,
 }: {
   mentions: BotMentionsForm | undefined;
   locked: boolean;
+  sandboxRemoved: boolean;
 }) {
+  if (sandboxRemoved) return <SandboxRemovedLine />;
   return (
     <>
       {" "}
@@ -885,7 +890,11 @@ function ChannelList(
     >
       <UnavailableChannels form={form} disabled={props.disabled} />
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
-      <MentionStatus mentions={mentions} locked={locked} />
+      <MentionStatus
+        mentions={mentions}
+        locked={locked}
+        sandboxRemoved={props.sandboxRemoved === true}
+      />
       {installed.length === 0 && !mentions?.installed.length ? (
         offers
       ) : (
@@ -1440,7 +1449,7 @@ function ChannelPicker(
                   props.onConnect(provider, () =>
                     props.mentions?.connected(provider),
                   );
-                else props.mentions?.choose(service, "everywhere", []);
+                else props.mentions?.choose(service, "everywhere", [], null);
               }}
             >
               {label}

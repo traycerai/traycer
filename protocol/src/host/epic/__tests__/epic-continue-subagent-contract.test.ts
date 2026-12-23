@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { epicContinueSubagentUpgradeV10ToV11 } from "@traycer/protocol/host/epic/contracts";
 import {
   continueSubagentRequestSchema,
   continueSubagentResponseSchema,
@@ -13,15 +14,34 @@ const REFUSAL_REASONS = [
   "creation_failed",
 ] as const;
 
-describe("epic.continueSubagent@1.0", () => {
-  it("is registered at 1.0 and unsupported on a host that predates it", () => {
+describe("epic.continueSubagent", () => {
+  it("is registered at 1.0 and 1.1 and unsupported on a host that predates it", () => {
     const entry = hostRpcRegistry["epic.continueSubagent"];
-    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].latestMinor).toBe(1);
     expect(entry[1].versions[0].contract.schemaVersion).toEqual({
       major: 1,
       minor: 0,
     });
+    expect(entry[1].versions[1].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 1,
+    });
     expect(entry.degrade).toEqual({ kind: "unsupported" });
+  });
+
+  it("passes requests and responses unchanged across the 1.0-to-1.1 upgrade path", () => {
+    const request = { epicId: "epic-1", chatId: "chat-1", blockId: "block-1" };
+    const response = {
+      kind: "created" as const,
+      epicId: "epic-1",
+      chatId: "chat-2",
+    };
+    expect(epicContinueSubagentUpgradeV10ToV11.upgradeRequest(request)).toEqual(
+      request,
+    );
+    expect(
+      epicContinueSubagentUpgradeV10ToV11.upgradeResponse(response),
+    ).toEqual(response);
   });
 
   it("loads the registry without throwing (it validates at import)", async () => {

@@ -1,10 +1,26 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   commitHeaderStripDrop,
   commitResolvedCanvasDrop,
   sourceToTileRef,
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
-import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import type {
+  ChatNameJump,
+  EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -22,6 +38,18 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+
+const refusal = vi.hoisted(() => ({ refuses: false }));
+
+vi.mock(
+  "@/hooks/chats/use-host-refuses-epic-store",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/chats/use-host-refuses-epic-store")
+    >()),
+    readHostRefusesEpicStore: () => refusal.refuses,
+  }),
+);
 
 const EPIC_ID = "epic-chat-row-drop";
 const HOST_ID = "host-h";
@@ -240,6 +268,8 @@ beforeAll(() => {
 afterAll(() => __getOpenEpicRegistryForTests().disposeAll());
 
 beforeEach(() => {
+  refusal.refuses = false;
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   openTaskSession().store.setState((state) => ({
     chats: { ...state.chats, byId: { ...state.chats.byId, [CHAT_ID]: CHAT } },
@@ -504,4 +534,262 @@ describe("committing a task chat row onto the canvas", () => {
       expect(beforeHeaderDrop).toEqual(before);
     },
   );
+});
+
+const AT_A_MESSAGE: ChatNameJump = { kind: "message", messageId: "m-1" };
+
+/** A chat dragged by its name: no row of the task panel. */
+function nameSource(
+  viewTabId: string,
+  nodeId: string,
+  jump: ChatNameJump | undefined,
+): EpicCanvasDragSourceData {
+  return {
+    kind: "sidebar-node",
+    epicId: EPIC_ID,
+    viewTabId,
+    hostId: HOST_ID,
+    nodeId,
+    ownerUserId: OWNER_ID,
+    chatRow: true,
+    rowKind: null,
+    title: null,
+    mentionOnly: false,
+    jump,
+  };
+}
+
+/** Adds chats to the task, or replaces those it holds. */
+function holdChats(chats: ReadonlyArray<ChatProjection>): void {
+  openTaskSession().store.setState((state) => ({
+    chats: {
+      ...state.chats,
+      byId: {
+        ...state.chats.byId,
+        ...Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+      allIds: [
+        ...new Set([...state.chats.allIds, ...chats.map((chat) => chat.id)]),
+      ],
+    },
+  }));
+}
+
+const UNTITLED_BOT: ChatProjection = { ...CHAT, title: "" };
+const UNTITLED_THREAD: ChatProjection = {
+  ...CHAT,
+  id: "thread-runner",
+  title: "",
+  chatKind: "thread",
+  threadOf: CHAT_ID,
+};
+const UNTITLED_AGENT: ChatProjection = {
+  ...CHAT,
+  id: "agent-runner",
+  title: "",
+  chatKind: "agent",
+  parentId: CHAT_ID,
+};
+
+/** The jump waiting for a tile of the chat, if any. */
+function jumpFor(chatId: string) {
+  return useChatTranscriptJumpStore.getState().requestsByChatId[
+    chatTranscriptJumpKey(HOST_ID, chatId)
+  ];
+}
+
+const DROP_PLACES = ["the canvas", "the header strip"] as const;
+
+/** Drops `source` beside a tile of `tabId`, or on the header strip. */
+function dropOn(
+  place: (typeof DROP_PLACES)[number],
+  tabId: string,
+  source: EpicCanvasDragSourceData,
+): {
+  readonly opened: boolean;
+  readonly refs: ReadonlyArray<EpicCanvasTileRef>;
+} {
+  if (place === "the header strip") {
+    const result = commitHeaderStripDrop(source, 1);
+    return {
+      opened: result !== null,
+      refs: result === null ? [] : tilesOf(result.tabId),
+    };
+  }
+  const paneId = paneAt(tabId, 0).id;
+  const opened = commitResolvedCanvasDrop(
+    {
+      source,
+      target: {
+        kind: "artifact-tab-group-body",
+        viewTabId: tabId,
+        groupId: paneId,
+        tabCount: 1,
+      },
+      preview: {
+        kind: "artifact-tab-group-body",
+        groupId: paneId,
+        position: "right",
+      },
+    },
+    rawNestedFocus,
+  );
+  return {
+    opened,
+    refs: tilesOf(tabId).filter((ref) => ref.id !== "anchor"),
+  };
+}
+
+function tilesOf(tabId: string): ReadonlyArray<EpicCanvasTileRef> {
+  return Object.values(canvasFor(tabId).tilesByInstanceId).filter(
+    (ref): ref is EpicCanvasTileRef => ref !== undefined,
+  );
+}
+
+function openTabWithAnchor(): string {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+  canvasStore.openTileInTab(tabId, tile("anchor"));
+  return tabId;
+}
+
+describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
+  it.each([
+    { role: "bot", chat: UNTITLED_BOT, name: "New bot" },
+    { role: "thread", chat: UNTITLED_THREAD, name: "New thread" },
+    { role: "worker", chat: UNTITLED_AGENT, name: "Untitled worker" },
+  ])("opens a $role, named as a click names it", ({ chat, name }) => {
+    holdChats([UNTITLED_BOT, chat]);
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, chat.id, undefined));
+
+    expect(drop.opened).toBe(true);
+    expect(drop.refs).toMatchObject([{ id: chat.id, type: "chat", name }]);
+  });
+
+  it.each(INELIGIBLE_CHAT_CHANGES)(
+    "follows a click for a bot that is %s by the drop",
+    (_description, change) => {
+      const tabId = openTabWithAnchor();
+      changeChatForGesture(change);
+
+      const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, undefined));
+
+      // Only a chat being moved cannot be opened by a click: a task panel row
+      // of the same bot is refused for every one of these.
+      expect(drop.opened).toBe(change !== "pending-move");
+    },
+  );
+
+  it("opens nothing, and goes nowhere, for a chat gone by the drop", () => {
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(
+      place,
+      tabId,
+      nameSource(tabId, "gone-chat", AT_A_MESSAGE),
+    );
+
+    expect(drop).toEqual({ opened: false, refs: [] });
+    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  });
+
+  it("opens the published copy when the chat's computer refuses the task's store", () => {
+    refusal.refuses = true;
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, undefined));
+
+    expect(drop.refs).toHaveLength(1);
+    expect(drop.refs.every(isPublishedChatTileRef)).toBe(true);
+  });
+
+  it("goes to the message a click on the name goes to, in the tile it opened", () => {
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
+
+    expect(jumpFor(CHAT_ID)).toMatchObject({
+      target: AT_A_MESSAGE,
+      tileInstanceId: drop.refs[0].instanceId,
+    });
+  });
+
+  it("asks for no message in the published copy, which takes no jump", () => {
+    refusal.refuses = true;
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
+
+    expect(drop.refs.every(isPublishedChatTileRef)).toBe(true);
+    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  });
+
+  it("asks for no place when the name's click goes to none", () => {
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, undefined));
+
+    expect(drop.opened).toBe(true);
+    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  });
+
+  it("goes nowhere when a chat being moved refuses the drop", () => {
+    const tabId = openTabWithAnchor();
+    changeChatForGesture("pending-move");
+
+    dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
+
+    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  });
+});
+
+it("parks the jump for the new header tab alone when the chat is open in another", () => {
+  const holdingTabId = openTabWithAnchor();
+  useEpicCanvasStore.getState().openTileInTab(holdingTabId, {
+    id: CHAT_ID,
+    instanceId: "instance-already-open",
+    type: "chat",
+    name: CHAT.title,
+    hostId: HOST_ID,
+  });
+  const [alreadyOpen] = tilesOf(holdingTabId).filter(
+    (ref) => ref.id === CHAT_ID,
+  );
+
+  const drop = dropOn(
+    "the header strip",
+    holdingTabId,
+    nameSource(holdingTabId, CHAT_ID, AT_A_MESSAGE),
+  );
+
+  const opened = drop.refs[0].instanceId;
+  expect(opened).not.toBe(alreadyOpen.instanceId);
+  expect(jumpFor(CHAT_ID)?.tileInstanceId).toBe(opened);
+});
+
+it("asks for no place when the pane a chat's name is dropped on has closed", () => {
+  const tabId = openTabWithAnchor();
+
+  commitResolvedCanvasDrop(
+    {
+      source: nameSource(tabId, CHAT_ID, AT_A_MESSAGE),
+      target: {
+        kind: "artifact-tab-group-body",
+        viewTabId: tabId,
+        groupId: "closed-pane",
+        tabCount: 1,
+      },
+      preview: {
+        kind: "artifact-tab-group-body",
+        groupId: "closed-pane",
+        position: "right",
+      },
+    },
+    rawNestedFocus,
+  );
+
+  expect(tilesOf(tabId).map((ref) => ref.id)).toEqual(["anchor"]);
+  expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
 });

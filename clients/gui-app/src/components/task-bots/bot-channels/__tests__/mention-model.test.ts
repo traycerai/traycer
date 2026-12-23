@@ -34,6 +34,13 @@ function githubChoice(
   return { provider: "github", state: "everywhere", scopes: [], names };
 }
 
+function servicesOf(
+  descriptors: ConnectorTriggerDescriptor[],
+  mentions: readonly ConnectorMentionChoice[],
+) {
+  return mentionServices(descriptors, { mentions, gitlabProjects: null });
+}
+
 describe("mention workspace summaries", () => {
   const github = descriptor(
     "github",
@@ -46,7 +53,7 @@ describe("mention workspace summaries", () => {
 
   it("rejects a grouped non-GitLab answer that names only one account", () => {
     expect(
-      mentionServices(
+      servicesOf(
         [github],
         [
           githubChoice([
@@ -91,10 +98,8 @@ describe("mention workspace summaries", () => {
       },
     ]);
 
-    expect(mentionServices([github], [full])?.[0]?.workspaces).toHaveLength(2);
-    expect(mentionServices([github], [legacy])?.[0]?.workspaces).toHaveLength(
-      1,
-    );
+    expect(servicesOf([github], [full])?.[0]?.workspaces).toHaveLength(2);
+    expect(servicesOf([github], [legacy])?.[0]?.workspaces).toHaveLength(1);
   });
 
   it("keeps a GitLab install with no covered projects as an empty workspace list", () => {
@@ -110,6 +115,6 @@ describe("mention workspace summaries", () => {
       names: [],
     };
 
-    expect(mentionServices([gitlab], [choice])?.[0]?.workspaces).toEqual([]);
+    expect(servicesOf([gitlab], [choice])?.[0]?.workspaces).toEqual([]);
   });
 });

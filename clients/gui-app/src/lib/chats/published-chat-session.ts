@@ -380,6 +380,7 @@ export function publishedChatSessionState(
     pendingFileEditApprovals: [],
     pendingInterviews: [],
     pendingRequests: [],
+    settledRequests: new Map(),
     refusedInterruptRequestIds: [],
     accumulatedFileChanges: [],
     // A published copy is a FULL-materialized transcript, so it is on the

@@ -33,6 +33,12 @@ import type {
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 
 /**
  * Every link surface below reaches the external-link bridge mutation, which
@@ -243,10 +249,12 @@ vi.mock(
 );
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    openTile: (
-      _intent: Record<string, unknown>,
-      _provenance: NestedFocusProvenance,
-    ) => undefined,
+    // A link click sends `openTab` only once its pending tile is on the canvas.
+    openTile: (intent: TileOpenIntent, provenance: NestedFocusProvenance) =>
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      }),
   }),
 }));
 vi.mock("@/components/browser-tile/browser-tab-tile", () => ({

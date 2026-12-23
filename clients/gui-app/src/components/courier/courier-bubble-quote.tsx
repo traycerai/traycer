@@ -27,6 +27,7 @@ export function CourierBubbleQuote(props: {
   if (author === null && quote.text.length === 0) return null;
   return (
     <CourierQuoteStrip
+      findUnitId={null}
       side="bot"
       author={author}
       text={quote.text}

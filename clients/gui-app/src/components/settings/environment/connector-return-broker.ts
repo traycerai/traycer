@@ -84,6 +84,7 @@ export interface ConnectorRuntime {
     environmentId: string,
     connected: boolean,
     githubChanged: boolean,
+    fresh: boolean,
   ) => Promise<void>;
   readonly handOver: (environmentId: string) => Promise<unknown>;
 }
@@ -117,6 +118,7 @@ type Sites = Extract<ConnectorReturnResult, { kind: "choose-site" }>["sites"];
 type State =
   | Extract<ConnectorReturnResult, { kind: "choose-github" }>
   | { kind: "starting" }
+  | { kind: "rereading" }
   | { kind: "cancel-retry" }
   | { kind: "waiting"; copied: boolean }
   | { kind: "pending" }
@@ -222,7 +224,12 @@ async function restoreRecord(
     selection.part === "person"
       ? githubPersonKey(environmentId)
       : connectorKey(environmentId, selection.catalogueId, selection.serverId);
-  if (activeOwner(key)) return;
+  // An owner that is only rereading for its refusal line gives way to a saved attempt.
+  const held = () => {
+    const owner = activeOwner(key);
+    return owner !== undefined && owner.view.state.kind !== "rereading";
+  };
+  if (held()) return;
   if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
     await app.store.remove(app.scope, record.attemptId).catch(() => undefined);
     return;
@@ -231,7 +238,7 @@ async function restoreRecord(
     selection.catalogueId === null
       ? await restoredServerName(cloud, record)
       : connectorCatalogueName(selection.catalogueId);
-  if (!name || !app.stillCurrent(cloud) || activeOwner(key)) return;
+  if (!name || !app.stillCurrent(cloud) || held()) return;
   const current = () => app.stillCurrent(cloud);
   const owner = new Connection(
     key,
@@ -588,6 +595,8 @@ class Connection {
   private epoch = 0;
   private cancelling = false;
   private cancelOnly = false;
+  /** Why the app, not the person, cancelled this attempt. */
+  private withdrawn: string | null = null;
   private retirement: number | undefined;
   private queuedReceipt: string | null = null;
   private claimingReceipt: string | null = null;
@@ -696,16 +705,35 @@ class Connection {
     else if (code === "connector_app_update_required")
       line = `Update Traycer to connect ${this.press.name}.`;
     else line = connectRefusalLine(code);
-    this.update({ kind: "failed" }, false, line);
-    if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
     const read = this.press.read;
-    void this.app.refresh(this.environmentId, false, false).then(async () => {
+    const retire = async () => {
       if (!read) return;
       // Inactive reads are not refetched. Only a denial revokes their cached access.
-      if (this.github && !read.query.isActive() && !isAccessDenial(code))
-        return;
+      if (!read.query.isActive() && !isAccessDenial(code)) return;
       await retireUnreplacedConnectorRead(read);
-    });
+    };
+    if (code !== "revision_conflict" && code !== "connector_not_ready") {
+      this.update({ kind: "failed" }, false, line);
+      if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
+      void this.app
+        .refresh(this.environmentId, false, false, false)
+        .then(retire);
+      return;
+    }
+    // "Try again" shows only once the rows it points at are current.
+    const epoch = ++this.epoch;
+    this.update({ kind: "rereading" }, true, null);
+    void this.app
+      .refresh(this.environmentId, false, false, true)
+      .catch(() => undefined)
+      .then(async () => {
+        if (!this.live() || epoch !== this.epoch) return;
+        this.update({ kind: "failed" }, false, line);
+        if (this.press.lifetime())
+          this.press.refused(code, serverId, this.view);
+        await retire();
+      })
+      .catch(() => undefined);
   }
   private async admitGithub(target: GithubTarget, current: () => boolean) {
     const { environmentId, cloud } = this;
@@ -766,9 +794,8 @@ class Connection {
     readonly admission: ConnectorReturnAdmission;
     readonly selection: ConnectorReturnSelection;
     readonly current: () => boolean;
-    readonly epoch: number;
-  }): Promise<{ attempt: Attempt; expiresAtMs: number } | null> {
-    const { admission, selection, current, epoch } = input;
+  }): Promise<{ attempt: Attempt; expiresAtMs: number }> {
+    const { admission, selection, current } = input;
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     const { provider, environmentId } = admission;
     const verifier = generateCodeVerifier();
@@ -787,15 +814,9 @@ class Connection {
     };
     this.retain(attempt);
     await this.app.store.save(this.app.scope, { ...attempt });
-    if (!current()) {
-      if (this.live() && epoch === this.epoch) this.remove();
-      return null;
-    }
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
-    if (!current()) {
-      if (this.live() && epoch === this.epoch) this.remove();
-      return null;
-    }
+    if (!current()) throw new SetupRefusal("revision_conflict", null);
     const draft = await prepareConnectorReturn(admission, {
       attemptId,
       challenge,
@@ -825,16 +846,16 @@ class Connection {
       if (!admitted) return;
       const { admission } = admitted;
       selection = admitted.selection;
-      const prepared = await this.prepareStart({
+      const { attempt, expiresAtMs } = await this.prepareStart({
         admission,
         selection,
         current,
-        epoch,
       });
-      if (!prepared) return;
-      const { attempt, expiresAtMs } = prepared;
       if (!current() || expiresAtMs <= Date.now()) {
-        if (owned()) this.cancel();
+        if (owned())
+          this.withdraw(
+            current() ? "connector_state_expired" : "revision_conflict",
+          );
         return;
       }
       starting = true;
@@ -844,13 +865,21 @@ class Connection {
       });
       if (!owned()) return;
       if (!current() && answer.result.kind === "authorize") {
-        this.cancel();
+        this.withdraw("revision_conflict");
         return;
       }
       await this.accept(attempt, answer, "start");
       this.refreshStarted(attempt, epoch, nonFinalReturnResult(answer.result));
     } catch (error) {
-      await this.recoverStartError(error, starting, selection, epoch);
+      // A closed page gets no line for a start that never went out. A denial is still recorded.
+      if (
+        !starting &&
+        owned() &&
+        !this.press.lifetime() &&
+        !isAccessDenial(refusalCode(error))
+      )
+        this.remove();
+      else await this.recoverStartError(error, starting, selection, epoch);
     }
   }
 
@@ -871,7 +900,7 @@ class Connection {
       return;
     }
     void this.app
-      .refresh(this.environmentId, false, false)
+      .refresh(this.environmentId, false, false, false)
       .catch(() => undefined);
   }
 
@@ -937,7 +966,7 @@ class Connection {
       this.fail("revision_conflict", null);
       return;
     }
-    await this.app.refresh(this.environmentId, true, true);
+    await this.app.refresh(this.environmentId, true, true, false);
     if (!current()) return;
     const notify =
       choice && !this.cancelling && this.press.lifetime()
@@ -987,7 +1016,7 @@ class Connection {
       await this.app.handOver(environmentId);
       if (!current()) return;
     }
-    await this.app.refresh(environmentId, true, false);
+    await this.app.refresh(environmentId, true, false, false);
     if (!current()) return;
     const continuation = this.eventsContinuation(selection, row);
     if (continuation) {
@@ -1022,7 +1051,7 @@ class Connection {
       this.cancelling = false;
       if (result.kind === "waiting" && attempt.phaseId === null) {
         if (!cancelled && !this.cancelOnly) {
-          this.cancel();
+          this.withdraw("invalid");
           return "stop";
         }
         this.cancelOnly = true;
@@ -1072,7 +1101,7 @@ class Connection {
   ): Promise<void> {
     const { expiresAtMs, phaseId } = envelope;
     if (expiresAtMs <= Date.now()) {
-      this.cancel();
+      this.withdraw("connector_state_expired");
       return;
     }
     const epoch = this.epoch;
@@ -1160,6 +1189,10 @@ class Connection {
         return;
       }
     }
+    if (result.kind === "cancelled" && this.withdrawn !== null) {
+      this.fail(this.withdrawn, null);
+      return;
+    }
     await this.applyResult(attempt, envelope, source, samePhase);
   }
 
@@ -1195,7 +1228,7 @@ class Connection {
       case "cancelled":
       case "awaiting_approval":
         this.remove();
-        await this.app.refresh(this.environmentId, false, false);
+        await this.app.refresh(this.environmentId, false, false, false);
         return;
       case "choose-site":
         this.update({ kind: "sites", sites: result.sites }, false, null);
@@ -1269,8 +1302,10 @@ class Connection {
   }
 
   cancel(): void {
-    if (!this.live() || this.cancelling) return;
+    if (!this.live() || this.cancelling || this.view.state.kind === "rereading")
+      return;
     const attempt = this.attempt;
+    this.withdrawn = null;
     this.cancelling = true;
     this.claimingReceipt = null;
     this.epoch++;
@@ -1293,13 +1328,25 @@ class Connection {
     });
   }
 
+  /** Cancels on the server, then says why. A closed page or card is told nothing. */
+  private withdraw(code: string): void {
+    const explain = !this.cancelling && this.press.lifetime();
+    this.cancel();
+    if (explain) this.withdrawn = code;
+  }
+
   private drainReceipt(): void {
     const receipt = this.queuedReceipt;
     this.queuedReceipt = null;
     if (receipt !== null) this.deliver(receipt);
   }
   deliver(receipt: string): void {
-    if (this.cancelling || this.claimingReceipt === receipt) return;
+    if (
+      this.cancelling ||
+      this.claimingReceipt === receipt ||
+      this.view.state.kind === "rereading"
+    )
+      return;
     if (this.view.state.kind === "pending") {
       this.queuedReceipt ??= receipt;
       this.refresh();

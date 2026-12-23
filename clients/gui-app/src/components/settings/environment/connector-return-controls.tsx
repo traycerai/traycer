@@ -342,7 +342,11 @@ export function ConnectorReturnControls({ view }: { view: ReturnView }) {
       className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-ui-sm"
       data-find-skip=""
     >
-      <PhaseControls key={view.phase} view={view} />
+      {view.state.kind === "rereading" ? (
+        <MutedAgentSpinner />
+      ) : (
+        <PhaseControls key={view.phase} view={view} />
+      )}
       {view.line !== null ? (
         <span role="alert" className="w-full text-destructive">
           {view.line}
