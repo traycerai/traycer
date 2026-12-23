@@ -389,15 +389,6 @@ async function openTileOn(hostId: string) {
   await loadPage(bridge);
 }
 
-function pasteMarkup(): void {
-  fireEvent.paste(screen.getByRole("group", { name: "Canvas pane" }), {
-    clipboardData: {
-      files: [],
-      getData: (type: string) => (type === "text/html" ? "<p>pasted</p>" : ""),
-    },
-  });
-}
-
 function editFrames(): string[] {
   return messenger.calls
     .map((call) => call.method)
@@ -426,33 +417,30 @@ describe.each([
   { peer: "Traycer cloud", hostId: POOL_HOST_ID },
   { peer: "a computer", hostId: COMPUTER.hostId },
 ])("the canvas editor on a tile whose task $peer holds", ({ hostId }) => {
-  it("sends a pasted element there as an edit", async () => {
+  it("sends a text retyped in the double-click field there as an edit", async () => {
     await openTileOn(hostId);
-
-    pasteMarkup();
-
-    await waitFor(() => {
-      expect(editFrames()).toEqual(["epic.editArtboard"]);
-    });
-    expect(
-      messenger.calls.find((call) => call.method === "epic.editArtboard")
-        ?.params,
-    ).toMatchObject({
-      edit: { kind: "insert-html-after", html: "<p>pasted</p>" },
-    });
-  });
-
-  it("opens the text editor on a double-click", async () => {
-    await openTileOn(hostId);
-
     await act(async () => {
       homeFrame().onDoubleClick?.(headline());
       await Promise.resolve();
     });
+    const field = await screen.findByRole("textbox", {
+      name: "Edit element text",
+    });
+    expect(field).toHaveProperty("value", "Welcome home");
 
-    expect(
-      await screen.findByRole("textbox", { name: "Edit element text" }),
-    ).toHaveProperty("value", "Welcome home");
+    fireEvent.change(field, { target: { value: "Welcome back" } });
+    fireEvent.keyDown(field, { code: "Enter" });
+
+    await waitFor(() => {
+      expect(editFrames()).toEqual(["epic.editArtboard"]);
+    });
+    const sent = messenger.calls.find(
+      (call) => call.method === "epic.editArtboard",
+    );
+    expect(sent?.authority.endpoint.hostId).toBe(hostId);
+    expect(sent?.params).toMatchObject({
+      edit: { kind: "set-text-node", text: "Welcome back" },
+    });
   });
 
   it("moves a board: the edit goes to the server, not to the board file", async () => {

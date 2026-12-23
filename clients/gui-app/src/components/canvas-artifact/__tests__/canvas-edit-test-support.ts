@@ -1,6 +1,5 @@
 import { act } from "@testing-library/react";
 import { useState } from "react";
-import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -9,11 +8,10 @@ import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { CanvasFrameRegistry } from "../canvas-frame-registry";
-import type { CanvasBoardDocument } from "../canvas-board-document";
 import type { CanvasSelection } from "../canvas-selection-store";
 import type { CanvasEditVariables } from "../use-artboard-edit";
 
-export const ARTIFACT_ID = "canvas-1";
+const ARTIFACT_ID = "canvas-1";
 export const BOARD_PATH = "boards/home.html";
 
 export interface PendingSave {
@@ -169,19 +167,6 @@ export function quotedSelection(
     ...selection,
     textRange: { ...selection.textRange, quote: text.slice(start, end) },
   };
-}
-
-/** The same selection with part of its text range replaced. */
-export function withTextRange(
-  selection: CanvasSelection,
-  patch: Partial<NonNullable<CanvasSelection["textRange"]>>,
-): CanvasSelection {
-  if (selection.textRange === null) throw new Error("range expected");
-  return { ...selection, textRange: { ...selection.textRange, ...patch } };
-}
-
-export function boardDocument(text: string): CanvasBoardDocument {
-  return { sha256: "sha-served", text, parsed: parseHtmlSource(text) };
 }
 
 const bridges: SandboxBridgeHost[] = [];

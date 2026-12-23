@@ -46,8 +46,20 @@ function currentSelection(): CanvasSelection | null {
   return useCanvasSelectionStore.getState().selection;
 }
 
+const state = () => useCanvasSelectionStore.getState();
+
+/** A pick the way a click on the board completes one. */
+function pick(owner: symbol, selection: CanvasSelection | null): void {
+  const generation = state().beginPick(owner, "art", "board.html");
+  state().completePick(owner, generation, selection);
+}
+
 beforeEach(() => {
-  useCanvasSelectionStore.setState({ selection: null });
+  useCanvasSelectionStore.setState({
+    selection: null,
+    selectionOwner: null,
+    pendingPick: null,
+  });
 });
 
 describe("sameCanvasElement", () => {
@@ -295,5 +307,66 @@ describe("setTextRange", () => {
       .getState()
       .setTextRange("art", "board.html", textRange(target, ""));
     expect(currentSelection()?.textRange).toBeNull();
+  });
+});
+
+describe("a pick", () => {
+  const first = selectionOf(element({ marker: 1 }));
+  const second = selectionOf(element({ marker: 2 }));
+
+  it("is ignored once a newer pick has begun", () => {
+    const owner = Symbol("tile");
+    const stale = state().beginPick(owner, "art", "board.html");
+    state().beginPick(owner, "art", "board.html");
+    state().completePick(owner, stale, first);
+    expect(currentSelection()).toBeNull();
+    expect(state().pendingPick).not.toBeNull();
+  });
+
+  it("is ignored from a tile that did not begin it", () => {
+    const other = Symbol("other tile");
+    const generation = state().beginPick(Symbol("tile"), "art", "board.html");
+    state().completePick(other, generation, first);
+    expect(currentSelection()).toBeNull();
+    expect(state().pendingPick).not.toBeNull();
+  });
+
+  it("is ignored once its tile has retired", () => {
+    const owner = Symbol("tile");
+    const generation = state().beginPick(owner, "art", "board.html");
+    state().retire(owner, "board.html");
+    state().completePick(owner, generation, first);
+    expect(currentSelection()).toBeNull();
+  });
+
+  it("is answered only once", () => {
+    const owner = Symbol("tile");
+    const generation = state().beginPick(owner, "art", "board.html");
+    state().completePick(owner, generation, first);
+    state().completePick(owner, generation, second);
+    expect(currentSelection()).toBe(first);
+  });
+});
+
+describe("retire", () => {
+  const selection = selectionOf(element({}));
+
+  it.each([
+    ["that board", "board.html"],
+    ["no board in particular", null],
+  ])("drops the tile's selection when it names %s", (_label, boardPath) => {
+    const owner = Symbol("tile");
+    pick(owner, selection);
+    state().retire(owner, boardPath);
+    expect(currentSelection()).toBeNull();
+    expect(state().selectionOwner).toBeNull();
+  });
+
+  it("leaves a selection on another board or of another tile alone", () => {
+    const owner = Symbol("tile");
+    pick(owner, selection);
+    state().retire(owner, "other.html");
+    state().retire(Symbol("other tile"), "board.html");
+    expect(currentSelection()).toBe(selection);
   });
 });

@@ -29,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type ReactNode,
 } from "react";
 import { X } from "lucide-react";
@@ -43,8 +44,6 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
-import { CanvasSavingPreview } from "./canvas-saving-preview";
-import { CanvasClipboardBoundary } from "./canvas-clipboard-controls";
 import {
   isCanvasBoardRoot,
   useCanvasSelectionStore,
@@ -53,7 +52,6 @@ import {
   CanvasAnnotationAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import { frameLocator } from "./canvas-structure-identity";
 
 /**
  * The selection owners whose pane has focus. Every one of them hears each
@@ -63,19 +61,6 @@ import { frameLocator } from "./canvas-structure-identity";
  * the provider unmounts.
  */
 const focusedSelectionOwners = new Set<symbol>();
-
-function sameSelectedBoard(
-  selection: CanvasSelection | null,
-  artifactId: string,
-  path: string,
-  sha256: string,
-): boolean {
-  return (
-    selection?.artifactId === artifactId &&
-    selection.boardPath === path &&
-    selection.servedSha256 === sha256
-  );
-}
 
 /**
  * The board's text after an edit: its text before, with the edit's splices
@@ -104,6 +89,26 @@ async function computeAdoptedText(
   } catch {
     return null;
   }
+}
+
+/**
+ * Copies the text selected in a board. The selection is painted over the
+ * board, not made in the app's own page, so the browser finds nothing to copy.
+ */
+function copySelectedText(
+  event: ClipboardEvent<HTMLElement>,
+  artifactId: string,
+): void {
+  if (
+    event.target instanceof Element &&
+    event.target.closest("input,textarea,[contenteditable=true]")
+  )
+    return;
+  const { selection } = useCanvasSelectionStore.getState();
+  if (selection?.artifactId !== artifactId || selection.textRange === null)
+    return;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", selection.textRange.quote);
 }
 
 export function CanvasSelectionProvider(
@@ -272,10 +277,7 @@ export function CanvasSelectionProvider(
   // What was picked before the mode began stays.
   const pickedWhileCommenting = useRef(false);
   const pick = useCallback(
-    (
-      path: string,
-      point: { x: number; y: number; additive?: boolean },
-    ): void => {
+    (path: string, point: { x: number; y: number }): void => {
       if (registry.view?.commenting)
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
       const entry = registry.get(path);
@@ -287,54 +289,30 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
-      void bridge
-        .hitTest({ x: point.x, y: point.y })
-        .then(async (hit) => {
-          const element = isCanvasBoardRoot(hit) ? null : hit;
-          const primary = useCanvasSelectionStore.getState().selection;
-          const locator =
-            primary === null ? null : frameLocator(primary.element);
-          const layout =
-            point.additive === true &&
-            locator !== null &&
-            sameSelectedBoard(primary, artifactId, path, servedSha256)
-              ? await bridge.siblingLayout(locator)
-              : null;
-          if (
-            sequence !== requestSequence.current ||
-            registry.get(path).bridge !== bridge ||
-            registry.get(path).sha256 !== servedSha256
-          )
-            return;
-          const store = useCanvasSelectionStore.getState();
-          const selection =
-            element === null
-              ? null
-              : {
-                  artifactId,
-                  boardPath: path,
-                  page: entry.page,
-                  servedSha256,
-                  element,
-                  textRange: null,
-                };
-          if (point.additive === true)
-            store.completeAdditivePick(
-              selectionOwner,
-              generation,
-              selection,
-              layout,
-            );
-          else store.completePick(selectionOwner, generation, selection);
-          if (selection !== null && registry.view?.tool === "comment")
-            openComment(selection);
-        })
-        .catch(() => {
-          /* The next click can retry a frame replaced while answering. */
-          useCanvasSelectionStore
-            .getState()
-            .completeAdditivePick(selectionOwner, generation, null, null);
-        });
+      void bridge.hitTest(point).then((hit) => {
+        if (
+          sequence !== requestSequence.current ||
+          registry.get(path).bridge !== bridge ||
+          registry.get(path).sha256 !== servedSha256
+        )
+          return;
+        const selection =
+          hit === null || isCanvasBoardRoot(hit)
+            ? null
+            : {
+                artifactId,
+                boardPath: path,
+                page: entry.page,
+                servedSha256,
+                element: hit,
+                textRange: null,
+              };
+        useCanvasSelectionStore
+          .getState()
+          .completePick(selectionOwner, generation, selection);
+        if (selection !== null && registry.view?.tool === "comment")
+          openComment(selection);
+      });
     },
     [artifactId, registry, selectionOwner, openComment, epicId],
   );
@@ -496,8 +474,6 @@ export function CanvasSelectionProvider(
       onDoubleClick: (path, element) => {
         if (props.viewOnly === true || registry.view?.tool === "comment")
           return;
-        if (useCanvasSelectionStore.getState().additionalElements.length > 0)
-          return;
         const entry = registry.get(path);
         if (
           entry.bridge === null ||
@@ -552,10 +528,7 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        const { bridge, saving } = registry.get(path);
-        // Only now does the person see the new page, or that there is none.
-        if (saving !== null && (status === "ready" || status === "crashed"))
-          registry.clearSaving(path, saving.id);
+        const bridge = registry.get(path).bridge;
         const current = useCanvasSelectionStore.getState().selection;
         if (
           status !== "ready" ||
@@ -564,9 +537,7 @@ export function CanvasSelectionProvider(
           current.boardPath !== path
         )
           return;
-        if (useCanvasSelectionStore.getState().additionalElements.length > 0)
-          void bridge.setTextSelectionTarget(null);
-        else if (current.element.tid !== null)
+        if (current.element.tid !== null)
           void bridge.setTextSelectionTarget({ tid: current.element.tid });
         else if (current.element.marker !== null)
           void bridge.setTextSelectionTarget({
@@ -634,8 +605,6 @@ export function CanvasSelectionProvider(
       },
       onEditPointer: pick,
       onTextSelection: (path, range) => {
-        if (useCanvasSelectionStore.getState().additionalElements.length > 0)
-          return;
         useCanvasSelectionStore
           .getState()
           .setTextRange(artifactId, path, range);
@@ -674,9 +643,6 @@ export function CanvasSelectionProvider(
           />
         </>
       ),
-      renderSavingPreview: (path) => (
-        <CanvasSavingPreview boardPath={path} registry={registry} />
-      ),
     }),
     [
       artifactId,
@@ -704,7 +670,6 @@ export function CanvasSelectionProvider(
     const syncTextTarget = (): void => {
       const state = useCanvasSelectionStore.getState();
       const selected = state.selection;
-      const multiple = state.additionalElements.length > 0;
       if (
         previousPath !== null &&
         (selected?.artifactId !== artifactId ||
@@ -716,17 +681,14 @@ export function CanvasSelectionProvider(
       }
       if (selected?.artifactId !== artifactId) return;
       const mounted = registry.get(selected.boardPath);
-      const key = `${selected.boardPath}:${mounted.sha256}:${selected.element.marker}:${selected.element.tid}:${multiple}`;
+      const key = `${selected.boardPath}:${mounted.sha256}:${selected.element.marker}:${selected.element.tid}`;
       if (previousKey === key) return;
       previousPath = selected.boardPath;
       previousKey = key;
       let target: CanvasElementLocator | null = null;
-      if (!multiple) {
-        if (selected.element.tid !== null)
-          target = { tid: selected.element.tid };
-        else if (selected.element.marker !== null)
-          target = { marker: selected.element.marker };
-      }
+      if (selected.element.tid !== null) target = { tid: selected.element.tid };
+      else if (selected.element.marker !== null)
+        target = { marker: selected.element.marker };
       void mounted.bridge
         ?.setTextSelectionTarget(target)
         .then((accepted) => {
@@ -786,16 +748,16 @@ export function CanvasSelectionProvider(
   }, [selectionOwner, paneFocused, escapeSelection, epicId, owner]);
   return (
     <CanvasFrameEventsContext value={events}>
-      <div ref={root} className="relative h-full w-full">
-        {props.viewOnly === true || artifactType !== "canvas" ? (
-          // Paste edits boards; an html page has none, so it takes no
-          // clipboard boundary.
-          props.children
-        ) : (
-          <CanvasClipboardBoundary artifactId={artifactId} registry={registry}>
-            {props.children}
-          </CanvasClipboardBoundary>
-        )}
+      <div
+        ref={root}
+        className="relative h-full w-full"
+        onCopy={
+          props.viewOnly === true || artifactType !== "canvas"
+            ? undefined
+            : (event) => copySelectedText(event, artifactId)
+        }
+      >
+        {props.children}
         <CanvasCommentIndex scope={scope} registry={registry} />
         {commentMessage === null ? null : (
           <div
