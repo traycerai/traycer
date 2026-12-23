@@ -121,6 +121,8 @@ export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
  */
 const authorSchema = z.object({
   person: z.string().nullable(),
+  /** The person's picture; null for one without, and from a server from before it was sent. */
+  avatarUrl: z.string().nullable().default(null),
   bot: z
     .object({
       chatId: z.string().nullable().default(null),

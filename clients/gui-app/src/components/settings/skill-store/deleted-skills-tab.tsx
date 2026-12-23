@@ -122,7 +122,13 @@ function DeletedTraycerSkillRow(props: {
         skill.at === null
           ? null
           : {
-              by: { person: skill.by, bot: null, source: null, agent: null },
+              by: {
+                person: skill.by,
+                avatarUrl: null,
+                bot: null,
+                source: null,
+                agent: null,
+              },
               at: skill.at,
             }
       }
