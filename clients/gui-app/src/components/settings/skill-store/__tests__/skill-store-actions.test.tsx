@@ -797,6 +797,27 @@ describe("the page keeps itself true", () => {
     },
   );
 
+  it("reads a refused Deleted list again on Retry from the Skills tab", async () => {
+    const shell = shellWith(notes({}));
+    shell.failing.set("deleted", {
+      kind: "answered",
+      status: 403,
+      text: JSON.stringify({ code: "environment_action_forbidden" }),
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const panel = within(
+      await screen.findByRole("tabpanel", { name: /^Skills/ }),
+    );
+    expect(await panel.findByText("Couldn't read Acme's skills.")).toBeTruthy();
+
+    shell.failing.delete("deleted");
+    await user.click(panel.getByRole("button", { name: "Retry" }));
+
+    expect(await findListRow("notes")).toBeTruthy();
+    expect(panel.queryByText("Couldn't read Acme's skills.")).toBeNull();
+  });
+
   it("closes an open review whose change was settled elsewhere, and says so", async () => {
     const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     mountSkillsPage(shell, "team", "admin");
