@@ -60,6 +60,10 @@ import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 
 /**
  * # What of a record may reach the focused view
@@ -209,14 +213,10 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   if (request !== null && (request.input !== null || request.secret !== null)) {
     return "request";
   }
-  const send = block.agentMessageSend ?? null;
-  if (send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT) {
-    return block.status === "completed" && block.error === null
-      ? "send"
-      : "failedSend";
-  }
+  const message = personMessageOf(block);
+  if (message !== null) return message.reached ? "send" : "failedSend";
   if (block.skillChange !== undefined) return "skill";
-  if (send === null) {
+  if ((block.agentMessageSend ?? null) === null) {
     if (
       block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined
@@ -259,30 +259,29 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
 export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const payload = toolCallPayload(block);
   const request = block.request ?? null;
-  const send = block.agentMessageSend ?? null;
+  const message = personMessageOf(block);
   const artifact = block.artifact ?? null;
   const skillChange = block.skillChange;
-  const reaction = block.personReaction ?? null;
-  const quoted = block.quotedPersonMessage;
+  const reaction = personReactionOf(block);
   return {
     ...neutralToolCallCopy(block),
     error:
       payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:
-      send === null || send.receiverAgentId !== COURIER_PERSON_RECIPIENT
+      message === null
         ? null
-        : personSendCopy(payload === "send" ? send.message : ""),
+        : personSendCopy(payload === "send" ? message.text : ""),
     quotedPersonMessage:
-      payload === "send" && quoted !== undefined
-        ? quotedMessageCopy(quoted)
+      payload === "send" && message?.quote !== undefined
+        ? quotedMessageCopy(message.quote)
         : undefined,
     externalReply:
-      payload === "send" && block.externalReply !== undefined
-        ? externalReplyCopy(block.externalReply)
+      payload === "send" && message?.externalReply !== undefined
+        ? externalReplyCopy(message.externalReply)
         : undefined,
     nextSteps:
-      payload === "send" && block.nextSteps !== undefined
-        ? [...block.nextSteps]
+      payload === "send" && message?.nextSteps !== undefined
+        ? [...message.nextSteps]
         : undefined,
     request:
       payload === "request" && request !== null

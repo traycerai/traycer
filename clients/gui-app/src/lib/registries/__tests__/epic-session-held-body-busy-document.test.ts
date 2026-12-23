@@ -67,7 +67,7 @@ async function placeInBusyDocument({
     name: `busy-document-${name}`,
     paragraphs: ["published words", "other line"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   await rig.type(edits.append(0, "there"));
   rig.serversRecordWhatArrived("sent");

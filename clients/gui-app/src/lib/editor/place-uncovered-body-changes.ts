@@ -637,7 +637,8 @@ function typesOn(base: Block, authored: Block): boolean {
 /**
  * The seed's block as it is, where the server does not say what arrived. What
  * the writer typed goes to its end if the block is as they knew it, and else
- * into a block of their own below it. What they deleted stays.
+ * into a block of their own below it, and so does what they formatted. What
+ * they deleted stays.
  * Null where that is no question: the block is theirs, or keeps its text.
  */
 function keepUnanswered(
@@ -656,9 +657,19 @@ function keepUnanswered(
     return null;
   if (authored === undefined) return [seed];
   const merged = mergeContainer(base, authored, seed, placing);
-  if (merged) return [merged];
-  if (authored.id === base.id && !typesIn(base, authored))
-    return deletesIn(base, authored) ? [seed] : null;
+  return merged ? [merged] : keepUnmerged(base, authored, seed);
+}
+
+/** As `keepUnanswered`, for a block that is one text or no text at all. */
+function keepUnmerged(
+  base: Block,
+  authored: Block,
+  seed: Block,
+): Block[] | null {
+  if (authored.id === base.id && !typesIn(base, authored)) {
+    if (!deletesIn(base, authored)) return null;
+    if (onlyDeletesIn(base, authored)) return [seed];
+  }
   return seed.key === base.key && typesOn(base, authored)
     ? null
     : [seed, authored];
@@ -707,6 +718,50 @@ function typesIn(base: Block | undefined, authored: Block): boolean {
     Array.from(base ? contentText(base) : ""),
     Array.from(contentText(authored)),
   ).some(({ from, to }) => from < to);
+}
+
+interface ContentPart {
+  readonly text: string;
+  /** Its marks, or for anything but text what it is and its attributes. */
+  readonly look: string;
+}
+
+/** The block's content, letter by letter. */
+function contentParts(block: Block): ContentPart[] {
+  const value = block.body.values.get(block.child);
+  if (!value) return [];
+  const parts: ContentPart[] = [];
+  const add = (node: ProseMirrorNode): void => {
+    if (node.isText) {
+      const look = JSON.stringify(node.marks);
+      for (const text of node.text ?? "") parts.push({ text, look });
+      return;
+    }
+    const look = JSON.stringify([node.type.name, node.attrs, node.marks]);
+    parts.push({ text: node.isLeaf ? LEAF : "\n", look });
+    node.forEach(add);
+  };
+  if ("type" in value) add(value);
+  else value.forEach(add);
+  return parts;
+}
+
+/** Whether what the writer left of the block looks the way it did. */
+function onlyDeletesIn(base: Block, authored: Block): boolean {
+  const before = contentParts(base);
+  const after = contentParts(authored);
+  const deleted = textChanges(
+    before.map(({ text }) => text),
+    after.map(({ text }) => text),
+  );
+  const left = before.filter(
+    (_, at) =>
+      !deleted.some(({ baseFrom, baseTo }) => baseFrom <= at && at < baseTo),
+  );
+  return (
+    left.length === after.length &&
+    left.every(({ look }, at) => look === after[at].look)
+  );
 }
 
 /**
@@ -851,6 +906,19 @@ function validContainerChildren(
   return match.validEnd;
 }
 
+/**
+ * Whether the writer ticked the task, or set another attribute of the block,
+ * and the server does not say what arrived. It is then set in the block as the
+ * server has it. A second block would stand beside it with the same text.
+ */
+function setsUnanswered(
+  base: Block,
+  authored: Block,
+  { answered }: Placing,
+): boolean {
+  return !answered && authored.id === base.id;
+}
+
 function mergeContainer(
   base: Block,
   authored: Block,
@@ -864,7 +932,10 @@ function mergeContainer(
     !original ||
     !edited ||
     !peer ||
-    !original.value.sameMarkup(edited.value) ||
+    !(
+      original.value.sameMarkup(edited.value) ||
+      setsUnanswered(base, authored, placing)
+    ) ||
     !original.value.sameMarkup(peer.value)
   )
     return null;

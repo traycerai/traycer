@@ -295,7 +295,7 @@ import {
 import { toastFromHostError, toastSendRefusal } from "@/lib/host-error-toast";
 import {
   SANDBOX_CANNOT_OPEN_TASK_COPY,
-  STAGED_ATTACH_UNANSWERED_COPY,
+  STAGED_ATTACH_FAILED_COPY,
   stagedAttachRefusalLine,
   stagedAttachRefused,
   taskAttachedThisRun,
@@ -937,13 +937,13 @@ function settleLeftMarkedSend(input: {
         else if (error === unanswered)
           giveBack("attach-unanswered", {
             error: unanswered,
-            line: STAGED_ATTACH_UNANSWERED_COPY,
+            line: STAGED_ATTACH_FAILED_COPY,
           });
         else
           undecided(
             "attach-undecided",
             error instanceof HostRpcError
-              ? { error, line: STAGED_ATTACH_UNANSWERED_COPY }
+              ? { error, line: STAGED_ATTACH_FAILED_COPY }
               : null,
           );
       },

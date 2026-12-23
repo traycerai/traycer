@@ -1,4 +1,7 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
 import {
@@ -75,6 +78,20 @@ export function readSessionRecords(
     read.set(docGuid, [...(read.get(docGuid) ?? []), snapshot]);
   }
   return read;
+}
+
+/**
+ * The documents of `sessions` that a question about `docGuid` names: the
+ * latest ones, where there are more than it can hold. Of the others it stays
+ * unknown what arrived.
+ */
+export function askedDocuments(
+  docGuid: string,
+  sessions: Iterable<string>,
+): readonly string[] {
+  return [...new Set(sessions)]
+    .filter((session) => session !== docGuid)
+    .slice(-MAX_ARTIFACT_SESSION_RECORDS);
 }
 
 /** The records, and the one a seed frame brought with it. */

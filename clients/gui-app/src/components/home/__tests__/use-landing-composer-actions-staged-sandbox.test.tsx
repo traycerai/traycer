@@ -18,7 +18,7 @@ import {
 } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { TEAM_PLAN_STAGED_SEND_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
+import { STAGED_ATTACH_FAILED_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { TEAM_PLAN_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -2120,13 +2120,13 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it("returns the team plan refusal with the message in the composer", async () => {
     expect(
       await toastsFromRefusal("composer", teamPlanRequiredRefusal()),
-    ).toEqual([errorToast(TEAM_PLAN_STAGED_SEND_COPY)]);
+    ).toEqual([errorToast(STAGED_ATTACH_FAILED_COPY)]);
   });
 
   it("shows the team plan refusal and saves the message when the composer holds a newer message", async () => {
     expect(
       await toastsFromRefusal("drafts", teamPlanRequiredRefusal()),
-    ).toEqual([DRAFTS_TOAST, errorToast(TEAM_PLAN_STAGED_SEND_COPY)]);
+    ).toEqual([DRAFTS_TOAST, errorToast(STAGED_ATTACH_FAILED_COPY)]);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
     expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       content: MESSAGE_CONTENT,
@@ -2313,6 +2313,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   it.each([
     ["a task still being set up", attachBusy()],
     ["a plain failure", attachRefusal("RPC_ERROR")],
+    ["the team's plan", teamPlanRequiredRefusal()],
   ] as const)(
     "says only that the message was not sent when nothing was returned (%s)",
     async (_label, error) => {

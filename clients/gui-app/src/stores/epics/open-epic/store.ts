@@ -2,6 +2,7 @@ import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtim
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   NO_SESSION_RECORDS,
+  askedDocuments,
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_WAIT_MS,
@@ -158,6 +159,7 @@ import {
   createArtifactBodyLeaseBridge,
   type ArtifactBodyRetention,
 } from "./runtime/worker/artifact-body-lease-bridge";
+import type { RuntimeTimer } from "@traycer-clients/shared/replica-runtime";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
 import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
@@ -203,6 +205,7 @@ import {
 import {
   AcknowledgedBodyCutReader,
   combineBodyCutCapturesWith,
+  cutDocument,
   type CapturedRendererBodyCut,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
@@ -4344,7 +4347,7 @@ export function createOpenEpicStore(
       readonly seed: Promise<ArtifactBodyTakeoverSeed | null>;
       prepared?: ArchiveReading;
       records?: {
-        readonly sessions: ReadonlySet<string>;
+        readonly asked: ReadonlySet<string>;
         readonly answer: Promise<SessionRecords>;
       };
     }
@@ -4675,7 +4678,7 @@ export function createOpenEpicStore(
         if (docGuid !== undefined) sessions.add(docGuid);
       };
       for (const { source } of acknowledged) add(source.sourceDocGuid);
-      for (const cut of cuts) add(cut.readHeld?.()?.docGuid);
+      for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
       return sessions;
@@ -4692,19 +4695,17 @@ export function createOpenEpicStore(
       { docGuid, generation }: ArtifactBodyTakeoverSeed,
       sessions: ReadonlySet<string>,
     ): Promise<SessionRecords> {
-      const asked = reading.records;
-      if (
-        asked &&
-        [...sessions].every((session) => asked.sessions.has(session))
-      )
-        return asked.answer;
+      const asked = askedDocuments(docGuid, sessions);
+      const earlier = reading.records;
+      if (earlier && asked.every((session) => earlier.asked.has(session)))
+        return earlier.answer;
       if (recordsWait?.generation !== generation) {
         endRecordsWait();
         const wait = beginRecordsWait(artifactId, SESSION_RECORDS_WAIT_MS);
         recordsWait = { ...wait, generation };
       }
-      const answer = recordsWait.ask(docGuid, sessions);
-      reading.records = { sessions, answer };
+      const answer = recordsWait.ask(docGuid, asked);
+      reading.records = { asked: new Set(asked), answer };
       return answer;
     }
 
@@ -5552,25 +5553,15 @@ export function createOpenEpicStore(
    * documents in `sessions`. Nothing when it does not say so in time, and then
    * every held edit is placed again.
    */
-  /** Those of `sessions` that only the server can say arrived in `docGuid`. */
-  function otherDocuments(
-    docGuid: string,
-    sessions: Iterable<string>,
-  ): readonly string[] {
-    return [...new Set(sessions)].filter((other) => other !== docGuid);
-  }
-
   async function askSessionRecords(
     artifactId: string,
     docGuid: string,
-    sessions: Iterable<string>,
+    sessions: readonly string[],
   ): Promise<SessionRecords> {
-    const others = otherDocuments(docGuid, sessions);
-    if (others.length === 0) return NO_SESSION_RECORDS;
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
         "body/session-records",
-        { artifactId, docGuid, sessions: others },
+        { artifactId, docGuid, sessions },
         NO_TRANSFER,
       ),
     ).catch((cause: unknown) => {
@@ -5603,19 +5594,24 @@ export function createOpenEpicStore(
   function beginRecordsWait(artifactId: string, waitMs: number): RecordsWait {
     let latest = NO_SESSION_RECORDS;
     const { promise: end, resolve } = Promise.withResolvers<SessionRecords>();
-    const timer = bodyScheduler.schedule(waitMs, () =>
-      resolve(outdatedRecords(latest)),
-    );
+    let timer: RuntimeTimer | null = null;
     return {
-      ask: (docGuid, sessions) =>
-        Promise.race([
+      ask: (docGuid, sessions) => {
+        const asked = askedDocuments(docGuid, sessions);
+        // With nothing held there is nothing to ask, and nothing waits.
+        if (asked.length === 0) return Promise.resolve(NO_SESSION_RECORDS);
+        timer ??= bodyScheduler.schedule(waitMs, () =>
+          resolve(outdatedRecords(latest)),
+        );
+        return Promise.race([
           end,
-          askSessionRecords(artifactId, docGuid, sessions).then((records) => {
+          askSessionRecords(artifactId, docGuid, asked).then((records) => {
             if (records.size > 0) latest = records;
             return records;
           }),
-        ]),
-      cancel: () => timer.cancel(),
+        ]);
+      },
+      cancel: () => timer?.cancel(),
     };
   }
 
@@ -5629,10 +5625,6 @@ export function createOpenEpicStore(
     sessions: Iterable<string>,
     changes: () => number,
   ): Promise<SessionRecords> {
-    if (otherDocuments(docGuid, sessions).length === 0) {
-      await notePlacing?.(artifactId, docGuid);
-      return NO_SESSION_RECORDS;
-    }
     // The person types on in the document they see. Where there is none yet,
     // the page does not stay closed for the answer.
     const wait = beginRecordsWait(

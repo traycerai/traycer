@@ -13,6 +13,7 @@ import {
   type ArtifactDocumentOptions,
 } from "./artifact-document";
 import {
+  artifactPagePaths,
   resolveManifestPath,
   type ArtifactManifest,
   type ArtifactManifestEntry,
@@ -286,13 +287,24 @@ export class ArtifactServer {
     };
   }
 
+  /**
+   * The folders holding the artifact's own pages, as URL paths from the tree
+   * root. An artifact that is a single file has none: the pages beside it are
+   * other artifacts.
+   */
+  private pageFolders(): string[] {
+    if (resolveManifestPath(this.manifest, "index.html") === null) return [];
+    const folders = artifactPagePaths(this.manifest).map((path) => {
+      const treePath = `/${this.treePrefix}${path}`;
+      return treePath.slice(0, treePath.lastIndexOf("/") + 1);
+    });
+    return [...new Set(folders)];
+  }
+
   private missingPage(offset: number, length: number): ArtifactServeResult {
     // Every missing page shares one stand-in, so it is composed once.
     this.missingPageBytes ??= new TextEncoder().encode(
-      buildMissingPageDocument({
-        ...this.options.document,
-        artifactRootPath: `/${this.treePrefix}`,
-      }),
+      buildMissingPageDocument(this.options.document),
     );
     return this.standInPage(this.missingPageBytes, offset, length);
   }
@@ -301,10 +313,7 @@ export class ArtifactServer {
     // Composed once, like the missing page, and for the same reason: it says
     // the same thing however the read failed and whichever page asked.
     this.unreachablePageBytes ??= new TextEncoder().encode(
-      buildUnreachablePageDocument({
-        ...this.options.document,
-        artifactRootPath: `/${this.treePrefix}`,
-      }),
+      buildUnreachablePageDocument(this.options.document),
     );
     return this.standInPage(this.unreachablePageBytes, offset, length);
   }
@@ -403,7 +412,7 @@ export class ArtifactServer {
         bytes: new TextEncoder().encode(
           buildArtifactDocument(new TextDecoder().decode(bytes), {
             ...this.options.document,
-            artifactRootPath: `/${this.treePrefix}`,
+            artifactPageFolders: this.pageFolders(),
           }),
         ),
       };
