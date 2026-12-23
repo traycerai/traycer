@@ -227,11 +227,14 @@ export function AnchoredDraftPopover(
       trigger !== null && (floatingRef.current?.contains(trigger) ?? false)
     );
   };
+  /** The reader was asked at the last press outside, and keeps the draft. */
+  const keptAtPress = useRef(false);
   // A press on a control that opens a comment (a frame or canvas taking
   // comments, another view's Comment) is the opener's to ask about: it asks
   // through this box's discard before replacing the draft, and asking here
   // too would put the question twice.
   const outside = useEffectEvent((event: PointerEvent) => {
+    keptAtPress.current = false;
     if (
       !(event.target instanceof Node) ||
       floatingRef.current?.contains(event.target) ||
@@ -247,9 +250,20 @@ export function AnchoredDraftPopover(
     )
       return;
     if (!dismiss()) {
+      // While a comment is being saved nothing was asked, so the click acts.
+      keptAtPress.current = !pending;
       event.preventDefault();
       event.stopImmediatePropagation();
     }
+  });
+  // Stopping the press leaves its click, which could still open another
+  // artifact in this one's place and take the text with it. A click from the
+  // keyboard or a script has no press, and its `detail` is 0.
+  const clickOfPress = useEffectEvent((event: MouseEvent) => {
+    if (!keptAtPress.current || event.detail === 0) return;
+    keptAtPress.current = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   });
   const hasDraft = draft !== null;
   useDiscardForReplacement(epicId, draft, dismiss);
@@ -265,9 +279,13 @@ export function AnchoredDraftPopover(
     if (!hasDraft || !focused || signOutQuestionOpen) return;
     window.addEventListener("keydown", keyDown);
     window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("click", clickOfPress, true);
+    window.addEventListener("auxclick", clickOfPress, true);
     return () => {
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("click", clickOfPress, true);
+      window.removeEventListener("auxclick", clickOfPress, true);
     };
   }, [hasDraft, focused, signOutQuestionOpen]);
   useLayoutEffect(() => {
