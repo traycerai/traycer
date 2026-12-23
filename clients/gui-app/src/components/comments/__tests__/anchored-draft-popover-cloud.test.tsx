@@ -13,6 +13,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -33,7 +34,11 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
+import {
+  epicEditArtboardV10,
+  type EpicEditArtboardRequest,
+} from "@traycer/protocol/host/epic/artboard-edit";
+import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
 import {
   BOARD_PATH,
@@ -112,8 +117,8 @@ function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
   });
 }
 
-function renderPopover(): void {
-  render(
+function popover(captureFrameDocument: (path: string) => () => boolean) {
+  return (
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -126,10 +131,17 @@ function renderPopover(): void {
         hostClient={poolClient}
         onCreated={() => undefined}
         onClosed={onClosed}
+        captureFrameDocument={captureFrameDocument}
         sendToChat={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderPopover(
+  captureFrameDocument: (path: string) => () => boolean,
+): void {
+  render(popover(captureFrameDocument));
   typeIntoEditor(composerEditorAt(0), "Needs attention");
   fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
 }
@@ -243,7 +255,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         isCurrent: () => true,
       });
     await reopen();
-    renderPopover();
+    renderPopover(() => () => true);
     await waitFor(() => {
       expect(threads).toBe(1);
       expect(
@@ -262,7 +274,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
 
   it("on an element with no id has the pool write one, then sends the thread to the pool on that id", async () => {
     storeDraft({});
-    renderPopover();
+    renderPopover(() => () => true);
 
     await waitFor(() => {
       expect(sentMethods()).toEqual([
@@ -291,7 +303,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         label: "p",
       },
     });
-    renderPopover();
+    renderPopover(() => () => true);
 
     await waitFor(() => {
       expect(sentMethods()).toEqual(["epic.createCommentThread"]);
@@ -300,5 +312,215 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       messenger.calls.find((call) => call.method === "epic.createCommentThread")
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
+  });
+});
+
+it("stops a declined middle press too, which closes a tab, and only that one", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const closed = vi.fn();
+  render(<button onAuxClick={closed}>Tab</button>);
+  storeDraft({});
+  render(popover(() => () => true));
+  typeIntoEditor(composerEditorAt(0), "Needs attention");
+  const middlePress = () =>
+    userEvent.pointer({
+      keys: "[MouseMiddle]",
+      target: screen.getByRole("button", { name: "Tab" }),
+    });
+
+  await middlePress();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(closed).not.toHaveBeenCalled();
+  expect(composerEditorAt(0).getText()).toBe("Needs attention");
+
+  confirm.mockReturnValue(true);
+  await middlePress();
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const clicked = vi.fn();
+  render(<button onClick={clicked}>Elsewhere</button>);
+  storeDraft({ submitting: true });
+  renderPopover(() => () => true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+/** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
+async function pick(marker: number, tid: string | null): Promise<void> {
+  const bridge = realBridge();
+  vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
+  await act(() =>
+    openFrameCommentDraft({
+      epicId: EPIC_ID,
+      tileId: TILE_ID,
+      artifactType: "html",
+      selection: {
+        ...textSelection(null, { tid, marker }),
+        artifactId: ARTIFACT_ID,
+        servedSha256: page.sha256,
+      },
+      bridge,
+      frame: document.createElement("iframe"),
+      source: null,
+      queryClient: new QueryClient(),
+      isCurrent: () => true,
+    }),
+  );
+}
+
+/** The page as Traycer cloud stores it, and how often the app loaded it. */
+const page = { sha256: "", ids: new Set<string>(), writes: 0, loads: 0 };
+
+/**
+ * Traycer cloud shows the app the page with the new id before it answers the
+ * request that wrote it, so the app has loaded the page again by then.
+ */
+function cloudThatShowsThePageFirst(afterWrite: () => void) {
+  const saved: (string | null)[] = [];
+  const host = createKeyedLostAnswerHost("pool", (keyed) => ({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.editArtboard": keyed(
+      "epic.editArtboard",
+      ({ locator, servedSha256 }: EpicEditArtboardRequest) => {
+        const answer = (tid: string) => ({
+          ok: true as const,
+          tid,
+          sha256After: page.sha256,
+          splices: [],
+        });
+        const refusal = (reason: string) => ({
+          ok: false as const,
+          reason,
+          detail: SELECT_AGAIN,
+        });
+        if (locator.kind === "tid")
+          return page.ids.has(locator.tid)
+            ? answer(locator.tid)
+            : refusal("not-found");
+        if (servedSha256 !== page.sha256) return refusal("stale");
+        page.writes += 1;
+        const tid = `written-${String(page.writes)}`;
+        page.ids.add(tid);
+        page.sha256 = String(page.writes).repeat(64);
+        page.loads += 1;
+        afterWrite();
+        return answer(tid);
+      },
+    ),
+    "epic.createCommentThread": keyed(
+      "epic.createCommentThread",
+      ({ anchor }: CreateCommentThreadRequest) => {
+        saved.push(anchor?.kind === "element" ? anchor.elementId : null);
+        return { threadId: `thread-${String(saved.length)}` };
+      },
+    ),
+  }));
+  onTestFinished(() => host.dispose());
+  poolClient = host.requester;
+  mocks.taskClient = poolClient;
+  return { fates: host.fates, saved };
+}
+
+const captureLoads = () => {
+  const { loads } = page;
+  return () => page.loads === loads;
+};
+const pressComment = () =>
+  fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+const SELECT_AGAIN =
+  "The artboard changed. Select the element again and retry.";
+
+describe("a comment on a page that loads again before Traycer cloud answers", () => {
+  beforeEach(async () => {
+    Object.assign(page, {
+      sha256: "0".repeat(64),
+      ids: new Set(),
+      writes: 0,
+      loads: 0,
+    });
+    onTestFinished(disposeBridges);
+    await pick(12, null);
+  });
+
+  it("is saved at the first press, once, however often it is pressed", async () => {
+    const { saved } = cloudThatShowsThePageFirst(() => undefined);
+    renderPopover(captureLoads);
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(page.loads).toBe(1);
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  it("is saved once when the answer to saving it is lost", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    // The id is written and found again; then the saving loses its answer.
+    fates.push("answered", "answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
+      ).toBe(false),
+    );
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+  });
+
+  it("is saved by the next press when the first one failed after the id was written", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    expect(saved).toEqual([]);
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+  });
+
+  it("is saved on no element when someone else removed this one, and keeps the text", async () => {
+    const { saved } = cloudThatShowsThePageFirst(() => {
+      page.ids.clear();
+      page.ids.add("other");
+    });
+    renderPopover(captureLoads);
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    await waitFor(() =>
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
+      ).toBe(false),
+    );
+    pressComment();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    expect(saved).toEqual([]);
+    expect(page.writes).toBe(1);
+  });
+
+  it("asks to select again when someone else changed the page before the press", async () => {
+    const { saved } = cloudThatShowsThePageFirst(() => undefined);
+    page.sha256 = "f".repeat(64);
+    renderPopover(captureLoads);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    expect(page.writes).toBe(0);
+    expect(saved).toEqual([]);
   });
 });

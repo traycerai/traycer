@@ -144,6 +144,20 @@ function bot(
   };
 }
 
+// The second fence signals that the same turn's deferred highlight pass has
+// run, even though its first fence has no grammar and stays plain.
+const CODE_REPLY = PARAMS.has("unsupported")
+  ? {
+      ...bot(4, START + 7 * MINUTE, [
+        [
+          "code",
+          "Here it is:\n\n```haskell\nx = 1\n```\n\n```ts\nconst x = 1;\n```",
+        ],
+      ]),
+      turnId: "turn:code",
+    }
+  : null;
+
 const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
   person(0, START, "Can you look at the build settings?"),
   person(1, START + MINUTE, "Also the test timeouts."),
@@ -159,18 +173,19 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
     ],
   ]),
   person(3, START + 6 * MINUTE, "Show me the change."),
-  bot(4, START + 7 * MINUTE, [
-    ["code", "Here it is:\n\n```ts\nexport const timeoutMs = 30_000;\n```"],
-    [
-      "table",
-      "| Suite | Before | After |\n| --- | --- | --- |\n| unit | 60s | 30s |\n| browser | 90s | 30s |",
-    ],
-    ["quote", "The report says:\n\n> Nothing runs slower than before."],
-    [
-      "nested",
-      "The steps are:\n\n- First step\n  - Second step\n    - Third level of the list",
-    ],
-  ]),
+  CODE_REPLY ??
+    bot(4, START + 7 * MINUTE, [
+      ["code", "Here it is:\n\n```ts\nexport const timeoutMs = 30_000;\n```"],
+      [
+        "table",
+        "| Suite | Before | After |\n| --- | --- | --- |\n| unit | 60s | 30s |\n| browser | 90s | 30s |",
+      ],
+      ["quote", "The report says:\n\n> Nothing runs slower than before."],
+      [
+        "nested",
+        "The steps are:\n\n- First step\n  - Second step\n    - Third level of the list",
+      ],
+    ]),
   person(
     5,
     START + 10 * MINUTE,

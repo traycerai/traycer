@@ -98,13 +98,10 @@ const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 function preparedCommentIsCurrent(
   epicId: string,
   draft: AnchoredCommentDraft,
-  isFrameDocumentCurrent: (() => boolean) | undefined,
 ): boolean {
   const current = useAnchoredDraftStore.getState().byEpicId[epicId];
   return (
-    current?.draftId === draft.draftId &&
-    current.selection === draft.selection &&
-    (isFrameDocumentCurrent?.() ?? true)
+    current?.draftId === draft.draftId && current.selection === draft.selection
   );
 }
 
@@ -230,11 +227,14 @@ export function AnchoredDraftPopover(
       trigger !== null && (floatingRef.current?.contains(trigger) ?? false)
     );
   };
+  /** The reader was asked at the last press outside, and keeps the draft. */
+  const keptAtPress = useRef(false);
   // A press on a control that opens a comment (a frame or canvas taking
   // comments, another view's Comment) is the opener's to ask about: it asks
   // through this box's discard before replacing the draft, and asking here
   // too would put the question twice.
   const outside = useEffectEvent((event: PointerEvent) => {
+    keptAtPress.current = false;
     if (
       !(event.target instanceof Node) ||
       floatingRef.current?.contains(event.target) ||
@@ -250,9 +250,20 @@ export function AnchoredDraftPopover(
     )
       return;
     if (!dismiss()) {
+      // While a comment is being saved nothing was asked, so the click acts.
+      keptAtPress.current = !pending;
       event.preventDefault();
       event.stopImmediatePropagation();
     }
+  });
+  // Stopping the press leaves its click, which could still open another
+  // artifact in this one's place and take the text with it. A click from the
+  // keyboard or a script has no press, and its `detail` is 0.
+  const clickOfPress = useEffectEvent((event: MouseEvent) => {
+    if (!keptAtPress.current || event.detail === 0) return;
+    keptAtPress.current = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   });
   const hasDraft = draft !== null;
   useDiscardForReplacement(epicId, draft, dismiss);
@@ -268,9 +279,13 @@ export function AnchoredDraftPopover(
     if (!hasDraft || !focused || signOutQuestionOpen) return;
     window.addEventListener("keydown", keyDown);
     window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("click", clickOfPress, true);
+    window.addEventListener("auxclick", clickOfPress, true);
     return () => {
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("click", clickOfPress, true);
+      window.removeEventListener("auxclick", clickOfPress, true);
     };
   }, [hasDraft, focused, signOutQuestionOpen]);
   useLayoutEffect(() => {
@@ -322,7 +337,7 @@ export function AnchoredDraftPopover(
   }, [draft, paneContainer, insets, props.anchorElement]);
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
-    isCurrent: () => boolean,
+    isPageCurrent: () => boolean,
   ): Promise<CommentAnchor | null> => {
     const anchor = target.anchor;
     if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
@@ -342,11 +357,23 @@ export function AnchoredDraftPopover(
       setFailure({ draftId: target.draftId, computerNeeded: true });
       return null;
     }
+    const { selection } = target;
+    const insertion = { kind: "insert-tid-only" } as const;
+    /** Writes nothing: the server only looks for the element with this id. */
+    const findInserted = async (tid: string): Promise<CommentAnchor | null> => {
+      const found = await edit.mutateAsync({
+        selection: { ...selection, element: { ...selection.element, tid } },
+        edit: insertion,
+      });
+      if (found.ok) return { ...anchor, elementId: tid };
+      setFailure({ draftId: target.draftId, text: found.detail });
+      return null;
+    };
+    if (target.insertedId !== undefined) return findInserted(target.insertedId);
     const result = await edit.mutateAsync({
-      selection: target.selection,
-      edit: { kind: "insert-tid-only" },
+      selection,
+      edit: insertion,
     });
-    if (!isCurrent()) return null;
     if (!result.ok) {
       setFailure({ draftId: target.draftId, text: result.detail });
       return null;
@@ -358,6 +385,11 @@ export function AnchoredDraftPopover(
       });
       return null;
     }
+    // A later press uses this id: the page now differs from the one picked in,
+    // so the server would refuse to write another.
+    useAnchoredDraftStore
+      .getState()
+      .updateDraft(epicId, target.draftId, { insertedId: result.tid });
     if (
       props.onTidInserted !== undefined &&
       target.selection.element.marker !== null
@@ -371,7 +403,12 @@ export function AnchoredDraftPopover(
         sha256After: result.sha256After,
         splices: result.splices,
       });
-    return { ...anchor, elementId: result.tid };
+    // Traycer cloud can show the page with the new id before it answers, which
+    // loads the page again. The id is on the element that was picked, but
+    // someone else may have changed the page since.
+    return isPageCurrent()
+      ? { ...anchor, elementId: result.tid }
+      : findInserted(result.tid);
   };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
@@ -409,17 +446,14 @@ export function AnchoredDraftPopover(
       draft,
       props.captureFrameDocument,
     );
-    const isCurrent = () =>
-      currentHostClient.current?.getActiveHostId() === hostId &&
-      preparedCommentIsCurrent(epicId, draft, isFrameDocumentCurrent);
     let outcomeUnknown = false;
-    await prepareAnchor(draft, isCurrent)
+    await prepareAnchor(current, () => isFrameDocumentCurrent?.() ?? true)
       .then(async (anchor) => {
-        if (!isCurrent()) {
+        if (anchor === null || !preparedCommentIsCurrent(epicId, draft)) return;
+        if (currentHostClient.current?.getActiveHostId() !== hostId) {
           setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
           return;
         }
-        if (anchor === null) return;
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });
