@@ -11,13 +11,13 @@ import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useStageRestingPick } from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resolveLandingPlacement } from "@/lib/composer/landing-placement";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
@@ -78,31 +78,36 @@ function sandboxRow(state: SandboxState): HostScopeOption {
   });
 }
 
-/** The person's own computer serves; the sandbox's lease reads `sandbox`. */
-function publishFleet(sandbox: "ready" | "dead" | "gone"): void {
-  const own = { hostId: OWN, status: "ready" as const, dead: null };
-  const picked =
-    sandbox === "ready"
-      ? { hostId: SANDBOX, status: "ready" as const, dead: null }
-      : {
-          hostId: SANDBOX,
-          status: "dead" as const,
-          dead: { reason: "offline" as const },
-        };
-  useSelectionAuthorityStore.getState().applyKernelSnapshot({
-    attached: true,
-    targetHostId: OWN,
-    effectiveHostId: OWN,
-    servingPeer: { kind: "computer", hostId: OWN },
-    noPeerPresentation: null,
-    leases: sandbox === "gone" ? [own] : [own, picked],
-    fleetMembership: {
-      accountId: ACCOUNT,
-      complete: true,
-      hostIds: sandbox === "gone" ? [OWN] : [OWN, SANDBOX],
-    },
-    selectionRevision: 1,
+const OWN_ENTRY = {
+  hostId: OWN,
+  kind: "local",
+  teamOwned: false,
+  route: "relay",
+} as const;
+const SANDBOX_ENTRY = {
+  hostId: SANDBOX,
+  kind: "remote",
+  teamOwned: false,
+  route: "relay",
+} as const;
+
+/** The person's own computer and the sandbox, both connected. */
+function mountFleet() {
+  const authority = mountTestSelectionAuthority({
+    hosts: [OWN_ENTRY, SANDBOX_ENTRY],
+    accountId: ACCOUNT,
+    localHostId: OWN,
+    readyComputers: [OWN, SANDBOX],
   });
+  authority.publishRegistry([OWN, SANDBOX]);
+  return {
+    sandboxOffline: () => authority.goCold(SANDBOX),
+    sandboxBack: () => authority.connectComputer(SANDBOX),
+    sandboxGone: () => {
+      authority.publishFleet([OWN_ENTRY], OWN);
+      authority.publishRegistry([OWN]);
+    },
+  };
 }
 
 function pickSandbox(): void {
@@ -147,7 +152,6 @@ function pickedHostId(): string | undefined {
 
 function reset(): void {
   useSurfaceHostSelectionStore.getState().resetForTests();
-  useSelectionAuthorityStore.getState().reset();
   useStagedSandboxStore.setState({ bySurface: {} });
 }
 
@@ -171,13 +175,15 @@ afterEach(() => {
 
 describe("the computer picked on the Start page", () => {
   it("stays the picked sandbox when it falls asleep, and Send wakes it", () => {
-    publishFleet("ready");
+    const fleet = mountFleet();
     pickSandbox();
     const page = startPage(sandboxRow("awake"));
     expect(page.createsOn()).toBe(SANDBOX);
 
     // Its connection goes first; the list says why a moment later.
-    act(() => publishFleet("dead"));
+    act(() => {
+      fleet.sandboxOffline();
+    });
     expect(page.shownHostId()).toBe(SANDBOX);
     expect(page.createsOn()).toBe("refused");
 
@@ -189,13 +195,15 @@ describe("the computer picked on the Start page", () => {
     // Awake again, the same pick answers itself.
     page.list(sandboxRow("awake"));
     expect(stagedSandboxHostId()).toBe(SANDBOX);
-    act(() => publishFleet("ready"));
+    act(() => {
+      fleet.sandboxBack();
+    });
     expect(stagedSandboxHostId()).toBeNull();
     expect(page.createsOn()).toBe(SANDBOX);
   });
 
   it("creates the task on the person's own computer when the sleeping sandbox still holds its connection", () => {
-    publishFleet("ready");
+    mountFleet();
     pickSandbox();
     const page = startPage(sandboxRow("suspended"));
 
@@ -204,7 +212,7 @@ describe("the computer picked on the Start page", () => {
   });
 
   it("stages the sleeping sandbox again once a Send took its stage", () => {
-    publishFleet("dead");
+    mountFleet().sandboxOffline();
     pickSandbox();
     const page = startPage(sandboxRow("suspended"));
     act(() => useStagedSandboxStore.getState().clear(COMPOSER));
@@ -214,10 +222,12 @@ describe("the computer picked on the Start page", () => {
   });
 
   it("stays picked and refuses Send once the sandbox has left the account", () => {
-    publishFleet("ready");
+    const fleet = mountFleet();
     pickSandbox();
     const page = startPage(sandboxRow("awake"));
-    act(() => publishFleet("gone"));
+    act(() => {
+      fleet.sandboxGone();
+    });
     page.list(null);
 
     expect(pickedHostId()).toBe(SANDBOX);
@@ -226,7 +236,7 @@ describe("the computer picked on the Start page", () => {
   });
 
   it("drops the sleeping sandbox's stage when another computer is picked", () => {
-    publishFleet("dead");
+    mountFleet().sandboxOffline();
     pickSandbox();
     const page = startPage(sandboxRow("suspended"));
     act(() =>
