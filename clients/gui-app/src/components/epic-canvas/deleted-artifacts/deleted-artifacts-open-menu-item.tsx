@@ -15,7 +15,6 @@ import { useEpicOpenDeletedArtifacts } from "./use-epic-open-deleted-artifacts";
  */
 export function DeletedArtifactsOpenMenuItem(props: {
   readonly epicId: string;
-  readonly separated?: boolean;
 }) {
   const hostId = useEpicSessionHostId();
   const available = useDeletedArtifactsAvailable(hostId);
@@ -31,7 +30,7 @@ export function DeletedArtifactsOpenMenuItem(props: {
   if (!available && !computerNeeded) return null;
   return (
     <>
-      {props.separated ? <DropdownMenuSeparator /> : null}
+      <DropdownMenuSeparator />
       <DropdownMenuItem
         disabledReason={computerNeeded ? "Needs a connected computer" : null}
         onSelect={openDeletedArtifacts}

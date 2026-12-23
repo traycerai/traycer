@@ -187,3 +187,52 @@ test("places filters outside the feed for top, left and right layouts", async ({
     await expect(trigger).toHaveAccessibleDescription("Filters active");
   }
 });
+
+test("reserves feed space when a narrow top filter cannot fit beside it", async ({
+  page,
+}) => {
+  const shell = await openSurface(page, 800, {
+    name: "top",
+    page: "app-column-top",
+    query: "?placement=top&account=1",
+    trigger: "notifications-bell",
+    windows: [800],
+  });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+  });
+  const trigger = page.getByTestId("notifications-filter-trigger");
+  await trigger.click();
+  const menu = page.getByTestId("notifications-filter-menu");
+  await expect(menu).toBeVisible();
+  await nextFrames(page, 4);
+  await expect(menu).toHaveAttribute("data-side", /^(top|bottom)$/);
+  await expect
+    .poll(() =>
+      shell.evaluate((element) =>
+        Number.parseFloat(
+          element.style.getPropertyValue("--notification-filter-space"),
+        ),
+      ),
+    )
+    .toBeGreaterThan(0);
+  const scroll = page.getByTestId("notifications-feed-scrollport");
+  const [menuBox, scrollBox] = await Promise.all([
+    menu.boundingBox(),
+    scroll.boundingBox(),
+  ]);
+  if (menuBox === null || scrollBox === null)
+    throw new Error("Missing filter or feed");
+  expect(menuBox.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(800);
+  expect(scrollBox.y).toBeGreaterThanOrEqual(menuBox.y + menuBox.height - 1);
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect
+    .poll(() =>
+      shell.evaluate((element) =>
+        element.style.getPropertyValue("--notification-filter-space"),
+      ),
+    )
+    .toBe("");
+});

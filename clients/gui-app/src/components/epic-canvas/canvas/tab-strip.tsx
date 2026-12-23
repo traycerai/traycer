@@ -53,6 +53,7 @@ import {
   type TabSpan,
 } from "@/lib/canvas/tab-strip-scroll-target";
 import { mergeRefs } from "@/lib/merge-refs";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -453,10 +454,7 @@ export function TabStrip(props: TabStripProps) {
         data-testid="tab-strip"
         data-group-id={groupId}
         data-view-tab-id={tabId}
-        className={cn(
-          "relative flex shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
-          taskPane ? "h-10" : "h-9",
-        )}
+        className="relative flex h-9 shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas"
       >
         <div className="relative flex min-w-0 flex-1 items-stretch">
           <div
@@ -517,12 +515,14 @@ export function TabStrip(props: TabStripProps) {
           <HiddenTileTabs
             tabs={tabs}
             hiddenIds={hiddenIds}
+            activeTabId={activeTabId}
             getTabElement={getTabElement}
             fallbackFocusRef={scrollerRef}
-            onSelect={(tab) =>
+            onSelect={(instanceId) =>
               activateCanvasTile({
-                tab,
+                instanceId,
                 epicId,
+                viewTabId: tabId,
                 groupId,
                 onSelect: onSelectTab,
                 consume: consumeNotificationEntity,
@@ -555,22 +555,38 @@ export function TabStrip(props: TabStripProps) {
 }
 
 function activateCanvasTile({
-  tab,
+  instanceId,
   epicId,
+  viewTabId,
   groupId,
   onSelect,
   consume,
 }: {
-  readonly tab: EpicCanvasTileRef;
+  readonly instanceId: string;
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly groupId: string;
   readonly onSelect: (groupId: string, tabId: string) => void;
   readonly consume: NotificationEntityConsumer | null;
-}): void {
-  onSelect(groupId, tab.instanceId);
+}): boolean {
+  const before = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  const beforePane = before?.root ? findPaneById(before.root, groupId) : null;
+  if (!beforePane?.tabInstanceIds.includes(instanceId)) return false;
+  onSelect(groupId, instanceId);
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+  const pane = canvas?.root ? findPaneById(canvas.root, groupId) : null;
+  const tab = canvas?.tilesByInstanceId[instanceId];
+  if (
+    canvas?.activePaneId !== groupId ||
+    pane?.activeTabId !== instanceId ||
+    !tab
+  ) {
+    return false;
+  }
   if (consume !== null && (tab.type === "chat" || tab.type === "terminal")) {
     consume({ originHostId: tab.hostId, entity: { epicId, chatId: tab.id } });
   }
+  return true;
 }
 
 function TabStripTools(props: {
@@ -689,7 +705,9 @@ function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
       ? STATE_SLOT_TITLE_CLASS.taskPane
       : STATE_SLOT_TITLE_CLASS.other;
   }
-  return taskPane ? "min-w-[7ch] max-w-60 pr-5" : "min-w-[7ch] max-w-40";
+  return taskPane
+    ? "min-w-[7ch] max-w-60 pr-5"
+    : "min-w-[7ch] max-w-[calc(10rem+1.25rem)] pr-5";
 }
 
 /**
@@ -1269,8 +1287,9 @@ function TabItemBody(
   const selectTab = useCallback(() => {
     if (rename.isEditing) return;
     activateCanvasTile({
-      tab,
+      instanceId: tab.instanceId,
       epicId,
+      viewTabId: tabId,
       groupId,
       onSelect,
       consume: consumeNotificationEntity,
@@ -1282,6 +1301,7 @@ function TabItemBody(
     onSelect,
     rename.isEditing,
     tab,
+    tabId,
   ]);
 
   const handleDoubleClick = useCallback(() => {
@@ -1352,16 +1372,19 @@ function TabItemBody(
             data-testid={`tab-item-${tab.instanceId}`}
             data-tab-id={tab.instanceId}
             data-tab-title={displayTitle}
-            data-active={isActive ? "true" : "false"}
-            data-preview={isPreview ? "true" : "false"}
-            data-globally-active={isGloballyActive ? "true" : "false"}
+            data-tab-detail={
+              browserPresentation?.url ??
+              (tab.type === "workspace-file" ? tab.filePath : undefined)
+            }
+            data-active={String(isActive)}
+            data-preview={String(isPreview)}
+            data-globally-active={String(isGloballyActive)}
             onClick={selectTab}
             onDoubleClick={handleDoubleClick}
             onKeyDown={handleKeyDown}
             onAuxClick={handleAuxClick}
             // No fixed height: the tab stretches to the scroller's row, which
-            // is the strip's height less its border-b (35px in an ordinary
-            // pane, 39px in a task's). A tab as tall as the strip overflowed
+            // is the strip's height less its border-b. A tab as tall as the strip overflowed
             // that row by 1px, and because an overflow-x scroller computes
             // overflow-y to auto, the wheel scrolled the whole strip up and
             // down by that pixel. `pt-px` keeps the icon and title on the

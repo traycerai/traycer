@@ -54,6 +54,7 @@ import {
   PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS,
 } from "@/components/epic-canvas/pierre-tree-theme";
 import { flashSidebarElement } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
 import { getBasename } from "@/lib/path/cross-platform-path";
 import { NoMatchState } from "@/components/ui/empty-state";
@@ -563,7 +564,7 @@ function FileTreeBodyForResolvedHost(
     // `hide-non-matches`: the filter input below drops every row whose
     // name does not match, keeping only matches and their parents.
     fileTreeSearchMode: "hide-non-matches",
-    unsafeCSS: `${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}\n${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}\n${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}`,
+    unsafeCSS: `${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}\n${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}\n${isPhoneLayoutOnly() ? "" : PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}`,
     onSelectionChange: (selectedPaths) => {
       const selectedPath = selectedPaths.at(-1);
       if (selectedPath === undefined) return;

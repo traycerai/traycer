@@ -78,6 +78,52 @@ test("new terminal stays in the window when neither side fits", async ({
   }
 });
 
+test("new terminal flips with the panel and stays beside it after a divider move", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  for (const edge of ["left", "right"] as const) {
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?col=280&edge=${edge}&terminal=1`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "20px";
+    });
+    const panel = page.getByTestId("panel-column");
+    const move = async (left: number) => {
+      await panel.evaluate((element, x) => {
+        if (!(element instanceof HTMLElement))
+          throw new Error("Expected panel");
+        element.style.marginLeft = `${x}px`;
+        element.style.marginRight = "0";
+      }, left);
+      await nextFrames(page, 4);
+    };
+    await move(edge === "right" ? 360 : 640);
+    const trigger = page.getByTestId("epic-terminals-panel-add");
+    await trigger.click();
+    const picker = page.getByTestId("new-terminal-picker-popover");
+    await expect(picker).toBeVisible();
+    for (const x of edge === "right" ? [360, 640] : [640, 360]) {
+      await move(x);
+      const [panelBox, box] = await Promise.all([
+        panel.boundingBox(),
+        picker.boundingBox(),
+      ]);
+      if (panelBox === null || box === null)
+        throw new Error("Missing overlay bounds");
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(1280);
+      if (x === 360)
+        expect(box.x).toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+      else expect(box.x + box.width).toBeLessThanOrEqual(panelBox.x + 1);
+    }
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});
+
 test("artifact selection controls fit a narrow panel at large text", async ({
   page,
 }) => {
@@ -166,4 +212,32 @@ test("artifact actions open beyond either task panel edge", async ({
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
   }
+});
+
+test("artifact filter shows the All choice and checkbox column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${fixture("task-column")}?side=left`);
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.setSidebarWidthPx(280);
+    window.__taskColumnProbe?.setActivePanel("artifacts");
+  });
+  await page.getByRole("button", { name: "Filter artifacts" }).click();
+  await page.getByRole("menuitem", { name: /Status/ }).click();
+  const all = page.getByRole("menuitemcheckbox", { name: "All" });
+  await expect(all).toHaveAttribute("aria-checked", "true");
+  const todo = page.getByRole("menuitemcheckbox", { name: "Todo" });
+  await expect(
+    todo.locator('[data-slot="dropdown-menu-checkbox-item-indicator"]'),
+  ).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("artifact-status-filter.png"),
+    animations: "disabled",
+  });
+  await todo.click();
+  await expect(all).toHaveAttribute("aria-checked", "false");
+  await all.click();
+  await expect(all).toHaveAttribute("aria-checked", "true");
 });

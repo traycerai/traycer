@@ -89,7 +89,7 @@ import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import {
-  useColumnOverlayOffset,
+  useColumnOverlayGeometry,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -204,6 +204,7 @@ import {
 } from "@/hooks/epic/use-epic-node-mutations";
 import {
   DEFAULT_EPIC_NODE_NAMES,
+  EPIC_NODE_SENTENCE_NOUNS,
   isCreatableArtifactKind,
   isMarkdownArtifactKind,
   type EpicNodeKind,
@@ -1987,7 +1988,11 @@ function SidebarBulkDeleteController(props: {
       description={disclosure.description}
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}
-      actionLabel="Delete"
+      actionLabel={
+        pendingDeleteIds === null
+          ? "Delete"
+          : `Delete ${pendingDeleteIds.length} ${artifactRowNoun(pendingDeleteIds.length)}`
+      }
       isPending={deletePending}
       onConfirm={handleConfirmDelete}
     />
@@ -2049,9 +2054,9 @@ function describeSidebarBulkDeleteTitle(
     const record = recordById.get(ids[0]);
     return record === undefined
       ? "Delete selected item?"
-      : `Delete "${record.name}"?`;
+      : `Delete ${EPIC_NODE_SENTENCE_NOUNS[record.type]} “${record.name}”?`;
   }
-  return `Delete ${ids.length} selected ${artifactRowNoun(ids.length)}?`;
+  return `Delete ${ids.length} ${artifactRowNoun(ids.length)}?`;
 }
 
 /**
@@ -2431,11 +2436,14 @@ function ArtifactHeaderMoreMenu(props: {
   const mobile = useIsMobileViewport();
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const offset = useColumnOverlayOffset(
-    triggerRef,
-    mobile ? undefined : placement?.side,
-    menu.open,
-  );
+  const contentRef = useRef<HTMLDivElement>(null);
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile ? undefined : placement?.side,
+    open: menu.open,
+    minimumWidthRem: 13,
+  });
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2445,9 +2453,14 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        sideOffset={offset}
-        side={mobile ? "bottom" : (placement?.side ?? "right")}
-        align={mobile ? "end" : (placement?.align ?? "start")}
+        ref={contentRef}
+        sideOffset={geometry.offset}
+        side={mobile ? "bottom" : geometry.side}
+        align={
+          mobile || geometry.side === "bottom"
+            ? "end"
+            : (placement?.align ?? "start")
+        }
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         <DropdownMenuItem
@@ -2461,7 +2474,7 @@ function ArtifactHeaderMoreMenu(props: {
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
-        <DeletedArtifactsOpenMenuItem epicId={props.epicId} separated />
+        <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
       </DropdownMenuContent>
     </DropdownMenu>
   );

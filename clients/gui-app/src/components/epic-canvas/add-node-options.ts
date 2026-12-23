@@ -7,8 +7,8 @@ import {
 // bodies and empty canvases, which the host seeds and projects to disk.
 export const ADDABLE_TYPES: ReadonlyArray<EpicNodeKind> = [
   "chat",
-  "ticket",
   "spec",
+  "ticket",
   "story",
   "review",
   "canvas",

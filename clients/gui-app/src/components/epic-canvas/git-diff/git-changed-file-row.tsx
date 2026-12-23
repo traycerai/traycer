@@ -53,10 +53,10 @@ export function GitChangedFileStats(props: RowStatsProps): ReactNode {
       className={cn("shrink-0 items-center gap-1.5", props.className)}
       data-testid="git-changed-file-stats"
     >
-      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-success">
+      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-success git-ink-success">
         +{props.file.insertions}
       </span>
-      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-destructive">
+      <span className="shrink-0 text-ui-xs font-medium tabular-nums text-destructive git-ink-removed">
         -{props.file.deletions}
       </span>
       {props.file.isBinary ? (

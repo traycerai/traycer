@@ -1607,6 +1607,8 @@ html[data-chips-as-twins]
   /* The destructive role as TEXT, held to a lightness that also reads on its
      own tint; `text-destructive` resolves here, fills keep `--destructive`. */
   --destructive-text: oklch(from var(--destructive) min(l, 0.47) c h);
+  --git-removed-text: color-mix(in srgb, var(--destructive) 55%, black);
+  --git-renamed-text: color-mix(in srgb, var(--primary) 55%, black);
 
   /* The row under the pointer or the keyboard in a menu, picker or command
      list. A foreground alpha, because `--accent` is 1.05-1.4:1 against the
@@ -1631,6 +1633,8 @@ html[data-chips-as-twins]
 :root.dark {
   --press-scrim: #ffffff1a;
   --destructive-text: oklch(from var(--destructive) max(l, 0.76) c h);
+  --git-removed-text: color-mix(in srgb, var(--destructive) 20%, white);
+  --git-renamed-text: color-mix(in srgb, var(--primary) 20%, white);
   --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
   --row-highlight: color-mix(in srgb, var(--foreground) 12%, transparent);
   --raised-row-highlight: color-mix(in srgb, var(--foreground) 3%, transparent);
@@ -1651,10 +1655,19 @@ html[data-chips-as-twins]
 /* A lifted menu has less contrast left for another fill than its dialog or
    panel. Keep focused rows legible on that higher surface in every preset. */
 @media (min-width: 48rem) {
-  :root.dark {
+  :root:not(.traycer-phone-layout-only) .git-ink-success {
+    color: var(--success-foreground);
+  }
+  :root:not(.traycer-phone-layout-only) .git-ink-removed {
+    color: var(--git-removed-text);
+  }
+  :root:not(.traycer-phone-layout-only) .git-ink-renamed {
+    color: var(--git-renamed-text);
+  }
+  :root.dark:not(.traycer-phone-layout-only) {
     --raised-surface: color-mix(in srgb, var(--popover) 90%, var(--foreground));
   }
-  :root.dark
+  :root.dark:not(.traycer-phone-layout-only)
     :is(
       [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"]),
       [data-slot="dropdown-menu-sub-content"],

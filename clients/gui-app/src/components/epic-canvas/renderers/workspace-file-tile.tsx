@@ -1024,7 +1024,7 @@ function WorkspaceFilePath(props: {
       <span className="min-w-0 font-mono wrap-anywhere">{absolutePath}</span>
       <CopyPathButton
         path={absolutePath}
-        ariaLabel="Copy file path"
+        ariaLabel="Copy path"
         testId="workspace-file-copy-path"
         appearance="tooltip"
       />

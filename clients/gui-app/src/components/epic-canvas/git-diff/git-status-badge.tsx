@@ -4,10 +4,10 @@ import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 const toneClass: Record<StatusBadgeStyle["tone"], string> = {
-  success: "bg-success/10 text-success",
-  destructive: "bg-destructive/10 text-destructive",
+  success: "bg-success/10 text-success git-ink-success",
+  destructive: "bg-destructive/10 text-destructive git-ink-removed",
   muted: "bg-muted text-muted-foreground",
-  primary: "bg-primary/10 text-primary",
+  primary: "bg-primary/10 text-primary git-ink-renamed",
   warning: "bg-warning/10 text-warning-foreground",
 };
 

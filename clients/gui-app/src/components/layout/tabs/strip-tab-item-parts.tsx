@@ -12,6 +12,8 @@ import {
 } from "@/components/layout/tabs/tab-strip-context-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { StripTabItem, StripTabItemInput } from "./use-strip-tab-item";
+import { useMobileStripForm } from "./mobile-strip-form-context";
+import { useTaskListInDrawer } from "./side-strip/task-list-in-drawer";
 
 /** The tab's right-click (and long-press) menu around its trigger element. */
 export function StripTabContextMenu(props: {
@@ -19,6 +21,7 @@ export function StripTabContextMenu(props: {
     StripTabItem,
     | "displayTab"
     | "canEditTitle"
+    | "renameDisabledReason"
     | "titleBusy"
     | "canClose"
     | "close"
@@ -31,6 +34,8 @@ export function StripTabContextMenu(props: {
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
+  const mobileForm = useMobileStripForm();
+  const inDrawer = useTaskListInDrawer();
   const [open, setOpen] = useState(false);
   return (
     // `modal={false}` is load-bearing for Edit Title. A modal menu keeps a
@@ -74,6 +79,8 @@ export function StripTabContextMenu(props: {
         canCloseOtherTabs={input.canCloseOtherTabs}
         canOpenInNewWindow={input.canOpenInNewWindow}
         canEditTitle={item.canEditTitle}
+        renameDisabledReason={item.renameDisabledReason}
+        showUnavailableRename={mobileForm === null && !inDrawer}
         taskPinnedState={input.taskPinnedState}
         taskListPin={props.taskListPin}
         isTaskPinPending={input.isTaskPinPending}

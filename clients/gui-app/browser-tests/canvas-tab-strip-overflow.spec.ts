@@ -63,13 +63,65 @@ declare global {
       selected: string | null;
       opened: number;
       consumed: number;
+      consumedChatId: string | null;
+      closed: string | null;
     };
+    __removeTile: (id: string) => void;
   }
 }
 
 test.use({
   viewport: { width: VIEWPORT_WIDTH_PX, height: VIEWPORT_HEIGHT_PX },
   deviceScaleFactor: 1,
+});
+
+test("task and ordinary panes keep equal tab-strip height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const theme of ["light", "dark"]) {
+    const heights = [];
+    const accents = [];
+    for (const taskPane of [false, true]) {
+      await page.goto(
+        `${fixture("canvas-tab-strip-overflow")}?tabs=1&kind=chat&taskPane=${taskPane ? "1" : "0"}`,
+      );
+      await page.addStyleTag({
+        content:
+          "*, *::before, *::after { transition: none !important; animation: none !important; }",
+      });
+      await page.evaluate((mode) => {
+        document.documentElement.style.fontSize = "20px";
+        document.documentElement.classList.toggle("dark", mode === "dark");
+      }, theme);
+      await nextFrames(page, 2);
+      const strip = page.locator(STRIP);
+      await expect(strip).toBeVisible();
+      const box = await strip.boundingBox();
+      const accent = await page.getByTestId("tab-active-accent").boundingBox();
+      if (box === null || accent === null)
+        throw new Error("Missing tab strip or active line");
+      const visibleTitle = page.locator(
+        `${STRIP} [role="tab"] span[aria-hidden="true"] > span.truncate`,
+      );
+      const titleFits = await visibleTitle.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      );
+      expect(titleFits).toBe(true);
+      heights.push(box.height);
+      accents.push(accent.height);
+      await page.screenshot({
+        path: test
+          .info()
+          .outputPath(
+            `${theme}-${taskPane ? "task" : "ordinary"}-pane-strip.png`,
+          ),
+      });
+    }
+    expect(heights[0]).toBe(heights[1]);
+    expect(accents[0]).toBeGreaterThan(0);
+    expect(accents[0]).toBe(accents[1]);
+  }
 });
 
 test("reveals hidden tile tabs and opens a new tab on desktop", async ({
@@ -95,6 +147,12 @@ test("reveals hidden tile tabs and opens a new tab on desktop", async ({
     .poll(() => page.evaluate(() => window.__tileStripActions.selected))
     .toBe("fixture-chat-inst-19");
   expect(await page.evaluate(() => window.__tileStripActions.consumed)).toBe(1);
+  expect(
+    await page.evaluate(() => window.__tileStripActions.consumedChatId),
+  ).toBe("fixture-chat-19");
+  await expect(
+    page.getByTestId("tab-item-fixture-chat-inst-19"),
+  ).toHaveAttribute("aria-selected", "true");
   await page.locator(SCROLLER).evaluate((element) => {
     element.scrollLeft = element.scrollWidth;
   });
@@ -108,6 +166,140 @@ test("reveals hidden tile tabs and opens a new tab on desktop", async ({
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "New tab", exact: true }).click();
   expect(await page.evaluate(() => window.__tileStripActions.opened)).toBe(1);
+});
+
+test("a retired hidden chat cannot be selected or marked read", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=20&kind=chat`);
+  await page.getByTestId("hidden-tile-tabs").click();
+  const option = page.getByRole("option", { name: "Chat 19" });
+  await expect(option).toBeVisible();
+  await option.evaluate((element) => {
+    window.__removeTile("fixture-chat-inst-19");
+    if (!(element instanceof HTMLElement))
+      throw new Error("Expected an option");
+    element.click();
+  });
+  expect(
+    await page.evaluate(() => window.__tileStripActions.selected),
+  ).toBeNull();
+  expect(await page.evaluate(() => window.__tileStripActions.consumed)).toBe(0);
+  await expect(
+    page.getByTestId("tab-item-fixture-chat-inst-0"),
+  ).toHaveAttribute("aria-selected", "true");
+});
+
+test("keyboard selection reveals the already-active hidden tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=20&kind=chat`);
+  const scroller = page.locator(SCROLLER);
+  await scroller.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await nextFrames(page, 4);
+  await page.getByTestId("hidden-tile-tabs").click();
+  const search = page.getByRole("combobox", { name: "Search hidden tabs" });
+  await search.fill("Chat 0");
+  await expect(page.getByRole("option", { name: /^Chat 0/ })).toBeVisible();
+  await page.keyboard.press("Enter");
+  const active = page.getByTestId("tab-item-fixture-chat-inst-0");
+  await expect(active).toBeFocused();
+  const [tabBox, scrollBox] = await Promise.all([
+    active.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  if (tabBox === null || scrollBox === null)
+    throw new Error("Missing tab bounds");
+  expect(tabBox.x).toBeGreaterThanOrEqual(scrollBox.x - 1);
+  expect(tabBox.x + tabBox.width).toBeLessThanOrEqual(
+    scrollBox.x + scrollBox.width + 1,
+  );
+  expect(
+    await page.evaluate(() => window.__tileStripActions.consumedChatId),
+  ).toBe("fixture-chat-0");
+});
+
+test("a revealed preview can be promoted and closed on its real tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=20&kind=chat`);
+  const scroller = page.locator(SCROLLER);
+  await scroller.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await nextFrames(page, 4);
+  await page.getByTestId("hidden-tile-tabs").click();
+  await page
+    .getByRole("combobox", { name: "Search hidden tabs" })
+    .fill("Chat 0");
+  await page.keyboard.press("Enter");
+  const tab = page.getByTestId("tab-item-fixture-chat-inst-0");
+  await expect(tab).toHaveAttribute("data-preview", "true");
+  await tab.dblclick();
+  await expect(tab).toHaveAttribute("data-preview", "false");
+  await page.getByTestId("tab-close-fixture-chat-inst-0").click();
+  expect(await page.evaluate(() => window.__tileStripActions.closed)).toBe(
+    "fixture-chat-inst-0",
+  );
+  await expect(tab).toHaveCount(0);
+});
+
+test("hidden tab search ignores IDs and follows live titles in a long list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=150&kind=chat`);
+  const trigger = page.getByTestId("hidden-tile-tabs");
+  await expect(trigger).toContainText("99+");
+  await expect(trigger).toHaveAccessibleDescription(/hidden tabs/);
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Hidden tabs" });
+  const search = dialog.getByRole("combobox", { name: "Search hidden tabs" });
+  await search.fill("fixture-chat-inst-149");
+  await expect(dialog.getByRole("option")).toHaveCount(0);
+  await search.fill("Chat 149");
+  await expect(dialog.getByRole("option", { name: "Chat 149" })).toBeVisible();
+  await page
+    .getByTestId("tab-item-fixture-chat-inst-149")
+    .evaluate((element) => {
+      element.setAttribute("data-tab-title", "Updated delivery notes");
+    });
+  await nextFrames(page, 3);
+  await search.fill("Updated delivery");
+  await expect(
+    dialog.getByRole("option", { name: "Updated delivery notes" }),
+  ).toBeVisible();
+});
+
+test("an open hidden-tabs portal closes across the desktop breakpoint", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=20&kind=chat`);
+  await page.getByTestId("hidden-tile-tabs").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.setViewportSize({ width: 700, height: 900 });
+  await expect(page.getByRole("dialog")).toBeHidden();
+});
+
+test("closing the last hidden list by clicking outside keeps that focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(`${fixture("canvas-tab-strip-overflow")}?tabs=10&kind=chat`);
+  await page.getByTestId("hidden-tile-tabs").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await nextFrames(page, 4);
+  const outside = page.getByRole("button", { name: "New tab", exact: true });
+  await outside.click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(outside).toBeFocused();
 });
 
 interface StripState {

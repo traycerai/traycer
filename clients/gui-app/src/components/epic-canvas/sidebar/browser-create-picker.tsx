@@ -456,7 +456,11 @@ export function BrowserCreatePicker(props: {
                       aria-hidden
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
-                    <span aria-hidden className="min-w-0 truncate">
+                    <span
+                      aria-hidden
+                      data-slot="host-choice-name"
+                      className="min-w-0 truncate"
+                    >
                       {ambiguous ? choice.name : short}
                     </span>
                     <span className="sr-only">{choice.name}</span>

@@ -92,6 +92,30 @@ test.describe("the installed phone drawer at 320px", () => {
     await expect(failed.locator(".sr-only")).toHaveText("Failed");
   }
 
+  test("distinguishes the request and failure counts in forced colors", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ forcedColors: "active" });
+    const row = await openLocalPings(page, 320);
+    await assertPingsAndTitle(row);
+    const needs = row
+      .getByTestId("mobile-nav-task-needs-you-ping")
+      .locator("[aria-hidden]")
+      .first();
+    const failed = row
+      .getByTestId("mobile-nav-task-failed-ping")
+      .locator("[aria-hidden]");
+    const requestRadius = await needs.evaluate(
+      (element) => getComputedStyle(element).borderRadius,
+    );
+    const failure = await failed.evaluate((element) => ({
+      radius: getComputedStyle(element).borderRadius,
+      outline: getComputedStyle(element).outlineStyle,
+    }));
+    expect(failure.radius).not.toBe(requestRadius);
+    expect(failure.outline).not.toBe("none");
+  });
+
   async function itemVisibility(
     item: Locator,
   ): Promise<"whole" | "outside" | "partial"> {

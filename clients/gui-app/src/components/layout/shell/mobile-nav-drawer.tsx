@@ -20,6 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
 import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
+import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import type { TaskFailures } from "@/components/layout/tabs/side-strip/task-failures";
 import type { NeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
 import { TaskNeedsYouCountsScope } from "@/components/layout/tabs/side-strip/task-needs-you-counts-scope";
@@ -463,12 +464,14 @@ function drawerPingsFor(
   return (failed) =>
     needsYou !== null || failed !== null ? (
       <span className="flex shrink-0 items-center gap-1.5">
-        <TaskCountPings
-          needsYou={needsYou}
-          failed={failed}
-          dotOnly={false}
-          testIdPrefix="mobile-nav-task"
-        />
+        <TaskListInDrawerContext.Provider value>
+          <TaskCountPings
+            needsYou={needsYou}
+            failed={failed}
+            dotOnly={false}
+            testIdPrefix="mobile-nav-task"
+          />
+        </TaskListInDrawerContext.Provider>
       </span>
     ) : null;
 }

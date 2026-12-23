@@ -38,7 +38,7 @@ function CountPing(props: {
   const mobileForm = useMobileStripForm();
   const inDrawer = useTaskListInDrawer();
   const mobile = mobileForm !== null || inDrawer;
-  const showDot = props.dotOnly || !props.counted || mobile;
+  const showDot = !mobile && (props.dotOnly || !props.counted);
   return (
     <TooltipWrapper
       label={props.words}
@@ -64,21 +64,12 @@ function CountPing(props: {
                 : "justify-center rounded-full bg-warning px-1 text-black",
             )}
           >
-            {showDot ? (
-              <>
-                <NeedsYouDot />
-                {mobile && !props.dotOnly && props.counted && props.count > 1
-                  ? formatPingCount(props.count)
-                  : null}
-              </>
-            ) : (
-              formatPingCount(props.count)
-            )}
+            {showDot ? <NeedsYouDot /> : formatPingCount(props.count)}
           </span>
         ) : (
           <span
             aria-hidden
-            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-destructive px-1 text-overline leading-4 font-semibold text-destructive-foreground tabular-nums"
+            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-destructive px-1 text-overline leading-4 font-semibold text-destructive-foreground tabular-nums forced-colors:rounded-none forced-colors:outline forced-colors:outline-1"
           >
             {formatPingCount(props.count)}
           </span>

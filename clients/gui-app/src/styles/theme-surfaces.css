@@ -52,18 +52,80 @@
   --command-surface-background: transparent;
   background-color: var(--popover);
 }
-/* Menus and popovers sit one level above dialogs and panels. Keep this
-   after the shared bridge so its attribute selectors do not erase the lift. */
 @media (min-width: 48rem) {
-  [data-slot="popover-content"]:not(
-    :where([data-appearance="tooltip"], [data-appearance="callout"])
-  ),
-  [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"]),
-  [data-slot="dropdown-menu-sub-content"],
-  [data-slot="context-menu-content"],
-  [data-slot="context-menu-sub-content"],
-  [data-slot="select-content"] {
+  :root:not(.traycer-phone-layout-only)
+    [data-slot="input-group"]:is(
+      [data-variant="search"],
+      [data-variant="filter"]
+    ):not(:hover):not(:focus-within) {
+    border-color: transparent;
+    border-bottom-color: var(--control-border);
+  }
+  /* Keep the lift after the shared bridge so its selectors cannot erase it. */
+  :root:not(.traycer-phone-layout-only)
+    [data-slot="popover-content"]:not(
+      :where([data-appearance="tooltip"], [data-appearance="callout"])
+    ),
+  :root:not(.traycer-phone-layout-only)
+    [data-slot="dropdown-menu-content"]:not([data-appearance="touch-menu"]),
+  :root:not(.traycer-phone-layout-only) [data-slot="dropdown-menu-sub-content"],
+  :root:not(.traycer-phone-layout-only) [data-slot="context-menu-content"],
+  :root:not(.traycer-phone-layout-only) [data-slot="context-menu-sub-content"],
+  :root:not(.traycer-phone-layout-only) [data-slot="select-content"] {
     background-color: var(--raised-surface);
+  }
+
+  :root:not(.traycer-phone-layout-only)
+    :is(
+      [data-slot="dropdown-menu-content"],
+      [data-slot="dropdown-menu-sub-content"],
+      [data-slot="context-menu-content"],
+      [data-slot="context-menu-sub-content"],
+      [data-slot="select-content"]
+    )
+    :is(
+      [role="menuitem"],
+      [role="menuitemcheckbox"],
+      [role="menuitemradio"],
+      [role="option"]
+    ):focus-visible,
+  :root:not(.traycer-phone-layout-only)
+    [data-selection="flat"]
+    [data-slot="command-item"][data-selected="true"] {
+    outline: 2px solid var(--popover-foreground);
+    outline-offset: -2px;
+  }
+
+  :root:not(.dark):not(.traycer-phone-layout-only)
+    :is(
+      [data-slot="dropdown-menu-content"],
+      [data-slot="dropdown-menu-sub-content"],
+      [data-slot="context-menu-content"],
+      [data-slot="context-menu-sub-content"]
+    )
+    [data-variant="destructive"] {
+    color: color-mix(in srgb, var(--destructive) 65%, black);
+  }
+  :root.dark:not(.traycer-phone-layout-only)
+    :is(
+      [data-slot="dropdown-menu-content"],
+      [data-slot="dropdown-menu-sub-content"],
+      [data-slot="context-menu-content"],
+      [data-slot="context-menu-sub-content"]
+    )
+    [data-variant="destructive"] {
+    color: color-mix(in srgb, var(--destructive) 28%, white);
+  }
+  :root:not(.traycer-phone-layout-only)
+    :is(
+      [data-slot="dropdown-menu-content"],
+      [data-slot="dropdown-menu-sub-content"],
+      [data-slot="context-menu-content"],
+      [data-slot="context-menu-sub-content"]
+    )
+    [data-variant="destructive"]
+    > svg {
+    color: inherit;
   }
 }
 [data-composer-shell] {
@@ -204,6 +266,28 @@ code,
 }
 
 @media (forced-colors: active) {
+  @media (min-width: 48rem) {
+    :root:not(.traycer-phone-layout-only)
+      :is(
+        [data-slot="dropdown-menu-content"],
+        [data-slot="dropdown-menu-sub-content"],
+        [data-slot="context-menu-content"],
+        [data-slot="context-menu-sub-content"],
+        [data-slot="select-content"]
+      )
+      :is(
+        [role="menuitem"],
+        [role="menuitemcheckbox"],
+        [role="menuitemradio"],
+        [role="option"]
+      ):focus-visible,
+    :root:not(.traycer-phone-layout-only)
+      [data-selection="flat"]
+      [data-slot="command-item"][data-selected="true"] {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
   [data-slot="input-group"][data-variant="search"],
   [data-slot="input-group"][data-variant="filter"] {
     border-color: FieldText;

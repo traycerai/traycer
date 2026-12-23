@@ -98,12 +98,9 @@ describe("GitChangedFileRow panel density", () => {
     expect(screen.getByText("+3").className).not.toContain("emerald");
     expect(screen.getByText("-1").className).toContain("text-destructive");
     expect(screen.getByText("-1").className).not.toContain("text-red");
-    expect(screen.getByText("+3").parentElement?.className).toContain(
-      "absolute",
-    );
-    expect(screen.getByText("+3").parentElement?.className).not.toContain(
-      "z-10",
-    );
+    const stats = screen.getByTestId("git-changed-file-stats");
+    expect(stats.className).toContain("flex");
+    expect(stats.className).not.toContain("absolute");
   });
 
   it("keeps the whole file name in the row beside its folder", () => {
@@ -301,22 +298,6 @@ describe("GitChangedFileRow panel density", () => {
     // rendered at the larger inherited font size. `cn` only classifies it
     // because `cn.config.mjs` registers the `--text-*` tokens.
     expect(row.className).toContain("text-ui-sm");
-  });
-
-  it("reveals the counts in flow on a coarse pointer, where hover never fires", () => {
-    renderRow({
-      file: makeFile({ path: "src/app.tsx", previousPath: null }),
-      density: "panel",
-      active: false,
-      pathRanges: NO_HIGHLIGHT,
-    });
-
-    const stats = screen.getByText("+3").parentElement;
-    expect(stats?.className).toContain("group-hover:flex");
-    expect(stats?.className).toContain("pointer-coarse:flex");
-    // In flow, not the hover overlay: nothing may cover the row's tail on a
-    // surface where the overlay can never be dismissed by moving a cursor away.
-    expect(stats?.className).toContain("pointer-coarse:static");
   });
 
   it("gives touch rows the 44px tap target without changing mouse density", () => {

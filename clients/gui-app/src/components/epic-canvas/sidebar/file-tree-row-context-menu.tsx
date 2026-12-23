@@ -23,7 +23,7 @@ import {
   type PointerEvent,
   type ReactElement,
 } from "react";
-import { Copy } from "lucide-react";
+import { Copy, FileText } from "lucide-react";
 import { toast } from "sonner";
 import type { OpenPathsTarget } from "@traycer/protocol/host/editor/unary-schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -207,14 +207,17 @@ function FileTreeRowContextMenuContent(
     // right outcome for both row kinds.
     mutation.mutate({ editorId, paths: [absolutePath] });
   };
+  const canOpenInTraycer =
+    props.onOpenFile !== null && props.canOpenFile(row.treePath);
 
   return (
     <ContextMenuContent data-testid="epic-file-tree-row-menu">
-      {props.onOpenFile === null || !props.canOpenFile(row.treePath) ? null : (
+      {canOpenInTraycer ? (
         <ContextMenuItem onSelect={() => props.onOpenFile?.(row.treePath)}>
+          <FileText className="size-3.5" aria-hidden />
           Open
         </ContextMenuItem>
-      )}
+      ) : null}
       {openTargets.map((target) => {
         const Icon = OPEN_TARGET_ICONS[target.id];
         return (
@@ -241,7 +244,9 @@ function FileTreeRowContextMenuContent(
           </ContextMenuItem>
         );
       })}
-      {openTargets.length > 0 ? <ContextMenuSeparator /> : null}
+      {canOpenInTraycer || openTargets.length > 0 ? (
+        <ContextMenuSeparator />
+      ) : null}
       <ContextMenuItem
         data-testid="epic-file-tree-row-copy-path"
         onSelect={() => copyAbsolutePath(absolutePath)}

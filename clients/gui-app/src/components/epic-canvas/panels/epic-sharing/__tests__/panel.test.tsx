@@ -766,7 +766,7 @@ describe("<SharingPanel />", () => {
 
     renderSharingPanel();
 
-    expect(screen.getByText(/^Updated/)).toBeTruthy();
+    expect(screen.getByText("Updated just now")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("epic-sharing-refresh-button"));
 

@@ -41,6 +41,7 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { registerTabCloseLockPredicate } from "@/stores/tabs/tab-structural-lock";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recordNegotiatedHostManifest,
@@ -2227,9 +2228,56 @@ describe("<TabStrip />", () => {
     const separate = await screen.findByTestId("tab-separate-split-epic-e-a");
     expect(screen.queryByTestId("tab-arrange-split-epic-e-a")).toBeNull();
     expect(separate.parentElement?.dataset.slot).toBe("context-menu-content");
-    expect(screen.getByTestId("tab-close-left-epic-e-a")).not.toBeNull();
-    expect(screen.getByTestId("tab-close-right-epic-e-a")).not.toBeNull();
-    expect(screen.getByTestId("tab-swap-split-epic-e-a")).not.toBeNull();
+    const closeLeft = screen.getByTestId("tab-close-left-epic-e-a");
+    const closeRight = screen.getByTestId("tab-close-right-epic-e-a");
+    const swap = screen.getByTestId("tab-swap-split-epic-e-a");
+    const menu = separate.parentElement;
+    if (menu === null) throw new Error("Missing split menu");
+    const children = Array.from(menu.children);
+    expect(children.indexOf(closeLeft)).toBeGreaterThan(children.indexOf(swap));
+    expect(
+      children
+        .slice(children.indexOf(swap) + 1, children.indexOf(closeLeft))
+        .some((item) => item.getAttribute("role") === "separator"),
+    ).toBe(true);
+    expect(children.indexOf(closeRight)).toBeGreaterThan(
+      children.indexOf(closeLeft),
+    );
+  });
+
+  it("keeps a protected split close reachable without closing it", async () => {
+    seedSplitHeaderTabs();
+    const release = registerTabCloseLockPredicate(
+      (ref) => ref.id === EPIC_B.id,
+    );
+    try {
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
+      fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
+      const right = await screen.findByTestId("tab-close-right-epic-e-a");
+      expect(right.getAttribute("aria-disabled")).toBe("true");
+      expect(right.getAttribute("aria-describedby")).toBeTruthy();
+      right.focus();
+      expect(document.activeElement).toBe(right);
+      fireEvent.keyDown(right, { key: "Enter" });
+      expect(useTabsStore.getState().items[0]?.kind).toBe("split");
+      expect(screen.getByTestId("tab-epic-e-b")).toBeTruthy();
+      fireEvent.keyDown(right, { key: "Escape" });
+      const trigger = screen.getByTestId("split-quick-actions-split-a");
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const quick = await screen.findByTestId(
+        "split-quick-close-right-epic-e-a",
+      );
+      expect(quick.getAttribute("aria-disabled")).toBe("true");
+      quick.focus();
+      expect(document.activeElement).toBe(quick);
+      fireEvent.keyDown(quick, { key: "Enter" });
+      expect(useTabsStore.getState().items[0]?.kind).toBe("split");
+      expect(screen.getByTestId("tab-epic-e-b")).toBeTruthy();
+    } finally {
+      release();
+    }
   });
 
   it("shows leading quick split actions without shrinking the merged titles", async () => {
@@ -2350,8 +2398,7 @@ describe("<TabStrip />", () => {
     expect(tabRow.scrollLeft).toBe(80);
     expect(newTabButton.parentElement).not.toBe(tabRow);
     expect(tabCluster.className).toContain("max-w-full");
-    expect(tabCluster.className).toContain("flex-[0_1_auto]");
-    expect(tabCluster.className).not.toContain("flex-1");
+    expect(tabCluster.className).toContain("flex-1");
     expect(newTabButton.className).toContain("shrink-0");
   });
 
@@ -2710,7 +2757,7 @@ describe("<TabStrip />", () => {
     ).toBeNull();
   });
 
-  it("hides the header epic edit-title menu item when the task grants no role", async () => {
+  it("explains when the task grants no role for renaming", async () => {
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
     const router = buildRouter("/epics/e-a/e-a");
@@ -2729,7 +2776,9 @@ describe("<TabStrip />", () => {
     render(<RouterProvider router={viewerRouter} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
-    expect(screen.queryByText("Rename")).toBeNull();
+    const rename = screen.getByRole("menuitem", { name: "Rename" });
+    expect(rename.getAttribute("aria-disabled")).toBe("true");
+    expect(rename.getAttribute("aria-describedby")).toBeTruthy();
     expect(screen.getByText("Pin")).toBeDefined();
   });
 

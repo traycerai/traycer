@@ -315,25 +315,26 @@ function clearAllConfirmDescription(input: {
   if (cloudRowsStayBehind && input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except the cloud ones and " +
-      "notifications retained from an unavailable host. Those stay in the list."
+      "notifications retained from an unavailable host. Those stay in the list. " +
+      "Cleared notifications can include filtered and older items."
     );
   }
   if (cloudRowsStayBehind) {
     return (
       "This permanently clears every notification except the cloud ones, " +
       "which stay in the list. Clear all again once the cloud feed is " +
-      "connected and has loaded to remove them."
+      "connected and has loaded to remove them. Cleared notifications can include filtered and older items."
     );
   }
   if (input.hasRetainedHostRows) {
     return (
       "This permanently clears every notification except notifications " +
-      "retained from an unavailable host. Those stay in the list." +
+      "retained from an unavailable host. Those stay in the list. Cleared notifications can include filtered and older items." +
       reviewNoticeStays
     );
   }
   return (
-    "This permanently clears every notification currently visible in this feed." +
+    "This permanently clears notifications from the whole feed, including filtered and older notifications." +
     reviewNoticeStays
   );
 }
@@ -1009,6 +1010,7 @@ export function NotificationsPopover(
         <div
           ref={assignFeedScroll}
           className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+          style={{ marginTop: "var(--notification-filter-space, 0px)" }}
           data-testid="notifications-feed-scrollport"
         >
           {newArrivalCount > 0 && (

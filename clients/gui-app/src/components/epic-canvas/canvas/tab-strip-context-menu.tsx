@@ -165,14 +165,35 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       className="w-max [&_[data-slot=context-menu-item]]:whitespace-nowrap"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
+      {revealRow === null ? (
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
+      ) : (
+        <RevealRowInSidebarItem
+          row={revealRow}
+          onSelect={() => onRevealInSidebar(tab)}
+        />
+      )}
+      {onOpenUsage === null ? null : (
+        <ContextMenuItem onSelect={onOpenUsage}>
+          <LineChart className="size-4" />
+          Usage
+        </ContextMenuItem>
+      )}
       {canRename ? (
         <RenameItem onEditTitle={onEditTitle} offReason={renameOffReason} />
       ) : null}
+      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
+      {onCopyFilePath === null ? null : (
+        <ContextMenuItem onSelect={onCopyFilePath}>
+          <Copy className="size-4" />
+          Copy path
+        </ContextMenuItem>
+      )}
       <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
       >
-        <ChevronUp className="size-4" />
-        Split up
+        <ChevronRight className="size-4" />
+        Split right
       </ContextMenuItem>
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "vertical", false)}
@@ -187,32 +208,11 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
         Split left
       </ContextMenuItem>
       <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
+        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
       >
-        <ChevronRight className="size-4" />
-        Split right
+        <ChevronUp className="size-4" />
+        Split up
       </ContextMenuItem>
-      {onCopyFilePath === null ? null : (
-        <ContextMenuItem onSelect={onCopyFilePath}>
-          <Copy className="size-4" />
-          Copy path
-        </ContextMenuItem>
-      )}
-      {revealRow === null ? (
-        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
-      ) : (
-        <RevealRowInSidebarItem
-          row={revealRow}
-          onSelect={() => onRevealInSidebar(tab)}
-        />
-      )}
-      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
-      {onOpenUsage === null ? null : (
-        <ContextMenuItem onSelect={onOpenUsage}>
-          <LineChart className="size-4" />
-          Usage
-        </ContextMenuItem>
-      )}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
         Close <MenuChord chord={props.shortcutTargetsTab ? closeChord : null} />

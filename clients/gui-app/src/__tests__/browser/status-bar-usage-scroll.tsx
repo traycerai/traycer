@@ -114,6 +114,7 @@ export function StatusBarUsageScrollFixture(props: {
             >
               <StatusBarUsageTrigger
                 hostId={null}
+                providers={[]}
                 cluster={props.cluster}
                 display={display}
                 compact={false}

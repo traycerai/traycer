@@ -131,6 +131,30 @@ function menuByRole(
 }
 
 describe("buildApplicationMenu", () => {
+  it.each(["darwin", "linux"] as const)(
+    "hides update checks in development on %s",
+    (platform) => {
+      const state = buildState(platform);
+      for (const available of [false, true]) {
+        const menu = template(
+          buildApplicationMenu(
+            { ...state, canCheckForUpdates: available },
+            NO_ACTIONS,
+          ),
+        );
+        const help = menuByLabel(menu, "Help").submenu ?? [];
+        expect(help.some((item) => item.label === "Check for updates")).toBe(
+          available,
+        );
+        if (platform === "darwin") {
+          const app = menuByLabel(menu, "Traycer").submenu ?? [];
+          expect(app.some((item) => item.label === "Check for updates")).toBe(
+            available,
+          );
+        }
+      }
+    },
+  );
   it("assigns stable ids to every renderer-visible Windows submenu", () => {
     const items = template(
       buildApplicationMenu(buildState("win32"), NO_ACTIONS),

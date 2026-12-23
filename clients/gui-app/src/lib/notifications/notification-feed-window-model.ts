@@ -201,6 +201,12 @@ export function recentFeedItems(input: {
     );
   }
   for (const other of waiting) place(otherItem(other.feedId), other.at);
+  const groups = new Set(
+    items.flatMap((item) => (item.kind === "separator" ? [item.group] : [])),
+  );
+  if (groups.size === 1 && groups.has("earlier")) {
+    return items.filter((item) => item.kind !== "separator");
+  }
   return items;
 }
 

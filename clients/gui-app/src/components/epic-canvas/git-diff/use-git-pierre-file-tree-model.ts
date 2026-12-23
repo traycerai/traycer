@@ -15,7 +15,11 @@ import {
   gitChangedFileToPierreStatusEntry,
   mergeGitTreeExpandedDirectoryPaths,
 } from "@/lib/git/panel-file-rendering";
-import { GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS } from "@/components/epic-canvas/pierre-tree-theme";
+import {
+  GIT_PANEL_PIERRE_FILE_TREE_PHONE_CSS,
+  GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS,
+} from "@/components/epic-canvas/pierre-tree-theme";
+import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 
 interface GitPierreFileTreeModel {
   readonly model: PierreFileTreeModel;
@@ -83,7 +87,9 @@ export function useGitPierreFileTreeModel(
     stickyFolders: true,
     gitStatus,
     renderRowDecoration,
-    unsafeCSS: GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS,
+    unsafeCSS: isPhoneLayoutOnly()
+      ? GIT_PANEL_PIERRE_FILE_TREE_PHONE_CSS
+      : GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS,
   });
 
   useEffect(() => {

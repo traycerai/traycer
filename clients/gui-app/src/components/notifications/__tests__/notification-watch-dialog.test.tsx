@@ -1,4 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -33,16 +39,21 @@ it("saves task and thread overrides on their respective hosts", async () => {
   });
   const modes = new Map<string | null, NotificationWatchMode>();
   let failNextMute = true;
+  let releaseRetry: (() => void) | undefined;
+  const retryPending = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => String(++requestId),
     handlers: {
-      [method]: (request) => {
+      [method]: async (request) => {
         if (request.mode === "mute" && failNextMute) {
           failNextMute = false;
           throw new Error("Save failed");
         }
+        if (request.mode === "mute") await retryPending;
         if (request.mode !== undefined) modes.set(request.chatId, request.mode);
         return { mode: modes.get(request.chatId) ?? "automatic" };
       },
@@ -99,9 +110,24 @@ it("saves task and thread overrides on their respective hosts", async () => {
       name: "Notification settings · Carrier Retry",
     }),
   ).not.toBeNull();
+  await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
+  expect(
+    screen.getByRole("option", { name: "Task · Carrier Retry" }),
+  ).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(
+    screen
+      .getByRole("combobox", { name: "Notification level" })
+      .getAttribute("aria-describedby"),
+  ).toBeTruthy();
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
   );
+  expect(
+    screen
+      .getByRole("option", { name: "Mute" })
+      .getAttribute("aria-describedby"),
+  ).toBeTruthy();
   await user.click(screen.getByRole("option", { name: "Watch" }));
   await screen.findByText("Watch", { selector: '[data-slot="select-value"]' });
   await user.click(screen.getByRole("combobox", { name: "Notifications for" }));
@@ -109,10 +135,32 @@ it("saves task and thread overrides on their respective hosts", async () => {
   await user.click(
     await screen.findByRole("combobox", { name: "Notification level" }),
   );
-  expect(screen.getByText("Mute silences mentions too.")).not.toBeNull();
+  expect(
+    screen.getAllByText("Mute silences mentions too.").length,
+  ).toBeGreaterThan(0);
   await user.click(screen.getByRole("option", { name: "Mute" }));
   await screen.findByText("Couldn’t save your notification settings.");
-  await user.click(screen.getByRole("button", { name: "Retry" }));
+  const retry = screen.getByRole("button", { name: "Retry" });
+  act(() => {
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+  });
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "Retry" }).disabled,
+  ).toBe(true);
+  await waitFor(() =>
+    expect(
+      messenger.calls.filter(
+        (call) =>
+          call.method === method &&
+          typeof call.params === "object" &&
+          call.params !== null &&
+          "mode" in call.params &&
+          call.params.mode === "mute",
+      ),
+    ).toHaveLength(2),
+  );
+  releaseRetry?.();
   await screen.findByText("Mute", { selector: '[data-slot="select-value"]' });
   expect(
     messenger.calls.filter(

@@ -129,6 +129,27 @@ test.describe("ResourceMonitorPopover on a short viewport", () => {
   });
 });
 
+test("leaves no empty meter gap on phone when RAM share is unavailable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto(
+    `${fixture("popover-scroll-cap")}?surface=resources&noMemoryShare=1`,
+  );
+  await page.getByTestId("resource-monitor-header-button").click();
+  const popover = page.getByRole("dialog", { name: "Resources" });
+  await expect(popover).toBeVisible();
+  const meterRow = popover.getByTestId("resource-cpu-bar").locator("xpath=..");
+  await expect
+    .poll(() =>
+      meterRow.evaluate((element) => getComputedStyle(element).marginTop),
+    )
+    .toBe("0px");
+  await expect(
+    popover.getByRole("progressbar", { name: "Tracked RAM share" }),
+  ).toHaveCount(0);
+});
+
 test("keeps each resource meter under its own label", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${fixture("popover-scroll-cap")}?surface=resources`);
@@ -162,6 +183,14 @@ test("keeps each resource meter under its own label", async ({ page }) => {
   expect(cpuBar.left).toBeLessThan(memory.left);
   expect(ramBar.left).toBeGreaterThan(memory.left);
   expect(cpuBar.top).toBe(ramBar.top);
+  const memoryControl = popover
+    .getByText("Memory", { exact: true })
+    .locator('xpath=ancestor::*[@data-slot="tooltip-trigger"]');
+  await memoryControl.focus();
+  await expect(memoryControl).toBeFocused();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "Resident memory (RSS)",
+  );
   await page.screenshot({
     path: test.info().outputPath("resource-summary.png"),
   });

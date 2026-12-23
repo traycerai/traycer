@@ -587,6 +587,7 @@ export function RateLimitPopover({
           (target.closest('[data-testid="confirm-destructive-dialog"]') !==
             null ||
             target.closest('[data-slot="dialog-overlay"]') !== null ||
+            target.closest("[data-usage-failure-trigger]") !== null ||
             // The host switcher's own list is a nested Radix popover, so it
             // portals OUTSIDE this content and every click in it reads as an
             // interaction outside. Without this, opening the picker closed the
@@ -2162,6 +2163,19 @@ function SingleProfileRateLimitProviderBlock({
     isFetching: query.isFetching,
     refetch: query.refetch,
   });
+  const retryPending = useRef(false);
+  const retryUsage = (): void => {
+    if (retryPending.current || isRefreshing) return;
+    retryPending.current = true;
+    void refresh().then(
+      () => {
+        retryPending.current = false;
+      },
+      () => {
+        retryPending.current = false;
+      },
+    );
+  };
   const queryState: ProviderRateLimitQueryState = {
     isPending: query.isPending,
     isFetching: query.isFetching,
@@ -2258,13 +2272,7 @@ function SingleProfileRateLimitProviderBlock({
         profileId={null}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
-        onRetry={
-          fetchEligible
-            ? () => {
-                void refresh();
-              }
-            : null
-        }
+        onRetry={fetchEligible ? retryUsage : null}
       />
     </div>
   );
@@ -2483,11 +2491,12 @@ function ProfileRateLimitProviderBlock({
               }
               variant={variant}
               query={queries[index]}
-              foldedLocalUsage={
+              foldedLocalQuery={
                 target === foldedLocalSignIn
-                  ? passiveQueries[passiveTargets.length]?.data
+                  ? passiveQueries[passiveTargets.length]
                   : undefined
               }
+              foldedLocalFetchEligible={fetchEligibility.ambient}
               openOpenCodeModelProviders={openOpenCodeModelProviders}
               profileEnablementAvailable={profileEnablementAvailable}
               profileEnablementPending={profileEnablementPending(
@@ -2881,7 +2890,8 @@ function RateLimitProviderProfileRow({
   onSetShownOnStrip,
   variant,
   query,
-  foldedLocalUsage,
+  foldedLocalQuery,
+  foldedLocalFetchEligible,
   openOpenCodeModelProviders,
   profileEnablementAvailable,
   profileEnablementPending,
@@ -2908,14 +2918,9 @@ function RateLimitProviderProfileRow({
   readonly profileEnablementPending: boolean;
   readonly profileEnablementDisabledReason: string | null;
   readonly onSetProfileEnabled: (enabled: boolean) => void;
-  readonly foldedLocalUsage: ProviderRateLimitEnvelope | undefined;
-  readonly query: {
-    readonly isPending: boolean;
-    readonly isFetching: boolean;
-    readonly isError: boolean;
-    readonly data: ProviderRateLimitEnvelope | undefined;
-    readonly refetch: () => Promise<unknown>;
-  };
+  readonly foldedLocalQuery: RateLimitProfileQuery | undefined;
+  readonly foldedLocalFetchEligible: boolean;
+  readonly query: RateLimitProfileQuery;
 }): ReactNode {
   const client = useHostClient();
   const fetchScope = useProviderRateLimitFetchScope();
@@ -2934,22 +2939,43 @@ function RateLimitProviderProfileRow({
     fetchEligible,
     refetch: null,
   });
+  const retryPending = useRef(false);
+  const { displayedUsage, localDisplayed, displayedQuery, displayedEligible } =
+    chooseDisplayedProfileUsage(
+      query,
+      foldedLocalQuery,
+      fetchEligible,
+      foldedLocalFetchEligible,
+    );
   const retryUsage = (): void => {
+    if (!displayedEligible || displayedQuery.isFetching || retryPending.current)
+      return;
+    retryPending.current = true;
     const read =
       rateLimitFetchLane(providerId) === "ephemeralProcess"
         ? fetchProviderRateLimits(
             fetchScope,
-            { providerId, accountContext: DEFAULT_ACCOUNT_CONTEXT, profileId },
+            {
+              providerId,
+              accountContext: DEFAULT_ACCOUNT_CONTEXT,
+              profileId: localDisplayed ? null : profileId,
+            },
             { force: true },
           )
-        : query.refetch();
-    void refetchProvidersListAfterRefresh(fetchScope, [read]);
+        : displayedQuery.refetch();
+    void refetchProvidersListAfterRefresh(fetchScope, [read]).then(
+      () => {
+        retryPending.current = false;
+      },
+      () => {
+        retryPending.current = false;
+      },
+    );
   };
-  const displayedUsage = newestFoldedAccountUsage(query.data, foldedLocalUsage);
   const queryState: ProviderRateLimitQueryState = {
-    isPending: query.isPending,
-    isFetching: query.isFetching,
-    isError: query.isError,
+    isPending: displayedQuery.isPending,
+    isFetching: displayedQuery.isFetching,
+    isError: displayedQuery.isError,
     envelope: displayedUsage,
   };
   const state = resolvePopoverProviderRateLimitState(queryState);
@@ -2992,7 +3018,9 @@ function RateLimitProviderProfileRow({
                 ? profile.usageUpdatedAt
                 : (displayedUsage?.lastGoodAt ?? null)
             }
-            refreshing={query.isFetching || refreshProfileStatus.isPending}
+            refreshing={
+              displayedQuery.isFetching || refreshProfileStatus.isPending
+            }
             signedOut={signedOutWithoutUsage}
             notChecked={disabledWithoutUsage}
           />
@@ -3014,7 +3042,7 @@ function RateLimitProviderProfileRow({
       </div>
       <ProfileInventoryUsage
         profile={profile}
-        isFetching={query.isFetching}
+        isFetching={displayedQuery.isFetching}
         disabledWithoutUsage={disabledWithoutUsage}
         signedOutWithoutUsage={signedOutWithoutUsage}
         state={state}
@@ -3022,10 +3050,42 @@ function RateLimitProviderProfileRow({
         profileId={profileId}
         openOpenCodeModelProviders={openOpenCodeModelProviders}
         onSignIn={onSignIn}
-        onRetry={fetchEligible ? retryUsage : null}
+        onRetry={displayedEligible ? retryUsage : null}
       />
     </div>
   );
+}
+
+interface RateLimitProfileQuery {
+  readonly isPending: boolean;
+  readonly isFetching: boolean;
+  readonly isError: boolean;
+  readonly data: ProviderRateLimitEnvelope | undefined;
+  readonly refetch: () => Promise<unknown>;
+}
+
+function chooseDisplayedProfileUsage(
+  query: RateLimitProfileQuery,
+  local: RateLimitProfileQuery | undefined,
+  fetchEligible: boolean,
+  localFetchEligible: boolean,
+): {
+  readonly displayedUsage: ProviderRateLimitEnvelope | undefined;
+  readonly localDisplayed: boolean;
+  readonly displayedQuery: RateLimitProfileQuery;
+  readonly displayedEligible: boolean;
+} {
+  const displayedUsage = newestFoldedAccountUsage(query.data, local?.data);
+  const localDisplayed =
+    local !== undefined &&
+    displayedUsage === local.data &&
+    displayedUsage !== undefined;
+  return {
+    displayedUsage,
+    localDisplayed,
+    displayedQuery: localDisplayed ? local : query,
+    displayedEligible: localDisplayed ? localFetchEligible : fetchEligible,
+  };
 }
 
 /**

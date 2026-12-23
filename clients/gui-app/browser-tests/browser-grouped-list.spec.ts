@@ -2,6 +2,16 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+declare global {
+  interface Window {
+    __browserGroupedListProbe?: {
+      readonly ready: true;
+      readonly reset: () => void;
+      readonly setTheme: (mode: "light" | "dark") => void;
+    };
+  }
+}
+
 // The grouped browser list (`BrowsersPanelBody` and the task switcher's
 // `SwitcherBrowsersList`) in real Chrome, over a seeded three-device catalog.
 // What jsdom cannot decide is here: whether long device names, titles and URLs
@@ -255,12 +265,48 @@ test("the offline filter opens from the keyboard and returns focus on Escape", a
   const checkbox = menu.getByRole("menuitemcheckbox", {
     name: "Show offline hosts",
   });
-  const submenu = menu.getByRole("menuitem", { name: "Open links on" });
+  const submenu = menu.getByRole("menuitem", {
+    name: /^Open links on(?: .+)?$/,
+  });
+  await expect(submenu).toContainText("Default");
   expect((await boxOf(checkbox)).height).toBeLessThan(40);
   expect((await boxOf(submenu)).height).toBeLessThan(40);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(filter).toBeFocused();
+});
+
+test("shows the link host value within the filter at large text", async ({
+  page,
+}) => {
+  await openList(page, { width: 280, mobile: false });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "20px";
+  });
+  await page.getByTestId("epic-browsers-panel-filter").click();
+  const item = page.getByRole("menuitem", { name: "Open links on Default" });
+  await expect(item).toBeVisible();
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate(
+      (mode) => window.__browserGroupedListProbe?.setTheme(mode),
+      theme,
+    );
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${theme}\\b`),
+    );
+    await settleAnimations(page);
+    const itemBox = await boxOf(item);
+    const valueBox = await boxOf(
+      item.locator('span[aria-hidden="true"]').filter({ hasText: "Default" }),
+    );
+    expect(valueBox.x).toBeGreaterThanOrEqual(itemBox.x);
+    expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(
+      itemBox.x + itemBox.width,
+    );
+    await page.screenshot({
+      path: test.info().outputPath(`browser-filter-${theme}.png`),
+    });
+  }
 });
 
 test("search from the header field narrows to a matching device and reveals it", async ({

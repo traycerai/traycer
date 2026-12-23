@@ -407,7 +407,9 @@ describe("renderTile browser sessions host boundary", () => {
     const user = userEvent.setup();
     render(<BrowsersPanelActions epicId={EPIC_ID} tabId={VIEW_TAB_ID} />);
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
-    await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
+    );
     fireEvent.click(screen.getByRole("option", { name: /Pinned host/ }));
     expect(
       Object.values(useSurfaceHostSelectionStore.getState().selections),

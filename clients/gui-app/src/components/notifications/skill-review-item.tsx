@@ -77,7 +77,7 @@ export function SkillReviewEnvironmentItem(props: {
  * Drawn as a notification's row is: the row is where Up and Down land, and
  * Enter there opens it; inside it the body is the button that opens it, named
  * by its title and described by its detail, and beside it the age and the
- * tick, which reads it. Read, by its mark-read control, by opening it, by Mark all read or
+ * mark-read control. Read by that control, by opening it, by Mark all read or
  * by Clear, it is listed in Recent activity with the read look and no mark-read control,
  * until a newer request in its environment makes it unread again; it goes
  * only when nothing waits, for every reviewer once one decides.
@@ -113,7 +113,7 @@ function ReviewRow(props: {
     event.preventDefault();
     props.onReview();
   };
-  // The tick is disabled while its read is on its way, which would drop
+  // The mark-read control is disabled while its read is on its way, which would drop
   // keyboard focus out of the row. The row holds it instead, so Up and Down
   // still step on from here, and the row's removal hands it to the heading.
   const onMarkRead = (): void => {

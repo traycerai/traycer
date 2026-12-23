@@ -1,4 +1,5 @@
 import { MoreHorizontal } from "lucide-react";
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -14,7 +15,7 @@ import { useSidebarRowDropdownMount } from "@/components/epic-canvas/sidebar/use
 import { useUndrawnRowMenuTrigger } from "@/components/epic-canvas/sidebar/use-undrawn-row-menu-trigger";
 import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
 import {
-  useColumnOverlayOffset,
+  useColumnOverlayGeometry,
   useColumnOverlayPlacement,
 } from "@/components/layout/column-edge-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -57,11 +58,14 @@ export function SidebarRowMoreMenu(props: {
   const onCloseAutoFocus = useMenuAnchorHold(open);
   const placement = useColumnOverlayPlacement("row");
   const mobile = useIsMobileViewport();
-  const offset = useColumnOverlayOffset(
-    triggerRef,
-    mobile || props.drawn === null ? undefined : placement?.side,
+  const contentRef = useRef<HTMLDivElement>(null);
+  const geometry = useColumnOverlayGeometry({
+    trigger: triggerRef,
+    content: contentRef,
+    preferred: mobile || props.drawn === null ? undefined : placement?.side,
     open,
-  );
+    minimumWidthRem: 13,
+  });
   const triggerProps = {
     ref: triggerRef,
     ...triggerIdProps,
@@ -116,11 +120,14 @@ export function SidebarRowMoreMenu(props: {
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
-        sideOffset={offset}
-        side={
-          mobile || drawn === null ? undefined : (placement?.side ?? "right")
+        ref={contentRef}
+        sideOffset={geometry.offset}
+        side={mobile || drawn === null ? undefined : geometry.side}
+        align={
+          mobile || drawn === null || geometry.side === "bottom"
+            ? "end"
+            : (placement?.align ?? "start")
         }
-        align={mobile || drawn === null ? "end" : (placement?.align ?? "start")}
         className="w-max"
         onCloseAutoFocus={onCloseAutoFocus}
       >

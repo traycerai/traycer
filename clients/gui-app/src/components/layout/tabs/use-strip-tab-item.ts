@@ -162,6 +162,7 @@ export interface StripTabItem {
   readonly displayTab: HeaderTab;
   readonly canClose: boolean;
   readonly canEditTitle: boolean;
+  readonly renameDisabledReason: string | null;
   readonly titleBusy: boolean;
   readonly rename: InlineRename;
   readonly leaderBadge: StripTabLeaderBadge | null;
@@ -179,20 +180,22 @@ export interface StripTabItem {
  * epic renames on this machine's own disk and stays editable. Same rule and
  * exemption as the History rows and the mobile header.
  */
-function canEditEpicTabTitle(input: {
+function epicTabRenameDisabledReason(input: {
   readonly isEpicTab: boolean;
   readonly permissionRole: PermissionRole | null;
   readonly localHome: boolean;
   readonly cloudAuthorized: boolean;
   /** A moving task's title waits for the move to end. */
   readonly moving: boolean;
-}): boolean {
-  return (
-    input.isEpicTab &&
-    !input.moving &&
-    isEditableRole(input.permissionRole) &&
-    (input.localHome || input.cloudAuthorized)
-  );
+}): string | null {
+  if (!input.isEpicTab) return "This tab cannot be renamed";
+  if (input.moving) return "Wait until the task move finishes";
+  if (input.permissionRole === null) return "Task permissions are unavailable";
+  if (!isEditableRole(input.permissionRole))
+    return "You cannot rename this task";
+  if (!input.localHome && !input.cloudAuthorized)
+    return "Sign-in is not confirmed";
+  return null;
 }
 
 /**
@@ -289,13 +292,14 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   );
   const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
   const moving = useTaskMoveFreeze(tabEpicId ?? "") !== null;
-  const canEditTitle = canEditEpicTabTitle({
+  const renameDisabledReason = epicTabRenameDisabledReason({
     isEpicTab: tab.kind === "epic",
     permissionRole,
     localHome,
     cloudAuthorized,
     moving,
   });
+  const canEditTitle = renameDisabledReason === null;
   const canClose = tab.kind !== "epic" || tab.canClose;
   const displayTab = useMemo(
     () =>
@@ -542,6 +546,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     displayTab,
     canClose,
     canEditTitle,
+    renameDisabledReason,
     titleBusy,
     rename,
     leaderBadge,

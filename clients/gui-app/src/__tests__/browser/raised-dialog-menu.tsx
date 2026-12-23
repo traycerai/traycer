@@ -14,17 +14,23 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ThemePreset } from "@/lib/theme-presets";
 import "@/lib/theme-applier";
 import "@/index.css";
 
-function setPreset(preset: ThemePreset): void {
+function setPreset(preset: ThemePreset, mode: "light" | "dark"): void {
   useSettingsStore.getState().setThemePreset(preset);
-  useSettingsStore.getState().setTheme("dark");
+  useSettingsStore.getState().setTheme(mode);
 }
 Object.assign(window, { __setRaisedPreset: setPreset });
-setPreset("traycer-green");
+setPreset("traycer-green", "dark");
 const root = document.getElementById("root");
 if (root === null) throw new Error("Missing fixture root");
 createRoot(root).render(
@@ -45,6 +51,13 @@ createRoot(root).render(
             <SelectItem value="mute">Mute</SelectItem>
           </SelectContent>
         </Select>
+        <DropdownMenu>
+          <DropdownMenuTrigger>Account actions</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Settings</DropdownMenuItem>
+            <DropdownMenuItem variant="destructive">Sign out</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </DialogContent>
     </Dialog>
   </TooltipProvider>,

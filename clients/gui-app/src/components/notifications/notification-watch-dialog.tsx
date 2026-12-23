@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Bell } from "lucide-react";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -91,12 +91,14 @@ function WatchScope({
         <SelectTrigger
           id="notification-watch-scope"
           aria-label="Notifications for"
-          className="w-full"
+          className="w-full min-w-0"
         >
-          <SelectValue />
+          <SelectValue className="min-w-0" />
         </SelectTrigger>
         <SelectContent side="top">
-          <SelectItem value="task">All of {taskTitle}</SelectItem>
+          <SelectItem value="task" className="[&>span:last-child]:min-w-0">
+            <span className="min-w-0 truncate">Task · {taskTitle}</span>
+          </SelectItem>
           {chats.allIds.map((id) => {
             const chat = chats.byId[id];
             if (chat.chatKind !== "thread" && chat.chatKind !== "bot")
@@ -160,6 +162,25 @@ function WatchMode({
       },
     },
   });
+  const saving = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  const muteDescriptionId = useId();
+  const muteOptionDescriptionId = useId();
+  const submit = (mode: NotificationWatchMode, retry: boolean): void => {
+    if (saving.current || save.isPending) return;
+    saving.current = true;
+    if (retry) setRetrying(true);
+    void save.mutateAsync(mode).then(
+      () => {
+        saving.current = false;
+        setRetrying(false);
+      },
+      () => {
+        saving.current = false;
+        setRetrying(false);
+      },
+    );
+  };
   if (!supported || client === null)
     return (
       <p role="alert">
@@ -206,13 +227,14 @@ function WatchMode({
             value === "mentions" ||
             value === "mute"
           )
-            save.mutate(value);
+            submit(value, false);
         }}
       >
         <Label htmlFor="notification-watch-level">Notification level</Label>
         <SelectTrigger
           id="notification-watch-level"
           aria-label="Notification level"
+          aria-describedby={muteDescriptionId}
           className="w-full"
         >
           <SelectValue />
@@ -226,24 +248,38 @@ function WatchMode({
         </SelectTrigger>
         <SelectContent>
           {Object.entries(choices).map(([id, label]) => (
-            <SelectItem key={id} value={id}>
+            <SelectItem
+              key={id}
+              value={id}
+              aria-describedby={
+                id === "mute" ? muteOptionDescriptionId : undefined
+              }
+            >
               {label}
             </SelectItem>
           ))}
+          <span id={muteOptionDescriptionId} className="sr-only">
+            Mute silences mentions too.
+          </span>
         </SelectContent>
       </Select>
-      <p className="text-sm text-muted-foreground">
+      <p id={muteDescriptionId} className="text-sm text-muted-foreground">
         Mute silences mentions too.
       </p>
-      {save.isError ? (
+      {save.isError || retrying ? (
         <div role="alert" className="flex items-center gap-2">
-          <span>Couldn’t save your notification settings.</span>
+          <span>
+            {retrying
+              ? "Saving notification settings…"
+              : "Couldn’t save your notification settings."}
+          </span>
           <Button
             type="button"
             variant="outline"
             size="sm"
+            disabled={retrying || save.variables === undefined}
             onClick={() => {
-              save.mutate(save.variables);
+              if (save.variables !== undefined) submit(save.variables, true);
             }}
           >
             Retry

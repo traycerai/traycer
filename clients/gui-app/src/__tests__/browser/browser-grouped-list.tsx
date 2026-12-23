@@ -44,6 +44,7 @@ import {
 } from "@/stores/epics/panel-header-search-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
@@ -66,6 +67,7 @@ import { createPageQueryClient } from "./page-query-client";
 interface BrowserGroupedListProbe {
   readonly ready: true;
   readonly reset: () => void;
+  readonly setTheme: (mode: "light" | "dark") => void;
 }
 
 declare global {
@@ -309,7 +311,11 @@ function Panel(): ReactNode {
 
 export function Fixture(): ReactNode {
   useEffect(() => {
-    window.__browserGroupedListProbe = { ready: true, reset };
+    window.__browserGroupedListProbe = {
+      ready: true,
+      reset,
+      setTheme: (mode) => useSettingsStore.getState().setTheme(mode),
+    };
     return () => {
       window.__browserGroupedListProbe = undefined;
     };

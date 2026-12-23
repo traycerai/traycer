@@ -1,7 +1,12 @@
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { DndContext } from "@dnd-kit/core";
+import {
+  DndContext,
+  KeyboardSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -19,8 +24,13 @@ import { NotificationConsumptionContext } from "@/components/notifications/notif
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import {
+  EpicCanvasPointerSensor,
+  EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE,
+} from "@/components/epic-canvas/dnd/epic-canvas-pointer-sensor";
 import type { EpicCanvasDropPreview } from "@/components/epic-canvas/dnd/dnd";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
@@ -102,12 +112,8 @@ import { createPageQueryClient } from "./page-query-client";
  * - its default `null` context value is exactly what a blank tab reads. The
  * leader-badge keybinding context needs no provider either - it ships a real,
  * inert default (`DEFAULT_LEADER_STATE`, confirmed by reading
- * `keybinding-context.ts`). `<DndContext>` IS mounted below, matching the
- * sibling `tab-recovery.tsx` browser fixture's convention, even though
- * `useDraggable`/`useDroppable` do not throw without one (their own
- * `InternalContext` also ships a real default, `defaultInternalContext` in
- * `@dnd-kit/core`'s source) - it costs nothing and keeps drag/drop plumbing
- * inert rather than absent.
+ * `keybinding-context.ts`). `<DndContext>` uses the production pointer sensor
+ * and activation distance so ordinary clicks are not mistaken for drags.
  */
 
 const EPIC_ID = "fixture-epic";
@@ -118,12 +124,20 @@ const stripActions: {
   selected: string | null;
   opened: number;
   consumed: number;
+  consumedChatId: string | null;
+  closed: string | null;
 } = {
   selected: null,
   opened: 0,
   consumed: 0,
+  consumedChatId: null,
+  closed: null,
 };
-Object.assign(window, { __tileStripActions: stripActions });
+Object.assign(window, {
+  __tileStripActions: stripActions,
+  __removeTile: (id: string) =>
+    useEpicCanvasStore.getState().closeCanvasTab(VIEW_TAB_ID, GROUP_ID, id),
+});
 
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: FIXTURE_HOST_ID,
@@ -190,8 +204,11 @@ function seedCanvas(tiles: readonly EpicCanvasTileRef[]): void {
 export function CanvasTabStripOverflowFixture(props: {
   readonly tiles: readonly EpicCanvasTileRef[];
 }): React.ReactElement {
-  const firstTile = props.tiles.at(0);
-  if (firstTile === undefined) {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  const pane = canvas?.root ? findPaneById(canvas.root, GROUP_ID) : null;
+  if (canvas === undefined || pane === null || props.tiles.length === 0) {
     throw new Error(
       "canvas-tab-strip-overflow fixture requires at least one tile",
     );
@@ -201,13 +218,27 @@ export function CanvasTabStripOverflowFixture(props: {
       epicId={EPIC_ID}
       tabId={VIEW_TAB_ID}
       groupId={GROUP_ID}
-      tabs={props.tiles}
-      activeTabId={firstTile.instanceId}
-      onSelectTab={(_groupId, id) => {
+      tabs={pane.tabInstanceIds.flatMap((id) => {
+        const tile = canvas.tilesByInstanceId[id];
+        return tile === undefined ? [] : [tile];
+      })}
+      activeTabId={pane.activeTabId}
+      taskPane={
+        new URLSearchParams(window.location.search).get("taskPane") === "1"
+      }
+      onSelectTab={(groupId, id) => {
         stripActions.selected = id;
+        useEpicCanvasStore
+          .getState()
+          .setActiveTileTab(VIEW_TAB_ID, groupId, id);
       }}
-      onCloseTab={() => undefined}
-      onPromotePreview={() => undefined}
+      onCloseTab={(groupId, id) => {
+        stripActions.closed = id;
+        useEpicCanvasStore.getState().closeCanvasTab(VIEW_TAB_ID, groupId, id);
+      }}
+      onPromotePreview={(groupId) =>
+        useEpicCanvasStore.getState().promotePreviewInTab(VIEW_TAB_ID, groupId)
+      }
       onSplit={() => undefined}
       onCloseGroup={() => undefined}
       onOpenBlankTab={() => {
@@ -299,6 +330,18 @@ const epicHandle = openStoreForTest({
 
 const queryClient = createPageQueryClient();
 
+function FixtureDnd(props: {
+  readonly children: React.ReactNode;
+}): React.ReactElement {
+  const sensors = useSensors(
+    useSensor(EpicCanvasPointerSensor, {
+      activationConstraint: { distance: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE },
+    }),
+    useSensor(KeyboardSensor),
+  );
+  return <DndContext sensors={sensors}>{props.children}</DndContext>;
+}
+
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 createRoot(container).render(
@@ -319,14 +362,15 @@ createRoot(container).render(
         >
           <TooltipProvider>
             <NotificationConsumptionContext.Provider
-              value={() => {
+              value={({ entity }) => {
                 stripActions.consumed += 1;
+                stripActions.consumedChatId = entity.chatId ?? null;
               }}
             >
               <EpicSessionContext.Provider value={epicHandle}>
-                <DndContext>
+                <FixtureDnd>
                   <CanvasTabStripOverflowFixture tiles={tiles} />
-                </DndContext>
+                </FixtureDnd>
               </EpicSessionContext.Provider>
             </NotificationConsumptionContext.Provider>
           </TooltipProvider>

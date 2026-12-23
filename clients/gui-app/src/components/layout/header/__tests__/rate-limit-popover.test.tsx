@@ -1934,6 +1934,7 @@ describe("<RateLimitPopover /> rail", () => {
           <Popover>
             <StatusBarUsageTrigger
               hostId={null}
+              providers={[]}
               cluster={{ kind: "segments", segments: [stale, live] }}
               display={{
                 percentMode: "used",
@@ -1982,6 +1983,27 @@ describe("<RateLimitPopover /> rail", () => {
   });
 
   it("opens the failed profile in Overview from the secondary warning", async () => {
+    const scrolled: string[] = [];
+    const originalScroll = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollIntoView",
+    );
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: function (this: Element) {
+        scrolled.push(this.getAttribute("data-testid") ?? "");
+      },
+    });
+    onTestFinished(() => {
+      if (originalScroll === undefined)
+        Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      else
+        Object.defineProperty(
+          Element.prototype,
+          "scrollIntoView",
+          originalScroll,
+        );
+    });
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
     configureTwoAccountProviders();
     mocks.results[resultKey("codex", "work-profile")] = degradedRetainedResult(
@@ -2016,6 +2038,7 @@ describe("<RateLimitPopover /> rail", () => {
           <Popover>
             <StatusBarUsageTrigger
               hostId={null}
+              providers={[]}
               cluster={{ kind: "segments", segments: [healthy, failed] }}
               display={{
                 percentMode: "used",
@@ -2049,6 +2072,9 @@ describe("<RateLimitPopover /> rail", () => {
       "rate-limit-profile-card-codex-work-profile",
     );
     expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    await waitFor(() =>
+      expect(scrolled).toContain("rate-limit-profile-card-codex-work-profile"),
+    );
     expect(within(card).getByText("Couldn’t refresh usage.")).toBeTruthy();
     expect(within(card).getByRole("button", { name: "Retry" })).toBeTruthy();
   });
@@ -3725,6 +3751,124 @@ describe("<RateLimitPopover /> per-provider states", () => {
     expect(mocks.fetchProviderRateLimits).toHaveBeenCalled();
     expect(document.querySelectorAll(".opacity-60").length).toBeGreaterThan(0);
   });
+
+  it.each(["codex", "kilocode"] as const)(
+    "retries the displayed folded local %s reading once, on its own key",
+    async (providerId) => {
+      const snapshot: AvailableProviderRateLimits =
+        providerId === "codex"
+          ? codexReady()
+          : {
+              provider: "kilocode",
+              available: true,
+              creditBalance: 9,
+              passState: null,
+            };
+      const managed = providerProfile({
+        profileId: "work",
+        kind: "managed",
+        label: "Work",
+        tier: null,
+        usageUpdatedAt: NOW - 100_000,
+      });
+      mocks.configured = [
+        {
+          providerId,
+          lane: providerId === "codex" ? "ephemeralProcess" : "httpFetch",
+          profiles: [{ ...managed, terminalOnThisComputer: true }],
+          fetchEligibility: { ambient: true, managedProfiles: true },
+        },
+      ];
+      const managedQuery = readyResult(snapshot);
+      const localQuery = degradedRetainedResult(snapshot, "timeout");
+      if (localQuery.data === undefined || managedQuery.data === undefined)
+        throw new Error("Missing usage");
+      managedQuery.data = { ...managedQuery.data, lastGoodAt: NOW - 200_000 };
+      localQuery.data = { ...localQuery.data, lastGoodAt: NOW - 10_000 };
+      let settle: (() => void) | undefined;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      localQuery.refetch = vi.fn(() => pending);
+      mocks.fetchProviderRateLimits = vi.fn(() => pending);
+      mocks.refetchProvidersListAfterRefresh = vi.fn(async (_scope, reads) => {
+        await Promise.allSettled(reads);
+      });
+      mocks.results = {
+        [resultKey(providerId, "work")]: managedQuery,
+        [resultKey(providerId, null)]: localQuery,
+      };
+      renderPopover();
+      mocks.fetchProviderRateLimits.mockClear();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      if (providerId === "codex") {
+        expect(mocks.fetchProviderRateLimits).toHaveBeenCalledOnce();
+        expect(mocks.fetchProviderRateLimits).toHaveBeenCalledWith(
+          fetchScope,
+          {
+            providerId,
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            profileId: null,
+          },
+          { force: true },
+        );
+      } else {
+        expect(localQuery.refetch).toHaveBeenCalledOnce();
+        expect(managedQuery.refetch).not.toHaveBeenCalled();
+      }
+      expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledOnce();
+      settle?.();
+      await waitFor(() =>
+        expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledOnce(),
+      );
+    },
+  );
+
+  it.each(["codex", "kilocode"] as const)(
+    "coalesces a profile-less %s Retry until its read settles",
+    (providerId) => {
+      const snapshot: AvailableProviderRateLimits =
+        providerId === "codex"
+          ? codexReady()
+          : {
+              provider: "kilocode",
+              available: true,
+              creditBalance: 9,
+              passState: null,
+            };
+      let settle: (() => void) | undefined;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      const result = degradedRetainedResult(snapshot, "timeout");
+      const refetch = vi.fn(() => pending);
+      result.refetch = refetch;
+      mocks.configured = [
+        {
+          providerId,
+          lane: providerId === "codex" ? "ephemeralProcess" : "httpFetch",
+          profiles: undefined,
+        },
+      ];
+      mocks.results = { [providerId]: result };
+      mocks.fetchProviderRateLimits = vi.fn(() => pending);
+      mocks.refetchProvidersListAfterRefresh = vi.fn(async (_scope, reads) => {
+        await Promise.allSettled(reads);
+      });
+      renderPopover();
+      mocks.fetchProviderRateLimits.mockClear();
+      refetch.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      if (providerId === "codex")
+        expect(mocks.fetchProviderRateLimits).toHaveBeenCalledOnce();
+      else expect(refetch).toHaveBeenCalledOnce();
+      expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledOnce();
+      settle?.();
+    },
+  );
 
   it("replaces the picture entirely (no dimmed data) for an authoritative unavailable reason, even with a lastGood on hand", () => {
     // `rate_limits_not_available` (and friends) are account-capability

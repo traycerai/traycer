@@ -87,19 +87,19 @@ export const PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS = `
   :host {
     --trees-font-family: var(--traycer-font-ui);
     --trees-git-modified-color: var(--warning-foreground);
+    --trees-git-added-color: var(--success-foreground);
+    --trees-git-untracked-color: var(--success-foreground);
+    --trees-git-deleted-color: var(--git-removed-text);
+    --trees-git-renamed-color: var(--git-renamed-text);
   }
 }
 `;
 
-export const GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS = `
-${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}
-${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}
-${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}
-
+const GIT_PANEL_DESKTOP_CSS = `
 @media (min-width: 768px) {
   :host {
-    --git-delta-added: var(--success);
-    --git-delta-deleted: var(--destructive);
+    --git-delta-added: var(--success-foreground);
+    --git-delta-deleted: var(--trees-git-deleted-color);
   }
   [data-item-type="file"] > [data-item-section="git"] {
     order: 1;
@@ -119,19 +119,21 @@ ${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}
   }
   [data-item-git-status="added"] > [data-item-section="git"],
   [data-item-git-status="untracked"] > [data-item-section="git"] {
-    color: var(--success);
+    color: var(--success-foreground);
     background: color-mix(in srgb, var(--success) 10%, transparent);
   }
   [data-item-git-status="deleted"] > [data-item-section="git"] {
-    color: var(--destructive);
+    color: var(--trees-git-deleted-color);
     background: color-mix(in srgb, var(--destructive) 10%, transparent);
   }
   [data-item-git-status="renamed"] > [data-item-section="git"] {
-    color: var(--primary);
+    color: var(--trees-git-renamed-color);
     background: color-mix(in srgb, var(--primary) 10%, transparent);
   }
 }
+`;
 
+const GIT_PANEL_SHARED_CSS = `
 [data-item-type="file"] [data-item-section="icon"] {
   opacity: 0.9;
 }
@@ -167,3 +169,6 @@ button[data-type="item"]:hover,
   background: color-mix(in oklab, var(--accent) 50%, transparent) !important;
 }
 `;
+
+export const GIT_PANEL_PIERRE_FILE_TREE_PHONE_CSS = `${PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS}\n${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}\n${GIT_PANEL_SHARED_CSS}`;
+export const GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS = `${GIT_PANEL_PIERRE_FILE_TREE_PHONE_CSS}\n${PIERRE_FILE_TREE_DESKTOP_TYPOGRAPHY_CSS}\n${GIT_PANEL_DESKTOP_CSS}`;

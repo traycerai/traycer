@@ -82,6 +82,8 @@ export function NotificationFilterMenu(
 ): ReactNode {
   const mobile = useIsMobileViewport();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const reservedSpace = useRef(0);
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<{
     side: "left" | "right" | "bottom";
@@ -111,6 +113,23 @@ export function NotificationFilterMenu(
         offset: Math.max(4, button.left - box.left + 4),
       };
     else next = { side: "bottom", offset: 4 };
+    const scrollport = feed.querySelector<HTMLElement>(
+      '[data-testid="notifications-feed-scrollport"]',
+    );
+    const content = contentRef.current;
+    if (scrollport !== null) {
+      const baseline =
+        scrollport.getBoundingClientRect().top - reservedSpace.current;
+      const contentBox = content?.getBoundingClientRect();
+      const space =
+        next.side === "bottom" && contentBox !== undefined
+          ? Math.max(0, Math.ceil(contentBox.bottom - baseline + 4))
+          : 0;
+      if (space !== reservedSpace.current) {
+        reservedSpace.current = space;
+        feed.style.setProperty("--notification-filter-space", `${space}px`);
+      }
+    }
     setPlacement((previous) =>
       previous.side === next.side && previous.offset === next.offset
         ? previous
@@ -122,15 +141,16 @@ export function NotificationFilterMenu(
     const feed = triggerRef.current?.closest<HTMLElement>(
       "[data-notification-center]",
     );
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(measure);
-    if (feed !== null && feed !== undefined) observer?.observe(feed);
-    window.addEventListener("resize", measure);
+    let frame = 0;
+    const update = () => {
+      measure();
+      frame = requestAnimationFrame(update);
+    };
+    update();
     return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
+      cancelAnimationFrame(frame);
+      feed?.style.removeProperty("--notification-filter-space");
+      reservedSpace.current = 0;
     };
   }, [open, mobile, measure]);
   const isDefault =
@@ -176,6 +196,7 @@ export function NotificationFilterMenu(
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
+        ref={contentRef}
         side={mobile ? "bottom" : placement.side}
         sideOffset={mobile ? 4 : placement.offset}
         align={mobile || placement.side === "bottom" ? "end" : "start"}

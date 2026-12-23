@@ -33,33 +33,49 @@ test.use({
   deviceScaleFactor: 1,
 });
 
-test("the tab menu fits its longest label and shortcut on one line", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await openChatStrip(page);
-  await page
-    .locator(`${STRIP} [role="tab"]`)
-    .first()
-    .click({ button: "right" });
-  const item = page.getByRole("menuitem", { name: /Close to the right/ });
-  await expect(item).toBeVisible();
-  const geometry = await item.evaluate((element) => {
-    const label = [...element.childNodes].find((node) =>
-      node.textContent?.includes("Close to the right"),
-    );
-    if (label === undefined) throw new Error("Missing close label");
-    const range = document.createRange();
-    range.selectNodeContents(label);
-    return {
-      lines: range.getClientRects().length,
-      clipped: element.scrollWidth > element.clientWidth,
-    };
+for (const theme of ["light", "dark"] as const) {
+  test(`the tab menu fits its longest label and shortcut on one line in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openChatStrip(page);
+    await page.evaluate((mode) => {
+      document.documentElement.classList.toggle("dark", mode === "dark");
+    }, theme);
+    await page
+      .locator(`${STRIP} [role="tab"]`)
+      .first()
+      .click({ button: "right" });
+    const menuItems = await page.getByRole("menuitem").allTextContents();
+    const position = (label: string): number =>
+      menuItems.findIndex((text) => text.trim().startsWith(label));
+    expect(position("Rename")).toBeGreaterThanOrEqual(0);
+    expect(position("Rename")).toBeLessThan(position("Split right"));
+    expect(position("Split right")).toBeLessThan(position("Split down"));
+    expect(position("Split down")).toBeLessThan(position("Split left"));
+    expect(position("Split left")).toBeLessThan(position("Split up"));
+    expect(position("Split up")).toBeLessThan(position("Close"));
+    const item = page.getByRole("menuitem", { name: /Close to the right/ });
+    await expect(item).toBeVisible();
+    const geometry = await item.evaluate((element) => {
+      const label = [...element.childNodes].find((node) =>
+        node.textContent?.includes("Close to the right"),
+      );
+      if (label === undefined) throw new Error("Missing close label");
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return {
+        lines: range.getClientRects().length,
+        clipped: element.scrollWidth > element.clientWidth,
+      };
+    });
+    expect(geometry.lines).toBe(1);
+    expect(geometry.clipped).toBe(false);
+    await page.screenshot({
+      path: test.info().outputPath(`tab-menu-${theme}.png`),
+    });
   });
-  expect(geometry.lines).toBe(1);
-  expect(geometry.clipped).toBe(false);
-  await page.screenshot({ path: test.info().outputPath("tab-menu.png") });
-});
+}
 
 interface InputTrace {
   readonly mounted: number;

@@ -133,7 +133,11 @@ function SharingPanelHeader(props: SharingRefreshProps) {
 
 function LastFetchedLabel(props: { readonly timestamp: number }) {
   const relative = useRelativeTimestamp(props.timestamp);
-  return <>Updated {relative}</>;
+  const sentenceTime =
+    relative === "Just now" || relative === "Yesterday"
+      ? relative.toLowerCase()
+      : relative;
+  return <>Updated {sentenceTime}</>;
 }
 
 function PanelSection(props: {

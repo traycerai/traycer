@@ -1631,7 +1631,15 @@ function ResourceMonitorPanel(props: {
                 />
                 <HostRamShareMetric app={projection.app} summary={summary} />
               </div>
-              <div className="mt-3 md:grid md:grid-cols-3 md:gap-3">
+              <div
+                className={cn(
+                  "md:mt-3 md:grid md:grid-cols-3 md:gap-3",
+                  hostMemorySharePercent(
+                    summary.memoryBytes,
+                    projection.app,
+                  ) !== null && "mt-3",
+                )}
+              >
                 <HostCpuShareBar summary={summary} />
                 <div className="hidden md:block" />
                 <HostRamShareBar app={projection.app} summary={summary} />

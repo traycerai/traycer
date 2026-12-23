@@ -52,6 +52,11 @@ function buildAppMenu(
   if (state.platform !== "darwin") {
     return [];
   }
+  const updates = [
+    ...hostUpdateItems(state, actions),
+    ...restartHostItems(state, actions),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+  ];
   return [
     {
       label: state.appName,
@@ -64,10 +69,12 @@ function buildAppMenu(
         { type: "separator" },
         settingsItem(state.platform, actions),
         authItem(state, actions),
-        { type: "separator" },
-        ...hostUpdateItems(state, actions),
-        ...restartHostItems(state, actions),
-        checkForUpdatesItem(state, actions),
+        ...(updates.length === 0
+          ? []
+          : [
+              { type: "separator" } satisfies MenuItemConstructorOptions,
+              ...updates,
+            ]),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -347,6 +354,10 @@ function buildHelpMenu(
   state: MenuState,
   actions: MenuBuildActions,
 ): MenuItemConstructorOptions {
+  const updates = [
+    ...restartHostItems(state, actions),
+    ...(state.canCheckForUpdates ? [checkForUpdatesItem(state, actions)] : []),
+  ];
   return {
     id: desktopTopLevelMenuItemId("help"),
     label: "Help",
@@ -383,9 +394,12 @@ function buildHelpMenu(
         click: (_item, browserWindow) =>
           actions.command("app.openLogs", browserWindow ?? null),
       },
-      { type: "separator" },
-      ...restartHostItems(state, actions),
-      checkForUpdatesItem(state, actions),
+      ...(updates.length === 0
+        ? []
+        : [
+            { type: "separator" } satisfies MenuItemConstructorOptions,
+            ...updates,
+          ]),
       { type: "separator" },
       {
         label: "About Traycer",

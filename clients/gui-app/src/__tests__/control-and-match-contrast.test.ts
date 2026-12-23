@@ -17,6 +17,14 @@ const css = readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "index.css"),
   "utf8",
 );
+const surfaceCss = readFileSync(
+  path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "styles/theme-surfaces.css",
+  ),
+  "utf8",
+);
 
 /**
  * The mixes `index.css` derives from a theme's own tokens, light then dark:
@@ -65,11 +73,17 @@ describe("colours index.css mixes from every built-in theme", () => {
         css,
       );
     const muted =
-      /--raised-muted-foreground:\s*color-mix\(in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
+      /--raised-muted-foreground:\s*color-mix\(\s*in srgb,\s*var\(--muted-foreground\)\s*(\d+)%/.exec(
         css,
       );
     if (surface === null || row === null || muted === null)
       throw new Error("Missing raised surface tokens");
+    const destructiveMix =
+      /color:\s*color-mix\(in srgb,\s*var\(--destructive\)\s*(\d+)%,\s*white\)/.exec(
+        surfaceCss,
+      );
+    if (destructiveMix === null)
+      throw new Error("Missing raised destructive ink");
     for (const preset of themePresets()) {
       const tokens = resolveThemeTokens(preset, "dark");
       const dialog = themeToken(tokens, "--popover");
@@ -106,6 +120,29 @@ describe("colours index.css mixes from every built-in theme", () => {
         contrastRatio(themeToken(tokens, "--accent-foreground"), highlighted),
         preset,
       ).toBeGreaterThanOrEqual(4.5);
+      const destructive = themeToken(tokens, "--destructive");
+      const destructiveInk = compositeOverBackground(
+        destructive,
+        Number(destructiveMix[1]) / 100,
+        "#ffffff",
+      );
+      const destructiveFocus = compositeOverBackground(
+        destructive,
+        0.2,
+        raised,
+      );
+      expect(
+        contrastRatio(destructiveInk, raised),
+        `${preset} destructive`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(destructiveInk, destructiveFocus),
+        `${preset} destructive focused`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(themeToken(tokens, "--popover-foreground"), raised),
+        `${preset} focus outline`,
+      ).toBeGreaterThanOrEqual(3);
     }
   });
 

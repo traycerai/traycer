@@ -416,7 +416,76 @@ describe("desktop usage", () => {
     useRateLimitPopoverStore.setState({ activeTab: "codex" });
     fireEvent.click(trigger);
     expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
-    expect(useRateLimitPopoverStore.getState().revealProfile).toBeNull();
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "grok",
+      profileId: null,
+    });
+  });
+
+  it("keeps focus on Usage across failure and gives a same-provider failure its own action", () => {
+    mocks.mobile = false;
+    mocks.focusedProvider = "codex";
+    mocks.focusedProfile = "personal";
+    const healthy = {
+      ...segmentFixture(
+        "codex",
+        windowFixture({ windowKey: "codex:primary", usedPercent: 90 }),
+      ),
+      profileId: "personal",
+    };
+    const failed = {
+      ...segmentFixture("codex", null),
+      profileId: "work",
+      state: "transient" as const,
+    };
+    const otherFailed = {
+      ...segmentFixture("grok", null),
+      state: "transient" as const,
+    };
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    const view = renderCluster({});
+    const trigger = screen.getByTestId("status-bar-rate-limit-trigger");
+    trigger.focus();
+    mocks.cluster = {
+      kind: "segments",
+      segments: [healthy, failed, otherFailed],
+    };
+    view.rerenderCluster();
+    expect(screen.getByTestId("status-bar-rate-limit-trigger")).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-label")).toContain(
+      "Another profile couldn’t load",
+    );
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    view.rerenderCluster();
+    expect(document.activeElement).toBe(trigger);
+    mocks.cluster = {
+      kind: "segments",
+      segments: [healthy, failed, otherFailed],
+    };
+    view.rerenderCluster();
+    const warning = screen.getByRole("button", {
+      name: "Review usage failures",
+    });
+    expect(warning.getAttribute("aria-description")).toContain(
+      "2 failed profiles",
+    );
+    fireEvent.click(warning);
+    expect(useRateLimitPopoverStore.getState().activeTab).toBe("overview");
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "codex",
+      profileId: "work",
+    });
+    fireEvent.click(warning);
+    expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
+      providerId: "grok",
+      profileId: null,
+    });
+    expect(trigger.getAttribute("data-state")).toBe("open");
+    mocks.cluster = { kind: "segments", segments: [healthy] };
+    view.rerenderCluster();
+    expect(screen.getByTestId("status-bar-rate-limit-trigger")).toBe(trigger);
+    expect(trigger.getAttribute("data-state")).toBe("open");
   });
 
   it("opens usage from a single neutral item, and names a provider only when it needs attention", () => {

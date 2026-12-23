@@ -30,45 +30,72 @@ export function useColumnOverlayPlacement(anchor: "top" | "row" | "foot"): {
   };
 }
 
-/** Keep a side-opening menu outside the panel, even when its trigger is at
- * the far edge. The trigger remains the Radix anchor and focus target. */
-export function useColumnOverlayOffset(
-  trigger: RefObject<HTMLElement | null>,
-  side: EdgeSide | undefined,
-  open: boolean,
-): number {
-  const [offset, setOffset] = useState(4);
+/** Choose the panel edge and its offset together, including after a divider
+ * moves. A vertical fallback leaves Radix to shift within the viewport. */
+export function useColumnOverlayGeometry({
+  trigger,
+  content,
+  preferred,
+  open,
+  minimumWidthRem,
+}: {
+  readonly trigger: RefObject<HTMLElement | null>;
+  readonly content: RefObject<HTMLElement | null>;
+  readonly preferred: EdgeSide | undefined;
+  readonly open: boolean;
+  readonly minimumWidthRem: number;
+}): { readonly side: EdgeSide | "bottom"; readonly offset: number } {
+  const [geometry, setGeometry] = useState<{
+    side: EdgeSide | "bottom";
+    offset: number;
+  }>({ side: "bottom", offset: 4 });
   useLayoutEffect(() => {
-    const node = trigger.current;
-    const column = node?.closest<HTMLElement>("[data-epic-sidebar-panel]");
-    if (
-      !open ||
-      node === null ||
-      column === null ||
-      column === undefined ||
-      side === undefined
-    ) {
-      return;
-    }
+    if (!open || preferred === undefined) return;
+    let frame = 0;
     const measure = (): void => {
+      const node = trigger.current;
+      const column =
+        node?.closest<HTMLElement>("[data-epic-sidebar-panel]") ?? null;
+      if (node === null || column === null) {
+        setGeometry((old) =>
+          old.side === "bottom" && old.offset === 4
+            ? old
+            : { side: "bottom", offset: 4 },
+        );
+        frame = requestAnimationFrame(measure);
+        return;
+      }
       const button = node.getBoundingClientRect();
       const panel = column.getBoundingClientRect();
-      const distance =
-        side === "left" ? button.left - panel.left : panel.right - button.right;
-      setOffset(Math.max(4, distance + 4));
+      const rem =
+        Number.parseFloat(
+          getComputedStyle(document.documentElement).fontSize,
+        ) || 16;
+      const width = Math.min(
+        window.innerWidth * 0.9,
+        Math.max(minimumWidthRem * rem, content.current?.scrollWidth ?? 0),
+      );
+      const room = {
+        left: panel.left - 12,
+        right: window.innerWidth - panel.right - 12,
+      };
+      const opposite = preferred === "left" ? "right" : "left";
+      let side: EdgeSide | "bottom" = "bottom";
+      if (room[preferred] >= width) side = preferred;
+      else if (room[opposite] >= width) side = opposite;
+      let distance = 0;
+      if (side === "left") distance = button.left - panel.left;
+      else if (side === "right") distance = panel.right - button.right;
+      const offset = side === "bottom" ? 4 : Math.max(4, distance + 4);
+      setGeometry((old) =>
+        old.side === side && old.offset === offset ? old : { side, offset },
+      );
+      frame = requestAnimationFrame(measure);
     };
     measure();
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(measure);
-    observer?.observe(column);
-    observer?.observe(node);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [trigger, side, open]);
-  return open && side !== undefined ? offset : 4;
+    return () => cancelAnimationFrame(frame);
+  }, [trigger, content, preferred, open, minimumWidthRem]);
+  return open && preferred !== undefined
+    ? geometry
+    : { side: preferred ?? "bottom", offset: 4 };
 }

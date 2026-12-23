@@ -7,9 +7,11 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -40,6 +42,7 @@ import {
   useTabSurfaceKey,
 } from "@/hooks/host/use-surface-host-pin";
 import { useBrowserPanelPreferences } from "@/stores/epics/browser-panel-store";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   usePanelHeaderSearchOpen,
   usePanelHeaderSearchQuery,
@@ -192,7 +195,10 @@ export function BrowserOfflineFilter(props: {
               if (hostMenuOpen) event.preventDefault();
             }}
           >
-            Open links on
+            Open links on{" "}
+            {props.mobile ? null : (
+              <BrowserHostFilterValue surfaceKey={surfaceKey} />
+            )}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent
             ref={hostMenuContent}
@@ -217,6 +223,50 @@ export function BrowserOfflineFilter(props: {
         </DropdownMenuSub>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function BrowserHostFilterValue(props: {
+  readonly surfaceKey: string;
+}): ReactNode {
+  const hostPin = useSurfaceHostPin(props.surfaceKey);
+  const options = useHostOptions();
+  const selected = options.hosts.find(
+    (host) => host.hostId === hostPin.selection,
+  );
+  let fullName = "Selected host";
+  if (hostPin.selection === null) fullName = "Default";
+  else if (selected !== undefined && selected.name !== selected.hostId)
+    fullName = selected.name;
+  const unavailable =
+    hostPin.selection !== null && hostPin.honoredSelection === null;
+  const short = shortMachineName(fullName);
+  const ambiguous =
+    selected !== undefined &&
+    options.hosts.some(
+      (host) =>
+        host.hostId !== selected.hostId &&
+        shortMachineName(host.name) === short,
+    );
+  const accessibleValue = unavailable ? `${fullName} unavailable` : fullName;
+  return (
+    <>
+      <TooltipWrapper
+        label={accessibleValue}
+        side="top"
+        sideOffset={4}
+        align="end"
+      >
+        <span
+          aria-hidden
+          className="max-w-40 min-w-0 truncate text-ui-xs text-muted-foreground"
+        >
+          {ambiguous ? fullName : short}
+          {unavailable ? " unavailable" : null}
+        </span>
+      </TooltipWrapper>
+      <span className="sr-only">{accessibleValue}</span>
+    </>
   );
 }
 
