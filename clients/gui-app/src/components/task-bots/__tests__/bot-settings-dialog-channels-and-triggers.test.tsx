@@ -16,6 +16,7 @@ import {
   saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
+import { GITHUB_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
 import { useEffect } from "react";
 import {
   createMemoryHistory,
@@ -1271,14 +1272,92 @@ describe("the bot settings dialog's Triggers section", () => {
         .getByRole("tab", { name: "Triggers" })
         .getAttribute("aria-selected"),
     ).toBe("true");
+    const trigger = await within(returnedDialog).findByRole("group", {
+      name: "New Linear trigger",
+    });
     expect(
-      await within(returnedDialog).findByRole("combobox", { name: "Scope" }),
+      await within(trigger).findByRole("combobox", { name: "Scope" }),
     ).toBeTruthy();
     expect(
       within(returnedDialog).queryByRole("button", { name: "Connect Linear" }),
     ).toBeNull();
     expect(opsOf(server, "bindings.create")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toEqual([]);
+  });
+
+  it("returns from a card's Connect with that service open", async () => {
+    connectorVisit.calls.length = 0;
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      descriptors: [JIRA_DESCRIPTOR],
+      bindings: [],
+      optionsClosed: ["J1"],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Connect Jira" }),
+    );
+    await screen.findByTestId("connector-settings-visit");
+    const opened = connectorVisit.calls.at(-1);
+    if (opened === undefined)
+      throw new Error("Jira Connect did not open Settings");
+    expect(
+      screen.queryByRole("group", { name: "New Jira trigger" }),
+    ).toBeNull();
+
+    server.state.optionsClosed = [];
+    await act(async () => {
+      await dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "options"],
+      });
+    });
+    act(() => opened.onReturn(true));
+
+    expect(
+      await screen.findByRole("group", { name: "New Jira trigger" }),
+    ).toBeTruthy();
+    expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it("lists the accounts when Connect brings several of one service", async () => {
+    connectorVisit.calls.length = 0;
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      descriptors: [{ ...GITHUB_DESCRIPTOR, installs: [] }],
+      bindings: [],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Add by hand" }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Connect GitHub" }),
+    );
+    await screen.findByTestId("connector-settings-visit");
+    const opened = connectorVisit.calls.at(-1);
+    if (opened === undefined)
+      throw new Error("GitHub Connect did not open Settings");
+    server.state.descriptors = [GITHUB_DESCRIPTOR];
+    await act(async () => {
+      await dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "descriptors"],
+      });
+    });
+    act(() => opened.onReturn(true));
+
+    const list = await screen.findByRole("list", { name: "Services" });
+    await user.click(
+      within(list).getByRole("button", { name: "GitHub (octo-org)" }),
+    );
+    expect(
+      screen
+        .getAllByRole("group", { name: /^New / })
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["New GitHub (octo-org) trigger"]);
   });
 
   it.each([
