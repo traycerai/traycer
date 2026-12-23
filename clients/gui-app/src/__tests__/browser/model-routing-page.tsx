@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import { seededRoutingPolicy } from "@/components/settings/model-routing/routing-draft";
+import { routingComputer } from "@/components/settings/model-routing/__tests__/routing-model-fixture";
 import { RoutingPage } from "@/components/settings/model-routing/routing-page";
 import { RoutingShell } from "@/components/settings/model-routing/routing-shell";
 import type { RoutingStore } from "@/components/settings/model-routing/routing-store";
@@ -14,11 +15,15 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Settings ▸ Model routing in a pane sized by the window, as Settings holds it.
- * `?tiers=40` fills the list and `?loading` never answers the read.
+ * `?tiers=40` fills the list, `?loading` never answers the read and
+ * `?computer` has one online to test a model on.
  */
 const query = new URLSearchParams(window.location.search);
 const extra = Number(query.get("tiers") ?? "0");
 const seeded = seededRoutingPolicy();
+const online = query.has("computer")
+  ? routingComputer({ merges: true, accountsPending: 0 })
+  : null;
 const policy: FallbackPolicy = {
   ...seeded,
   enabled: true,
@@ -63,10 +68,10 @@ createRoot(root).render(
               <RoutingPage
                 store={store}
                 computer={{
-                  client: null,
-                  hostId: null,
-                  hostLabel: null,
-                  canSimulate: false,
+                  client: online?.client ?? null,
+                  hostId: online?.client.getActiveHostId() ?? null,
+                  hostLabel: online === null ? null : "Studio",
+                  canSimulate: online !== null,
                 }}
                 readOnlyNote={null}
                 inFlightCount={0}

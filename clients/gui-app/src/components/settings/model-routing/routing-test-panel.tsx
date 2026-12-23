@@ -364,41 +364,42 @@ export function RoutingTestPanel(props: {
     <section
       id={id}
       aria-label="Test a model"
-      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-1/2"
+      className="flex shrink-0 flex-col gap-3 border-b border-border/60 bg-foreground/3 px-5 py-4 md:max-h-1/2 md:[@container(height<28rem)]:max-h-full"
     >
-      <div className="flex flex-wrap items-center gap-2 text-ui-sm">
-        If
-        <RoutingModelPicker
-          client={client}
-          tabs="model-only"
-          value={candidate}
-          onCommit={props.onPick}
-          trigger={<TestModelTrigger candidate={candidate} />}
-        />
-        {chosen === null ? null : (
-          <>
-            on
-            <RoutingSelect
-              label="Account"
-              value={accountValue(chosen.profileId)}
-              options={accounts.map((entry) => ({
-                value: accountValue(entry.profileId),
-                label: entry.name,
-              }))}
-              disabled={false}
-              onChange={setAccount}
-            />
-          </>
-        )}
-        has this problem:
-        <RoutingSelect
-          label="Problem"
-          value={problem}
-          options={ROUTING_PROBLEMS}
-          disabled={false}
-          onChange={(value) => setProblem(routingProblem(value))}
-        />
-        <span className="flex-1" />
+      <div className="flex items-start gap-2 text-ui-sm">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          If
+          <RoutingModelPicker
+            client={client}
+            tabs="model-only"
+            value={candidate}
+            onCommit={props.onPick}
+            trigger={<TestModelTrigger candidate={candidate} />}
+          />
+          {chosen === null ? null : (
+            <>
+              on
+              <RoutingSelect
+                label="Account"
+                value={accountValue(chosen.profileId)}
+                options={accounts.map((entry) => ({
+                  value: accountValue(entry.profileId),
+                  label: entry.name,
+                }))}
+                disabled={false}
+                onChange={setAccount}
+              />
+            </>
+          )}
+          has this problem:
+          <RoutingSelect
+            label="Problem"
+            value={problem}
+            options={ROUTING_PROBLEMS}
+            disabled={false}
+            onChange={(value) => setProblem(routingProblem(value))}
+          />
+        </div>
         <Button
           type="button"
           variant="muted"
