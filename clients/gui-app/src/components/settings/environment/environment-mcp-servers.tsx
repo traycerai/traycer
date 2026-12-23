@@ -1055,10 +1055,17 @@ function ConnectorWriteDialogs(props: {
 
 /** The open question. Only a press asks: one that closed under the person stays closed. */
 function useServiceDisconnect(answerable: boolean) {
-  const question = useState<ServiceDisconnect | null>(null);
-  const [disconnect, setDisconnect] = question;
+  const [disconnect, setDisconnect] = useState<ServiceDisconnect | null>(null);
   if (disconnect !== null && !answerable) setDisconnect(null);
-  return question;
+  return {
+    disconnect,
+    // The second press of a double press must neither answer the question
+    // the first opened nor reach the page behind one the first closed.
+    setDisconnect: (next: ServiceDisconnect | null): void => {
+      dropSecondPress();
+      setDisconnect(next);
+    },
+  };
 }
 
 /** The service as its Disconnect question names it. */
@@ -1080,7 +1087,6 @@ function DisconnectServiceDialog(props: {
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const confirm = (): void => {
-    dropSecondPress();
     props.onClose();
     disconnect.send();
   };
@@ -1463,7 +1469,7 @@ function EnvironmentMcpServers({
     canEdit,
     onIssue: setIssue,
   });
-  const [disconnect, setDisconnect] = useServiceDisconnect(
+  const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
       !isServiceGateClosed(environmentId, viewAllowed, services),

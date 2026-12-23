@@ -2566,6 +2566,19 @@ describe("Disconnect asks before it sends", () => {
     },
   );
 
+  it("opens a service's question with focus on Cancel, not on Disconnect", async () => {
+    const harness = mountDiscord(Promise.resolve());
+    await renderReady(harness, "Discord");
+
+    await press("Discord", "Disconnect");
+
+    const cancel = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Cancel" },
+    );
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+  });
+
   it.each([ASKED_PRESSES[0], ASKED_PRESSES[3]])(
     "speaks of your bots in Personal when asking about $disconnect",
     async ({ row, named, mount }) => {
@@ -2650,6 +2663,22 @@ describe("Disconnect asks before it sends", () => {
     },
   );
 
+  it("does not answer a service's question with the second press of the double press that opened it", async () => {
+    const harness = mountDiscord(Promise.resolve());
+    await renderReady(harness, "Discord");
+    await press("Discord", "Disconnect");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Disconnect",
+    });
+    expect(confirm).toHaveProperty("disabled", false);
+
+    fireEvent.click(confirm, { detail: 2 });
+
+    await settled(harness);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(authnWritesSince(harness, 0)).toEqual([]);
+  });
+
   it("asks once about a service with a pasted token, saying both what stops and what becomes of the secret", async () => {
     const { harness } = mountPastedPagerDuty({
       serverName: "pagerduty",
@@ -2713,6 +2742,10 @@ describe("Disconnect asks before it sends", () => {
     ).toBeTruthy();
     const confirm = question.getByRole("button", { name: "Disconnect" });
     await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    // An Enter still held from the row's button must not confirm.
+    expect(document.activeElement).toBe(
+      question.getByRole("button", { name: "Cancel" }),
+    );
     fireEvent.click(confirm);
     expect(screen.queryByRole("dialog")).toBeNull();
     await settled(harness);
@@ -2737,7 +2770,7 @@ describe("Disconnect asks before it sends", () => {
 
   it("closes the question without sending when the environment is switched", async () => {
     const harness = mountDiscord(Promise.resolve());
-    // Both environments' reads stay cached, so only the page's key drops the question.
+    // Both environments' reads stay cached.
     harness.queryClient.setDefaultOptions({
       queries: { retry: false, gcTime: Infinity },
     });

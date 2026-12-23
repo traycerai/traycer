@@ -29,7 +29,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
@@ -842,6 +842,51 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     );
     await idle(harness);
     expect(posts(harness, GITHUB_PATHS.disconnect(account.linkId))).toEqual([]);
+  });
+
+  it("does not let the second press of a double press on Cancel reach another account's Cancel request", async () => {
+    const connected = githubAccount(1, {});
+    const requested = githubAccount(2, {
+      status: "awaiting_approval",
+      statusReason: "github_install_requested",
+    });
+    const harness = mountGithub(
+      newWorld([connected, requested]),
+      "editor",
+      [],
+      [],
+    );
+    const path = GITHUB_PATHS.disconnect(requested.linkId);
+    harness.cloudResponses.set(`POST ${path}`, () =>
+      json(200, { status: "disconnected" }),
+    );
+    renderPage(harness);
+    const github = within(await githubItem());
+    const button = github.getByRole("button", { name: "Disconnect octo-1" });
+    const behind = github.getByRole("button", {
+      name: "Cancel request for octo-2",
+    });
+    await idle(harness);
+    // The opening press has its own window; let it lapse before the answer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(button);
+    vi.advanceTimersByTime(500);
+    vi.useRealTimers();
+
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: QUESTION })).getByRole(
+        "button",
+        { name: "Cancel" },
+      ),
+      { detail: 1 },
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(behind).toHaveProperty("disabled", false);
+    fireEvent.click(behind, { detail: 2 });
+
+    await idle(harness);
+    expect(posts(harness, path)).toEqual([]);
   });
 
   it("sends a Cancel request at once, with no question", async () => {

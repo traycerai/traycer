@@ -169,11 +169,18 @@ interface DisconnectQuestion {
 }
 
 function useDisconnectQuestion(canEdit: boolean) {
-  const question = useState<DisconnectQuestion | null>(null);
-  const [asking, setAsking] = question;
+  const [asking, setAsking] = useState<DisconnectQuestion | null>(null);
   // Only a press asks: a question that closed under the person stays closed.
   if (asking !== null && !canEdit) setAsking(null);
-  return question;
+  return {
+    asking,
+    // The second press of a double press must neither answer the question
+    // the first opened nor reach the page behind one the first closed.
+    setAsking: (next: DisconnectQuestion | null): void => {
+      dropSecondPress();
+      setAsking(next);
+    },
+  };
 }
 
 function DisconnectAccountQuestion(props: {
@@ -206,7 +213,6 @@ function DisconnectAccountQuestion(props: {
       blockedReason={null}
       returnFocusTo={asking.button}
       onConfirm={() => {
-        dropSecondPress();
         props.onClose();
         props.onConfirm(asking.account, asking.button);
       }}
@@ -353,7 +359,7 @@ export function GithubConnectorRow({
       removing.current = null;
     }
   });
-  const [asking, setAsking] = useDisconnectQuestion(canEdit);
+  const { asking, setAsking } = useDisconnectQuestion(canEdit);
   function disconnect(
     account: GithubConnectorAccount,
     button: HTMLButtonElement,
