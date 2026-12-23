@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 export const CONNECTOR_PROVIDER_IDS = [
   "slack",
@@ -158,6 +159,14 @@ export type ConnectorBindingSchema = z.infer<
   typeof connectorBindingDefinitionSchema
 >;
 
+/**
+ * Sent on the usage read by a caller that reads a bot's `appearance`. The
+ * answer is strict, so the server leaves the field out for any other caller:
+ * an app from before it would refuse the whole answer.
+ */
+export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
+  "connector-usage-appearance";
+
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
@@ -169,7 +178,11 @@ const usageInstall = lazySchema(() => {
   };
   const bot = connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
-    .extend({ title: z.string().min(1).max(1_000) });
+    .extend({
+      title: z.string().min(1).max(1_000),
+      /** The mascot its owner chose; absent draws the one the chat id gives. */
+      appearance: chatAppearanceSchema.optional(),
+    });
   return z.discriminatedUnion("complete", [
     z
       .strictObject({

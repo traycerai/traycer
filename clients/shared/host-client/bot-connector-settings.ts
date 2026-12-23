@@ -3,6 +3,7 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -76,9 +77,10 @@ import {
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
-import type {
-  EnvironmentHttpMethod,
-  EnvironmentTransport,
+import {
+  CAPABILITIES_HEADER,
+  type EnvironmentHttpMethod,
+  type EnvironmentTransport,
 } from "../environment/environment-cloud";
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
@@ -961,6 +963,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
+  if (checked.data.op === "usage.list")
+    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {

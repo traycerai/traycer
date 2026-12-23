@@ -86,6 +86,35 @@ describe("connector usage projection", () => {
     ]);
   });
 
+  it("keeps a bot's chosen picture beside a bot without one, and refuses a malformed one", () => {
+    const chosen = {
+      ...BOT,
+      botChatId: "chat-b",
+      appearance: {
+        mark: { kind: "mascot", shape: "cat" },
+        color: "#e5484d",
+      },
+    };
+    const rows = (appearance: unknown) => [
+      {
+        provider: "slack",
+        installKey: INSTALL_KEY,
+        ownershipGeneration: OWNERSHIP_GENERATION,
+        complete: true,
+        total: 2,
+        bots: [{ ...chosen, appearance }, BOT],
+      },
+    ];
+
+    expect(
+      connectorUsageBots(
+        service("slack", "connected"),
+        usage(rows(chosen.appearance)),
+      ),
+    ).toEqual([chosen, BOT]);
+    expect(() => usage(rows({ mark: 3, color: null }))).toThrow();
+  });
+
   it("keeps usage unknown for an incomplete current install", () => {
     const answer = usage([
       {
