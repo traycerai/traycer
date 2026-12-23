@@ -408,7 +408,8 @@ export function CanvasSelectionOverlay(props: {
           {...(commenting ? COMMENT_OPENER : {})}
           className={cn(
             "absolute inset-0 touch-auto [&]:pointer-events-auto",
-            props.commenting && "cursor-crosshair",
+            // Only the board's title drags it, so the node's grab cursor stays there.
+            props.commenting ? "cursor-crosshair" : "cursor-default",
           )}
           tabIndex={-1}
           onKeyDown={(event) => {
