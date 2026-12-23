@@ -23,8 +23,9 @@ import type {
   SkillRepository,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  isFollowed,
   repositoryLink,
-  repositoryName,
+  repositoryNameWithFolder,
   repositoryRead,
   repositoryRef,
   takesPullRequests,
@@ -53,6 +54,7 @@ export function SkillRepositoriesSettings(props: {
           environmentId={props.environmentId}
           repository={repository}
           reviewer={list.reviewer}
+          followed={isFollowed(repository, props.repositories)}
           takesNewSkills={list.newSkillsIn?.sourceId === repository.sourceId}
           onImportMore={() => props.onImportMore(repositoryLink(repository))}
         />
@@ -65,6 +67,8 @@ function RepositoryRow(props: {
   readonly environmentId: string;
   readonly repository: SkillRepository;
   readonly reviewer: boolean;
+  /** By this row, or by another one beside an earlier import. */
+  readonly followed: boolean;
   readonly takesNewSkills: boolean;
   readonly onImportMore: () => void;
 }): ReactNode {
@@ -75,7 +79,7 @@ function RepositoryRow(props: {
     <SettingsRow
       row={{
         ...SKILLS.definitions.repository,
-        label: repositoryName(repository),
+        label: repositoryNameWithFolder(repository),
       }}
       status={
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -84,6 +88,7 @@ function RepositoryRow(props: {
           <span>{repository.follow === null ? "Imported" : "Followed"}</span>·
           <SkillCount
             repository={repository}
+            followed={props.followed}
             onImportMore={props.onImportMore}
           />
           <LastRead repository={repository} />
@@ -102,14 +107,15 @@ function RepositoryRow(props: {
   );
 }
 
-/** How many of its skills are here and, for an import that took only some, the way to the rest. */
+/** How many of its skills are here and, for an import that took only some, the way to the rest, unless following brings them. */
 function SkillCount(props: {
   readonly repository: SkillRepository;
+  readonly followed: boolean;
   readonly onImportMore: () => void;
 }): ReactNode {
-  const { follow, skills, skillsHeld } = props.repository;
+  const { skills, skillsHeld } = props.repository;
   const here = skills.length;
-  if (follow === null && skillsHeld !== null && skillsHeld > here)
+  if (!props.followed && skillsHeld !== null && skillsHeld > here)
     return (
       <Button
         type="button"
@@ -198,7 +204,7 @@ function RepositoryActions(props: {
 }): ReactNode {
   const { environmentId, repository } = props;
   const { sourceId, follow } = repository;
-  const name = repositoryName(repository);
+  const name = repositoryNameWithFolder(repository);
   const check = useSkillRepositoryCheck(environmentId, { sourceId, name });
   const busy = useSkillRepositoryBusy(sourceId);
   const [stopping, setStopping] = useState(false);

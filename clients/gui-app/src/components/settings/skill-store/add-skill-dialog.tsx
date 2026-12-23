@@ -54,7 +54,6 @@ import {
   type SkillMode,
   type SkillRepository,
   type SkillRepositoryScanAnswer,
-  type SkillRepositorySource,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import { NAME_ALREADY_HERE } from "@/lib/skill-store/skill-store-words";
@@ -74,6 +73,7 @@ import {
   skillModeOptions,
 } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
+import { isFollowed, repositoryName } from "./skill-repository";
 
 function unreadableRepositoryMessage(
   canShowConnect: boolean,
@@ -380,31 +380,6 @@ function untilRead(
     newSkillsMode: "self_evolving",
     followedSkillsPropose: false,
   };
-}
-
-/** Whether the environment follows this branch, and this folder in it. */
-function isFollowed(
-  source: SkillRepositorySource,
-  repositories: readonly SkillRepository[],
-): boolean {
-  return (
-    source.refKind === "branch" &&
-    repositories.some(
-      (repository) =>
-        repository.follow !== null &&
-        repositoryName(repository).toLowerCase() ===
-          repositoryName(source).toLowerCase() &&
-        repository.ref === source.ref &&
-        repository.subpath === source.subpath,
-    )
-  );
-}
-
-function repositoryName(repository: {
-  readonly owner: string;
-  readonly repo: string;
-}): string {
-  return `${repository.owner}/${repository.repo}`;
 }
 
 /** Why a skill cannot be added under `name`; null when it can. `list` is null until read. */

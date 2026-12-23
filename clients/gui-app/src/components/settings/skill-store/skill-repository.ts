@@ -1,12 +1,39 @@
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 
-/** What the page calls a repository: its folder too when only that is followed or imported, which tells two rows of one repository apart. */
+/** The repository's own name on GitHub. */
 export function repositoryName({
   owner,
   repo,
-  subpath,
-}: SkillRepository): string {
-  return [owner, repo, subpath].filter((part) => part !== "").join("/");
+}: Pick<SkillRepository, "owner" | "repo">): string {
+  return `${owner}/${repo}`;
+}
+
+/** Its name, and its folder too when only that is followed or imported, which tells two rows of one repository apart. */
+export function repositoryNameWithFolder(repository: SkillRepository): string {
+  return [repositoryName(repository), repository.subpath]
+    .filter((part) => part !== "")
+    .join("/");
+}
+
+/** Whether the environment follows this branch, and this folder in it. */
+export function isFollowed(
+  source: Pick<
+    SkillRepository,
+    "owner" | "repo" | "refKind" | "ref" | "subpath"
+  >,
+  repositories: readonly SkillRepository[],
+): boolean {
+  return (
+    source.refKind === "branch" &&
+    repositories.some(
+      (repository) =>
+        repository.follow !== null &&
+        repositoryName(repository).toLowerCase() ===
+          repositoryName(source).toLowerCase() &&
+        repository.ref === source.ref &&
+        repository.subpath === source.subpath,
+    )
+  );
 }
 
 /** The repository on GitHub, at the branch, tag or commit and the folder its skills come from. */

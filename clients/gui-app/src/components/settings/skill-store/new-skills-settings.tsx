@@ -37,7 +37,11 @@ import {
 } from "@/lib/skill-store/skill-store-call";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import { AdminOnly } from "./admin-only";
-import { repositoryName, takesPullRequests } from "./skill-repository";
+import {
+  repositoryName,
+  repositoryNameWithFolder,
+  takesPullRequests,
+} from "./skill-repository";
 
 /** One value of a setting for new skills, and what picking it asks of the store. */
 interface NewSkillsOption {
@@ -83,13 +87,13 @@ export function NewSkillsSettings(props: {
         row={SKILLS.definitions.madeHere}
         status={
           writable && target.isPublic === true
-            ? `New skills go to ${target.owner}/${target.repo}, which is public.`
+            ? `New skills go to ${repositoryName(target)}, which is public.`
             : undefined
         }
         hint={
           target === null || writable
             ? null
-            : `Traycer can't write to ${target.owner}/${target.repo}. New skills can't be saved.`
+            : `Traycer can't write to ${repositoryName(target)}. New skills can't be saved.`
         }
         controlSpansLine
         control={
@@ -159,7 +163,7 @@ function raisedIn(
   const { sourceId } = repository;
   return {
     value: sourceId,
-    label: `Pull request in ${repositoryName(repository)}`,
+    label: `Pull request in ${repositoryNameWithFolder(repository)}`,
     change: {
       mode,
       createdIn: { sourceId, folder: null },
@@ -183,6 +187,17 @@ function addedByRepository(
   };
 }
 
+/**
+ * Whether how new skills start cannot be changed just now: another change is
+ * on its way, or the list could not be read again. Each change sends along the
+ * mode the list has, which another admin may have changed since.
+ */
+function useNewSkillsHeld(environmentId: string): boolean {
+  const changing = useSkillSettingsChanging(environmentId);
+  const outdated = useSkillListQuery(environmentId).isError;
+  return changing || outdated;
+}
+
 function NewSkillsSelect(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
@@ -191,17 +206,14 @@ function NewSkillsSelect(props: {
   readonly options: readonly NewSkillsOption[];
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
-  const changing = useSkillSettingsChanging(props.environmentId);
-  // Each change sends along the mode of the list, which another admin may have
-  // changed since it could last be read.
-  const outdated = useSkillListQuery(props.environmentId).isError;
+  const held = useNewSkillsHeld(props.environmentId);
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <AdminOnly reviewer={props.reviewer}>
         <Select
           value={props.value}
-          disabled={!props.reviewer || changing || outdated}
+          disabled={!props.reviewer || held}
           onValueChange={(value) => {
             const picked = props.options.find(
               (option) => option.value === value,
@@ -265,6 +277,7 @@ function NewSkillsFolder(props: {
   }, [closedByKey]);
   const change = useNewSkillsChange(props.environmentId);
   const changing = useSkillSettingsChanging(props.environmentId);
+  const held = useNewSkillsHeld(props.environmentId);
   const errorId = useId();
   const refused =
     change.error instanceof NewSkillsFolderRefusedError
@@ -322,7 +335,7 @@ function NewSkillsFolder(props: {
                   variant="outline"
                   size="sm"
                   aria-label="Change the folder"
-                  disabled={!props.reviewer || changing}
+                  disabled={!props.reviewer || held}
                   onClick={() => {
                     setClosedByKey(false);
                     setDraft(shown);

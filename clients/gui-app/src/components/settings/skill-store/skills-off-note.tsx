@@ -28,7 +28,15 @@ export function SkillsOffNote(props: {
           variant="outline"
           size="xs"
           disabled={changing}
-          onClick={() => turn.mutate(true)}
+          onClick={(event) => {
+            turn.mutate(true);
+            // This line goes once skills are on, so the keyboard goes back to
+            // the open tab.
+            event.currentTarget
+              .closest("[data-slot=tabs]")
+              ?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")
+              ?.focus();
+          }}
         >
           {changing ? <MutedAgentSpinner /> : null}
           Turn on
