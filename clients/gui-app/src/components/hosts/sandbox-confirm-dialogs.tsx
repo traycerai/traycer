@@ -1010,9 +1010,9 @@ function IdleSettingsForm(props: {
         onChange={setIdle}
       />
       <p className="text-ui-xs text-muted-foreground">
-        Idle means no agent turn in progress, no command at work and no browser
-        tab on screen. A command that prints nothing and hardly computes for 15
-        minutes no longer counts.
+        Idle means no agent turn in progress, no command at work, no forwarded
+        port in use and no browser tab on screen. A command that prints nothing
+        and hardly computes for 15 minutes no longer counts.
       </p>
       <SandboxPeriodField
         label="Destroy after suspended or stopped for (empty: never)"
