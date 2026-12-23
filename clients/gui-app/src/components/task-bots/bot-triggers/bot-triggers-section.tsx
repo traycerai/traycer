@@ -26,6 +26,7 @@ export function BotTriggersSection(props: {
 }) {
   const { controller } = props;
   const { adding, setAdding } = controller;
+  const sandboxRemoved = props.sandboxRemoved === true;
   const bot = props.bot;
   const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
@@ -43,10 +44,11 @@ export function BotTriggersSection(props: {
       <TriggerHeading
         onAsk={props.onAsk}
         controller={controller}
+        canAdd={!sandboxRemoved}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
-      {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
+      {sandboxRemoved ? <SandboxRemovedLine /> : null}
       {controller.loadFailed ? (
         <LoadFailed
           fetching={controller.loadFetching}
@@ -62,7 +64,7 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit ? (
+      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
         <TriggerServiceList
           services={controller.services}
           disabled={controller.saving}
@@ -86,6 +88,7 @@ export function BotTriggersSection(props: {
               service={service}
               bot={bot}
               controller={controller}
+              sandboxRemoved={sandboxRemoved}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
               newTriggerRef={(node) => {
@@ -187,11 +190,13 @@ function LoadFailed(props: {
 function TriggerHeading({
   onAsk,
   controller,
+  canAdd,
   choosing,
   onToggle,
 }: {
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
 }) {
@@ -204,7 +209,8 @@ function TriggerHeading({
           ? "No triggers"
           : "Event triggers"}
       </h2>
-      {controller.canEdit &&
+      {canAdd &&
+      controller.canEdit &&
       controller.services.some((service) => service.provider !== "webhook") ? (
         <div className="flex flex-wrap gap-2">
           {onAsk !== undefined ? (

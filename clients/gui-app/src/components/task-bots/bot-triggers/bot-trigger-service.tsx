@@ -96,14 +96,23 @@ function useTriggerDraftScopeEffects(args: {
 function triggerServiceChrome(
   service: BotTriggerServiceAdvertisement,
   scope: BotTriggerScopeOptions,
-  canEdit: boolean,
-  optionsClosed: boolean,
+  controller: BotTriggersController,
+  sandboxRemoved: boolean,
 ) {
+  const optionsClosed = scope.status === "not_connected";
+  const inactive = !service.connected || optionsClosed || !controller.canEdit;
+  const removeDisabled = controller.saving || inactive;
   return {
-    inactive: !service.connected || optionsClosed || !canEdit,
+    removeDisabled,
+    editDisabled: removeDisabled || sandboxRemoved,
+    allowPause: controller.supportsPause && !optionsClosed && !sandboxRemoved,
+    showWebhook:
+      service.provider === "webhook" &&
+      !(sandboxRemoved && service.installKey === null),
     showConnectors:
+      !sandboxRemoved &&
       linksToConnectors(service.provider) &&
-      (!service.connected || scope.status === "not_connected"),
+      (!service.connected || optionsClosed),
     ...serviceLabels(service),
   };
 }
@@ -112,15 +121,25 @@ export function BotTriggerService(props: {
   readonly service: BotTriggerServiceAdvertisement;
   readonly bot: ConnectorBotKey;
   readonly controller: BotTriggersController;
+  /** Only removing still works once the bot's sandbox is gone. */
+  readonly sandboxRemoved: boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
-  const { service, controller } = props;
+  const { service, controller, sandboxRemoved } = props;
   const { ready, draftKey, newDraft, scope, places, optionsClosed } =
     useTriggerServiceScope(props.bot, service, controller);
-  const { inactive, showConnectors, provider, account, serviceName } =
-    triggerServiceChrome(service, scope, controller.canEdit, optionsClosed);
+  const {
+    removeDisabled,
+    editDisabled,
+    allowPause,
+    showWebhook,
+    showConnectors,
+    provider,
+    account,
+    serviceName,
+  } = triggerServiceChrome(service, scope, controller, sandboxRemoved);
   const rows = controller.bindings.filter(
     (binding) =>
       bindingBelongsToCard(binding, service) &&
@@ -132,14 +151,9 @@ export function BotTriggerService(props: {
       ),
   );
   const adding =
-    isPicked(controller.adding, service) ||
+    (!sandboxRemoved && isPicked(controller.adding, service)) ||
     (newDraft !== null && hasNewDraftEdit(newDraft));
-  if (
-    !adding &&
-    rows.length === 0 &&
-    service.provider !== "webhook" &&
-    !optionsClosed
-  )
+  if (!adding && rows.length === 0 && !showWebhook && !optionsClosed)
     return null;
   return (
     <div
@@ -164,10 +178,11 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
-      {service.provider === "webhook" ? (
+      {showWebhook ? (
         <BotWebhookEndpoint
           bot={props.bot}
           canEdit={controller.canEdit}
+          canCreate={!sandboxRemoved}
           pending={controller.webhookPending}
           setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
           installKey={service.installKey}
@@ -183,16 +198,15 @@ export function BotTriggerService(props: {
             key={binding.id}
             binding={binding}
             allowPause={
-              controller.supportsPause &&
-              !optionsClosed &&
-              canPauseBinding(service, binding.triggers)
+              allowPause && canPauseBinding(service, binding.triggers)
                 ? canPauseBinding(service, draft.triggers)
                 : false
             }
             draft={draft}
             descriptor={service.descriptor}
             options={places}
-            disabled={controller.saving || inactive}
+            disabled={editDisabled}
+            removeDisabled={removeDisabled}
             listKey={props.listKey}
             onDraft={controller.setExisting}
           />
@@ -245,6 +259,7 @@ function ExistingTrigger(props: {
   readonly descriptor: ConnectorBindingSchema;
   readonly options: BotTriggerScopeOptions["options"];
   readonly disabled: boolean;
+  readonly removeDisabled: boolean;
   readonly listKey: string;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
 }) {
@@ -280,7 +295,7 @@ function ExistingTrigger(props: {
             type="button"
             size="xs"
             variant="outline"
-            disabled={props.disabled}
+            disabled={props.removeDisabled}
             aria-expanded={editing}
             onClick={() => setEditing(!editing)}
           >
@@ -310,7 +325,7 @@ function ExistingTrigger(props: {
             size="xs"
             variant="destructive-ghost"
             className="self-start"
-            disabled={props.disabled}
+            disabled={props.removeDisabled}
             data-testid={`bot-trigger-remove-${draft.bindingId}`}
             onClick={() =>
               props.onDraft(

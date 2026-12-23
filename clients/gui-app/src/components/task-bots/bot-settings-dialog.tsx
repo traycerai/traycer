@@ -468,7 +468,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
-  /** The server no longer finds the bot, and its sandbox was destroyed. */
+  /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
 }
 
@@ -671,13 +671,15 @@ function BotSettingsFormWithConnectors(
     canEdit,
   });
   // Only the task's own record proves a destroyed sandbox: a host list that is
-  // still loading, or that lost another kind of computer, reads the same.
+  // still loading, or that lost another kind of computer, reads the same. A
+  // read that failed for another reason keeps its own message and Retry.
   const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
   const sandboxRemoved =
     props.chat.ownedByViewer &&
     host.kind === "ended" &&
-    mentions.notFound &&
-    isBotConnectorNotFound(channels.channels.error);
+    (mentions.notFound || !mentions.failed) &&
+    (!channels.channels.isError ||
+      isBotConnectorNotFound(channels.channels.error));
   return (
     <BotSettingsForm
       {...formProps}
@@ -822,6 +824,25 @@ function canAskInChat(
   );
 }
 
+/**
+ * A bot with no saved look has its generated one saved along the way. That
+ * waits on the bot's computer, so a removed sandbox must not let it hold back
+ * the removal of a connection; a look the person changed is still sent.
+ */
+function lookNeedsSaving({
+  chat,
+  mascot,
+  connectors,
+}: BotSettingsFormProps): boolean {
+  const stored = chat.appearance ?? null;
+  if (stored === null && connectors?.sandboxRemoved !== true) return true;
+  return !drawsSameMascot(
+    chat.id,
+    savedChatAppearance(chat.id, stored),
+    mascot,
+  );
+}
+
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const { epicId, viewTabId, chat, hostId, connectors } = props;
   const appearance = chat.appearance ?? null;
@@ -924,9 +945,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       });
     }
     const writesLook =
-      canWriteOwn &&
-      appearanceSupported &&
-      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
+      canWriteOwn && appearanceSupported && lookNeedsSaving(props);
     if (writesLook) {
       writes.push({
         field: MASCOT_FIELD,
