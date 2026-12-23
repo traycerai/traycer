@@ -2,7 +2,7 @@ import {
   hasThreadHeader,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import { knownChatOwnerMismatch } from "@/components/task-bots/chat-authority";
 import { readChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import {
   openInBotsPaneOnLeft,
@@ -60,8 +60,8 @@ export function threadMatchesTile(
 /**
  * The bot of the thread the tile shows, when the task holds that thread as
  * the tile's chat ({@link threadMatchesTile}) and holds its bot with no known
- * host or owner of the two that differs: the bot the header's bot button
- * opens. `null` otherwise.
+ * owner of the two that differs: the bot the header's bot button opens. `null`
+ * otherwise.
  */
 export function tileThreadBot(
   state: Pick<OpenEpicState, "chats">,
@@ -82,7 +82,7 @@ export function tileThreadBot(
   const botChatId = thread.threadOf;
   if (botChatId === undefined || !Object.hasOwn(chats, botChatId)) return null;
   const bot = chats[botChatId];
-  return knownChatAuthorityMismatch(thread, bot) ? null : bot;
+  return knownChatOwnerMismatch(thread, bot) ? null : bot;
 }
 
 /**

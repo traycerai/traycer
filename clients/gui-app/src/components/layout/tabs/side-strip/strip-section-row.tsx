@@ -105,8 +105,8 @@ export function twoLineStatusOf(
  * trailing edge is the time; a Working or Idle row draws the glyph or the
  * meter, and the meter yields to the close as a glyph does. While its agents
  * are drawn under it, a Working or Idle row draws neither: they show those
- * states themselves, so it keeps only a title still generating. The Layered view
- * (`row` null) draws the chip, meter or glyph of the flush-title row. A split
+ * states themselves, so it keeps only a title still generating. A list with no
+ * sections (`row` null) draws the chip, meter or glyph of the flush-title row. A split
  * pair's half has room for its compact glyph alone (the spinner, the needs-you
  * dot, the failed glyph); a chip's words are its card's and its pair's second
  * line's. No status draws the done mark: the row's bold title says an unread

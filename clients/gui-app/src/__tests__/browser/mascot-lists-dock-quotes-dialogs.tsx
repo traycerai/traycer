@@ -407,14 +407,13 @@ function plainRow(agent: StripAgent): StripGroupRow {
 }
 
 function stripGroup(
-  epicId: string | null,
+  epicId: string,
   rows: ReadonlyArray<StripGroupRow>,
 ): StripTaskGroup {
   return {
     tabId: VIEW_TAB,
     epicId,
     active: true,
-    ghost: false,
     rows,
     more: 0,
     showAll: () => undefined,
@@ -484,16 +483,6 @@ function StripRows(): ReactNode {
                 notification: PROMPT_NOTIFICATION,
                 prompt: null,
               },
-            ])}
-            caption={null}
-          />
-        </div>
-      </Item>
-      <Item name="sample">
-        <div className="w-full max-w-80">
-          <StripAgentGroup
-            group={stripGroup(null, [
-              plainRow(stripAgent(BOT_ID, "Sample agent")),
             ])}
             caption={null}
           />

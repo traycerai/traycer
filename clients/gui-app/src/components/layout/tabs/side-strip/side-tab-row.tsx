@@ -79,7 +79,7 @@ export interface SideTabDisclosure {
  * What the Activity view's sections change about an expanded row: the title's
  * tone, and, on a Needs you or failed To review row, the second line that
  * makes it a 52px two-line row. The title's weight is never the section's: it
- * is bold for an unread reply alone (`unread`). The Layered view passes `null`.
+ * is bold for an unread reply alone (`unread`). A list with no sections passes `null`.
  */
 export interface SideRowSection {
   /** `muted` is an idle row's title. */
@@ -149,7 +149,7 @@ export interface SideTabRowProps {
   /** Expanded: the one trailing status, or `null` for a row with none. */
   readonly status: SideTabRowStatus | null;
   /**
-   * The Activity view's section treatment, or `null` in the Layered view:
+   * The Activity view's section treatment, or `null` in a list with no sections:
    * expanded, the row's weight and second line; collapsed, an idle tile's dim.
    */
   readonly section: SideRowSection | null;
@@ -389,8 +389,8 @@ function expandedBox(
  * A half: the focused half of the current pair is raised as a selected tab;
  * every other half keeps its faint fill, which is what parts the two titles,
  * and the current pair's other half reads bright since it is on screen. A loud
- * or working row reads at full strength; only idle, and every row of the
- * Layered view, is muted until it is hovered, except a whole row of the
+ * or working row reads at full strength; only idle, and every row of a
+ * list with no sections, is muted until it is hovered, except a whole row of the
  * phone's plain list, which reads as a desktop task row does.
  */
 function expandedFill(

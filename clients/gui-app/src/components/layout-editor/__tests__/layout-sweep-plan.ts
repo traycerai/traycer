@@ -33,7 +33,6 @@ import {
   READING_WIDTH_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   SIDE_ROW_ID,
-  SIDE_STRIP_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SegmentOption,
@@ -1381,11 +1380,7 @@ function providerEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
 
 // ── The rows that belong to an area, not to a region ────────────────────────
 
-type SegmentFieldKey =
-  | "tabStripPlacement"
-  | "sideStripView"
-  | "taskTabLayout"
-  | "readingWidth";
+type SegmentFieldKey = "tabStripPlacement" | "taskTabLayout" | "readingWidth";
 
 interface SegmentFieldSpec<K extends SegmentFieldKey> {
   readonly key: K;
@@ -1593,14 +1588,6 @@ function areaRowEntries(
         label: "Tab overflow",
         options: TAB_OVERFLOW_OPTIONS,
         current: arrangement.taskTabLayout,
-        given,
-      });
-    case "sideStripView":
-      return segmentFieldEntries({
-        key: "sideStripView",
-        label: "Side tab view",
-        options: SIDE_STRIP_VIEW_OPTIONS,
-        current: arrangement.sideStripView,
         given,
       });
     case "sidebarSide":
