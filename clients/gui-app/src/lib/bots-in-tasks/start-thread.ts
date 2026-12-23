@@ -258,6 +258,12 @@ function soleHostIdOf(hostIds: ReadonlyArray<string>): string | null {
   return sole;
 }
 
+function isTopLevelBotRow(chat: ChatProjection): boolean {
+  if (chat.chatKind === "bot") return true;
+  if (chat.chatKind === "thread" || chat.chatKind === "agent") return false;
+  return (chat.threadOf ?? "").length === 0 && chat.parentId === null;
+}
+
 function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
   const selectionAuthority = useSelectionAuthorityStore.getState();
   const membership = selectionAuthority.fleetMembership;
@@ -280,7 +286,8 @@ function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
   const viewerAnyHostIds: string[] = [];
   for (const id of state.chats.allIds) {
     const chat = state.chats.byId[id];
-    if (!chat.ownedByViewer || chat.hostId === null) continue;
+    if (!chat.ownedByViewer || chat.hostId === null || !isTopLevelBotRow(chat))
+      continue;
     viewerAnyHostIds.push(chat.hostId);
     if (chat.archivedAt === null) viewerLiveHostIds.push(chat.hostId);
   }

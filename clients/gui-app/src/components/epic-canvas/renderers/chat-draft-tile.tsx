@@ -623,6 +623,9 @@ function useNewBotHostSelection(
       useSeededWorkspaceSnapshotStore
         .getState()
         .clear(draftStagingKey(activeHostId, epicId, draftId));
+      useWorktreeIntentStagingStore
+        .getState()
+        .clear(draftStagingKey(activeHostId, epicId, draftId));
       useSurfaceHostSelectionStore
         .getState()
         .setSelection(newConversationSurfaceKey(epicId), nextHostId);
@@ -752,6 +755,11 @@ function useBotDraftWorkspacePersistence(input: {
     useState<PendingDraftWorkspace | null>(null);
   const workspaceEditSeqRef = useRef(0);
   const workspaceWriteRef = useRef<Promise<void> | null>(null);
+  const failedWorkspaceRef = useRef<{
+    readonly hostId: string;
+    readonly hostSwitchCount: number;
+    readonly workspace: LandingDraftWorkspaceSnapshot;
+  } | null>(null);
   const persistedWorkspace = enabled
     ? persistedDraftWorkspace({
         draft,
@@ -768,6 +776,7 @@ function useBotDraftWorkspacePersistence(input: {
       const editHostId = activeHostId;
       const editHostSeq = readHostSwitchSeq();
       const priorHostWrite = flushHostSwitch();
+      failedWorkspaceRef.current = null;
       setPendingWorkspace({
         seq,
         hostId: editHostId,
@@ -789,15 +798,18 @@ function useBotDraftWorkspacePersistence(input: {
             nextWorkspace,
           );
           if (workspaceEditSeqRef.current !== seq) return;
+          failedWorkspaceRef.current = null;
           setPendingWorkspace((current) =>
             current?.seq === seq ? null : current,
           );
         })
         .catch(() => {
           if (workspaceEditSeqRef.current !== seq) return;
-          setPendingWorkspace((current) =>
-            current?.seq === seq ? null : current,
-          );
+          failedWorkspaceRef.current = {
+            hostId: editHostId,
+            hostSwitchCount,
+            workspace: nextWorkspace,
+          };
           saveFailed();
         });
       workspaceWriteRef.current = nextWrite;
@@ -821,7 +833,23 @@ function useBotDraftWorkspacePersistence(input: {
         : workspaceWriteRef.current.catch(() => undefined),
     [],
   );
-  return { persistedWorkspace, handleWorkspaceEdit, flushWorkspaceEdit };
+  const retryWorkspaceEdit = useCallback((): void => {
+    const failed = failedWorkspaceRef.current;
+    if (
+      failed === null ||
+      failed.hostId !== activeHostId ||
+      failed.hostSwitchCount !== hostSwitchCount
+    ) {
+      return;
+    }
+    handleWorkspaceEdit(failed.workspace);
+  }, [activeHostId, handleWorkspaceEdit, hostSwitchCount]);
+  return {
+    persistedWorkspace,
+    handleWorkspaceEdit,
+    flushWorkspaceEdit,
+    retryWorkspaceEdit,
+  };
 }
 
 function botWorkspaceDisabledHint(
@@ -1000,16 +1028,20 @@ function useDraftWorkspace(input: {
     hostClient,
     enabled: !isTopLevelBot,
   });
-  const { persistedWorkspace, handleWorkspaceEdit, flushWorkspaceEdit } =
-    useBotDraftWorkspacePersistence({
-      draft,
-      activeHostId,
-      hostSwitchCount,
-      readHostSwitchSeq,
-      flushHostSwitch,
-      enabled: isTopLevelBot,
-      saveFailed,
-    });
+  const {
+    persistedWorkspace,
+    handleWorkspaceEdit,
+    flushWorkspaceEdit,
+    retryWorkspaceEdit,
+  } = useBotDraftWorkspacePersistence({
+    draft,
+    activeHostId,
+    hostSwitchCount,
+    readHostSwitchSeq,
+    flushHostSwitch,
+    enabled: isTopLevelBot,
+    saveFailed,
+  });
   const {
     baseWorkspaceSeed,
     latestSeedIntent,
@@ -1052,6 +1084,7 @@ function useDraftWorkspace(input: {
     workspaceCanStart,
     workspaceDisabledHint,
     flushWorkspaceEdit,
+    retryWorkspaceEdit,
     workspaceMode: threadWorkspace
       ? deriveWorkspaceMode(threadWorkspace.folderCount, null)
       : null,
@@ -1176,7 +1209,7 @@ function useLatestConversationSettingsSeed(input: {
   readonly activeHostId: string;
   readonly enabled: boolean;
   readonly allowRemoteRead: boolean;
-}): ChatRunSettings | null {
+}): { readonly seed: ChatRunSettings | null; readonly pending: boolean } {
   const { epicId, activeHostId, enabled, allowRemoteRead } = input;
   const chats = useEpicStore((state) => state.chats);
   const latestOwner = useMemo(() => {
@@ -1204,11 +1237,12 @@ function useLatestConversationSettingsSeed(input: {
   });
   const latestSettings =
     projectedSettings ?? fetchedLatest.data?.settings ?? null;
-  return useMemo<ChatRunSettings | null>(
+  const seed = useMemo<ChatRunSettings | null>(
     () =>
       latestSettings === null ? null : { ...latestSettings, ultracode: false },
     [latestSettings],
   );
+  return { seed, pending: needsRemoteSettings && fetchedLatest.isLoading };
 }
 
 function useCarriedBotSettingsSeed(input: {
@@ -1216,7 +1250,7 @@ function useCarriedBotSettingsSeed(input: {
   readonly activeHostId: string;
   readonly enabled: boolean;
   readonly allowRemoteRead: boolean;
-}): ChatRunSettings | null {
+}): { readonly seed: ChatRunSettings | null; readonly pending: boolean } {
   const { epicId, activeHostId, enabled, allowRemoteRead } = input;
   const runSettingsSeed = useComposerRunSettingsStore(
     useShallow((state) => ({
@@ -1228,14 +1262,17 @@ function useCarriedBotSettingsSeed(input: {
   );
   const storedRunSeed =
     runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings;
-  const latestSettingsSeed = useLatestConversationSettingsSeed({
+  const latestSettings = useLatestConversationSettingsSeed({
     epicId,
     activeHostId,
     enabled: enabled && storedRunSeed === null,
     allowRemoteRead: allowRemoteRead && storedRunSeed === null,
   });
-  if (!enabled) return null;
-  return storedRunSeed ?? latestSettingsSeed;
+  if (!enabled) return { seed: null, pending: false };
+  return {
+    seed: storedRunSeed ?? latestSettings.seed,
+    pending: storedRunSeed === null && latestSettings.pending,
+  };
 }
 
 function useThreadPreviewSeed(input: {
@@ -1302,7 +1339,7 @@ function useDraftToolbar(input: {
     readonly seedAtPick: ChatRunSettings | null;
   } | null>(null);
   const explicitBotSettings = pendingBotSettings ?? draft.settings;
-  const carriedBotSeed = useCarriedBotSettingsSeed({
+  const carriedBot = useCarriedBotSettingsSeed({
     epicId,
     activeHostId,
     enabled: isTopLevelBot,
@@ -1312,6 +1349,8 @@ function useDraftToolbar(input: {
       explicitBotSettings === null &&
       explicitBotPick === null,
   });
+  const carriedBotSeed = carriedBot.seed;
+  const carriedSettingsPending = isTopLevelBot && carriedBot.pending;
   const carriedBotSeedRef = useRef<ChatRunSettings | null>(carriedBotSeed);
   useLayoutEffect(() => {
     carriedBotSeedRef.current = carriedBotSeed;
@@ -1384,7 +1423,7 @@ function useDraftToolbar(input: {
     });
     return () => toolbarStore.setState({ onExplicitPick: undefined });
   }, [initial, isTopLevelBot, saveFailed, setPicked, toolbarStore]);
-  return { toolbarStore, bot, settingsPending };
+  return { toolbarStore, bot, settingsPending, carriedSettingsPending };
 }
 
 interface PreparedTopLevelBotSend {
@@ -1542,6 +1581,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     workspaceCanStart,
     workspaceDisabledHint,
     flushWorkspaceEdit,
+    retryWorkspaceEdit,
     workspaceMode,
   } = useDraftWorkspace({
     draft,
@@ -1557,14 +1597,15 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     editorRef,
     isActive: active,
   });
-  const { toolbarStore, bot, settingsPending } = useDraftToolbar({
-    initial,
-    draft,
-    activeHostId,
-    hostClient,
-    active,
-    saveFailed,
-  });
+  const { toolbarStore, bot, settingsPending, carriedSettingsPending } =
+    useDraftToolbar({
+      initial,
+      draft,
+      activeHostId,
+      hostClient,
+      active,
+      saveFailed,
+    });
   const transferRecovery = usePendingTransfer(draft, {
     flush: local.flush,
     readPendingEdit: local.readPendingEdit,
@@ -1625,6 +1666,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     canSubmit &&
     draft.submission === null &&
     !picking &&
+    !carriedSettingsPending &&
     !poolUnavailable &&
     workspaceCanStart;
   const submit = () => {
@@ -1652,6 +1694,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       if (!current.submission && !thread) {
         if (
           !settings.model ||
+          carriedSettingsPending ||
           poolUnavailable ||
           !workspaceCanStart ||
           submitHostId !== activeHostId
@@ -1768,6 +1811,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       moving={transferRecovery.holder !== null}
       retrySave={() => {
         setProblem(null);
+        retryWorkspaceEdit();
         void local.flush().catch(saveFailed);
         if (bindings.isError) void bindings.refetch();
       }}

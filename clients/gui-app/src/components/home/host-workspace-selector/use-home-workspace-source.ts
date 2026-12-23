@@ -173,12 +173,14 @@ export function useHomeWorkspaceSource(
     readonly seed: LandingDraftWorkspaceSnapshot | null;
     readonly workspace: LandingDraftWorkspaceSnapshot | null;
   }>({ seed: workspaceSeed, workspace: seededWorkspace });
+  const onSeededWorkspaceEditRef = useRef(onSeededWorkspaceEdit);
   useLayoutEffect(() => {
     seededWorkspaceRef.current = {
       seed: workspaceSeed,
       workspace: seededWorkspace,
     };
-  }, [seededWorkspace, workspaceSeed]);
+    onSeededWorkspaceEditRef.current = onSeededWorkspaceEdit;
+  }, [onSeededWorkspaceEdit, seededWorkspace, workspaceSeed]);
   const source = modalWorkspace ?? draftWorkspace ?? seededWorkspace;
   const activeDraftId = draftWorkspace === null ? null : draftId;
   const modalSeedWorkspace = useMemo(
@@ -238,18 +240,16 @@ export function useHomeWorkspaceSource(
     const mayStage = (): boolean =>
       useWorktreeIntentStagingStore.persist.getOptions().name === boundBucket;
     const readLiveSeededWorkspace = (): LandingDraftWorkspaceSnapshot => {
-      const current =
-        seededWorkspaceRef.current.seed === workspaceSeed
-          ? seededWorkspaceRef.current.workspace
-          : workspaceSeed;
+      const current = seededWorkspaceRef.current.workspace ?? workspaceSeed;
       return current ?? emptyLandingDraftWorkspaceSnapshot();
     };
     const commitSeededWorkspace = (
       next: LandingDraftWorkspaceSnapshot,
     ): void => {
-      seededWorkspaceRef.current = { seed: workspaceSeed, workspace: next };
-      setSeededWorkspaceState({ seed: workspaceSeed, workspace: next });
-      onSeededWorkspaceEdit?.(next);
+      const liveSeed = seededWorkspaceRef.current.seed;
+      seededWorkspaceRef.current = { seed: liveSeed, workspace: next };
+      setSeededWorkspaceState({ seed: liveSeed, workspace: next });
+      onSeededWorkspaceEditRef.current?.(next);
     };
     return {
       source,
@@ -410,7 +410,6 @@ export function useHomeWorkspaceSource(
     hostId,
     modalEpicId,
     modalSeedWorkspace,
-    onSeededWorkspaceEdit,
     primaryPath,
     primaryWorkspacePath,
     removeDraftFolder,
