@@ -1,4 +1,4 @@
-import { use, useRef, type ReactNode } from "react";
+import { use, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
@@ -30,6 +30,11 @@ const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
 const TITLE_NOT_ALLOWED = "This task needs an update";
 const BODY_RUNNING = "This usually takes under a minute.";
+// It does not promise to go on by itself: a task kept only on a computer is
+// uploaded while it is open.
+const BODY_RUNNING_LONG =
+  "This is taking longer than usual. You can work in other tasks meanwhile.";
+const RUNNING_LONG_MS = 60_000;
 const FAILURE_MESSAGES = {
   SOURCE: "This task couldn't be read. Try again.",
   BINDING: "This task changed while it was being updated. Try again.",
@@ -191,6 +196,12 @@ interface RunningBodyProps {
 
 function RunningBody(props: RunningBodyProps): ReactNode {
   const activePhase = props.migration.phase;
+  const [takesLong, setTakesLong] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setTakesLong(true), RUNNING_LONG_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const runningLine = takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
   return (
     <>
       <DialogPrimitive.Title
@@ -202,7 +213,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       <p className="text-sm text-muted-foreground">
         {props.migration.waitingForConnection
           ? WAITING_FOR_CONNECTION
-          : BODY_RUNNING}
+          : runningLine}
       </p>
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {STEP_ORDER.map((step) => (

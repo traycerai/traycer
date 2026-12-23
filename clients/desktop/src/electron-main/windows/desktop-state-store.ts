@@ -1270,7 +1270,7 @@ export class DesktopStateStore {
   /**
    * While a window write is queued or running, the file holds the saved rows
    * or the captured batch in flight, and each later batch is built from the
-   * live rows. A failed or unsynced write, a Clear in motion, a claim or a
+   * live rows. A write or sync that failed, a Clear in motion, a claim or a
    * pending write of `draftId` leaves the file's next state open.
    */
   private busyFileKnown(
@@ -1281,7 +1281,6 @@ export class DesktopStateStore {
     return (
       this.landingIsolated &&
       this.retryAttempt === 0 &&
-      this.renamedText === null &&
       this.unreadable === null &&
       this.pendingLandingClaims.length === 0 &&
       this.durableLandingGeneration === clearGeneration &&

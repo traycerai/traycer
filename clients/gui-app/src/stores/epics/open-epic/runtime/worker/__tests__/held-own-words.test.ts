@@ -75,6 +75,17 @@ function html(node: Node): string {
   return `<${tag}>${inner}</${tag}>`;
 }
 
+/** Numbers from 0 to 1, the same ones on every run (mulberry32). */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
 function replica(client: number, nodes: readonly Node[]): Y.Doc {
   const doc = new Y.Doc({ guid: history });
   doc.clientID = client;
@@ -595,6 +606,328 @@ describe.each(paths)("held own words on the %s path", (path) => {
     },
   );
 
+  // The server took " local", typed key by key, and its answer never came.
+  // Another person's later save left nothing that names the writer's words.
+  describe("words the server took without the writer knowing", () => {
+    interface Landed {
+      readonly name: string;
+      readonly base: readonly string[];
+      readonly head: readonly string[];
+    }
+    const lines = (client: number, [first, ...rest]: readonly string[]) => {
+      const doc = replica(client, [P(first)]);
+      for (const line of rest) {
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(line)]),
+        );
+      }
+      return doc;
+    };
+    const typeWord = (
+      before: readonly string[],
+      word: string,
+      at: number,
+    ): Writer => {
+      const writer = new Writer(lines(101, before), 1);
+      for (const [offset, key] of Array.from(word).entries())
+        writer.edit(() =>
+          withParagraph(writer.doc, [0], (paragraph) => {
+            const leaf = paragraph.get(0);
+            if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+            leaf.insert(at + offset, key);
+          }),
+        );
+      return writer;
+    };
+    const stagedOn = (writer: Writer, head: readonly string[]): string[] =>
+      shape(
+        stage(path, lines(201, head), writer.held, new OwedBodyWork()).after,
+      );
+    const placed = ({ base: before, head }: Landed): string[] =>
+      stagedOn(typeWord(before, " local", before[0].length), head);
+    const expectOnce = (landed: Landed): void => {
+      expect(placed(landed)).toEqual([
+        `<paragraph>${landed.head.join("<hardbreak></hardbreak>")}</paragraph>`,
+      ]);
+    };
+
+    it.each<Landed>([
+      {
+        name: "nobody else typed beside a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo"],
+      },
+      {
+        name: "another person typed after them",
+        base: ["alpha"],
+        head: ["alpha local peer"],
+      },
+      {
+        name: "another person typed across a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local", "bravo peer"],
+      },
+      {
+        name: "another person typed after them, before a hard break",
+        base: ["alpha", "bravo"],
+        head: ["alpha local peer", "bravo"],
+      },
+      {
+        name: "another person typed at the paragraph's start",
+        base: ["alpha"],
+        head: ["peer alpha local"],
+      },
+    ])("stay once when $name", expectOnce);
+
+    it.each<Landed & { readonly expected: string }>([
+      {
+        name: "another person's word only ends like them",
+        base: ["alpha", "bravo"],
+        head: ["alpha vocal", "bravo"],
+        expected: "alpha vocal local<hardbreak></hardbreak>bravo",
+      },
+      {
+        name: "another person typed the same word on the other line",
+        base: ["alpha", "bravo"],
+        head: ["alpha", "bravo local"],
+        expected: "alpha local<hardbreak></hardbreak>bravo local",
+      },
+      {
+        name: "their last letter only stands inside another person's text",
+        base: ["alpha"],
+        head: ["alpha loca all good"],
+        expected: "alpha local all good",
+      },
+      {
+        name: "their last letter only ends another person's text",
+        base: ["alpha"],
+        head: ["alpha loca well"],
+        expected: "alpha local well",
+      },
+    ])("are written when $name", ({ expected, ...landed }) => {
+      expect(placed(landed)).toEqual([`<paragraph>${expected}</paragraph>`]);
+    });
+
+    it("are written when they only stand inside another person's text", () => {
+      const writer = typeWord(["Lunch? "], "yes", "Lunch? ".length);
+      expect(stagedOn(writer, ["Lunch? oh yes please"])).toEqual([
+        "<paragraph>Lunch? oh yes please yes</paragraph>",
+      ]);
+    });
+
+    it("are written when the next letter is like their last one", () => {
+      const writer = typeWord(["blab ola"], " abooab", "bla".length);
+      expect(stagedOn(writer, ["bla abooa  bb ola"])).toEqual([
+        "<paragraph>bla abooa  bbb ola</paragraph>",
+      ]);
+    });
+
+    // Texts cannot tell the writer's words from the same ones by another person
+    // at that place. So the letters of the word that stand there in one piece
+    // count as the writer's. All others must be in the result, once or more.
+    it("lose no letter of either person, wherever the other one typed", () => {
+      const random = seeded(8);
+      const pick = (count: number): number => Math.floor(random() * count);
+      const text = (letters: string): string =>
+        Array.from(
+          { length: 1 + pick(5) },
+          () => letters[pick(letters.length)],
+        ).join("");
+      const countOf = (letter: string, inText: string): number =>
+        inText.split(letter).length - 1;
+      for (let round = 0; round < 300; round++) {
+        const [first, ...others] = [
+          pick(3) ? "12345" : "blab ola",
+          pick(3) ? "6789" : "a lob",
+        ].slice(0, 1 + pick(2));
+        const word = ` ${text("aablo")}`;
+        const took = pick(word.length + 1);
+        const behind = first.length + took;
+        let head = [first + word.slice(0, took), ...others].join("\n");
+        for (let edits = 1 + pick(2); edits > 0; edits--) {
+          const inside = first.length + pick(took + 1);
+          const places = [0, first.length, inside, behind, head.length];
+          const at = places[pick(places.length)];
+          const theirs = text("aablo x") + (pick(5) ? "" : `\n${text("abl")}`);
+          head = head.slice(0, at) + theirs + head.slice(at);
+        }
+        let standing = took;
+        for (let length = took + 1; length <= word.length; length++) {
+          const piece = word.slice(0, length);
+          if (
+            head.includes(first + piece) ||
+            (piece.length > 3 && head.includes(piece))
+          )
+            standing = length;
+        }
+        const result = stagedOn(
+          typeWord([first, ...others], word, first.length),
+          head.split("\n"),
+        )
+          .join("")
+          .replaceAll(/<[^>]+>/gu, "");
+        const wanted = head + word.slice(standing);
+        const lost = Array.from("ablox123456789").filter(
+          (letter) => countOf(letter, result) < countOf(letter, wanted),
+        );
+        expect(
+          lost,
+          JSON.stringify({ first, word, took, head, result }),
+        ).toEqual([]);
+      }
+    });
+
+    it("are written in one piece when another person typed inside them", () => {
+      const [text] = placed({
+        name: "",
+        base: ["alpha"],
+        head: ["peer alpha loXcal"],
+      });
+      expect(text).toContain(" local");
+    });
+
+    describe("with a word formatted in between", () => {
+      const marks = {
+        bold: { bold: {} },
+        link: { link: { href: "https://x.io" } },
+      };
+      const withLeaf = (doc: Y.Doc, change: (leaf: Y.XmlText) => void): void =>
+        withParagraph(doc, [0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          change(leaf);
+        });
+      /** Types `keys` behind `before`, and after `first` of them formats
+       * `word`, in the edit that types the next key where `together`. The head
+       * has the format only where `isKept`. */
+      const formattedOn = (input: {
+        readonly before: string;
+        readonly keys: string;
+        readonly word: string;
+        readonly mark: keyof typeof marks;
+        readonly first: number;
+        readonly together: boolean;
+        readonly head: string;
+        readonly isKept: boolean;
+      }): string => {
+        const { before, keys, word, mark, first, together, head } = input;
+        const writer = new Writer(lines(101, [before]), 1);
+        const format = (doc: Y.Doc, text: string): void =>
+          withLeaf(doc, (leaf) =>
+            leaf.format(text.indexOf(word), word.length, marks[mark]),
+          );
+        const type = (at: number): void =>
+          withLeaf(writer.doc, (leaf) =>
+            leaf.insert(before.length + at, keys[at], {}),
+          );
+        for (let at = 0; at < keys.length; at++) {
+          if (at === first && !together)
+            writer.edit(() => format(writer.doc, before + keys));
+          writer.edit(() => {
+            type(at);
+            if (at === first && together) format(writer.doc, before + keys);
+          });
+        }
+        const served = lines(201, [head]);
+        if (input.isKept) format(served, head);
+        const { after } = stage(path, served, writer.held, new OwedBodyWork());
+        return shape(after).join("");
+      };
+
+      it.each([
+        ["in front", 0, "peer alpha bravo local more"],
+        ["behind", 0, "alpha bravo local more peer"],
+        ["behind, amid the words", 4, "alpha bravo local more peer"],
+      ])(
+        "stay once where another person took the bold off and typed %s",
+        (_, first, head) => {
+          expect(
+            formattedOn({
+              before: "alpha bravo",
+              keys: " local more",
+              word: "alpha",
+              mark: "bold",
+              first,
+              together: false,
+              head,
+              isKept: false,
+            }),
+          ).toBe(
+            `<paragraph>${head.replace("alpha", "<bold>alpha</bold>")}</paragraph>`,
+          );
+        },
+      );
+
+      it("stay once where the space behind an address made it a link, and another person took the link off", () => {
+        const address = "https://x.io";
+        const head = `see ${address} for more peer`;
+        expect(
+          formattedOn({
+            before: "see",
+            keys: ` ${address} for more`,
+            word: address,
+            mark: "link",
+            first: ` ${address}`.length,
+            together: true,
+            head,
+            isKept: false,
+          }),
+        ).toBe(
+          `<paragraph>${head.replace(address, `<link href="${address}">${address}</link>`)}</paragraph>`,
+        );
+      });
+
+      it("stay once and lose nothing, whatever was formatted and when", () => {
+        const random = seeded(5);
+        const pick = (count: number): number => Math.floor(random() * count);
+        const list = "the end this plan ship small fix then ask next step more";
+        for (let round = 0; round < 300; round++) {
+          const words = list
+            .split(" ")
+            .map((word) => ({ word, order: random() }))
+            .sort((a, b) => a.order - b.order)
+            .map(({ word }) => word);
+          const before = words.splice(0, 3).join(" ");
+          const keys = ` ${words.splice(0, 1 + pick(3)).join(" ")}`;
+          const theirs = words.splice(0, 1 + pick(2)).join(" ");
+          const typed = before + keys;
+          const first = pick(keys.length);
+          const done = typed.slice(0, before.length + first).split(" ");
+          const input = {
+            before,
+            keys,
+            word: done[pick(done.length)] || done[0],
+            mark: pick(2) ? ("bold" as const) : ("link" as const),
+            first,
+            together: !pick(2),
+            head: pick(2) ? `${theirs} ${typed}` : `${typed} ${theirs}`,
+            isKept: !pick(2),
+          };
+          const result = formattedOn(input);
+          expect(
+            result.replaceAll(/<[^>]+>/gu, ""),
+            JSON.stringify({ ...input, result }),
+          ).toBe(input.head);
+        }
+      });
+    });
+
+    it("stay once, with the bold the writer then gave the other line", () => {
+      const writer = typeWord(["alpha", "bravo"], " local", "alpha".length);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const leaf = paragraph.get(2);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.format(0, leaf.length, { bold: {} });
+        }),
+      );
+      expect(stagedOn(writer, ["alpha local peer", "bravo"])).toEqual([
+        "<paragraph>alpha local peer<hardbreak></hardbreak><bold>bravo</bold></paragraph>",
+      ]);
+    });
+  });
+
   it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);
@@ -631,7 +964,6 @@ describe.each(paths)("held own words on the %s path", (path) => {
       theirs: (head: Y.Doc) => hardBreakAt(head, [0]),
       expected: [
         "<paragraph>alpha one!<hardbreak></hardbreak></paragraph>",
-        html(P("alpha one!")),
         html(P("beta two")),
       ],
     },
@@ -646,7 +978,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
       ],
     },
   ])(
-    "keeps their paragraphs and then the writer's when they $change",
+    "shows what they left and loses nothing of the writer's when they $change",
     ({ theirs, expected }) => {
       const { writer, head } = alternating();
       theirs(head);
@@ -1119,6 +1451,41 @@ describe.each(paths)(
       expect(shape(after)).toEqual(shape(head));
       expect(update).toBeNull();
     });
+  },
+);
+
+describe.each(paths)(
+  "words typed on after the server took in this computer's saved copy, on the %s path",
+  (path) => {
+    const words = (from: number, to: number): string[] =>
+      Array.from({ length: to - from + 1 }, (_, at) => ` word${from + at}`);
+    const line = (count: number): Node =>
+      P("Start." + words(1, count).join(""));
+
+    // The server holds as many words as the window had last saved, or more.
+    it.each([
+      { server: 35, saved: 35, typedTo: 160 },
+      { server: 73, saved: 73, typedTo: 160 },
+      { server: 73, saved: 35, typedTo: 160 },
+      { server: 73, saved: 72, typedTo: 160 },
+      { server: 160, saved: 73, typedTo: 160 },
+      { server: 73, saved: 73, typedTo: 241 },
+    ])(
+      "keeps every word once when the server has $server, the window started from $saved and typed to $typedTo",
+      ({ server, saved, typedTo }) => {
+        const typedOn = words(saved + 1, typedTo);
+        for (const edits of [typedOn, [typedOn.join("")]]) {
+          const writer = writerOf([P("First."), line(saved), P("Last.")]);
+          for (const edit of edits)
+            writer.edit(() => appendAt(writer.doc, [1], edit));
+          const head = replica(201, [P("First."), line(server), P("Last.")]);
+          const { after } = stage(path, head, writer.held, new OwedBodyWork());
+          expect(shape(after)).toEqual(
+            [P("First."), line(typedTo), P("Last.")].map(html),
+          );
+        }
+      },
+    );
   },
 );
 
