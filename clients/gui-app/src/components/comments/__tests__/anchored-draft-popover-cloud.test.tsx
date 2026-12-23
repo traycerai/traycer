@@ -2,6 +2,7 @@
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
 // an element with no id has the pool write an id into its source first.
+import { appLogger } from "@/lib/logger";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -402,7 +403,7 @@ function cloudThatShowsThePageFirst(afterWrite: () => void) {
         const refusal = (reason: string) => ({
           ok: false as const,
           reason,
-          detail: SELECT_AGAIN,
+          detail: "The artboard changed. Select the element again and retry.",
         });
         if (locator.kind === "tid")
           return page.ids.has(locator.tid)
@@ -438,8 +439,14 @@ const captureLoads = () => {
 };
 const pressComment = () =>
   fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+const pressSettled = () =>
+  waitFor(() =>
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting).toBe(
+      false,
+    ),
+  );
 const SELECT_AGAIN =
-  "The artboard changed. Select the element again and retry.";
+  "The page changed. Select the element again. Your text is kept.";
 
 describe("a comment on a page that loads again before Traycer cloud answers", () => {
   beforeEach(async () => {
@@ -469,11 +476,7 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     fates.push("answered", "answered", "dropped-ambiguous");
     renderPopover(captureLoads);
     await waitFor(() => expect(saved).toHaveLength(1));
-    await waitFor(() =>
-      expect(
-        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
-      ).toBe(false),
-    );
+    await pressSettled();
     pressComment();
 
     await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
@@ -494,24 +497,31 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     expect(page.writes).toBe(1);
   });
 
-  it("is saved on no element when someone else removed this one, and keeps the text", async () => {
+  it("keeps the text for the element selected next when someone else removed this one", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const warn = vi.spyOn(appLogger, "warn");
     const { saved } = cloudThatShowsThePageFirst(() => {
       page.ids.clear();
       page.ids.add("other");
     });
     renderPopover(captureLoads);
     expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
-    await waitFor(() =>
-      expect(
-        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
-      ).toBe(false),
-    );
+    expect(warn).toHaveBeenCalledWith("[comments] comment not saved", {
+      artifactId: ARTIFACT_ID,
+      reason: "not-found",
+    });
     pressComment();
-
     expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
-    expect(composerEditorAt(0).getText()).toBe("Needs attention");
     expect(saved).toEqual([]);
-    expect(page.writes).toBe(1);
+
+    await pressSettled();
+    await pick(40, "other");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["other"]);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("asks to select again when someone else changed the page before the press", async () => {
@@ -522,5 +532,144 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
     expect(page.writes).toBe(0);
     expect(saved).toEqual([]);
+    await pressSettled();
+
+    // The same element again: the sentence asks for this, so it must help.
+    const confirm = vi.spyOn(window, "confirm");
+    await pick(12, null);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("is saved after a failed press when the same element is selected again", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    // The page has loaded again, so the element now carries its new id.
+    await pick(12, "written-1");
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps the id when the same element is selected before the page shows it", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const shown = page.sha256;
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    const written = page.sha256;
+    page.sha256 = shown;
+    await pick(12, null);
+    page.sha256 = written;
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  // The page shows the id only after the first pick, or not yet at the second.
+  it.each([
+    { then: "it is pressed", second: undefined, refused: false },
+    { then: "it is selected again", second: null, refused: false },
+    { then: "its id shows and it is selected", second: "id", refused: false },
+    { then: "the server refuses its id", second: undefined, refused: true },
+  ])(
+    "is saved once when the saving lost its answer, the element is selected before the page shows its id, and $then",
+    async ({ second, refused }) => {
+      const shown = page.sha256;
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      renderPopover(captureLoads);
+      await waitFor(() => expect(saved).toHaveLength(1));
+      await pressSettled();
+
+      const written = page.sha256;
+      page.sha256 = shown;
+      await pick(12, null);
+      if (second === null) await pick(12, null);
+      page.sha256 = written;
+      if (second === "id") await pick(12, "written-1");
+      if (refused) page.ids.clear();
+      pressComment();
+
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toEqual(["written-1"]);
+    },
+  );
+
+  it("writes a new id when the same place is selected on a changed page", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    page.sha256 = "e".repeat(64);
+    await pick(12, null);
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-2"]);
+  });
+
+  it("is saved once when a press after the refusal loses its answer and the element is selected again", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    const shown = page.sha256;
+    page.sha256 = "f".repeat(64);
+    renderPopover(captureLoads);
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    await pressSettled();
+
+    // The page is back as it was picked in: the press finds the element.
+    page.sha256 = shown;
+    fates.push("answered", "answered", "dropped-ambiguous");
+    pressComment();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    await pressSettled();
+    await pick(12, "written-1");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  it("asks to select again when the answer to writing the id is lost, and keeps the text", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+    pressComment();
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(SELECT_AGAIN),
+    );
+    await pressSettled();
+
+    await pick(12, "written-1");
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
   });
 });
