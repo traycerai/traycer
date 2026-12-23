@@ -1806,6 +1806,36 @@ describe.each(paths)(
       );
     });
 
+    it("counts an item that stands twice in its list once in another list", () => {
+      const writer = writerOf(body([list("one", "one")]));
+      writer.type([1, 1, 0], " local");
+      const others = list("one", "zzz");
+      const head = replica(201, body([list("two", "two"), others]));
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after).slice(2)).toEqual([html(others), html(P("Last"))]);
+      expect(shape(after)[1]).toContain("one local");
+    });
+
+    it("stays one where a retyped item had arrived and a list like the old one stands below it", () => {
+      const writer = writerOf(body([list("alpha")]));
+      writer.edit(() =>
+        withParagraph(writer.doc, [1, 0, 0], (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.delete(0, leaf.length);
+          leaf.insert(0, "omega");
+        }),
+      );
+      const nodes = body([list("omega"), list("alpha", "other")]);
+      const { after } = stage(
+        path,
+        replica(201, nodes),
+        writer.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(nodes.map(html));
+    });
+
     const single = {
       paragraph: P,
       heading,
@@ -1858,16 +1888,37 @@ describe.each(paths)(
         },
       );
 
-      it("is made where it had not arrived and another person has the same one above", () => {
-        const above = single[to]("alpha");
-        const { after } = stage(
-          path,
-          replica(201, body([above, single[from]("alpha")])),
-          change("").held,
-          new OwedBodyWork(),
-        );
-        expect(shape(after)).toEqual(body([above, above]).map(html));
-      });
+      // A paragraph is matched by its text first, any other block by its place.
+      it.runIf(from === "paragraph")(
+        "is made where it had not arrived and another person has the same one above",
+        () => {
+          const above = single[to]("alpha");
+          const { after } = stage(
+            path,
+            replica(201, body([above, single[from]("alpha")])),
+            change("").held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(body([above, above]).map(html));
+        },
+      );
+
+      it.runIf(from !== "paragraph")(
+        "stays one where it had arrived and a copy of the old one was pasted below it",
+        () => {
+          const nodes = body([
+            single[to]("alpha local"),
+            single[from]("alpha"),
+          ]);
+          const { after } = stage(
+            path,
+            replica(201, nodes),
+            change(" local").held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
 
       it("is made where it had not arrived and one of the new kind stands below it", () => {
         const below = single[to]("apple");
@@ -1919,6 +1970,29 @@ describe.each(paths)(
             new OwedBodyWork(),
           );
           expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
+
+      // A paragraph is matched by its text first, so there the copy takes it.
+      it.runIf(block !== P)(
+        "leaves a copy of its earlier text alone that they pasted directly below",
+        () => {
+          for (const arrived of [" lo", " local"]) {
+            const writer = typeIn(" local");
+            const copied = block("alpha bravo");
+            const { after } = stage(
+              path,
+              replica(
+                201,
+                body([above, block(`alpha bravo${arrived}`), copied]),
+              ),
+              writer.held,
+              new OwedBodyWork(),
+            );
+            expect(shape(after)).toEqual(
+              body([above, block("alpha bravo local"), copied]).map(html),
+            );
+          }
         },
       );
 

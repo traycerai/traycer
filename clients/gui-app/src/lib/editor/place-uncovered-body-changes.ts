@@ -365,23 +365,29 @@ function blockTexts(block: Block): BlockTexts | undefined {
 }
 
 /** How many characters of `texts` the other block still has: whole texts
- * anywhere in it, and the edges of a text that was changed in its place. */
+ * anywhere in it, each counted once, and the edges of a text that was changed
+ * in its place. */
 function sharedText(texts: readonly string[], other: readonly string[]) {
-  const whole = new Set(other);
+  const whole = new Map<string, number>();
+  for (const text of other) whole.set(text, (whole.get(text) ?? 0) + 1);
   return texts.reduce((total, text, index) => {
     const characters = Array.from(text);
-    const shared = whole.has(text)
-      ? characters.length
-      : sharedEdges(characters, Array.from(other[index] ?? ""));
+    const left = whole.get(text) ?? 0;
+    if (left > 0) whole.set(text, left - 1);
+    const shared =
+      left > 0
+        ? characters.length
+        : sharedEdges(characters, Array.from(other[index] ?? ""));
     return total + shared;
   }, 0);
 }
 
-/** The seed as the peer side: which base blocks it lost, and what this edit
- * made of each base block. */
+/** The seed as the peer side: which base blocks it lost, what this edit made
+ * of each base block, and which seed blocks hold what the writer made of one. */
 interface SeedSide {
   readonly missing: ReadonlySet<Block>;
   readonly edited: ReadonlyMap<Block, Block>;
+  readonly later: HeldLaterState | undefined;
 }
 
 /** How much a block is like the `peer` block, which is `near` its place or not. */
@@ -428,7 +434,20 @@ function gapMatches(
   // Where the seed still has the block as it was, this edit has not arrived,
   // even if another block reads like the one it made.
   const exactWeight = arrivedWeight * (positions.length + 1);
+  // But a block in its place that has the writer's words is theirs, and one
+  // elsewhere that reads as it was is a copy of it.
+  const ownWeight = exactWeight * (positions.length + 1);
+  const holdsOwnWords = (index: number): boolean => {
+    const after = edited[index];
+    return (
+      after !== undefined &&
+      basis[index]?.kind !== "paragraph" &&
+      letters(peer[index]) > 0 &&
+      seed.later?.(after.id, side[index]) === true
+    );
+  };
   return orderedGapMatches(positions.length, side.length, (i, j) => {
+    if (i === j && holdsOwnWords(i)) return ownWeight;
     if (equalContent(base[positions[i]], side[j])) return exactWeight;
     const after = edited[i];
     // A block this edit left empty is equal to any other empty one.
@@ -1269,7 +1288,11 @@ function mergeBlocks(
   const edits = new Map(
     [...authored.slots].map(([index, block]) => [base[index], block]),
   );
-  const peer = project(base, seed, common, { missing, edited: edits });
+  const peer = project(base, seed, common, {
+    missing,
+    edited: edits,
+    later: placing.later,
+  });
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];
