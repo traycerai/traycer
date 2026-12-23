@@ -332,7 +332,7 @@ describe("the voice item", () => {
       "Listening",
       "separator",
       "Mute",
-      "End",
+      "End voice session",
       "separator",
       "Return to Traycer",
     ]);
@@ -357,7 +357,7 @@ describe("the voice item", () => {
     h.window.emit("focus");
     expect(liveTrays()).toHaveLength(1);
 
-    menuItem(tray, "End").click?.();
+    menuItem(tray, "End voice session").click?.();
     expect(h.sent.at(-1)).toEqual({ windowId: "w1", action: { kind: "end" } });
     expect(liveTrays()).toHaveLength(0);
   });

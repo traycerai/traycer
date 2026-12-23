@@ -144,10 +144,14 @@ export function StatusBarVisibilityMenu(
             >
               {regionFacts(regionId).name}
             </ContextMenuCheckboxItem>
-            {regionId === "usageLimits" ? providerItems : null}
+            {narrowViewport && regionId === "usageLimits"
+              ? providerItems
+              : null}
           </Fragment>
         ))}
-        {regions.includes("usageLimits") ? null : providerItems}
+        {narrowViewport && !regions.includes("usageLimits")
+          ? providerItems
+          : null}
         {narrowViewport ? null : (
           <ContextMenuItem
             onSelect={() => {

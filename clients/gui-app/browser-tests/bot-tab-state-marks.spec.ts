@@ -365,7 +365,7 @@ test("a long task pane title editor leaves room for the bot state dot", async ({
   const failedTab = tab(strip, titleText);
   await failedTab.scrollIntoViewIfNeeded();
   await failedTab.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Edit Title" }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
   const input = page.locator('input[data-testid^="tab-title-input-"]');
   await expect(input).toBeVisible();
   const dot = failedTab.locator("[data-status-dot]");

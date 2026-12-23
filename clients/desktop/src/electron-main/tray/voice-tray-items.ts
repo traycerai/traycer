@@ -203,7 +203,7 @@ export function createElectronVoiceTrayView(input: {
           label: indicator.muted ? "Unmute" : "Mute",
           click: () => actions.setMuted(muteTo),
         },
-        { label: "End", click: () => actions.end() },
+        { label: "End voice session", click: () => actions.end() },
         { type: "separator" },
         {
           label: "Return to Traycer",

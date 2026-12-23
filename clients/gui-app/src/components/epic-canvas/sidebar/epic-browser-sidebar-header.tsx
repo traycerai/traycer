@@ -287,9 +287,7 @@ function BrowserHostFilterChoices(props: {
           onClick={options.retryLists}
         >
           <RotateCcw aria-hidden className={HOST_PICKER_ACTION_ICON} />
-          {choices.length === 0
-            ? "Try loading hosts again"
-            : "Retry loading missing hosts"}
+          Retry loading hosts
         </button>
       ) : null}
     </>

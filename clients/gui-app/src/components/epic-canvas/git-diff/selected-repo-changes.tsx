@@ -306,12 +306,12 @@ function gitModuleSearchCopy(
 ): GitModuleSearchCopy {
   if (singleRepo === null) {
     return {
-      placeholder: "Filter submodules and files...",
+      placeholder: "Filter submodules and files…",
       ariaLabel: "Filter submodules and files",
     };
   }
   return {
-    placeholder: "Filter files...",
+    placeholder: "Filter files…",
     ariaLabel: "Filter files",
   };
 }

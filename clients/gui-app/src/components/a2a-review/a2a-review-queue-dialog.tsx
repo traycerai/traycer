@@ -368,7 +368,7 @@ function QueueStateMessage(props: {
                 variant={undefined}
               />
             ) : null}
-            Try again
+            Retry
           </Button>
         </div>
       );

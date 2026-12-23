@@ -509,6 +509,9 @@ function NotificationRowMain(props: {
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {body}
+        {reviewQueue === null ? null : (
+          <span className="text-ui-xs text-muted-foreground">Review</span>
+        )}
       </button>
     );
   }
@@ -545,7 +548,7 @@ function NotificationRowTrailingControl(
   if (props.isRead) return null;
   return (
     <NotificationRowControlButton
-      label={props.isNavigable ? "Mark as read" : "Acknowledge"}
+      label="Mark read"
       testId={
         props.isNavigable
           ? "notification-mark-read"

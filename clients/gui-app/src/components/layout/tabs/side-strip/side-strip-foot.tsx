@@ -1,3 +1,4 @@
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -307,28 +308,47 @@ function AccountHostLine(props: {
   readonly health: HostHealth;
   readonly hostName: string | null;
 }): ReactNode {
-  if (props.health === "degraded") {
-    return (
+  if (props.hostName === null) {
+    return props.health === "degraded" ? (
       <span
         data-testid="side-strip-host-degraded"
-        className="truncate text-ui-xs text-warning-foreground"
+        className="text-ui-xs text-warning-foreground"
       >
         {HOST_DEGRADED_LINE}
       </span>
-    );
+    ) : null;
   }
-  if (props.hostName === null) return null;
+  const shortName = shortMachineName(props.hostName);
   return (
-    <span
-      data-testid="side-strip-host-line"
-      className="truncate text-ui-xs text-muted-foreground"
+    <TooltipWrapper
+      label={`${props.hostName} · ${HOST_HEALTH_LABEL[props.health]}`}
+      side="right"
+      sideOffset={6}
+      align={undefined}
     >
-      {props.hostName}
-    </span>
+      <span
+        data-testid={
+          props.health === "degraded"
+            ? "side-strip-host-degraded"
+            : "side-strip-host-line"
+        }
+        className={cn(
+          "text-ui-xs",
+          props.health === "degraded"
+            ? "text-warning-foreground"
+            : "text-muted-foreground",
+        )}
+      >
+        {shortName}
+        {props.health === "degraded"
+          ? " · Messages to other hosts paused"
+          : null}
+      </span>
+    </TooltipWrapper>
   );
 }
 
-const HOST_DEGRADED_LINE = "Degraded: cross-host messages paused";
+const HOST_DEGRADED_LINE = "Messages to other hosts paused";
 
 const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
   ready: "bg-success",

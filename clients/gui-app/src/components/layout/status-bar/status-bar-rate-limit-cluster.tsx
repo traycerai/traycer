@@ -33,6 +33,8 @@ import {
   useRateLimitPopoverStore,
   type RateLimitPopoverRevealTarget,
 } from "@/stores/rate-limits/rate-limit-popover-store";
+import { providerDisplayName } from "@/lib/provider-ordering";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useRegionDensity } from "@/lib/layout-overrides";
 import { resolveReadingDensity } from "@/lib/layout/reading-density";
 import {
@@ -186,7 +188,10 @@ export function StatusBarRateLimitCluster(props: {
       */}
       {/* The refresh affordance is not a customizable region, so it dims with
           the rest of the passive chrome while a layout session is live (4.2). */}
-      <span data-layout-passive className="flex shrink-0 items-center pl-1">
+      <span
+        data-layout-passive
+        className="flex shrink-0 items-center pl-1 md:hidden"
+      >
         <StatusBarRateLimitRefresh
           refresh={refresh}
           // Nothing to refresh is not the same as a refresh that failed, so
@@ -252,6 +257,27 @@ export function StatusBarUsageTrigger(props: {
   readonly onRetry: (target: StatusBarRateLimitRetryTarget) => void;
 }): ReactNode {
   const { cluster, display } = props;
+  const mobile = useIsMobileViewport();
+  const warning = statusBarClusterSegments(cluster).find(
+    (segment) =>
+      segment.state === "transient" ||
+      segment.state === "degraded" ||
+      segment.windows.some((window) => window.severity !== "healthy"),
+  );
+  const warningProvider =
+    warning === undefined ? undefined : providerDisplayName(warning.providerId);
+  const desktopPrefix = props.sampleLabel ? "Sample usage" : "Usage";
+  const desktopLabel =
+    warningProvider === undefined
+      ? desktopPrefix
+      : `${desktopPrefix} · ${warningProvider} · ${warning?.state === "transient" || warning?.state === "degraded" ? "Couldn’t load" : "Near limit"}`;
+  let accessibleLabel = desktopLabel;
+  if (mobile) {
+    accessibleLabel =
+      props.sampleLabel && cluster.kind === "no-providers"
+        ? `Sample usage · ${SAMPLE_USAGE_USED_PERCENT}% used, ${100 - SAMPLE_USAGE_USED_PERCENT}% remaining`
+        : `${props.sampleLabel ? "Sample readings · " : ""}${statusBarUsageTriggerName(cluster, display.percentMode)}`;
+  }
   return (
     <PopoverTrigger asChild>
       <button
@@ -261,11 +287,7 @@ export function StatusBarUsageTrigger(props: {
         // they are not reachable at all. Kept to one reading per segment:
         // the whole window list is what the panel this opens is for, and
         // a segment scrolled out of view is still in the name.
-        aria-label={
-          props.sampleLabel && cluster.kind === "no-providers"
-            ? `Sample usage · ${SAMPLE_USAGE_USED_PERCENT}% used, ${100 - SAMPLE_USAGE_USED_PERCENT}% remaining`
-            : `${props.sampleLabel ? "Sample readings · " : ""}${statusBarUsageTriggerName(cluster, display.percentMode)}`
-        }
+        aria-label={accessibleLabel}
         data-testid="status-bar-rate-limit-trigger"
         // The bar's own right-click menu stands down over a control that is
         // itself a way into the surface the menu summarises.
@@ -302,15 +324,28 @@ export function StatusBarUsageTrigger(props: {
           data-testid="status-bar-rate-limit-content"
           className={cn(STATUS_BAR_USAGE_CONTENT_CLASS, "max-md:shrink")}
         >
-          {props.sampleLabel ? (
-            <span className="text-ui-xs">Sample</span>
-          ) : null}
-          <UsageTriggerReadings
-            cluster={cluster}
-            display={display}
-            sample={props.sampleLabel}
-            compact={props.compact}
-          />
+          {mobile ? (
+            <>
+              {props.sampleLabel ? (
+                <span className="text-ui-xs">Sample</span>
+              ) : null}
+              <UsageTriggerReadings
+                cluster={cluster}
+                display={display}
+                sample={props.sampleLabel}
+                compact={props.compact}
+              />
+            </>
+          ) : (
+            <span
+              className={cn(
+                "text-ui-xs",
+                warning !== undefined && "text-warning-foreground",
+              )}
+            >
+              {desktopLabel}
+            </span>
+          )}
         </span>
       </button>
     </PopoverTrigger>

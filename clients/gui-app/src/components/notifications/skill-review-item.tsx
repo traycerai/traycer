@@ -170,6 +170,7 @@ function ReviewRow(props: {
           >
             {props.detail}
           </span>
+          <span className="text-ui-xs text-muted-foreground">Review</span>
         </button>
         <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
           <span className="text-ui-xs text-muted-foreground tabular-nums">
@@ -177,7 +178,7 @@ function ReviewRow(props: {
           </span>
           {props.read ? null : (
             <NotificationRowControlButton
-              label="Mark as read"
+              label="Mark read"
               testId={`${props.testId}-mark-read`}
               onClick={onMarkRead}
               isPending={props.isMarkingRead}

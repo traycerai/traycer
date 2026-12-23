@@ -658,21 +658,21 @@ describe("TabStrip title", () => {
     await flushEpicSnapshot();
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
 
-    expect(await screen.findByText("Edit Title")).not.toBeNull();
+    expect(await screen.findByText("Rename")).not.toBeNull();
     cleanup();
 
     renderTabStrip(TAB, false);
     await flushEpicSnapshot();
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
 
-    expect(screen.queryByText("Edit Title")).toBeNull();
+    expect(screen.queryByText("Rename")).toBeNull();
   });
 
-  it("keeps the Edit Title input mounted and focused after the menu closes", async () => {
+  it("keeps the Rename input mounted and focused after the menu closes", async () => {
     renderTabStrip(TAB, true);
     await flushEpicSnapshot();
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
-    fireEvent.click(await screen.findByText("Edit Title"));
+    fireEvent.click(await screen.findByText("Rename"));
 
     // Guards the NON-MODAL tab menu: a modal menu's focus trap pulls focus
     // back as it closes, the input blur-commits and unmounts, and this fails.

@@ -211,6 +211,13 @@ export function CommentSidebar(props: CommentSidebarProps) {
           isUnavailable={isUnavailable}
           commentsUnavailable={commentsUnavailable}
           commentRoomAvailability={commentRoomAvailability}
+          onRetry={
+            query.isError && hostClient !== null
+              ? () => {
+                  void query.refetch();
+                }
+              : null
+          }
           sorted={sorted}
           pinNumbers={pinNumbers}
           filter={filter}
@@ -238,6 +245,7 @@ interface SidebarBodyProps {
   readonly isUnavailable: boolean;
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
+  readonly onRetry: (() => void) | null;
   readonly sorted: ReadonlyArray<SortedThread>;
   readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
@@ -312,12 +320,17 @@ function SidebarBody(props: SidebarBodyProps) {
       <UnavailableState
         commentsUnavailable={props.commentsUnavailable}
         commentRoomAvailability={props.commentRoomAvailability}
+        onRetry={props.onRetry}
       />
     );
   }
   if (props.sorted.length === 0) {
     return (
-      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
+      <EmptyState
+        filter={props.filter}
+        artifactType={props.artifactType}
+        onPromptDraft={props.onPromptDraft}
+      />
     );
   }
   return (
@@ -438,11 +451,12 @@ function ThreadList(props: SidebarBodyProps) {
 
 interface EmptyStateProps {
   readonly filter: CommentThreadStatusFilter;
+  readonly artifactType: CommentArtifactKind;
   readonly onPromptDraft: () => void;
 }
 
-function EmptyState({ filter, onPromptDraft }: EmptyStateProps) {
-  const message = emptyMessageFor(filter);
+function EmptyState({ filter, artifactType, onPromptDraft }: EmptyStateProps) {
+  const message = emptyMessageFor(filter, artifactType);
   return (
     <div
       data-slot="comment-sidebar-empty"
@@ -474,6 +488,7 @@ function EmptyState({ filter, onPromptDraft }: EmptyStateProps) {
 function UnavailableState(props: {
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
+  readonly onRetry: (() => void) | null;
 }) {
   const copy =
     props.commentRoomAvailability.kind === "available"
@@ -503,6 +518,11 @@ function UnavailableState(props: {
             : "This doesn't mean there are none."}
         </p>
       </div>
+      {props.commentsUnavailable || props.onRetry === null ? null : (
+        <Button variant="outline" size="sm" onClick={props.onRetry}>
+          Retry
+        </Button>
+      )}
     </div>
   );
 }
@@ -522,7 +542,7 @@ function commentRoomUnavailableCopy(
     case "checking":
       return {
         headline: "Comments are unavailable.",
-        detail: "This task's comment room is still being checked.",
+        detail: "Checking comments for this task…",
       };
     case "promoting":
       return {
@@ -533,7 +553,7 @@ function commentRoomUnavailableCopy(
       return {
         headline: "Comments are unavailable.",
         detail:
-          "This task's cloud room was deleted. Export or recover the preserved local edits manually.",
+          "Comments are no longer available in the cloud. Export or recover the preserved local edits manually.",
       };
     case "unauthorized":
       return {
@@ -544,10 +564,15 @@ function commentRoomUnavailableCopy(
   }
 }
 
-function emptyMessageFor(filter: CommentThreadStatusFilter): string {
+function emptyMessageFor(
+  filter: CommentThreadStatusFilter,
+  artifactType: CommentArtifactKind,
+): string {
   if (filter === "open") {
     const howTo =
-      "No open comments. Select text in the editor and click 💬 to start a thread";
+      artifactType === "canvas" || artifactType === "html"
+        ? "No open comments. Select an element or place a pin to start a thread"
+        : "No open comments. Select text and click Comment to start a thread";
     return shortcutHintsVisible()
       ? `${howTo} (${formatChordForDisplay("mod+alt+m")}).`
       : `${howTo}.`;

@@ -861,7 +861,7 @@ describe("<SharingPanel />", () => {
     expect(screen.queryByTestId("collaborator-role-select")).toBeNull();
   });
 
-  it("offers an owner row only the editor role to move to, and no view-only role", () => {
+  it("marks the current owner role and offers editor, with no view-only role", () => {
     const secondOwner: EpicCollaboratorView = {
       ...DIRECT_USER,
       displayName: "Second Owner",
@@ -887,7 +887,12 @@ describe("<SharingPanel />", () => {
     );
 
     const options = screen.getAllByRole("menuitemradio");
-    expect(options.map((option) => option.textContent)).toEqual(["Editor"]);
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Owner",
+      "Editor",
+    ]);
+    expect(options[0].getAttribute("aria-checked")).toBe("true");
+    expect(options[1].getAttribute("aria-checked")).toBe("false");
   });
 
   // `isOwner` and `canInvitePeople` now AND the role with the cloud

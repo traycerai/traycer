@@ -1,3 +1,4 @@
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
@@ -952,6 +953,9 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
     useCommentsPanelRevealed: () => false,
     useEpicLeftPanelStore: (selector: (state: unknown) => unknown) =>
       selector({
+        clearArtifactFilter: () => {
+          testState.artifactFilterKinds = [];
+        },
         clearAcknowledgedRootCreatePending: vi.fn(),
         clearLocalRootCreatePending: vi.fn(),
         setAcknowledgedRootCreatePending: vi.fn(),
@@ -1501,27 +1505,38 @@ describe("epic sidebar selection mode", () => {
     expect(screen.getByTestId("epic-sidebar")).not.toBeNull();
   });
 
-  it("shows the empty artifact panel state when there are no artifacts", () => {
+  it("opens the create menu from the empty artifact panel", () => {
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(screen.getByTestId("epic-artifact-sidebar-empty")).not.toBeNull();
-    expect(screen.getByText("No artifacts yet.")).not.toBeNull();
-    expect(screen.queryByText("No artifacts match the filter.")).toBeNull();
+    const empty = screen.getByTestId("epic-artifact-sidebar-empty");
+    expect(within(empty).getByText("No artifacts yet")).not.toBeNull();
+    fireEvent.click(
+      within(empty).getByRole("button", { name: "Add artifact" }),
+    );
+    expect(
+      usePanelHeaderMenuStore.getState().openBySurfaceKey[
+        JSON.stringify([TAB_ID, "artifacts", "create"])
+      ],
+    ).toBe(true);
+    usePanelHeaderMenuStore.setState({ openBySurfaceKey: {} });
   });
 
   it("shows the filtered artifact empty state when no artifacts match the filter", () => {
     seedArtifactTree();
     testState.artifactFilterKinds = ["review"];
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     expect(
       screen.getByTestId("epic-artifact-sidebar-filter-empty"),
     ).not.toBeNull();
+    expect(screen.getByText("No artifacts match")).not.toBeNull();
+    expect(screen.queryByText("No artifacts yet")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
     expect(
-      screen.getByText("No matches for the current filters."),
-    ).not.toBeNull();
-    expect(screen.queryByText("No artifacts yet.")).toBeNull();
+      screen.queryByTestId("epic-artifact-sidebar-filter-empty"),
+    ).toBeNull();
   });
 
   /**
@@ -1618,43 +1633,11 @@ describe("epic sidebar selection mode", () => {
     ).toBeNull();
   });
 
-  describe("overflow menu search entry, through the real menu", () => {
-    beforeEach(() => {
-      dropdownMenuMode.real = true;
-    });
-
-    afterEach(() => {
-      dropdownMenuMode.real = false;
-    });
-
-    // Selects the entry the way a click does, then lets Radix finish closing:
-    // it hands focus back on a timer after the menu content unmounts, so an
-    // assertion made before that timer would pass on a focus that is about to
-    // be taken away.
-    async function selectOverflowEntry(
-      triggerLabel: string,
-      entryLabel: string,
-    ): Promise<void> {
-      fireEvent.pointerDown(
-        screen.getByRole("button", { name: triggerLabel }),
-        { button: 0, ctrlKey: false },
-      );
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: entryLabel }),
-      );
-      await waitFor(() => {
-        expect(screen.queryByRole("menu")).toBeNull();
-      });
-      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    }
-
-    it("moves focus from the Artifacts overflow menu into artifact search", async () => {
-      seedArtifactTree();
-
-      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-      await selectOverflowEntry("More artifact actions", "Search artifacts");
-
+  it("moves focus from the artifact search button into the search field", async () => {
+    seedArtifactTree();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "Search artifacts" }));
+    await waitFor(() => {
       expect(document.activeElement).toBe(
         screen.getByRole("combobox", { name: "Search artifacts" }),
       );
@@ -1670,8 +1653,8 @@ describe("epic sidebar selection mode", () => {
         .matches(":disabled"),
     ).toBe(true);
     expect(
-      screen.queryByRole("button", { name: "Add artifact" }),
-    ).not.toBeNull();
+      screen.getAllByRole("button", { name: "Add artifact" }),
+    ).toHaveLength(2);
   });
 
   it("disables mark-all-read when no artifacts are unread", () => {

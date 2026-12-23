@@ -236,8 +236,8 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
+      "Edit bot",
       "Archive",
       "Delete",
     ]);
@@ -251,8 +251,8 @@ describe("a bot row's three-dot and right-click menu", () => {
     openContext("a");
 
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
+      "Edit bot",
       "Archive",
       "Delete",
     ]);
@@ -276,7 +276,7 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "New thread"]);
+    expect(entryLabels()).toEqual(["New thread", "Edit bot"]);
     expect(screen.queryByTestId("task-panel-bot-archive-a")).toBeNull();
     expect(screen.queryByTestId("task-panel-bot-delete-a")).toBeNull();
   });
@@ -466,26 +466,26 @@ function useHierarchyHost(): void {
 }
 
 describe("a bot row's privacy entry", () => {
-  it("offers Make private between Archive and Delete for a shared own bot, in both menus", async () => {
+  it("offers Make private before Archive and Delete for a shared own bot, in both menus", async () => {
     useHierarchyHost();
     setHierarchyList([botCloud("task", {})]);
     mountBotsList([bot("a", 20)]);
 
     await openMore("a");
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
-      "Archive",
+      "Edit bot",
       "Make private",
+      "Archive",
       "Delete",
     ]);
     await userEvent.setup().keyboard("{Escape}");
     openContext("a");
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
-      "Archive",
+      "Edit bot",
       "Make private",
+      "Archive",
       "Delete",
     ]);
   });
@@ -498,10 +498,10 @@ describe("a bot row's privacy entry", () => {
     await openMore("a");
 
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
-      "Archive",
+      "Edit bot",
       "Share with task",
+      "Archive",
       "Delete",
     ]);
   });
@@ -527,7 +527,7 @@ describe("a bot row's privacy entry", () => {
     await user.click(await screen.findByTestId("task-panel-bot-privacy-a"));
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Make Bot a private?")).not.toBeNull();
+    expect(within(dialog).getByText("Make “Bot a” private?")).not.toBeNull();
     expect(
       within(dialog).getByText(
         "Its 2 threads and 1 worker will also become private. Collaborators keep any copies they already cloned.",
@@ -670,8 +670,8 @@ describe("a bot row's privacy entry", () => {
     await openMore("a");
 
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
+      "Edit bot",
       "Archive",
       "Delete",
     ]);
@@ -685,8 +685,8 @@ describe("a bot row's privacy entry", () => {
     await openMore("a");
 
     expect(entryLabels()).toEqual([
-      "Edit bot",
       "New thread",
+      "Edit bot",
       "Archive",
       "Delete",
     ]);
@@ -701,7 +701,7 @@ describe("a bot row's privacy entry", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "New thread"]);
+    expect(entryLabels()).toEqual(["New thread", "Edit bot"]);
   });
 });
 

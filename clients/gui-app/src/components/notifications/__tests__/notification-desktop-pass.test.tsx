@@ -622,7 +622,7 @@ describe("notification desktop-pass design corrections", () => {
 
       expect(promptRead.dataset.notificationRead).toBe("true");
       expect(
-        within(promptRead).queryByRole("button", { name: "Mark as read" }),
+        within(promptRead).queryByRole("button", { name: "Mark read" }),
       ).toBeNull();
       expect(recentRead.dataset.notificationRead).toBe("true");
       expect(
@@ -811,7 +811,7 @@ describe("notification desktop-pass design corrections", () => {
 
       expect(blocking.dataset.notificationRead).toBe("false");
       const markRead = within(blocking).getByTestId("notification-mark-read");
-      expect(markRead.getAttribute("aria-label")).toBe("Mark as read");
+      expect(markRead.getAttribute("aria-label")).toBe("Mark read");
 
       expect(
         within(failure).getByTestId("notification-mark-read"),

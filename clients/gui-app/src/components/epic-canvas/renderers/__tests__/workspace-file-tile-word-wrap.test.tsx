@@ -157,8 +157,7 @@ function lastWordWrap(): boolean {
 }
 
 function toggleWordWrap(): void {
-  fireEvent.click(screen.getByRole("button", { name: "File view settings" }));
-  fireEvent.click(screen.getByRole("switch"));
+  fireEvent.click(screen.getByRole("button", { name: "Toggle word wrap" }));
 }
 
 function renderTile(node: WorkspaceFileRef) {

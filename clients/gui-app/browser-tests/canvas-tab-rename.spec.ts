@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// Edit Title on the epic canvas tab strip's context menu (`TabStrip`,
+// Rename on the epic canvas tab strip's context menu (`TabStrip`,
 // `src/components/epic-canvas/canvas/tab-strip.tsx`): choosing it must leave
 // the inline rename input mounted AND focused until Enter commits it.
 //
@@ -18,7 +18,7 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // can show the input surviving - or not.
 //
 // The fixture renders the production strip with chat tabs (`?kind=chat`), the
-// one tab kind whose menu carries Edit Title; a blank tab cannot be renamed.
+// one tab kind whose menu carries Rename; a blank tab cannot be renamed.
 
 const STRIP = '[data-testid="tab-strip"]';
 const INPUT = '[data-testid^="tab-title-input-"]';
@@ -95,7 +95,7 @@ function readActiveElement(page: Page): Promise<string> {
   });
 }
 
-test("Edit Title keeps the rename input mounted and focused until Enter commits it", async ({
+test("Rename keeps the rename input mounted and focused until Enter commits it", async ({
   page,
 }) => {
   await openChatStrip(page);
@@ -107,14 +107,14 @@ test("Edit Title keeps the rename input mounted and focused until Enter commits 
     page.locator(`${STRIP} [role="tab"]`).first(),
   );
   await page.mouse.click(tabCentre.x, tabCentre.y, { button: "right" });
-  const editTitle = page.getByRole("menuitem", { name: "Edit Title" });
+  const editTitle = page.getByRole("menuitem", { name: "Rename" });
   await expect(editTitle).toBeVisible();
   const itemCentre = await centreOf(editTitle);
   await page.mouse.click(itemCentre.x, itemCentre.y);
 
   await expect
     .poll(async () => (await readTrace(page)).mounted, {
-      message: "the rename input must mount after Edit Title is chosen",
+      message: "the rename input must mount after Rename is chosen",
     })
     .toBeGreaterThan(0);
   await nextFrames(page, SETTLE_FRAMES);
@@ -123,7 +123,7 @@ test("Edit Title keeps the rename input mounted and focused until Enter commits 
   const activeElement = await readActiveElement(page);
   expect(
     trace.unmounted,
-    `the rename input must not unmount on its own after Edit Title ` +
+    `the rename input must not unmount on its own after Rename ` +
       `(mounted ${String(trace.mounted)}, unmounted ${String(trace.unmounted)}, ` +
       `focus now on ${activeElement})`,
   ).toBe(0);

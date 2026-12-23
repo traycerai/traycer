@@ -125,7 +125,7 @@ function buildApplicationMenu(click: (...args: readonly unknown[]) => void): {
       checked: false,
       click,
     }),
-    menuItem("Force Reload", "normal", {
+    menuItem("Force reload", "normal", {
       enabled: true,
       visible: true,
       checked: false,

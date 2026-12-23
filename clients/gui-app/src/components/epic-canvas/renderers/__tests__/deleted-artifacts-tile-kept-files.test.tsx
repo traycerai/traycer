@@ -445,7 +445,7 @@ describe("the Kept files section of the Deleted tile", () => {
       press(region, "Remove Notes.md for good");
       press(
         await screen.findByRole("dialog", { name: "Remove this kept file?" }),
-        "Remove for good",
+        "Remove permanently",
       );
 
       await waitFor(() =>

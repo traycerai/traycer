@@ -1,4 +1,5 @@
 import { use } from "react";
+import { ChevronDown } from "lucide-react";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 // TODO: extract a shared `<StatusBarTile>` between this file and
 // `./ticket-tile.tsx` - the two implementations only differ in
@@ -17,7 +18,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -41,7 +43,7 @@ interface StoryTileProps {
 
 const STATUS_OPTIONS = [
   { value: 0, label: "Todo", dotClass: "bg-muted-foreground" },
-  { value: 1, label: "In Progress", dotClass: "bg-amber-500" },
+  { value: 1, label: "In progress", dotClass: "bg-amber-500" },
   { value: 2, label: "Done", dotClass: "bg-emerald-500" },
 ] as const;
 
@@ -125,6 +127,7 @@ function StatusPill(props: {
             <span className={cn("size-2 rounded-full", current.dotClass)} />
           )}
           {current.label}
+          <ChevronDown className="size-3" aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
@@ -132,26 +135,29 @@ function StatusPill(props: {
         align="start"
         data-testid="status-pill-menu"
       >
-        {STATUS_OPTIONS.map((option) => (
-          <DropdownMenuItem
-            key={option.value}
-            data-testid={`status-option-${option.value}`}
-            disabled={updateStatus.isPending}
-            onSelect={() => {
-              if (updateStatus.isPending || option.value === currentStatus)
-                return;
-              updateStatus.mutate({
-                epicId,
-                artifactId,
-                artifactType,
-                status: option.value,
-              });
-            }}
-          >
-            <span className={cn("size-2 rounded-full", option.dotClass)} />
-            {option.label}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuRadioGroup value={String(currentStatus)}>
+          {STATUS_OPTIONS.map((option) => (
+            <DropdownMenuRadioItem
+              key={option.value}
+              value={String(option.value)}
+              data-testid={`status-option-${option.value}`}
+              disabled={updateStatus.isPending}
+              onSelect={() => {
+                if (updateStatus.isPending || option.value === currentStatus)
+                  return;
+                updateStatus.mutate({
+                  epicId,
+                  artifactId,
+                  artifactType,
+                  status: option.value,
+                });
+              }}
+            >
+              <span className={cn("size-2 rounded-full", option.dotClass)} />
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

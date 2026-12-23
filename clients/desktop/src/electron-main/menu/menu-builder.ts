@@ -98,20 +98,20 @@ function buildFileMenu(
     label: "File",
     submenu: [
       {
-        label: "New Window",
+        label: "New window",
         accelerator: "CmdOrCtrl+Shift+N",
         click: (_item, browserWindow) =>
           actions.command("epic.newWindow", browserWindow ?? null),
       },
       {
-        label: "Open task in New Window...",
+        label: "Open task in new window…",
         accelerator: "CmdOrCtrl+Shift+O",
         enabled: state.windows.length > 0,
         click: (_item, browserWindow) =>
           actions.command("epic.openInNewWindow", browserWindow ?? null),
       },
       {
-        label: "Close Tab",
+        label: "Close tab",
         // The renderer's `epic.close` chord. ⌘W is `tab.close` there (the
         // tile), so a menu equivalent on ⌘W would close the task tab from any
         // focus sink the renderer does not cancel the key in.
@@ -123,6 +123,9 @@ function buildFileMenu(
         click: (_item, browserWindow) =>
           actions.command("epic.closeTab", browserWindow ?? null),
       },
+      ...(state.platform === "darwin"
+        ? []
+        : [{ type: "separator" } satisfies MenuItemConstructorOptions]),
       ...nonMacAccountItems,
       ...(state.platform === "darwin"
         ? []
@@ -157,7 +160,7 @@ function buildEditMenu(
           actions.command("view.findInPage", browserWindow ?? null),
       },
       {
-        label: "Find Next",
+        label: "Find next",
         accelerator: "CommandOrControl+G",
         registerAccelerator: registerTerminalConflictingAccelerator(
           state.platform,
@@ -166,7 +169,7 @@ function buildEditMenu(
           actions.command("view.findNext", browserWindow ?? null),
       },
       {
-        label: "Find Previous",
+        label: "Find previous",
         accelerator: "Shift+CommandOrControl+G",
         click: (_menuItem, browserWindow) =>
           actions.command("view.findPrevious", browserWindow ?? null),
@@ -222,7 +225,7 @@ export function viewReloadItems(
       runsForAppPage: platform === "darwin",
     },
     {
-      label: "Force Reload",
+      label: "Force reload",
       command: "view.forceReload",
       accelerator: "Shift+CmdOrCtrl+R",
       chord: "mod+shift+r",
@@ -261,17 +264,17 @@ function buildViewMenu(
     ),
     { type: "separator" },
     {
-      label: "Actual Size",
+      label: "Actual size",
       click: (_item, browserWindow) =>
         actions.command("view.resetZoom", browserWindow ?? null),
     },
     {
-      label: "Zoom In",
+      label: "Zoom in",
       click: (_item, browserWindow) =>
         actions.command("view.zoomIn", browserWindow ?? null),
     },
     {
-      label: "Zoom Out",
+      label: "Zoom out",
       click: (_item, browserWindow) =>
         actions.command("view.zoomOut", browserWindow ?? null),
     },
@@ -322,10 +325,12 @@ function buildWindowMenu(
         : []),
       { type: "separator" },
       ...windowItems,
-      { type: "separator" },
+      ...(windowItems.length > 0
+        ? [{ type: "separator" } satisfies MenuItemConstructorOptions]
+        : []),
       state.platform === "darwin"
         ? {
-            label: "Close Window",
+            label: "Close window",
             enabled: state.windows.length > 0,
             click: (_item, browserWindow) =>
               actions.command("window.closeWindow", browserWindow ?? null),
@@ -349,11 +354,11 @@ function buildHelpMenu(
         click: () => actions.openExternal(TRAYCER_DOCUMENTATION_URL),
       },
       {
-        label: "Release Notes",
+        label: "Release notes",
         click: () => actions.openExternal(TRAYCER_RELEASE_NOTES_URL),
       },
       {
-        label: "Report Issue",
+        label: "Report issue",
         click: (_item, browserWindow) =>
           actions.command("app.reportIssue", browserWindow ?? null),
       },
@@ -363,7 +368,7 @@ function buildHelpMenu(
       ...(state.canOpenDevTools
         ? [
             {
-              label: "Toggle Developer Tools",
+              label: "Toggle developer tools",
               accelerator:
                 state.platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I",
               click: (_item, window) => actions.toggleAppDevTools(window),
@@ -371,10 +376,11 @@ function buildHelpMenu(
           ]
         : []),
       {
-        label: "Open Logs",
+        label: "Open logs",
         click: (_item, browserWindow) =>
           actions.command("app.openLogs", browserWindow ?? null),
       },
+      { type: "separator" },
       ...restartHostItems(state, actions),
       checkForUpdatesItem(state, actions),
       { type: "separator" },
@@ -392,7 +398,7 @@ function settingsItem(
   actions: MenuBuildActions,
 ): MenuItemConstructorOptions {
   return {
-    label: "Settings...",
+    label: "Settings",
     accelerator: "CmdOrCtrl+,",
     registerAccelerator: registerTerminalConflictingAccelerator(platform),
     click: (_item, browserWindow) =>
@@ -430,13 +436,13 @@ function authItem(
 ): MenuItemConstructorOptions {
   if (state.authSession.status === "signed-in") {
     return {
-      label: "Sign Out",
+      label: "Sign out",
       click: (_item, browserWindow) =>
         actions.command("app.signOut", browserWindow ?? null),
     };
   }
   return {
-    label: "Sign In",
+    label: "Sign in",
     enabled: state.authSession.status !== "signing-in",
     click: (_item, browserWindow) =>
       actions.command("app.signIn", browserWindow ?? null),
@@ -451,7 +457,7 @@ function restartHostItems(
   if (!state.offerRestartHost) return [];
   return [
     {
-      label: "Restart Host",
+      label: "Restart host",
       click: (_item, browserWindow) =>
         actions.command("host.restart", browserWindow ?? null),
     },
@@ -477,7 +483,7 @@ function checkForUpdatesItem(
   actions: MenuBuildActions,
 ): MenuItemConstructorOptions {
   return {
-    label: "Check for Updates",
+    label: "Check for updates",
     enabled: state.canCheckForUpdates,
     click: (_item, browserWindow) =>
       actions.command("app.checkForUpdates", browserWindow ?? null),

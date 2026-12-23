@@ -165,7 +165,7 @@ function A2aReviewMessageText(props: {
             size="xs"
             onClick={props.onRetry}
           >
-            Try again
+            Retry
           </Button>
         </div>
       );

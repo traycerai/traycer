@@ -200,19 +200,19 @@ function pinActionLabel(
   // fix the wrong thing. None of them says WHERE the task lives - see
   // `history-pin-availability.ts` for that rule.
   if (unavailableReason === "local-home") {
-    return "Pin \u2014 needs a newer host";
+    return `${taskPinned ? "Unpin" : "Pin"} — needs a newer host`;
   }
   // No remedy named on purpose: the reading may still arrive (a live session
   // that has not resolved it yet) or never (a host that does not own the
   // epic), and neither is something the person can act on from this menu.
   if (unavailableReason === "pin-unknown") {
-    return "Pin \u2014 pin state unknown";
+    return `${taskPinned ? "Unpin" : "Pin"} — pin state unknown`;
   }
   if (unavailableReason === "preserved-orphan") {
-    return "Pin \u2014 task deleted";
+    return `${taskPinned ? "Unpin" : "Pin"} — task deleted`;
   }
   if (unavailableReason === "unverified-session") {
-    return "Pin \u2014 sign-in not confirmed";
+    return `${taskPinned ? "Unpin" : "Pin"} — sign-in not confirmed`;
   }
   return taskPinned === true ? "Unpin" : "Pin";
 }
@@ -251,7 +251,7 @@ function resolveTaskListPinState(
 }
 
 /**
- * The epic-only head of the menu: Edit Title and the History pin.
+ * The epic-only head of the menu: Rename and the History pin.
  *
  * Split out of `TabContextMenuContent` purely to keep that function under the
  * complexity ceiling - this block carries most of the menu's branching. It
@@ -315,7 +315,7 @@ function EpicTabMenuItems(
           data-testid={`tab-edit-title-epic-${tabId}`}
         >
           <Pencil />
-          Edit Title
+          Rename
         </ContextMenuItem>
       ) : null}
       <ContextMenuItem
@@ -589,7 +589,7 @@ export function TabContextMenuContent(
           data-testid={`tab-duplicate-${tab.kind}-${tab.id}`}
         >
           <CopyPlus />
-          Duplicate Tab
+          Duplicate tab
           {duplicateChord === null ? null : (
             <ShortcutHint>
               <span className="ml-auto text-ui-xs text-muted-foreground">
@@ -607,13 +607,27 @@ export function TabContextMenuContent(
           data-testid={`tab-open-new-window-${tab.kind}-${tab.id}`}
         >
           <ExternalLink />
-          Open in New Window
+          Open in new window
         </ContextMenuItem>
       ) : null}
-      {showOpenInNewWindow ? <ContextMenuSeparator /> : null}
-      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
-      <TabStripPlacementMenuItems />
+      <ContextMenuItem
+        disabled={!recovery.available}
+        data-testid="tab-reopen-closed"
+        onSelect={() => {
+          void recovery.reopen();
+        }}
+      >
+        Reopen closed tab
+        {reopenChord === null ? null : (
+          <ShortcutHint>
+            <span className="ml-auto text-ui-xs text-muted-foreground">
+              {formatChordForDisplay(reopenChord)}
+            </span>
+          </ShortcutHint>
+        )}
+      </ContextMenuItem>
+      <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
       {/* The collapsed rail tile draws no hover ×, so for it this item is the
           only pointer close. Offered everywhere so the menu reads the same in
@@ -624,7 +638,7 @@ export function TabContextMenuContent(
         data-testid={`tab-close-${tab.kind}-${tab.id}-menu`}
       >
         <X />
-        Close Tab
+        Close tab
         {closeChord === null ? null : (
           <ShortcutHint>
             <span className="ml-auto text-ui-xs text-muted-foreground">
@@ -639,26 +653,9 @@ export function TabContextMenuContent(
         data-testid={`tab-close-others-${tab.kind}-${tab.id}`}
       >
         <X />
-        Close Other Tabs
+        Close other tabs
       </ContextMenuItem>
       <CloseTabsAfterMenuItem tab={tab} />
-      <ContextMenuSeparator />
-      <ContextMenuItem
-        disabled={!recovery.available}
-        data-testid="tab-reopen-closed"
-        onSelect={() => {
-          void recovery.reopen();
-        }}
-      >
-        Reopen Closed Tab
-        {reopenChord === null ? null : (
-          <ShortcutHint>
-            <span className="ml-auto text-ui-xs text-muted-foreground">
-              {formatChordForDisplay(reopenChord)}
-            </span>
-          </ShortcutHint>
-        )}
-      </ContextMenuItem>
     </ContextMenuContent>
   );
 }
@@ -681,7 +678,7 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
       data-testid={`tab-close-after-${tab.kind}-${tab.id}`}
     >
       <X />
-      {placement === "top" ? "Close Tabs to the Right" : "Close Tabs Below"}
+      {placement === "top" ? "Close tabs to the right" : "Close tabs below"}
     </ContextMenuItem>
   );
 }
@@ -793,6 +790,7 @@ function TabSplitMenuItems(props: {
   readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
 }): React.ReactNode {
   const { tab, onSplitCommand } = props;
+  const addSplitChord = useShownChord("tab.split.add");
   const splitAvailability = resolveTabSplitCommandAvailability({
     kind: tab.kind,
     id: tab.id,
@@ -812,6 +810,13 @@ function TabSplitMenuItems(props: {
       >
         <SplitSquareHorizontal />
         {TAB_SPLIT_COMMANDS.add.label}
+        {addSplitChord === null ? null : (
+          <ShortcutHint>
+            <span className="ml-auto text-ui-xs text-muted-foreground">
+              {formatChordForDisplay(addSplitChord)}
+            </span>
+          </ShortcutHint>
+        )}
       </ContextMenuItem>
       <ContextMenuItem
         disabled={!splitAvailability.pair}

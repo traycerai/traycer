@@ -725,7 +725,7 @@ describe("CanvasArtifactEditor page menu", () => {
     await user.click(
       screen.getByRole("button", { name: "Actions for Details" }),
     );
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete page" }));
     expect(store.getSnapshot().layout.pages.map((item) => item.name)).toEqual([
       "Flow",
     ]);
@@ -733,7 +733,7 @@ describe("CanvasArtifactEditor page menu", () => {
     await user.click(screen.getByRole("button", { name: "Actions for Flow" }));
     expect(
       screen
-        .getByRole("menuitem", { name: "Delete" })
+        .getByRole("menuitem", { name: "Delete page" })
         .getAttribute("aria-disabled"),
     ).toBe("true");
   });
@@ -774,26 +774,14 @@ describe("CanvasArtifactEditor drag end", () => {
     expect(store.getSnapshot().layout.boards).toEqual(before.boards);
   });
 
-  it("makes a drag undoable from the zoom menu", async () => {
+  it("makes a drag undoable from the toolbar", async () => {
     const user = userEvent.setup();
     const { store } = mountEditor();
-    await openZoomMenu(user);
     expect(
-      screen
-        .getByRole("menuitem", { name: /^Undo/ })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
-    await user.keyboard("{Escape}");
-
+      screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
+    ).toBe(true);
     finishDrag(nodeNamed(`board:${HOME}`), 300, 40);
-    await openZoomMenu(user);
-    expect(
-      screen
-        .getByRole("menuitem", { name: /^Undo/ })
-        .hasAttribute("aria-disabled"),
-    ).toBe(false);
-
-    await user.click(screen.getByRole("menuitem", { name: /^Undo/ }));
+    await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
       x: 0,
       y: 0,
@@ -1065,7 +1053,7 @@ describe("CanvasArtifactEditor resize", () => {
   it("makes a finished resize one undo step", async () => {
     const { store } = mountEditor();
     finishResize(boardId, { x: 80, y: 50, width: 1000, height: 700 });
-    await chooseFromZoomMenu(userEvent.setup(), /^Undo/);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Undo" }));
     expect(store.getSnapshot().layout.boards[HOME]).toMatchObject({
       x: 0,
       y: 0,

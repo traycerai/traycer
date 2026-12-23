@@ -744,6 +744,14 @@ function FileTreeBodyForResolvedHost(
       <FileTreeRowContextMenu
         hostId={hostId}
         workspacePath={props.workspacePath}
+        onOpenFile={
+          isMobileViewport
+            ? null
+            : (treePath) => handlersRef.current.onOpen(treePath)
+        }
+        canOpenFile={(treePath) =>
+          workspaceFileRefForTreePath(treePath) !== null
+        }
       >
         <div
           {...bridge.wrapperProps}

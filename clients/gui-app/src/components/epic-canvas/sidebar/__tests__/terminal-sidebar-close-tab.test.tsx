@@ -66,6 +66,10 @@ const terminalSessions = vi.hoisted<{
   >;
 }>(() => ({ value: [] }));
 
+vi.mock("@/components/epic-canvas/sidebar/new-terminal-picker", () => ({
+  NewTerminalPicker: () => <button type="button">New terminal</button>,
+}));
+
 vi.mock("@/lib/host", () => ({
   useHostDirectory: () => ({ findById: () => null }),
 }));
@@ -524,7 +528,7 @@ describe("terminal sidebar Close", () => {
     );
 
     expect(await findByRole("menuitem", { name: "Rename" })).not.toBeNull();
-    fireEvent.click(await findByRole("menuitem", { name: "Close" }));
+    fireEvent.click(await findByRole("menuitem", { name: "Close terminal" }));
 
     expect(findOpenArtifactInTab(TAB_ID, SESSION_ID)).toBeNull();
     expect(killMutate).toHaveBeenCalledWith({ sessionId: SESSION_ID });
@@ -671,14 +675,14 @@ describe("terminal sidebar Close", () => {
         wrapper(<TerminalsPanelBody epicId="epic-1" tabId={TAB_ID} />),
       );
 
-      const dropdownClose = getByRole("button", { name: "Close" });
+      const dropdownClose = getByRole("button", { name: "Close terminal" });
       expect(dropdownClose.getAttribute("disabled")).not.toBeNull();
       fireEvent.click(dropdownClose);
 
       fireEvent.contextMenu(
         getByTestId(`epic-terminal-sidebar-item-${SESSION_ID}`),
       );
-      const contextClose = getByRole("menuitem", { name: "Close" });
+      const contextClose = getByRole("menuitem", { name: "Close terminal" });
       expect(contextClose.getAttribute("data-disabled")).not.toBeNull();
       fireEvent.keyDown(contextClose, { key: "Enter" });
       fireEvent.click(contextClose);
@@ -740,7 +744,7 @@ describe("terminal sidebar Close", () => {
 
     expect(contextMenuEvent.defaultPrevented).toBe(false);
     expect(queryByRole("menuitem", { name: "Rename" })).toBeNull();
-    expect(queryByRole("menuitem", { name: "Close" })).toBeNull();
+    expect(queryByRole("menuitem", { name: "Close terminal" })).toBeNull();
   });
 
   it("uses shared durable rename for a fresh capable terminal", () => {
@@ -1064,7 +1068,7 @@ describe("terminal sidebar Close", () => {
     );
 
     expect(getByTestId("epic-terminal-sidebar-empty")).not.toBeNull();
-    expect(getByText("No terminals yet.")).not.toBeNull();
+    expect(getByText("No terminals yet")).not.toBeNull();
     expect(queryByTestId("epic-terminal-sidebar-list")).toBeNull();
   });
 });

@@ -621,7 +621,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       Subtitle: null,
     },
     opening: {
-      ...emptyLoadingSlots(EmptyArtifacts),
+      ...emptyLoadingSlots(OpeningArtifactsPanelBody),
       Actions: OpeningArtifactActions,
     },
     loading: emptyLoadingSlots(ArtifactsLoadingPanelBody),
@@ -1383,6 +1383,10 @@ function CommentsPanelBody(props: LeftPanelBodyProps) {
       <CommentsPanelBodyLive epicId={props.epicId} tabId={props.tabId} />
     </SnapshotGate>
   );
+}
+
+function OpeningArtifactsPanelBody(): ReactNode {
+  return <EmptyArtifacts action={null} />;
 }
 
 function ArtifactsLoadingPanelBody(): ReactNode {
@@ -2412,11 +2416,9 @@ function useHeaderMenu(
 function ArtifactHeaderMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly searching: boolean;
   readonly onCollapseAll: () => void;
 }) {
   const selection = useSidebarBulkSelection();
-  const searchAvailable = useArtifactSearchAvailable();
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
 
@@ -2433,18 +2435,6 @@ function ArtifactHeaderMoreMenu(props: {
         avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
-        {/* Hidden when the Epic has NO artifacts or is open read-only - see
-            `useArtifactSearchAvailable` for why emptiness and write access gate
-            this and a size threshold does not. */}
-        {searchAvailable && !props.searching ? (
-          <DropdownMenuItem
-            onSelect={menu.openPanelSearch}
-            data-testid="epic-sidebar-more-search-artifacts"
-          >
-            <Search className="size-4" />
-            Search artifacts
-          </DropdownMenuItem>
-        ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
         <DropdownMenuItem onSelect={props.onCollapseAll}>
           <CopyMinus className="size-4" />
@@ -2495,6 +2485,8 @@ function noopMarkRead(): void {}
 
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
+  const searchAvailable = useArtifactSearchAvailable();
+  const searchMenu = useHeaderMenu(props.tabId, "artifacts");
   const unreadArtifacts = useUnreadArtifactReadTargets(props.epicId);
   const markRead = useArtifactReadStateStore((state) => state.markRead);
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
@@ -2518,10 +2510,28 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
           excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
         />
       )}
+      {searchAvailable && props.mode !== "search" ? (
+        <TooltipWrapper
+          label="Search artifacts"
+          side="bottom"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="Search artifacts"
+            data-testid="epic-sidebar-more-search-artifacts"
+            onClick={searchMenu.openPanelSearch}
+          >
+            <Search className="size-4" />
+          </Button>
+        </TooltipWrapper>
+      ) : null}
       <ArtifactHeaderMoreMenu
         epicId={props.epicId}
         tabId={props.tabId}
-        searching={props.mode === "search"}
         onCollapseAll={collapseAll}
       />
       <ArtifactFilterMenu

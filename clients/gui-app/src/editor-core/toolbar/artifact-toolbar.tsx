@@ -50,10 +50,13 @@ import { canUseArtifactLinkControl } from "../links/artifact-link-selection";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuCheckboxItem,
+  DropdownMenuShortcut,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { isMac } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 
@@ -718,23 +721,39 @@ function FormattingGroupButtons(props: {
   );
 }
 
+const FORMATTING_CHORDS: Readonly<Record<string, string | undefined>> = {
+  bold: "mod+b",
+  italic: "mod+i",
+  code: "mod+e",
+};
+
 function FormattingGroupItems(props: {
   readonly group: FormattingGroup;
   readonly trailingSeparator: boolean;
 }) {
   return (
     <>
-      {props.group.commands.map((command) => (
-        <DropdownMenuItem
-          key={command.id}
-          disabled={command.disabled}
-          data-active={command.active ? "true" : "false"}
-          onSelect={command.onSelect}
-        >
-          {command.icon}
-          <span className="min-w-0 flex-1 truncate">{command.label}</span>
-        </DropdownMenuItem>
-      ))}
+      {props.group.commands.map((command) => {
+        const chord = FORMATTING_CHORDS[command.id];
+        return (
+          <DropdownMenuCheckboxItem
+            key={command.id}
+            checked={command.active}
+            disabled={command.disabled}
+            onSelect={command.onSelect}
+          >
+            {command.icon}
+            <span className="min-w-0 flex-1 truncate">{command.label}</span>
+            {chord === undefined ? null : (
+              <ShortcutHint>
+                <DropdownMenuShortcut>
+                  {formatChordForDisplay(chord)}
+                </DropdownMenuShortcut>
+              </ShortcutHint>
+            )}
+          </DropdownMenuCheckboxItem>
+        );
+      })}
       {props.trailingSeparator ? <DropdownMenuSeparator /> : null}
     </>
   );

@@ -252,7 +252,7 @@ function DecidedEntry(props: {
             onClick={() => context.onOpen(entry.reviewId, retryAt, true)}
             data-testid="a2a-review-queue-decided-retry"
           >
-            Try again
+            Retry
           </Button>
         )}
       </span>

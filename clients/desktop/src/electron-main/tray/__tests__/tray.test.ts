@@ -812,7 +812,7 @@ describe("DesktopTrayController menu structure", () => {
     expect(received).toEqual(["late-bind"]);
   });
 
-  it("renders the signed-in identity beside Sign Out and the quick actions", () => {
+  it("renders the signed-in identity beside Sign out and the quick actions", () => {
     const commands: string[] = [];
     const controller = new DesktopTrayController(makeWindow(), trayImage(), {
       onEpicSelected: null,
@@ -830,18 +830,18 @@ describe("DesktopTrayController menu structure", () => {
     const template = latestMenuTemplate();
     const labels = template.map((entry) => entry.label ?? `<${entry.type}>`);
     expect(labels[0]).toBe("Open Traycer");
-    // Identity shows as `Name (email)` and sits directly above Sign Out.
+    // Identity shows as `Name (email)` and sits directly above Sign out.
     expect(labels).toContain("Ada Lovelace (ada@example.com)");
     const identityIndex = labels.indexOf("Ada Lovelace (ada@example.com)");
-    expect(labels[identityIndex + 1]).toBe("Sign Out");
+    expect(labels[identityIndex + 1]).toBe("Sign out");
     // The host version row is gone.
     expect(labels.some((l) => l.startsWith("Host"))).toBe(false);
-    expect(labels).toContain("Open Logs");
+    expect(labels).toContain("Open logs");
     expect(labels).toContain("No recent tasks");
     expect(labels[labels.length - 1]).toBe("Quit Traycer");
 
-    template.find((entry) => entry.label === "Open Logs")?.click?.();
-    template.find((entry) => entry.label === "Check for Updates")?.click?.();
+    template.find((entry) => entry.label === "Open logs")?.click?.();
+    template.find((entry) => entry.label === "Check for updates")?.click?.();
     expect(commands).toEqual(["app.openLogs", "app.checkForUpdates"]);
   });
 
@@ -858,10 +858,10 @@ describe("DesktopTrayController menu structure", () => {
     });
     const labels = latestMenuTemplate().map((entry) => entry.label);
     expect(labels).toContain("solo@example.com");
-    expect(labels).toContain("Sign Out");
+    expect(labels).toContain("Sign out");
   });
 
-  it("shows Sign In and no identity row when signed out", () => {
+  it("shows Sign in and no identity row when signed out", () => {
     const controller = new DesktopTrayController(makeWindow(), trayImage(), {
       onEpicSelected: null,
       onCommand: null,
@@ -873,8 +873,8 @@ describe("DesktopTrayController menu structure", () => {
       hostUpdateAvailableVersion: null,
     });
     const labels = latestMenuTemplate().map((entry) => entry.label);
-    expect(labels).toContain("Sign In");
-    expect(labels).not.toContain("Sign Out");
+    expect(labels).toContain("Sign in");
+    expect(labels).not.toContain("Sign out");
   });
 
   it("collapses epics beyond the inline limit into a 'More' submenu", () => {
@@ -1204,13 +1204,13 @@ describe("DesktopTrayController host lifecycle", () => {
     expect(mostRecentTray().toolTips.at(-1)).toBe("Traycer (idle)");
   });
 
-  it("'Quit and Stop Host' appears only when offered, right above 'Quit Traycer' (which stays last), and runs its handler", () => {
+  it("'Quit and stop host' appears only when offered, right above 'Quit Traycer' (which stays last), and runs its handler", () => {
     const controller = newController();
     let ran = 0;
     controller.setQuitAndStopHostHandler(() => {
       ran += 1;
     });
-    expect(labels()).not.toContain("Quit and Stop Host");
+    expect(labels()).not.toContain("Quit and stop host");
 
     controller.setHostLifecyclePresentation({
       line: "Host: running · keeps running after quit",
@@ -1218,7 +1218,7 @@ describe("DesktopTrayController host lifecycle", () => {
       offerRestartHost: true,
     });
     const all = labels();
-    const at = all.indexOf("Quit and Stop Host");
+    const at = all.indexOf("Quit and stop host");
     expect(at).toBeGreaterThan(-1);
     expect(all[at + 1]).toBe("Quit Traycer");
     expect(all[all.length - 1]).toBe("Quit Traycer");
@@ -1231,7 +1231,7 @@ describe("DesktopTrayController host lifecycle", () => {
       offerQuitAndStopHost: false,
       offerRestartHost: true,
     });
-    expect(labels()).not.toContain("Quit and Stop Host");
+    expect(labels()).not.toContain("Quit and stop host");
   });
 
   it("an identical presentation is a no-op: no tooltip write, no menu rebuild", () => {
@@ -1302,15 +1302,15 @@ describe("DesktopTrayController host lifecycle", () => {
   });
 
   // The deliberate fail-open default: before any
-  // host-lifecycle presentation has landed, Restart Host must still be
+  // host-lifecycle presentation has landed, Restart host must still be
   // reachable - a policy read that never arrives must not silently remove
   // the remedy control.
-  it("offers Restart Host by default, before any host-lifecycle presentation is set", () => {
+  it("offers Restart host by default, before any host-lifecycle presentation is set", () => {
     newController();
-    expect(labels()).toContain("Restart Host");
+    expect(labels()).toContain("Restart host");
   });
 
-  it("hides Restart Host when offerRestartHost is false, shows and dispatches it when true", () => {
+  it("hides Restart host when offerRestartHost is false, shows and dispatches it when true", () => {
     const commands: string[] = [];
     const controller = new DesktopTrayController(makeWindow(), trayImage(), {
       onEpicSelected: null,
@@ -1324,17 +1324,17 @@ describe("DesktopTrayController host lifecycle", () => {
       offerQuitAndStopHost: false,
       offerRestartHost: false,
     });
-    expect(labels()).not.toContain("Restart Host");
+    expect(labels()).not.toContain("Restart host");
 
     controller.setHostLifecyclePresentation({
       line: "Host: running · stops with app",
       offerQuitAndStopHost: false,
       offerRestartHost: true,
     });
-    expect(labels()).toContain("Restart Host");
+    expect(labels()).toContain("Restart host");
 
     latestMenuTemplate()
-      .find((entry) => entry.label === "Restart Host")
+      .find((entry) => entry.label === "Restart host")
       ?.click?.();
     expect(commands).toEqual(["host.restart"]);
   });
@@ -1349,7 +1349,7 @@ describe("DesktopTrayController host lifecycle", () => {
       offerQuitAndStopHost: true,
       offerRestartHost: true,
     });
-    expect(labels()).toContain("Restart Host");
+    expect(labels()).toContain("Restart host");
     const menu = mockMenuState.lastBuiltMenu;
 
     controller.setHostLifecyclePresentation({
@@ -1359,7 +1359,7 @@ describe("DesktopTrayController host lifecycle", () => {
     });
 
     expect(mockMenuState.lastBuiltMenu).not.toBe(menu);
-    expect(labels()).not.toContain("Restart Host");
+    expect(labels()).not.toContain("Restart host");
   });
 });
 

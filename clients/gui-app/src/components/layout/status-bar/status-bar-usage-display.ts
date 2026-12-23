@@ -150,7 +150,7 @@ export function statusBarClusterSegments(
  * one is only up while a read is actually in flight.
  */
 export const STATUS_BAR_TRANSIENT_LABEL = "Couldn't load, retrying";
-export const STATUS_BAR_TRANSIENT_RUNNING_LABEL = "Retrying...";
+export const STATUS_BAR_TRANSIENT_RUNNING_LABEL = "Retrying…";
 
 /**
  * Which of the two a `transient` segment reads, wherever one is drawn - the

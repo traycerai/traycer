@@ -55,7 +55,7 @@ describe("trayHostLifecyclePresentation", () => {
           // dead host has nothing to stop either.
           offerQuitAndStopHost:
             hostRunning && mode !== "linked" && mode !== "none",
-          // Restart Host is offered whenever lanes are active, regardless of
+          // Restart host is offered whenever lanes are active, regardless of
           // mode - "off from next launch" `none` still runs a local host
           // THIS session, and restarting it is exactly what recovers a stuck
           // one before the pending switch takes effect.
@@ -66,9 +66,9 @@ describe("trayHostLifecyclePresentation", () => {
   }
 });
 
-// A dead local host must never offer "Quit and Stop Host" - there is
+// A dead local host must never offer "Quit and stop host" - there is
 // nothing to stop.
-describe("a dead local host is never offered Quit and Stop Host (tray)", () => {
+describe("a dead local host is never offered Quit and stop host (tray)", () => {
   const offerableModes: readonly HostLifecycleMode[] = [
     "ask",
     "stop-if-idle",
@@ -96,7 +96,7 @@ describe("a dead local host is never offered Quit and Stop Host (tray)", () => {
 // line still reads the mode's promise, `offerQuitAndStopHost` follows the
 // existing formula (already false for `linked`/`none`), and
 // `offerRestartHost` is unconditionally `true` whenever lanes are active -
-// The review ruled Restart Host is hidden for a foreground run too.
+// The review ruled Restart host is hidden for a foreground run too.
 describe("a foreground run is hidden from the tray", () => {
   const foregroundModes: readonly HostLifecycleMode[] = [
     "background",
@@ -118,7 +118,7 @@ describe("a foreground run is hidden from the tray", () => {
       // non-linked/none mode); already `false` for linked, so linked is not
       // red on this assertion, only on the line.
       expect(result.offerQuitAndStopHost).toBe(false);
-      // RED for every mode (the review's ruling): Restart Host is unconditionally
+      // RED for every mode (the review's ruling): Restart host is unconditionally
       // `true` on head whenever lanes are active.
       expect(result.offerRestartHost).toBe(false);
     });

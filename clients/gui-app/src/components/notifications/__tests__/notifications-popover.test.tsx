@@ -1543,9 +1543,7 @@ describe("NotificationsPopover", () => {
 
     const row = await screen.findByTestId("notification-entry");
     expect(row.dataset.notificationRead).toBe("true");
-    expect(
-      within(row).queryByRole("button", { name: "Mark as read" }),
-    ).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Mark read" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Clear" })).toBeNull();
   });
@@ -1570,7 +1568,7 @@ describe("NotificationsPopover", () => {
     expect(row.dataset.notificationRead).toBe("false");
     expect(within(row).queryByRole("button", { name: "Clear" })).toBeNull();
     expect(
-      within(row).getByRole("button", { name: "Mark as read" }),
+      within(row).getByRole("button", { name: "Mark read" }),
     ).not.toBeNull();
   });
 
@@ -2051,7 +2049,7 @@ describe("NotificationsPopover", () => {
     renderRouter(router);
 
     const clearAll = await screen.findByRole("button", {
-      name: "Clear notifications",
+      name: "Clear all notifications",
     });
     expect((clearAll as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(clearAll);
@@ -2261,7 +2259,7 @@ describe("NotificationsPopover", () => {
     expect(row.querySelector(".lucide-message-square-x")).not.toBeNull();
     expect(row.querySelector(".lucide-square-terminal")).toBeNull();
     const acknowledge = within(row).getByTestId("notification-acknowledge");
-    expect(acknowledge.getAttribute("aria-label")).toBe("Acknowledge");
+    expect(acknowledge.getAttribute("aria-label")).toBe("Mark read");
     expect(acknowledge.hasAttribute("disabled")).toBe(false);
     // The content column is a plain div, not a nested button. Unread rows
     // also render an absolute rail as the first child, so locate by flex-1.
@@ -3281,7 +3279,7 @@ describe("NotificationsPopover", () => {
     // Read rows do not reuse the unread-state tick for another disposition.
     expect(readPrompt.dataset.notificationRead).toBe("true");
     expect(
-      within(readPrompt).queryByRole("button", { name: "Mark as read" }),
+      within(readPrompt).queryByRole("button", { name: "Mark read" }),
     ).toBeNull();
 
     expect(

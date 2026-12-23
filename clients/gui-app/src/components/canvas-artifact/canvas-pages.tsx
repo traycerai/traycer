@@ -6,6 +6,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -103,12 +104,13 @@ export function CanvasPageMenu({
                       <DropdownMenuItem onSelect={() => setRenaming(item.id)}>
                         Rename
                       </DropdownMenuItem>
+                      <DropdownMenuSeparator />
                       <DropdownMenuItem
                         disabled={pages.length <= 1}
                         variant="destructive"
                         onSelect={() => onRemove(item.id)}
                       >
-                        Delete
+                        Delete page
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>

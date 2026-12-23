@@ -1777,7 +1777,7 @@ describe("<TabGroupView />", () => {
         screen.getByTestId(`tab-item-${tabs[0].instanceId}`),
       );
       expect(
-        screen.getByRole("menuitem", { name: "Close to the Right" }),
+        screen.getByRole("menuitem", { name: /^Close to the right/ }),
       ).toBeTruthy();
       const duringSelection = trackTabOwners();
       act(() => {
@@ -1787,7 +1787,7 @@ describe("<TabGroupView />", () => {
       });
 
       expect(
-        screen.getByRole("menuitem", { name: "Close to the Right" }),
+        screen.getByRole("menuitem", { name: /^Close to the right/ }),
       ).toBeTruthy();
       expect(second.getAttribute("data-preview")).toBe("true");
       expect(screen.getByTestId("tab-active-accent").parentElement).toBe(
@@ -1843,7 +1843,7 @@ describe("<TabGroupView />", () => {
       fireEvent.contextMenu(
         screen.getByTestId(`tab-item-${tabs[1].instanceId}`),
       );
-      const editTitle = screen.getByRole("menuitem", { name: "Edit Title" });
+      const editTitle = screen.getByRole("menuitem", { name: "Rename" });
       fireEvent.click(editTitle);
       const editor = screen.getByTestId(
         `tab-title-input-${tabs[1].instanceId}`,
@@ -1864,9 +1864,9 @@ describe("<TabGroupView />", () => {
         screen.getByTestId(`tab-item-${tabs[0].instanceId}`),
       );
       expect(
-        screen.getByRole("menuitem", { name: "Close to the Right" }),
+        screen.getByRole("menuitem", { name: /^Close to the right/ }),
       ).toBeTruthy();
-      expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
 
       fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
       testState.permissionRole = "owner";
@@ -1955,7 +1955,7 @@ describe("<TabGroupView />", () => {
       expectScrolledTo(0);
       fireEvent.contextMenu(reordered);
       const closeRight = screen.getByRole("menuitem", {
-        name: "Close to the Right",
+        name: /^Close to the right/,
       });
       fireEvent.click(closeRight);
       expect(screen.getAllByRole("tab")).toHaveLength(1);
@@ -2087,7 +2087,7 @@ describe("<TabGroupView />", () => {
       fireEvent.contextMenu(
         screen.getByTestId(`tab-item-${tabs[1].instanceId}`),
       );
-      fireEvent.click(screen.getByRole("menuitem", { name: "Edit Title" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
       const editor = screen.getByTestId(
         `tab-title-input-${tabs[1].instanceId}`,
       );
@@ -4902,7 +4902,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
   });
 });
 
-describe("<TabGroupView /> Reveal in Sidebar", () => {
+describe("<TabGroupView /> Reveal in task panel", () => {
   afterEach(() => {
     cleanup();
     testState.otherCloudRows.length = 0;
@@ -4966,7 +4966,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByTestId(`tab-item-${WORKSPACE_FILE_TAB.instanceId}`),
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     // A reveal request carries the account-write lifetime it was made under,
@@ -4995,7 +4995,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByTestId(`tab-item-${WORKSPACE_FILE_TAB.instanceId}`),
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5018,7 +5018,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${SPEC.instanceId}`));
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5038,7 +5038,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByTestId(`tab-item-${BROWSER_TAB.instanceId}`),
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5073,7 +5073,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByTestId(`tab-item-${simulatorTab.instanceId}`),
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5105,7 +5105,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5145,7 +5145,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
   }
 
   function revealItem(): HTMLElement | null {
-    return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
+    return screen.queryByRole("menuitem", { name: "Reveal in task panel" });
   }
 
   const BOT = chatProjection("bot-of-tab", {
@@ -5153,7 +5153,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     hostId: CHAT.hostId,
   });
 
-  it("offers no Reveal in Sidebar for a worker's tab", () => {
+  it("offers no Reveal in task panel for a worker's tab", () => {
     renderTabMenu(
       [BOT, chatProjection(CHAT.id, { chatKind: "agent", parentId: BOT.id })],
       CHAT,
@@ -5162,7 +5162,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for an archived chat's tab on desktop", () => {
+  it("offers no Reveal in task panel for an archived chat's tab on desktop", () => {
     renderArchivedChatTab();
 
     expect(revealItem()).toBeNull();
@@ -5183,7 +5183,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5198,7 +5198,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     );
   });
 
-  it("offers no Reveal in Sidebar for an archived chat's tab on a phone", () => {
+  it("offers no Reveal in task panel for an archived chat's tab on a phone", () => {
     const realMatchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query: string): MediaQueryList =>
@@ -5211,14 +5211,14 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       renderArchivedChatTab();
 
       expect(
-        screen.queryByRole("menuitem", { name: "Reveal in Sidebar" }),
+        screen.queryByRole("menuitem", { name: "Reveal in task panel" }),
       ).toBeNull();
     } finally {
       vi.restoreAllMocks();
     }
   });
 
-  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a local archived chat's", () => {
+  it("offers no Reveal in task panel for a teammate's published tab whose chat id is a local archived chat's", () => {
     renderTabMenu(
       [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })],
       makePublishedChatTileRef({
@@ -5234,7 +5234,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a live local bot's", () => {
+  it("offers no Reveal in task panel for a teammate's published tab whose chat id is a live local bot's", () => {
     renderTabMenu(
       [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
       makePublishedChatTileRef({
@@ -5256,7 +5256,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       "an untitled thread that branched from a message",
       { anchorMessageId: "message-1" },
     ],
-  ])("offers Reveal in Sidebar for %s", (_name, extra) => {
+  ])("offers Reveal in task panel for %s", (_name, extra) => {
     renderTabMenu(
       [
         BOT,
@@ -5275,7 +5275,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).not.toBeNull();
   });
 
-  it("offers no Reveal in Sidebar for a thread whose bot the host is still moving", () => {
+  it("offers no Reveal in task panel for a thread whose bot the host is still moving", () => {
     renderTabMenu(
       [
         chatProjection(BOT.id, { chatKind: "bot", pendingMove: true }),
@@ -5333,7 +5333,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
     }
 
-    it("offers no Reveal in Sidebar on desktop", () => {
+    it("offers no Reveal in task panel on desktop", () => {
       renderSetAsideThread();
 
       expect(revealItem()).toBeNull();
@@ -5362,7 +5362,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     it.each([
       { whose: "the person's own thread", userId: "user-1" },
       { whose: "a thread someone else started", userId: "teammate-user" },
-    ])("offers Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+    ])("offers Reveal in task panel for $whose on desktop", ({ userId }) => {
       renderTabMenu(
         [
           BOT,
@@ -5379,7 +5379,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       expect(revealItem()).not.toBeNull();
     });
 
-    it("offers Reveal in Sidebar for my thread tile, and not for another owner's live chat tile sharing its id on another host", () => {
+    it("offers Reveal in task panel for my thread tile, and not for another owner's live chat tile sharing its id on another host", () => {
       const localChats = [
         chatProjection(BOT.id, {
           chatKind: "bot",
@@ -5416,7 +5416,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       expect(revealItem()).not.toBeNull();
     });
 
-    it("offers Reveal in Sidebar for a thread on a phone, whose drawer lists Bots", () => {
+    it("offers Reveal in task panel for a thread on a phone, whose drawer lists Bots", () => {
       const realMatchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation(
         (query: string): MediaQueryList =>
@@ -5457,7 +5457,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       CHAT,
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5488,7 +5488,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(
@@ -5500,7 +5500,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     });
   });
 
-  it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {
+  it("offers no Reveal in task panel for a chat tab whose chat the task does not hold", () => {
     renderTabMenu([chatProjection("chat-other", {})], CHAT);
 
     expect(revealItem()).toBeNull();
@@ -5515,7 +5515,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       screen.getByTestId(`tab-item-${TERMINAL.instanceId}`),
     );
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
+      screen.getByRole("menuitem", { name: "Reveal in task panel" }),
     );
 
     expect(

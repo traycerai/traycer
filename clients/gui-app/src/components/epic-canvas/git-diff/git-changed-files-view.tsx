@@ -76,7 +76,7 @@ export function GitChangedFilesView(
           onKeyDown={handleKeyDown}
           ref={null}
           combobox={null}
-          placeholder="Filter changed files..."
+          placeholder="Filter changed files…"
           label="Filter changed files"
           clearLabel="Clear filter"
           closeLabel=""

@@ -1,4 +1,5 @@
 import { AlertCircleIcon } from "lucide-react";
+import { formatMemoryBytes } from "@/lib/resources/format-resource-usage";
 import { Button } from "@/components/ui/button";
 
 interface TruncatedBannerProps {
@@ -12,8 +13,7 @@ export function TruncatedBanner(props: TruncatedBannerProps) {
       <AlertCircleIcon className="size-5 flex-shrink-0 text-warning-foreground" />
       <div className="flex flex-1 flex-col gap-1">
         <p className="text-sm font-medium text-warning-foreground">
-          Diff truncated after {props.truncatedAfterBytes.toLocaleString()}{" "}
-          bytes
+          Diff truncated at {formatMemoryBytes(props.truncatedAfterBytes)}
         </p>
       </div>
       <Button
@@ -22,7 +22,7 @@ export function TruncatedBanner(props: TruncatedBannerProps) {
         size="sm"
         className="shrink-0"
       >
-        Load Full
+        Load full diff
       </Button>
     </div>
   );

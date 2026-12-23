@@ -139,6 +139,7 @@ export function SimulatorCreatePicker(props: {
   readonly tabId: string;
   readonly onOpened: (() => void) | null;
   readonly testId: string;
+  readonly showLabel?: boolean;
 }) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const placement = useColumnOverlayPlacement("row");
@@ -155,13 +156,14 @@ export function SimulatorCreatePicker(props: {
         <Button
           type="button"
           variant="muted"
-          size="icon-sm"
+          size={props.showLabel ? "sm" : "icon-sm"}
           disabled={opening}
           retainEnabledAppearance={opening}
           aria-label="Add simulator"
           data-testid={props.testId}
         >
           <Plus className="size-4" aria-hidden />
+          {props.showLabel ? "Add simulator" : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent

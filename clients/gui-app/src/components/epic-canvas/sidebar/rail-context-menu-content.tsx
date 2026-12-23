@@ -127,7 +127,7 @@ export function RailContextMenuContent(props: {
               }
               data-testid="epic-rail-hide-pointed-panel"
             >
-              {`Hide '${pointedEntry.definition.title}'`}
+              {`Hide ${pointedEntry.definition.title}`}
             </ContextMenuItem>
           )}
           {/* Each member out of its stack (L-181), since the stack's one
@@ -141,7 +141,7 @@ export function RailContextMenuContent(props: {
                 onSelect={() => unstackRailMember(panelId)}
                 data-testid={`epic-rail-unstack-${panelId}`}
               >
-                {`Unstack '${title}'`}
+                {`Unstack ${title}`}
               </ContextMenuItem>
             );
           })}
@@ -194,8 +194,8 @@ export function RailContextMenuContent(props: {
         data-testid="epic-rail-move-sidebar"
       >
         {sidebarSide === "left"
-          ? "Move sidebar to right"
-          : "Move sidebar to left"}
+          ? "Move task panel to right"
+          : "Move task panel to left"}
       </ContextMenuItem>
       <ContextMenuSeparator />
       {/* The way in (L-19), on the panel the pointer was over so the editor

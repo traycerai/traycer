@@ -485,6 +485,7 @@ export function TabStrip(props: TabStripProps) {
                       taskPane={taskPane}
                       menuHandlers={menuHandlers}
                       canCloseRight={index < tabs.length - 1}
+                      canCloseOthers={tabs.length > 1}
                     />
                   );
                 })}
@@ -813,6 +814,7 @@ interface TabItemProps {
   readonly taskPane: boolean;
   readonly menuHandlers: TabStripProps["menuHandlers"];
   readonly canCloseRight: boolean;
+  readonly canCloseOthers: boolean;
   readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
 }
 
@@ -1104,6 +1106,7 @@ function TabItemBody(
     taskPane,
     menuHandlers,
     canCloseRight,
+    canCloseOthers,
     setTabRef,
   } = props;
   const { isActive, isPreview, isGloballyActive } = useTabActivation(
@@ -1350,6 +1353,7 @@ function TabItemBody(
         groupId={groupId}
         tab={tab}
         canCloseRight={canCloseRight}
+        canCloseOthers={canCloseOthers}
         {...menuHandlers}
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}

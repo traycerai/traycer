@@ -232,7 +232,7 @@ export interface DesktopTrayAccount {
 export interface DesktopTrayPresentation {
   readonly authStatus: DesktopTrayAuthStatus;
   // Present only when signed in; rendered as a disabled identity row directly
-  // above the Sign Out action.
+  // above the Sign out action.
   readonly account: DesktopTrayAccount | null;
   readonly canCheckForUpdates: boolean;
   // Surfaced from the launch-time registry probe. When non-null, the menu
@@ -244,7 +244,7 @@ export interface DesktopTrayPresentation {
 /**
  * The host lifecycle part of the tray (host-lifecycle-modes): the mode
  * line ("Host: running · stops with app") shown in the tooltip and as a
- * disabled menu row, and whether to offer "Quit and Stop Host" and "Restart
+ * disabled menu row, and whether to offer "Quit and stop host" and "Restart
  * Host".
  */
 export interface DesktopTrayHostLifecyclePresentation {
@@ -266,7 +266,7 @@ export interface DesktopTrayNotice {
 }
 
 /**
- * Identity line shown beside the Sign Out action: `Name (email)` when a
+ * Identity line shown beside the Sign out action: `Name (email)` when a
  * display name is known, otherwise just the email.
  */
 function formatAccountLabel(account: DesktopTrayAccount): string {
@@ -297,7 +297,7 @@ export class DesktopTrayController {
   private onCommand:
     | ((command: MenuCommandId, hostUpdateVersion: string | null) => void)
     | null;
-  // Restart Host is offered until the first presentation says otherwise: it
+  // Restart host is offered until the first presentation says otherwise: it
   // is the remedy for a broken host, so a policy read that never lands must
   // not take it away. The `none` refusal in the host IPC is the backstop.
   private hostLifecycle: DesktopTrayHostLifecyclePresentation = {
@@ -392,7 +392,7 @@ export class DesktopTrayController {
     this.rebuildMenu();
   }
 
-  /** What "Quit and Stop Host" runs; `null` detaches it (bridge teardown). */
+  /** What "Quit and stop host" runs; `null` detaches it (bridge teardown). */
   setQuitAndStopHostHandler(handler: (() => void) | null): void {
     this.onQuitAndStopHost = handler;
   }
@@ -514,7 +514,7 @@ export class DesktopTrayController {
     }
     // Text-forward, grouped layout that mirrors the native system menus:
     // primary action, the recent-epic list (overflow folds into a "More"
-    // submenu), quick actions, the signed-in identity beside Sign Out, and
+    // submenu), quick actions, the signed-in identity beside Sign out, and
     // Quit isolated at the bottom. No per-item icons - they read as oversized
     // clutter in a native menu and the references we match are plain text.
     const toEpicItem = (epic: DesktopTrayEpic) => ({
@@ -551,7 +551,7 @@ export class DesktopTrayController {
     // `account` is contractually only populated when signed in. Gate on
     // `isSignedIn` too so a sign-out/sign-in transition that leaves stale
     // account data in the presentation can't render the previous identity
-    // above the "Sign In" row.
+    // above the "Sign in" row.
     const accountItems =
       isSignedIn && account !== null
         ? [{ label: formatAccountLabel(account), enabled: false }]
@@ -577,7 +577,7 @@ export class DesktopTrayController {
     const quitAndStopHostItems = this.hostLifecycle.offerQuitAndStopHost
       ? [
           {
-            label: "Quit and Stop Host",
+            label: "Quit and stop host",
             click: () => {
               log.info("[tray] quit and stop host from tray menu");
               this.onQuitAndStopHost?.();
@@ -600,12 +600,12 @@ export class DesktopTrayController {
       ...epicItems,
       { type: "separator" },
       {
-        label: "Settings…",
+        label: "Settings",
         click: () => this.runCommand("app.openSettings", null),
       },
       ...updateItems,
       {
-        label: "Check for Updates",
+        label: "Check for updates",
         enabled: this.presentation.canCheckForUpdates,
         click: () => this.runCommand("app.checkForUpdates", null),
       },
@@ -613,19 +613,19 @@ export class DesktopTrayController {
       ...(this.hostLifecycle.offerRestartHost
         ? [
             {
-              label: "Restart Host",
+              label: "Restart host",
               click: () => this.runCommand("host.restart", null),
             },
           ]
         : []),
       {
-        label: "Open Logs",
+        label: "Open logs",
         click: () => this.runCommand("app.openLogs", null),
       },
       { type: "separator" },
       ...accountItems,
       {
-        label: isSignedIn ? "Sign Out" : "Sign In",
+        label: isSignedIn ? "Sign out" : "Sign in",
         enabled: authStatus !== "signing-in",
         click: () =>
           this.runCommand(isSignedIn ? "app.signOut" : "app.signIn", null),

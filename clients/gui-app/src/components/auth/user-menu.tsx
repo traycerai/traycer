@@ -143,7 +143,7 @@ export function UserMenu(props: UserMenuProps) {
               }}
             >
               <Monitor className="size-3.5" />
-              Manage hosts…
+              Manage hosts
             </DropdownMenuItem>
           ) : null}
           {props.showAppSettings ? (

@@ -231,7 +231,7 @@ describe("ArtifactLinkPopover", () => {
     await waitFor(() => expect(toolbar.isConnected).toBe(false));
     expect(first.getHTML()).toBe(before);
 
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Link URL" }), {
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Page or URL" }), {
       key: "Escape",
     });
     await waitFor(() =>
@@ -252,10 +252,10 @@ describe("ArtifactLinkPopover", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
 
     const url = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Link URL",
+      name: "Page or URL",
     });
     const displayText = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
     expect(url.value).toBe("https://example.com");
     expect(displayText.value).toBe("Example");
@@ -320,8 +320,8 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
-    const text = screen.getByRole("textbox", { name: "Link display text" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
+    const text = screen.getByRole("textbox", { name: "Text" });
     const documentTransaction = vi.fn();
     editor.on("transaction", ({ transaction }) => {
       if (transaction.docChanged) documentTransaction();
@@ -340,6 +340,24 @@ describe("ArtifactLinkPopover", () => {
     expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
   });
 
+  it("saves and cancels an edited link through its buttons", async () => {
+    const editor = makeEditor(LINK_CONTENT);
+    setCaretAndRender(editor, true);
+    await screen.findByRole("dialog", { name: "Link preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Text" }), {
+      target: { value: "Discarded" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(editor.getText()).not.toContain("Discarded");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Text" }), {
+      target: { value: "Saved" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(editor.getText()).toBe("Saved");
+  });
+
   it("does not overwrite a peer prefix when saving dirty link display text", async () => {
     const { first, doc } = makeCollaborativeEditors(
       '<p><a href="https://example.com">Example</a> tail</p>',
@@ -351,7 +369,7 @@ describe("ArtifactLinkPopover", () => {
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const displayText = await screen.findByRole("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
     fireEvent.change(displayText, { target: { value: "Renamed" } });
 
@@ -395,7 +413,7 @@ describe("ArtifactLinkPopover", () => {
     const { rerender } = render(boundedPopover(true));
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     const before = editor.getHTML();
     const documentTransaction = vi.fn();
     editor.on("transaction", ({ transaction }) => {
@@ -419,7 +437,9 @@ describe("ArtifactLinkPopover", () => {
     // The card stays MOUNTED (hidden + aria-hidden with the pane, so role queries
     // can't reach it) — assert via the DOM that the edit field survived with its
     // in-progress draft intact and that the field WAS relinquished (blurred).
-    const retainedUrl = document.querySelector('input[aria-label="Link URL"]');
+    const retainedUrl = document.querySelector(
+      'input[aria-label="Page or URL"]',
+    );
     if (!(retainedUrl instanceof HTMLInputElement)) {
       throw new Error("Expected the URL field to remain mounted");
     }
@@ -432,7 +452,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     const before = editor.getHTML();
     const documentTransaction = vi.fn();
     editor.on("transaction", ({ transaction }) => {
@@ -457,7 +477,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     const form = screen.getByRole("form", { name: "Edit link" });
     const before = editor.getHTML();
     const documentTransaction = vi.fn();
@@ -526,7 +546,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(unlinkEditor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "" } });
     fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
     expect(unlinkEditor.getHTML()).toBe("<p>Example</p>");
@@ -537,7 +557,7 @@ describe("ArtifactLinkPopover", () => {
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const displayText = await screen.findByRole("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
     fireEvent.change(displayText, { target: { value: "" } });
     fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
@@ -565,7 +585,7 @@ describe("ArtifactLinkPopover", () => {
       }),
     ).not.toBeNull();
     expect(screen.getByRole("button", { name: "Copy link" })).not.toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Link URL" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Page or URL" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remove link" })).toBeNull();
   });
@@ -820,7 +840,7 @@ describe("ArtifactLinkPopover", () => {
     expect(screen.queryByRole("dialog", { name: "Link preview" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "Edit link" })).not.toBeNull();
     const url = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Link URL",
+      name: "Page or URL",
     });
     expect(document.activeElement).toBe(url);
     fireEvent.change(url, { target: { value: "https://traycer.ai" } });
@@ -844,7 +864,7 @@ describe("ArtifactLinkPopover", () => {
     fireEvent.pointerOver(anchor);
     await act(() => vi.advanceTimersByTimeAsync(300));
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Link URL" }), {
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Page or URL" }), {
       key: "Escape",
     });
 
@@ -873,7 +893,7 @@ describe("ArtifactLinkPopover", () => {
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(screen.getByRole("dialog", { name: "Edit link" })).not.toBeNull();
 
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Link URL" }), {
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Page or URL" }), {
       key: "Escape",
     });
     expect(screen.getByRole("dialog", { name: "Link preview" })).not.toBeNull();
@@ -897,7 +917,7 @@ describe("ArtifactLinkPopover", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const editCard = screen.getByRole("dialog", { name: "Edit link" });
     fireEvent.pointerEnter(editCard);
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Link URL" }), {
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Page or URL" }), {
       key: "Escape",
     });
 
@@ -927,14 +947,15 @@ describe("ArtifactLinkPopover", () => {
     editor.commands.setTextSelection({ from: 1, to: 7 });
     renderPopover(editor, true);
     fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
-    const url = screen.getByRole("textbox", { name: "Link URL" });
+    const url = screen.getByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://draft.example" } });
 
     fireEvent.pointerLeave(screen.getByRole("dialog", { name: "Edit link" }));
     await act(() => vi.advanceTimersByTimeAsync(100));
 
     expect(
-      screen.getByRole<HTMLInputElement>("textbox", { name: "Link URL" }).value,
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Page or URL" })
+        .value,
     ).toBe("https://draft.example");
     expect(editor.getHTML()).toBe("<p>Create me</p>");
   });
@@ -947,7 +968,7 @@ describe("ArtifactLinkPopover", () => {
     screen.getByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const url = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Link URL",
+      name: "Page or URL",
     });
     fireEvent.focus(url);
     fireEvent.change(url, { target: { value: "https://draft.example" } });
@@ -965,7 +986,7 @@ describe("ArtifactLinkPopover", () => {
     editor.commands.setTextSelection({ from: 1, to: 7 });
     renderPopover(editor, true);
     fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
-    fireEvent.change(screen.getByRole("textbox", { name: "Link URL" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Page or URL" }), {
       target: { value: "https://example.com" },
     });
 
@@ -992,7 +1013,7 @@ describe("ArtifactLinkPopover", () => {
     fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
 
     const url = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Link URL",
+      name: "Page or URL",
     });
     expect(url.value).toBe("https://example.com");
     expect(document.activeElement).toBe(url);
@@ -1008,10 +1029,10 @@ describe("ArtifactLinkPopover", () => {
     editor.commands.setTextSelection({ from: 1, to: 7 });
     renderPopover(editor, true);
     fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
-    const url = screen.getByRole("textbox", { name: "Link URL" });
+    const url = screen.getByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://example.com" } });
     const displayText = screen.getByRole("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
 
     fireEvent.blur(url, { relatedTarget: displayText });
@@ -1033,7 +1054,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(first, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     const updates = vi.fn();
     doc.on("update", updates);
 
@@ -1058,7 +1079,7 @@ describe("ArtifactLinkPopover", () => {
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const display = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
     fireEvent.change(display, { target: { value: "LOCAL TEXT" } });
 
@@ -1086,7 +1107,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(first, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://traycer.ai" } });
     fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
 
@@ -1108,7 +1129,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(first, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://local.example" } });
 
     second
@@ -1132,7 +1153,7 @@ describe("ArtifactLinkPopover", () => {
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const display = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Link display text",
+      name: "Text",
     });
     fireEvent.change(display, { target: { value: "LOCAL TEXT" } });
 
@@ -1144,7 +1165,7 @@ describe("ArtifactLinkPopover", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByRole<HTMLInputElement>("textbox", { name: "Link URL" })
+        screen.getByRole<HTMLInputElement>("textbox", { name: "Page or URL" })
           .value,
       ).toBe("https://remote.example"),
     );
@@ -1159,7 +1180,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(first, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://local.example" } });
 
     second.commands.deleteRange({ from: 2, to: 3 });
@@ -1178,7 +1199,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(first, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://local.example" } });
 
     second.commands.insertContentAt(2, {
@@ -1286,7 +1307,7 @@ describe("ArtifactLinkPopover", () => {
     setCaretAndRender(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     const documentTransaction = vi.fn();
     editor.on("transaction", ({ transaction }) => {
       if (transaction.docChanged) documentTransaction();
@@ -1700,7 +1721,7 @@ describe("ArtifactLinkPopover", () => {
     const { openLink } = renderPopover(editor, true);
     await screen.findByRole("dialog", { name: "Link preview" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const url = await screen.findByRole("textbox", { name: "Link URL" });
+    const url = await screen.findByRole("textbox", { name: "Page or URL" });
     fireEvent.change(url, { target: { value: "https://changed.example" } });
 
     const anchors = editor.view.dom.querySelectorAll("a");

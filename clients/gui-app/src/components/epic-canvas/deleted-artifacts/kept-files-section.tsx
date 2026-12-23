@@ -322,7 +322,7 @@ function KeptFilesList(props: {
         title="Remove this kept file?"
         description={`The kept copy of ${removing === null ? "" : displayPath(removing.path)} will be permanently removed.`}
         cascadeSummary={null}
-        actionLabel="Remove for good"
+        actionLabel="Remove permanently"
         isPending={remove.isPending}
         blockedReason={null}
         onConfirm={() => {
@@ -488,7 +488,7 @@ function KeptFileRow(props: {
           disabled={!props.canChange}
           onClick={props.onRemove}
         >
-          {hasBytes ? "Remove for good…" : "Dismiss"}
+          {hasBytes ? "Remove permanently…" : "Dismiss"}
         </Button>
       </div>
     </div>

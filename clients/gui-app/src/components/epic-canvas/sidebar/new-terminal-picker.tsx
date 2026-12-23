@@ -48,6 +48,7 @@ interface NewTerminalPickerProps {
    * it to close itself so the new terminal lands as the visible tile.
    */
   readonly onLaunched: (() => void) | null;
+  readonly inline?: boolean;
 }
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
@@ -58,11 +59,15 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const { disabled, readDisabled } = useNewTerminalPickerDisabled(tabId);
   const awaitingSession = opening && !disabled;
   const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
-  const isOpen = menuOpen && !opening;
+  const [inlineOpen, setInlineOpen] = useState(false);
+  const isOpen = (props.inline ? inlineOpen : menuOpen) && !opening;
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
-    (open: boolean) => setMenuOpen(tabId, "terminals", "create", open),
-    [setMenuOpen, tabId],
+    (open: boolean) => {
+      if (props.inline) setInlineOpen(open);
+      else setMenuOpen(tabId, "terminals", "create", open);
+    },
+    [props.inline, setMenuOpen, tabId],
   );
   // The picker's `PopoverContent` (a modal Radix popover) un-presents by
   // unmounting when its pane is backgrounded, which silently resets the cmdk
@@ -111,13 +116,18 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
         <Button
           type="button"
           variant="muted"
-          size="icon-sm"
+          size={props.inline ? "sm" : "icon-sm"}
           disabled={opening || disabled}
           retainEnabledAppearance={awaitingSession}
           aria-label="New terminal"
-          data-testid="epic-terminals-panel-add"
+          data-testid={
+            props.inline
+              ? "epic-terminals-empty-add"
+              : "epic-terminals-panel-add"
+          }
         >
           <Plus className="size-4" />
+          {props.inline ? "New terminal" : null}
         </Button>
       </PopoverTrigger>
       <PopoverContent

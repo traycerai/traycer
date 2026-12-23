@@ -170,7 +170,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
 
       {narrowWindow ? null : (
         <TooltipWrapper
-          label={isSplit ? "Split view" : "Unified view"}
+          label={isSplit ? "Switch to unified view" : "Switch to split view"}
           side="top"
           sideOffset={undefined}
           align={undefined}

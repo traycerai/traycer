@@ -241,7 +241,11 @@ test.describe("two accounts at 1400px", () => {
     // frames of layout, in which ResizeObserver has delivered its first size.
     await nextFrames(page, 3);
     const wide = await readLayout(page);
-    expect(wide.segmentCount, "both segments must be drawn").toBe(2);
+    expect(
+      wide.segmentCount,
+      "desktop shows one usage item instead of account segments",
+    ).toBe(0);
+    await expect(page.getByRole("button", { name: /^Usage/ })).toBeVisible();
     expect(
       wide.scroller.clientWidth > 0,
       "the scroller must have a laid-out box to measure",

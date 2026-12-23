@@ -1,6 +1,6 @@
 /**
  * A chat row's own actions, shared by every list that manages one chat: the
- * menu entries for Rename, Archive or Unarchive, Share with task or Make
+ * menu entries for Rename, Archive or Restore, Share with task or Make
  * private and Delete, the archive gate that reads the row's own status, and
  * the per-task sharing facts the sharing entry reads.
  */
@@ -574,11 +574,11 @@ function chatWriteBlockedTooltip(
 }
 
 /**
- * The Archive / Unarchive entry, or nothing at all. Kept as a spreadable list
+ * The Archive / Restore entry, or nothing at all. Kept as a spreadable list
  * so `chatRowMenuEntries` stays one flat literal - the ⋯ and right-click menus
  * both render from it, so a single definition covers both surfaces.
  *
- * The label is the ACTION, not the state: an archived row offers "Unarchive".
+ * The label is the ACTION, not the state: an archived row offers "Restore".
  */
 function archiveMenuEntries(
   props: ChatRowManageEntriesProps,
@@ -589,7 +589,7 @@ function archiveMenuEntries(
     {
       kind: "item",
       id: "archive",
-      label: archiveEntry.isArchived ? "Unarchive" : "Archive",
+      label: archiveEntry.isArchived ? "Restore" : "Archive",
       icon: archiveEntry.isArchived ? (
         <ArchiveRestore className="size-3.5" />
       ) : (
@@ -720,8 +720,8 @@ export function useChatRowSharing(
 
 /**
  * A chat row's management entries, in the order every chat menu shows them:
- * `first`, Rename, Archive or Unarchive, Share with task or Make private,
- * `beforeDelete`, then Delete after a separator. One definition, so each list
+ * `first`, Rename, Share with task or Make private, `beforeDelete`, then
+ * Archive or Restore and Delete after a separator. One definition, so each list
  * that manages a chat offers the same items, wording and gates.
  */
 export function chatRowManageEntries(
@@ -747,10 +747,10 @@ export function chatRowManageEntries(
       },
       onSelect: props.onStartRename,
     },
-    ...archiveMenuEntries(props),
     ...sharingMenuEntries(props),
     ...slots.beforeDelete,
     { kind: "separator", id: "before-delete" },
+    ...archiveMenuEntries(props),
     {
       kind: "item",
       id: "delete",
@@ -883,7 +883,7 @@ export interface ChatRowManage {
 }
 
 /**
- * A chat row's Rename, Archive or Unarchive and Delete, each sent to the host
+ * A chat row's Rename, Archive or Restore and Delete, each sent to the host
  * that owns the chat and gated on what that host can take. Shared by every
  * list that manages one chat, so each row writes the same way.
  */

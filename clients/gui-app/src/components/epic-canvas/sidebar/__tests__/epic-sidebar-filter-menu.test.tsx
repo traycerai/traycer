@@ -75,7 +75,7 @@ describe("<ArtifactFilterMenu />", () => {
       .getAllByRole("menuitemcheckbox")
       .map((item) => item.textContent);
     expect(statusItems).toEqual(
-      expect.arrayContaining(["Todo", "In Progress", "Done"]),
+      expect.arrayContaining(["Todo", "In progress", "Done"]),
     );
   });
 

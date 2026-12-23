@@ -283,14 +283,14 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
       expect(
         screen.getByText(formatChordForDisplay("mod+shift+k")),
       ).not.toBeNull();
-      expect(screen.getByText("Reopen Closed Tab")).not.toBeNull();
-      expect(screen.getByText("Duplicate Tab")).not.toBeNull();
+      expect(screen.getByText("Reopen closed tab")).not.toBeNull();
+      expect(screen.getByText("Duplicate tab")).not.toBeNull();
     } finally {
       delete (window as { runnerHost?: unknown }).runnerHost;
     }
   });
 
-  it("hides browser-reserved Close Tab and Reopen Closed Tab chords in a browser tab", async () => {
+  it("hides browser-reserved Close tab and Reopen closed tab chords in a browser tab", async () => {
     setMobileApp(false);
     renderWithQueryClient(
       <ContextMenu open>
@@ -315,19 +315,19 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     );
 
     const close = await screen.findByRole("menuitem", {
-      name: /^Close Tab(?!s)/,
+      name: /^Close tab(?!s)/,
     });
     const reopen = screen.getByRole("menuitem", {
-      name: /^Reopen Closed Tab/,
+      name: /^Reopen closed tab/,
     });
-    expect(close.textContent).toBe("Close Tab");
-    expect(reopen.textContent).toBe("Reopen Closed Tab");
+    expect(close.textContent).toBe("Close tab");
+    expect(reopen.textContent).toBe("Reopen closed tab");
     expect(
       screen.getByText(formatChordForDisplay("mod+shift+k")),
     ).not.toBeNull();
   });
 
-  it("hides Duplicate Tab's chord in a browser tab when rebound to a browser-reserved chord", async () => {
+  it("hides Duplicate tab's chord in a browser tab when rebound to a browser-reserved chord", async () => {
     setMobileApp(false);
     useKeybindingStore
       .getState()
@@ -355,9 +355,9 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     );
 
     const duplicate = await screen.findByRole("menuitem", {
-      name: /^Duplicate Tab/,
+      name: /^Duplicate tab/,
     });
-    expect(duplicate.textContent).toBe("Duplicate Tab");
+    expect(duplicate.textContent).toBe("Duplicate tab");
   });
 
   it("updates a duplicate hint when rebound, then hides it when cleared while keeping the action", () => {
@@ -593,7 +593,7 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
   });
 });
 
-describe("the Close Tab item", () => {
+describe("the Close tab item", () => {
   afterEach(() => {
     cleanup();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
@@ -626,17 +626,17 @@ describe("the Close Tab item", () => {
     );
   }
 
-  it("sits right before Close Other Tabs, shows the strip tab's chord on desktop, and closes the menu's tab", async () => {
+  it("sits right before Close other tabs, shows the strip tab's chord on desktop, and closes the menu's tab", async () => {
     (window as { runnerHost?: unknown }).runnerHost = {};
     try {
       const onClose = vi.fn<(tab: HeaderTab) => void>();
       renderCloseMenu(true, onClose);
 
       const close = await screen.findByRole("menuitem", {
-        name: /^Close Tab(?!s)/,
+        name: /^Close tab(?!s)/,
       });
       const closeOthers = screen.getByRole("menuitem", {
-        name: "Close Other Tabs",
+        name: "Close other tabs",
       });
       expect(close.nextElementSibling).toBe(closeOthers);
       // The chord is `epic.close`, the strip tab's own. `tab.close` (⌘W) closes
@@ -657,7 +657,7 @@ describe("the Close Tab item", () => {
     renderCloseMenu(false, onClose);
 
     const close = await screen.findByRole("menuitem", {
-      name: /^Close Tab(?!s)/,
+      name: /^Close tab(?!s)/,
     });
     expect(close.getAttribute("data-disabled")).not.toBeNull();
     fireEvent.click(close);
@@ -665,7 +665,7 @@ describe("the Close Tab item", () => {
   });
 });
 
-describe("the Close Tabs After item", () => {
+describe("the Close tabs After item", () => {
   afterEach(() => {
     cleanup();
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
@@ -719,32 +719,32 @@ describe("the Close Tabs After item", () => {
     });
   }
 
-  it("reads Close Tabs to the Right on a top strip and Close Tabs Below on a side strip", async () => {
+  it("reads Close tabs to the right on a top strip and Close tabs below on a side strip", async () => {
     placeStripAt("top");
     renderMenuOnStripTab("first");
     expect(
-      await screen.findByRole("menuitem", { name: "Close Tabs to the Right" }),
+      await screen.findByRole("menuitem", { name: "Close tabs to the right" }),
     ).not.toBeNull();
     cleanup();
 
     placeStripAt("left");
     renderMenuOnStripTab("first");
     expect(
-      await screen.findByRole("menuitem", { name: "Close Tabs Below" }),
+      await screen.findByRole("menuitem", { name: "Close tabs below" }),
     ).not.toBeNull();
   });
 
   it("is enabled when a tab is drawn after the menu's tab and disabled on the last one", async () => {
     renderMenuOnStripTab("first");
     const onFirst = await screen.findByRole("menuitem", {
-      name: /^Close Tabs/,
+      name: /^Close tabs/,
     });
     expect(onFirst.getAttribute("data-disabled")).toBeNull();
     cleanup();
 
     renderMenuOnStripTab("last");
     const onLast = await screen.findByRole("menuitem", {
-      name: /^Close Tabs/,
+      name: /^Close tabs/,
     });
     expect(onLast.getAttribute("data-disabled")).not.toBeNull();
   });
@@ -765,38 +765,11 @@ describe("the Tabs placement radio group", () => {
     renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
   }
 
-  it("sits after the split commands and before Close Other Tabs, checked on the stored placement", async () => {
-    useLayoutStore.setState({
-      ...DEFAULT_LAYOUT_SNAPSHOT,
-      arrangement: {
-        ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-        tabStripPlacement: "top",
-      },
-    });
+  it("keeps window placement controls out of a task menu", () => {
     renderTabMenu();
-
-    const top = await screen.findByTestId("tab-strip-placement-top");
-    const pair = screen.getByTestId(
-      `tab-pair-current-${EPIC_TAB.kind}-${EPIC_TAB.id}`,
-    );
-    const closeOthers = screen.getByTestId(
-      `tab-close-others-${EPIC_TAB.kind}-${EPIC_TAB.id}`,
-    );
-    expect(
-      pair.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      top.compareDocumentPosition(closeOthers) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    const group = screen.getByRole("group", { name: "Tabs" });
-    expect(group.getAttribute("aria-label")).toBeNull();
-    expect(top.getAttribute("aria-checked")).toBe("true");
-    expect(
-      screen
-        .getByTestId("tab-strip-placement-left")
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(screen.queryByTestId("tab-strip-placement-top")).toBeNull();
+    expect(screen.queryByTestId("tab-strip-placement-left")).toBeNull();
+    expect(screen.queryByTestId("tab-strip-placement-right")).toBeNull();
   });
 
   it.each<[TabStripPlacement, TabStripPlacement]>([
@@ -812,8 +785,12 @@ describe("the Tabs placement radio group", () => {
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: seeded,
     });
-    renderTabMenu();
-
+    renderWithQueryClient(
+      <HomeTabContextMenu>
+        <button type="button">Home</button>
+      </HomeTabContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByText("Home"));
     fireEvent.click(await screen.findByTestId(`tab-strip-placement-${to}`));
 
     expect(placement()).toBe(to);

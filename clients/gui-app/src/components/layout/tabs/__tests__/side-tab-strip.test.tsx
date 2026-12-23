@@ -1714,8 +1714,8 @@ describe("<SideTabStrip />", () => {
     await renderStrip("/elsewhere", LEFT_STRIP);
 
     fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-    expect(await screen.findByText("Close Other Tabs")).toBeDefined();
-    fireEvent.click(screen.getByText("Edit Title"));
+    expect(await screen.findByText("Close other tabs")).toBeDefined();
+    fireEvent.click(screen.getByText("Rename"));
 
     const input = await screen.findByTestId("tab-title-input-epic-e-alpha");
     expect((input as HTMLInputElement).value).toBe("Alpha");
@@ -3110,7 +3110,7 @@ describe("<SideTabStrip />", () => {
     expect(strip.className).toContain("[-webkit-app-region:drag]");
 
     fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-    await screen.findByText("Close Other Tabs");
+    await screen.findByText("Close other tabs");
 
     expect(strip.className).toContain("[-webkit-app-region:no-drag]");
     expect(strip.className).not.toContain("[-webkit-app-region:drag]");
@@ -3305,7 +3305,7 @@ describe("<SideTabStrip />", () => {
 
       fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
       fireEvent.click(
-        await screen.findByRole("menuitem", { name: "Close Tabs Below" }),
+        await screen.findByRole("menuitem", { name: "Close tabs below" }),
       );
       await waitFor(() => {
         expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
@@ -5592,7 +5592,7 @@ describe("<SideTabStrip />", () => {
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
         fireEvent.contextMenu(screen.getByTestId("tab-epic-e-beta"));
-        fireEvent.click(await screen.findByText("Edit Title"));
+        fireEvent.click(await screen.findByText("Rename"));
 
         const beta = screen.getByTestId("tab-epic-e-beta");
         await within(beta).findByTestId("tab-title-input-epic-e-beta");
@@ -6923,7 +6923,7 @@ describe("<SideTabStrip />", () => {
           it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
             await renderPersonalAlpha();
             fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-            fireEvent.click(await screen.findByText("Edit Title"));
+            fireEvent.click(await screen.findByText("Rename"));
             const input = await screen.findByTestId(
               "tab-title-input-epic-e-alpha",
             );

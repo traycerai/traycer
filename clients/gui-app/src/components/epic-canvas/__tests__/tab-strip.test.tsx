@@ -1094,7 +1094,7 @@ describe("<TabStrip />", () => {
     });
 
     fireEvent.contextMenu(screen.getByTestId(`tab-item-${TAB.instanceId}`));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy File Path" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 
     expect(writeText).toHaveBeenCalledWith("/repo/a.md");
   });
@@ -1115,9 +1115,7 @@ describe("<TabStrip />", () => {
       screen.getByTestId(`tab-item-${ARTIFACT_TAB.instanceId}`),
     );
 
-    expect(
-      screen.queryByRole("menuitem", { name: "Copy File Path" }),
-    ).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy path" })).toBeNull();
   });
 
   it.each([
@@ -1177,7 +1175,7 @@ describe("<TabStrip />", () => {
     },
   );
 
-  it("offers Edit Title for a capable terminal tab", () => {
+  it("offers Rename for a capable terminal tab", () => {
     terminalAuthorityState.capability = "capable";
     terminalAuthorityState.canMutate = true;
     terminalAuthorityState.viewModel = {
@@ -1200,7 +1198,7 @@ describe("<TabStrip />", () => {
     fireEvent.contextMenu(
       screen.getByTestId(`tab-item-${TERMINAL_TAB.instanceId}`),
     );
-    expect(screen.getByRole("menuitem", { name: "Edit Title" })).not.toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Rename" })).not.toBeNull();
   });
 
   function openChatTabTitleMenu(): HTMLElement | Promise<HTMLElement> {
@@ -1217,7 +1215,7 @@ describe("<TabStrip />", () => {
     fireEvent.contextMenu(
       screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`),
     );
-    return screen.findByRole("menuitem", { name: "Edit Title" });
+    return screen.findByRole("menuitem", { name: "Rename" });
   }
 
   it("opens no title editor for a chat tab on Traycer cloud when the tab's computer is off", async () => {
@@ -1252,7 +1250,7 @@ describe("<TabStrip />", () => {
     ).toBeTruthy();
   });
 
-  it("keeps occupied artifact Edit Title visible-disabled while a sibling can still enter rename", async () => {
+  it("keeps occupied artifact Rename visible-disabled while a sibling can still enter rename", async () => {
     const session = await openOccupiedArtifactTabSession();
     const [occupiedTab, siblingTab] = occupiedArtifactTabs;
 
@@ -1275,7 +1273,7 @@ describe("<TabStrip />", () => {
       screen.getByTestId(`tab-item-${occupiedTab.instanceId}`),
     );
     const occupiedEdit = await screen.findByRole("menuitem", {
-      name: "Edit Title",
+      name: "Rename",
     });
     expect(occupiedEdit.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(occupiedEdit);
@@ -1289,7 +1287,7 @@ describe("<TabStrip />", () => {
       screen.getByTestId(`tab-item-${siblingTab.instanceId}`),
     );
     const siblingEdit = await screen.findByRole("menuitem", {
-      name: "Edit Title",
+      name: "Rename",
     });
     expect(siblingEdit.getAttribute("aria-disabled")).not.toBe("true");
     fireEvent.click(siblingEdit);
@@ -1424,7 +1422,7 @@ describe("<TabStrip />", () => {
       screen.getByTestId(`tab-item-${TERMINAL_TAB.instanceId}`),
     );
 
-    expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Close" }));
     expect(onMenuClose).toHaveBeenCalledWith(
       "group-1",

@@ -169,7 +169,7 @@ afterEach(() => {
 });
 
 describe("SplitSlotChooserContent grouped destinations", () => {
-  it("groups reusable tabs above New Task and the embedded landing History panel", async () => {
+  it("groups reusable tabs above New task and the embedded landing History panel", async () => {
     seedSplitLayout(true);
 
     await renderChooser({
@@ -189,7 +189,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
         name: "Reusable Epic",
       }),
     ).toBeDefined();
-    expect(screen.getByRole("button", { name: "New Task" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     [
       "split-open-tabs-card",
       "split-create-actions-card",
@@ -276,7 +276,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
     ).getAllByRole("button", { name: "New task" });
     expect(startPageButtons).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Open task" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "New Task" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
 
     fireEvent.click(startPageButtons[0]);
     expect(useTabsStore.getState().items).toEqual(
@@ -290,7 +290,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
     );
   });
 
-  it("creates a draft in the empty side from New Task", async () => {
+  it("creates a draft in the empty side from New task", async () => {
     seedStartPageLayoutWithStaleLegacyOrder();
     await renderChooser({
       splitId: "split-a",
@@ -300,7 +300,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
       historyAvailable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "New Task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
 
     expect(useTabsStore.getState().items[0]).toMatchObject({
       kind: "tab",
@@ -345,7 +345,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
       historyAvailable: true,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "New Task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
 
     expect(useTabsStore.getState().items[0]).toMatchObject({
       kind: "split",

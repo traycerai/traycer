@@ -211,7 +211,7 @@ describe("<SelectedRepoChanges /> module groups", () => {
       screen
         .getByRole("textbox", { name: "Filter files" })
         .getAttribute("placeholder"),
-    ).toBe("Filter files...");
+    ).toBe("Filter files…");
     expect(screen.queryByTestId("git-module-count-root")).toBeNull();
     expect(screen.getByTestId("file-list-/repo")).toBeDefined();
     expect(screen.getByText("src/app.ts")).toBeDefined();

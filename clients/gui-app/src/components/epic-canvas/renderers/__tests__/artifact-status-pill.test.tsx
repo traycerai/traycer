@@ -64,7 +64,7 @@ describe("the status pill of a cancelled artifact", () => {
     { Tile: TicketTile, type: "ticket" as const },
     { Tile: StoryTile, type: "story" as const },
   ])(
-    "says Cancelled on a $type tile, whose menu offers exactly Todo, In Progress and Done",
+    "says Cancelled on a $type tile, whose menu offers exactly Todo, In progress and Done",
     async ({ Tile, type }) => {
       const user = userEvent.setup();
       const { handle, artifactId } = await sessionWithCancelled(type);
@@ -93,9 +93,9 @@ describe("the status pill of a cancelled artifact", () => {
       const menu = await screen.findByTestId("status-pill-menu");
       expect(
         within(menu)
-          .getAllByRole("menuitem")
+          .getAllByRole("menuitemradio")
           .map((item) => item.textContent),
-      ).toEqual(["Todo", "In Progress", "Done"]);
+      ).toEqual(["Todo", "In progress", "Done"]);
     },
   );
 });

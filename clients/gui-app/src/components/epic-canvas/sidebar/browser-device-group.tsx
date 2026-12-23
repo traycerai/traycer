@@ -1,5 +1,7 @@
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import { ChevronRight } from "lucide-react";
 import { useId, type ReactNode } from "react";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { BrowserDeviceGroupModel } from "./use-browser-list-model";
 import { hostLabelAtSentenceStart } from "@/hooks/agent/use-host-reachability";
@@ -18,41 +20,50 @@ export function BrowserDeviceGroup(props: {
       aria-label={`Browsers on ${group.name}`}
       data-testid={`browser-device-group-${group.hostId}`}
     >
-      <button
-        type="button"
-        aria-expanded={group.expanded}
-        aria-controls={contentId}
-        className={cn(
-          "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring",
-          props.mobile ? "min-h-11" : "h-7",
-        )}
-        onClick={() => props.onExpandedChange(group.hostId, !group.expanded)}
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-          event.preventDefault();
-          props.onExpandedChange(group.hostId, event.key === "ArrowRight");
-        }}
+      <TooltipWrapper
+        label={group.name}
+        side="right"
+        sideOffset={6}
+        align={undefined}
       >
-        <ChevronRight
-          aria-hidden
+        <button
+          type="button"
+          aria-expanded={group.expanded}
+          aria-controls={contentId}
           className={cn(
-            "size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
-            group.expanded && "rotate-90",
+            "flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground outline-none hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring",
+            props.mobile ? "min-h-11" : "h-7",
           )}
-        />
-        <span className="min-w-0 flex-1 truncate font-medium">
-          {hostLabelAtSentenceStart(group.name)}
-        </span>
-        {group.offline ? (
-          <span className="shrink-0 text-ui-xs">Offline</span>
-        ) : null}
-        <span
-          className="shrink-0 tabular-nums"
-          aria-label={`${group.rows.length} ${group.rows.length === 1 ? "tab" : "tabs"}`}
+          onClick={() => props.onExpandedChange(group.hostId, !group.expanded)}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            props.onExpandedChange(group.hostId, event.key === "ArrowRight");
+          }}
         >
-          {group.rows.length}
-        </span>
-      </button>
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
+              group.expanded && "rotate-90",
+            )}
+          />
+          <span className="min-w-0 flex-1 font-medium">
+            {hostLabelAtSentenceStart(
+              props.mobile ? group.name : shortMachineName(group.name),
+            )}
+          </span>
+          {group.offline ? (
+            <span className="shrink-0 text-ui-xs">Offline</span>
+          ) : null}
+          <span
+            className="shrink-0 tabular-nums"
+            aria-label={`${group.rows.length} ${group.rows.length === 1 ? "tab" : "tabs"}`}
+          >
+            {group.rows.length}
+          </span>
+        </button>
+      </TooltipWrapper>
       <div id={contentId} hidden={!group.expanded}>
         {props.children}
       </div>

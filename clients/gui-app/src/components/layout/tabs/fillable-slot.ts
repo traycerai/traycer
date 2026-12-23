@@ -88,7 +88,7 @@ export function getFillableSlotChoices(
     ...open,
     {
       id: "destination:new-draft",
-      label: "New Task",
+      label: "New task",
       destination: { kind: "new-draft" },
       group: "destination",
     },

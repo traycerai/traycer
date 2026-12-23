@@ -232,7 +232,7 @@ function ArtifactHistoryPages<
             void history.refetch();
           }}
         >
-          Couldn't load versions. Retry
+          Couldn’t load versions · Retry
         </DropdownMenuItem>
       ) : null}
       {version.hasNewer || hasOlder ? <DropdownMenuSeparator /> : null}

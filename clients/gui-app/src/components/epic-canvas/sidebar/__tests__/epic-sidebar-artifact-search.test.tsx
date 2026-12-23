@@ -1007,7 +1007,7 @@ describe("ArtifactPanelSearchShell", () => {
   });
 
   // The other half of that boundary: an Epic with nothing to match offers no
-  // way in, so typing at its "No artifacts yet." tree cannot open a search
+  // way in, so typing at its "No artifacts yet" tree cannot open a search
   // whose header item is not there either.
   it("ignores type-to-filter on an Epic with no artifacts", () => {
     harness.artifactIds = [];
@@ -1024,7 +1024,7 @@ describe("ArtifactPanelSearchShell", () => {
 
   // Regression: the gate first only blocked ENTERING search. An Epic whose last
   // artifact was deleted while search was already open kept `searchOpen` true,
-  // so the header went on advertising a search over "No artifacts yet."
+  // so the header went on advertising a search over "No artifacts yet"
   it("closes an already-open search when the last artifact disappears", () => {
     harness.artifactIds = ["art-0"];
     openArtifactsSearch(DEFAULT_TAB_ID, "");

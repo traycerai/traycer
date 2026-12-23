@@ -1258,7 +1258,7 @@ describe("MenuController", () => {
   // The native menu's accelerator runs these for the app page's key, and its
   // click reloads the held guest (`reload-focused-page.test.ts`).
   it.each([
-    ["linux", "Force Reload", "R", ["control", "shift"]],
+    ["linux", "Force reload", "R", ["control", "shift"]],
     ["darwin", "Reload", "r", ["meta"]],
   ] as const)(
     "on %s, leaves %s's key to the native menu",
@@ -1303,7 +1303,7 @@ describe("MenuController", () => {
   });
 
   it.each([1, 2])(
-    "drops %s late Force Reload callbacks after focus moves from the receiving tab to the app page",
+    "drops %s late Force reload callbacks after focus moves from the receiving tab to the app page",
     (presses) => {
       const { window, guest, controller, focusAppPage } = focusedTile("linux");
       const key = keyDown("R", "KeyR", ["control", "shift"]);
@@ -1313,7 +1313,7 @@ describe("MenuController", () => {
       focusAppPage();
 
       for (let press = 0; press < presses; press++) {
-        fireAccelerator("View", "Force Reload", window);
+        fireAccelerator("View", "Force reload", window);
       }
 
       expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
@@ -1333,7 +1333,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("runs Reload for nothing on the app page's Ctrl+R with a tab open, and Force Reload on the app page's key", () => {
+  it("runs Reload for nothing on the app page's Ctrl+R with a tab open, and Force reload on the app page's key", () => {
     const { window, guest, controller, focusAppPage } = focusedTile("linux");
     recordTabReloadKey(
       keyDown("R", "KeyR", ["control", "shift"]),
@@ -1344,7 +1344,7 @@ describe("MenuController", () => {
 
     fireAccelerator("View", "Reload", window);
     pressOnAppPage(window, "R", "KeyR", ["control", "shift"]);
-    fireAccelerator("View", "Force Reload", window);
+    fireAccelerator("View", "Force reload", window);
 
     expect(guest.reload).not.toHaveBeenCalled();
     expect(window.webContents.reload).not.toHaveBeenCalled();
@@ -1352,7 +1352,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("lets a popup answer its own Force Reload after a tab kept the earlier key", () => {
+  it("lets a popup answer its own Force reload after a tab kept the earlier key", () => {
     const { window, guest, controller } = focusedTile("linux");
     recordTabReloadKey(
       keyDown("R", "KeyR", ["control", "shift"]),
@@ -1368,7 +1368,7 @@ describe("MenuController", () => {
     created({}, popup.webContents);
     pressOnAppPage(popup, "R", "KeyR", ["control", "shift"]);
 
-    fireAccelerator("View", "Force Reload", popup);
+    fireAccelerator("View", "Force reload", popup);
 
     expect(popup.webContents.reloadIgnoringCache).toHaveBeenCalledOnce();
     expect(window.webContents.reloadIgnoringCache).not.toHaveBeenCalled();
@@ -1618,7 +1618,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("dispatches Close Tab through the renderer command path", () => {
+  it("dispatches Close tab through the renderer command path", () => {
     const perWindowState = new PerWindowState(null);
     perWindowState.update("window-a", {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
@@ -1634,7 +1634,7 @@ describe("MenuController", () => {
     });
 
     controller.install();
-    const closeTab = menuItem("Close Tab");
+    const closeTab = menuItem("Close tab");
     expect(closeTab.enabled).toBe(true);
     closeTab.click?.(null, null, { triggeredByAccelerator: false });
 
@@ -1798,7 +1798,7 @@ describe("MenuController", () => {
     });
   });
 
-  it("dispatches Restart Host through the renderer confirmation path", () => {
+  it("dispatches Restart host through the renderer confirmation path", () => {
     const host = new FakeHost();
     const registry = new FakeWindowRegistry();
     const dispatchRendererCommand = vi.fn(() => true);
@@ -1819,7 +1819,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("opens a window and retries Restart Host when no renderer is available", async () => {
+  it("opens a window and retries Restart host when no renderer is available", async () => {
     const host = new FakeHost();
     const registry = new EmptyWindowRegistry(null);
     const dispatchRendererCommand = vi
@@ -1856,7 +1856,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("logs when Restart Host opens a window but still has no renderer target", async () => {
+  it("logs when Restart host opens a window but still has no renderer target", async () => {
     const host = new FakeHost();
     const registry = new EmptyWindowRegistry(null);
     const dispatchRendererCommand = vi.fn(() => false);
@@ -1896,7 +1896,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("logs when Restart Host cannot open a renderer window", async () => {
+  it("logs when Restart host cannot open a renderer window", async () => {
     const createError = new Error("create failed");
     const host = new FakeHost();
     const registry = new EmptyWindowRegistry(createError);
@@ -1928,7 +1928,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  it("uses the main-process close path for Close Window", () => {
+  it("uses the main-process close path for Close window", () => {
     const registry = new FakeWindowRegistry();
     const dispatchRendererCommand = vi.fn(() => true);
     const controller = createController({
@@ -2050,8 +2050,8 @@ describe("MenuController", () => {
 
     controller.install();
 
-    expect(menuItem("Close Tab").enabled).toBe(false);
-    expect(windowMenuItem("Close Window").enabled).toBe(true);
+    expect(menuItem("Close tab").enabled).toBe(false);
+    expect(windowMenuItem("Close window").enabled).toBe(true);
 
     expect(registry.closeRequests).toEqual([]);
     expect(dispatchRendererCommand).not.toHaveBeenCalled();
@@ -2143,7 +2143,7 @@ describe("MenuController", () => {
     });
 
     controller.install();
-    expect(windowMenuItem("Close Window").enabled).toBe(true);
+    expect(windowMenuItem("Close window").enabled).toBe(true);
     runControllerCommand(
       controller,
       "window.minimizeWindow",
@@ -2170,7 +2170,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  describe("Toggle Developer Tools", () => {
+  describe("Toggle developer tools", () => {
     function installWithWindows(
       windows: ReadonlyArray<{
         readonly windowId: string;
@@ -2190,7 +2190,7 @@ describe("MenuController", () => {
     }
 
     function toggleDevTools(window: unknown): void {
-      menuItemInTopLevel("Help", "Toggle Developer Tools").click?.(
+      menuItemInTopLevel("Help", "Toggle developer tools").click?.(
         null,
         window,
         { triggeredByAccelerator: false },
@@ -2378,7 +2378,7 @@ describe("MenuController", () => {
         [{ windowId: "window-a", window: a }],
         "window-a",
       );
-      const item = menuItemInTopLevel("Help", "Toggle Developer Tools");
+      const item = menuItemInTopLevel("Help", "Toggle developer tools");
 
       configState.canOpenDevTools = false;
       item.click?.(null, a, { triggeredByAccelerator: false });
@@ -2395,14 +2395,14 @@ describe("MenuController", () => {
       );
 
       expect(() =>
-        menuItemInTopLevel("Help", "Toggle Developer Tools"),
+        menuItemInTopLevel("Help", "Toggle developer tools"),
       ).toThrow("missing");
       controller.dispose();
     });
   });
 
   describe("offerRestartHost (localHostLanes)", () => {
-    it("omits Restart Host while lanes are inactive, shows it once onChange fires them active, and dispose() unsubscribes", () => {
+    it("omits Restart host while lanes are inactive, shows it once onChange fires them active, and dispose() unsubscribes", () => {
       const localHostLanes = new FakeLocalHostLanes(false, false);
       const controller = new MenuController({
         appName: "Traycer",
@@ -2420,10 +2420,10 @@ describe("MenuController", () => {
       });
 
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
         "missing",
       );
       expect(localHostLanes.listenerCount).toBe(1);
@@ -2431,8 +2431,8 @@ describe("MenuController", () => {
       localHostLanes.active = true;
       localHostLanes.fireChange();
 
-      expect(menuItemInTopLevel("Traycer", "Restart Host")).toBeDefined();
-      expect(menuItemInTopLevel("Help", "Restart Host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Help", "Restart host")).toBeDefined();
 
       controller.dispose();
       expect(localHostLanes.listenerCount).toBe(0);
@@ -2456,18 +2456,18 @@ describe("MenuController", () => {
     }
 
     // "The desktop leaves a host that a person started in a terminal
-    // untouched; the mode governs the service run only." Restart Host
+    // untouched; the mode governs the service run only." Restart host
     // targets the SERVICE run, so it must never be offered for a run the
     // service does not own either - the review ruling extends the same hiding
     // Quit-and-Stop-Host already gets.
-    it("(i) lanes active + foreground: NO Restart Host row", () => {
+    it("(i) lanes active + foreground: NO Restart host row", () => {
       const localHostLanes = new FakeLocalHostLanes(true, true);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
         "missing",
       );
       controller.dispose();
@@ -2477,8 +2477,8 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(true, false);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(menuItemInTopLevel("Traycer", "Restart Host")).toBeDefined();
-      expect(menuItemInTopLevel("Help", "Restart Host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
+      expect(menuItemInTopLevel("Help", "Restart host")).toBeDefined();
       controller.dispose();
     });
 
@@ -2486,17 +2486,17 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(true, false);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(menuItemInTopLevel("Traycer", "Restart Host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
 
       localHostLanes.foreground = true;
       localHostLanes.fireChange();
-      expect(() => menuItemInTopLevel("Traycer", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
         "missing",
       );
 
       localHostLanes.foreground = false;
       localHostLanes.fireChange();
-      expect(menuItemInTopLevel("Traycer", "Restart Host")).toBeDefined();
+      expect(menuItemInTopLevel("Traycer", "Restart host")).toBeDefined();
 
       controller.dispose();
     });
@@ -2505,10 +2505,10 @@ describe("MenuController", () => {
       const localHostLanes = new FakeLocalHostLanes(false, true);
       const controller = newController(localHostLanes);
       controller.install();
-      expect(() => menuItemInTopLevel("Traycer", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Traycer", "Restart host")).toThrow(
         "missing",
       );
-      expect(() => menuItemInTopLevel("Help", "Restart Host")).toThrow(
+      expect(() => menuItemInTopLevel("Help", "Restart host")).toThrow(
         "missing",
       );
       controller.dispose();

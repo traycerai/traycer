@@ -404,7 +404,7 @@ describe("A2aReviewQueueDialogHost", () => {
       fireEvent.click(
         within(screen.getByTestId("a2a-review-queue-reader")).getByRole(
           "button",
-          { name: "Try again" },
+          { name: "Retry" },
         ),
       );
       await read;
@@ -749,7 +749,7 @@ describe("A2aReviewQueueDialogHost", () => {
       expect(await screen.findByText("Couldn't load the queue.")).toBeTruthy();
 
       queue.list = null;
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
       await waitFor(() => {
         expect(rowIds()).toEqual(["r1"]);

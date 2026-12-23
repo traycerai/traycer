@@ -42,7 +42,7 @@ export function PrPanelSearch(props: { readonly tabId: string }): ReactNode {
         onKeyDown={handleKeyDown}
         ref={null}
         combobox={null}
-        placeholder="Search pull requests..."
+        placeholder="Search pull requests…"
         label="Search pull requests"
         clearLabel="Clear search"
         closeLabel=""

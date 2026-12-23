@@ -16,7 +16,7 @@ import {
   type ReportIssueContext,
 } from "@/lib/report-issue-context";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ExternalLinkIcon, Settings2 } from "lucide-react";
+import { ExternalLinkIcon, Settings2, WrapText } from "lucide-react";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
 import { cn } from "@/lib/utils";
 import { TraycerMarkdown } from "@/markdown";
@@ -1084,6 +1084,30 @@ function WorkspaceFileSettingsMenu(props: {
   readonly wordWrap: boolean;
   readonly onWordWrapChange: (value: boolean) => void;
 }): ReactNode {
+  const mobile = useIsMobileViewport();
+  if (!mobile) {
+    return (
+      <TooltipWrapper
+        label="Toggle word wrap"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <Button
+          type="button"
+          variant="muted"
+          size="icon-sm"
+          aria-label="Toggle word wrap"
+          aria-pressed={props.wordWrap}
+          data-testid="workspace-file-settings"
+          className="shrink-0"
+          onClick={() => props.onWordWrapChange(!props.wordWrap)}
+        >
+          <WrapText className="size-4" />
+        </Button>
+      </TooltipWrapper>
+    );
+  }
   return (
     <Popover>
       <PopoverTrigger asChild>

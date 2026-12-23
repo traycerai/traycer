@@ -47,6 +47,7 @@ import {
 } from "@/stores/layout/layout-store";
 
 interface MockState {
+  mobile: boolean;
   cluster: StatusBarRateLimitClusterModel;
   refresh: StatusBarRateLimitRefreshModel;
   retryTargets: ReadonlyArray<StatusBarScheduledTransientRead>;
@@ -70,6 +71,7 @@ interface MockState {
 const EPISODE = 1_700_000_000_000;
 
 const mocks = vi.hoisted<MockState>(() => ({
+  mobile: true,
   cluster: { kind: "no-providers" },
   refresh: {
     ephemeralTargets: [],
@@ -82,6 +84,10 @@ const mocks = vi.hoisted<MockState>(() => ({
   fetch: vi.fn((): Promise<void> => Promise.resolve()),
   collect: vi.fn((): Promise<void> => Promise.resolve()),
   refetchProvidersList: vi.fn((): Promise<void> => Promise.resolve()),
+}));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => mocks.mobile,
 }));
 
 vi.mock(
@@ -235,6 +241,7 @@ function renderCluster(props: {
 }
 
 beforeEach(() => {
+  mocks.mobile = true;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   // The retry bound's floor is the WINDOW's, and one vitest file is one
   // window, so a row that stamped a bound would otherwise hand it to the next
@@ -280,6 +287,44 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+});
+
+describe("desktop usage", () => {
+  it("opens usage from a single neutral item, and names a provider only when it needs attention", () => {
+    mocks.mobile = false;
+    mocks.cluster = {
+      kind: "segments",
+      segments: [segmentFixture("codex", null)],
+    };
+    const view = renderCluster({});
+    const trigger = screen.getByRole("button", { name: "Usage" });
+    expect(
+      screen.queryByTestId("status-bar-provider-segment-codex"),
+    ).toBeNull();
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("data-state")).toBe("open");
+    mocks.cluster = {
+      kind: "segments",
+      segments: [
+        segmentFixture(
+          "codex",
+          windowFixture({ windowKey: "codex:primary", usedPercent: 90 }),
+        ),
+      ],
+    };
+    view.rerenderCluster();
+    expect(
+      screen.getByRole("button", { name: "Usage · Codex · Near limit" }),
+    ).not.toBeNull();
+    mocks.cluster = {
+      kind: "segments",
+      segments: [{ ...segmentFixture("codex", null), state: "transient" }],
+    };
+    view.rerenderCluster();
+    expect(
+      screen.getByRole("button", { name: "Usage · Codex · Couldn’t load" }),
+    ).not.toBeNull();
+  });
 });
 
 describe("<StatusBarRateLimitCluster />", () => {
@@ -1002,7 +1047,7 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       fireEvent.click(screen.getByTestId("status-bar-provider-segment-codex"));
       // While the read runs there is no stamp: a probe that fails after ninety
       // seconds has to be bounded from its failure, not from the click. The
-      // segment is saying `Retrying...` and offering nothing meanwhile.
+      // segment is saying `Retrying…` and offering nothing meanwhile.
       expect(mocks.fetch).toHaveBeenCalledTimes(1);
       expect(manualRateLimitRetryWithheld(key, Date.now())).toBe(false);
 

@@ -3,6 +3,7 @@ import { Bell } from "lucide-react";
 import type { NotificationWatchMode } from "@traycer/protocol/host/notifications/contracts";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -88,7 +89,12 @@ function WatchScope({
   return (
     <>
       <Select value={selected?.id ?? "task"} onValueChange={setScope}>
-        <SelectTrigger aria-label="Notifications for" className="w-full">
+        <Label htmlFor="notification-watch-scope">Notifications for</Label>
+        <SelectTrigger
+          id="notification-watch-scope"
+          aria-label="Notifications for"
+          className="w-full"
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -171,7 +177,7 @@ function WatchMode({
             void current.refetch();
           }}
         >
-          Try again
+          Retry
         </Button>
       </>
     );
@@ -201,7 +207,12 @@ function WatchMode({
             save.mutate(value);
         }}
       >
-        <SelectTrigger aria-label="Notification level" className="w-full">
+        <Label htmlFor="notification-watch-level">Notification level</Label>
+        <SelectTrigger
+          id="notification-watch-level"
+          aria-label="Notification level"
+          className="w-full"
+        >
           <SelectValue />
           {save.isPending ? (
             <AgentSpinningDots

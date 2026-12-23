@@ -149,7 +149,7 @@ export function useBotPrivacy(args: {
             setConfirm((current) => (current?.open === true ? current : null));
             args.onConfirmFocusReturned?.();
           }}
-          title={`Make ${confirm.botName} private?`}
+          title={`Make “${confirm.botName}” private?`}
           description={
             bot === null
               ? null

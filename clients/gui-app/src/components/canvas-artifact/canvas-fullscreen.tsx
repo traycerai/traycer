@@ -14,7 +14,8 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -161,11 +162,17 @@ export function CanvasFullscreen({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent container={container}>
-          {fullscreenBoardSequence(snapshot).map((item) => (
-            <DropdownMenuItem key={item} onSelect={() => onSelect(item)}>
-              {snapshot.boards[item].title || item}
-            </DropdownMenuItem>
-          ))}
+          <DropdownMenuRadioGroup value={path}>
+            {fullscreenBoardSequence(snapshot).map((item) => (
+              <DropdownMenuRadioItem
+                key={item}
+                value={item}
+                onSelect={() => onSelect(item)}
+              >
+                {snapshot.boards[item].title || item}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
       <CanvasErrorPill

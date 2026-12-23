@@ -5,6 +5,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { ArtboardEdit } from "@traycer/protocol/host/epic/artboard-edit";
@@ -41,6 +42,12 @@ export function CanvasElementMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {children}
+        {onSelectParent === undefined ? null : (
+          <DropdownMenuItem onSelect={onSelectParent}>
+            <ArrowUp />
+            Select parent
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           disabled={disabled}
           onSelect={() => onEdit({ kind: "duplicate-element" })}
@@ -48,6 +55,7 @@ export function CanvasElementMenu({
           <Copy />
           Duplicate element
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           disabled={disabled}
           variant="destructive"
@@ -56,12 +64,6 @@ export function CanvasElementMenu({
           <Trash2 />
           Delete element
         </DropdownMenuItem>
-        {onSelectParent === undefined ? null : (
-          <DropdownMenuItem onSelect={onSelectParent}>
-            <ArrowUp />
-            Select parent
-          </DropdownMenuItem>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

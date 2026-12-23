@@ -41,7 +41,7 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 
 /**
  * A thread's row in the task panel with the thread's own menu: Rename,
- * Archive or Unarchive, Share with task or Make private, and Delete, from its
+ * Archive or Restore, Share with task or Make private, and Delete, from its
  * context menu and its "…", or on a touch device a long press, where no "…" is
  * drawn (`useRowPressOpensMenu`). The items, wording, gates and confirmation
  * are the ones every chat menu uses (`chatRowManageEntries`,
@@ -218,7 +218,7 @@ export function ManagedThreadRow(props: {
         blockedReason={manage.botDeleteReason}
         open={deletion.open}
         onOpenChange={deletion.setOpen}
-        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} "${displayTitle}"?`}
+        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} “${displayTitle}”?`}
         description={deletion.disclosure.description}
         cascadeSummary={deletion.disclosure.cascadeSummary}
         cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}

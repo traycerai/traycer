@@ -47,7 +47,7 @@ Tickets and stories have one of three statuses. New tickets and stories start as
 | Status          | Meaning                          | Value in the file |
 | --------------- | -------------------------------- | ----------------- |
 | **Todo**        | Work exists but has not started. | `0`               |
-| **In Progress** | Work is underway.                | `1`               |
+| **In progress** | Work is underway.                | `1`               |
 | **Done**        | Work is complete.                | `2`               |
 
 Change the status with the status pill at the top of an open ticket or story. The value column is what appears in the artifact's file on disk; see [Artifacts on Disk](#artifacts-on-disk).
@@ -76,7 +76,7 @@ Each row also has its own controls when you hover it:
 | Option         | Choices                                                                           |
 | -------------- | --------------------------------------------------------------------------------- |
 | **Ordering**   | **Last updated**, **Date created**, or **Name**; **Descending** or **Ascending**. |
-| **Status**     | **Todo**, **In Progress**, **Done**.                                              |
+| **Status**     | **Todo**, **In progress**, **Done**.                                              |
 | **Type**       | **Spec**, **Ticket**, **Story**, **Review**, **HTML**, **Canvas**, **File**.                                      |
 | **Read state** | **All**, **Unread**, **Read**.                                                    |
 
@@ -168,7 +168,7 @@ comments: 2 open, 1 resolved
 | ---------- | ----------------------------------------------------------------------------------------------- |
 | `title`    | The artifact's title.                                                                           |
 | `kind`     | `spec`, `ticket`, `story`, or `review`.                                                         |
-| `status`   | Tickets and stories only: `0` Todo, `1` In Progress, `2` Done.                                  |
+| `status`   | Tickets and stories only: `0` Todo, `1` In progress, `2` Done.                                  |
 | `comments` | Written by Traycer: `none`, or counts such as `2 open, 1 resolved`. It can lag behind the app. |
 
 Comment threads are copied into a hidden `.comments/` folder beside the artifact, one file per thread. Agents read those files, and resolve a thread by changing its `status:` line. See [Comments and Agents](/panels/comments#comments-and-agents).

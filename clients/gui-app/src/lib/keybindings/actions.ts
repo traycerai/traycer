@@ -625,7 +625,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.sidebar.toggle": {
     id: "app.sidebar.toggle",
-    label: "Toggle left panel",
+    label: "Toggle task panel",
     description: "Show or hide the task left panel; the rail stays visible.",
     category: "app",
     kind: "chord",
@@ -720,7 +720,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "app.resources.open": {
     id: "app.resources.open",
-    label: "Open Resource Monitor",
+    label: "Open resource monitor",
     description: "Open the global Resource Monitor.",
     category: "app",
     kind: "chord",

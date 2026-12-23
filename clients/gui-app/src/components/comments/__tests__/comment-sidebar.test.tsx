@@ -1489,7 +1489,7 @@ describe("<CommentSidebar /> read failures", () => {
 
     expect(
       await screen.findByText(
-        `No open comments. Select text in the editor and click 💬 to start a thread (${formatChordForDisplay("mod+alt+m")}).`,
+        `No open comments. Select text and click Comment to start a thread (${formatChordForDisplay("mod+alt+m")}).`,
       ),
     ).not.toBeNull();
   });
@@ -1557,6 +1557,9 @@ describe("<CommentSidebar /> read failures", () => {
     expect(panel).not.toBeNull();
     // Announced once the reader finishes, not by interrupting.
     expect(panel?.getAttribute("aria-live")).toBe("polite");
+    respondToListThreads = () => ({ threads: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/No open comments/)).not.toBeNull();
   });
 
   it("still renders the empty state when the read SUCCEEDS with no threads", async () => {
@@ -1789,7 +1792,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     expect(await screen.findByText("Comments are unavailable.")).not.toBeNull();
     expect(
       screen.getByText(
-        "This task's cloud room was deleted. Export or recover the preserved local edits manually.",
+        "Comments are no longer available in the cloud. Export or recover the preserved local edits manually.",
       ),
     ).not.toBeNull();
     expect(
@@ -1817,9 +1820,7 @@ describe("<CommentSidebar /> local durability honesty", () => {
     renderSidebar(epicHandle, null);
 
     expect(await screen.findByText("Comments are unavailable.")).not.toBeNull();
-    expect(
-      screen.getByText("This task's comment room is still being checked."),
-    ).not.toBeNull();
+    expect(screen.getByText("Checking comments for this task…")).not.toBeNull();
     expect(
       screen.queryByText("This task is still uploading to the cloud."),
     ).toBeNull();

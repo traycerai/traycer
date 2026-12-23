@@ -32,7 +32,7 @@ export interface BotRowMenuTarget {
 
 /**
  * A bot row's menu entries, from its "…" and its context menu (a long press on
- * touch): Edit bot, New thread, Archive, Make private or Share with task, and
+ * touch): New thread, Edit bot, Make private or Share with task, Archive, and
  * Delete. Edit bot opens the bot's settings, where its name, description,
  * mascot and connectors are. Archive and Delete are offered where the settings
  * offer them (to the bot's owner, with an editor role) and open the confirms
@@ -83,9 +83,9 @@ export function BotRowMenuContent(props: {
     : [];
   return props.render([
     ...leading,
-    ...archive,
     ...botPrivacyMenuEntries(bot.id, target.privacy, target.opener),
     { kind: "separator", id: "before-delete" },
+    ...archive,
     {
       kind: "item",
       id: "delete-bot",
@@ -133,7 +133,6 @@ function leadingEntries(
   };
   if (!target.offersThread) return [edit];
   return [
-    edit,
     {
       kind: "item",
       id: "new-thread",
@@ -150,5 +149,6 @@ function leadingEntries(
         startFreshThread(epicId, bot.id);
       },
     },
+    edit,
   ];
 }

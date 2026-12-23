@@ -380,47 +380,62 @@ function ViewportPresetMenu({
         className="w-max"
       >
         <DropdownMenuLabel>Viewport dimensions</DropdownMenuLabel>
-        <DropdownMenuItem disabled={controller.disabled} onSelect={onReset}>
-          Fit to pane
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <div>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              data-viewport-controls={controller.controlsId}
-              className="w-max"
-            >
-              <ViewportScaleOptions controller={controller} />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuItem
-            onSelect={() => controller.setRatioLocked(!controller.ratioLocked)}
-          >
-            {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
-            {controller.ratioLocked ? "Unlock" : "Lock"} aspect ratio
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={controller.disabled || size === null}
-            onSelect={onRotate}
-          >
-            <RotateCw /> Rotate viewport
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-        </div>
-        {PRESETS.map(([name, width, height]) => (
-          <DropdownMenuItem
-            key={name}
+        <DropdownMenuRadioGroup
+          value={
+            controller.state.intent.mode === "fit"
+              ? "fit"
+              : (preset?.[0] ?? "custom")
+          }
+        >
+          <DropdownMenuRadioItem
+            value="fit"
             disabled={controller.disabled}
-            onSelect={() => onSelect(width, height)}
-            className="flex justify-between gap-6"
+            onSelect={onReset}
           >
-            <span className="truncate">{name}</span>
-            <span className="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">
-              {width} × {height}
-            </span>
-          </DropdownMenuItem>
-        ))}
+            Fit to pane
+          </DropdownMenuRadioItem>
+          <DropdownMenuSeparator />
+          <div>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Preview scale</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent
+                data-viewport-controls={controller.controlsId}
+                className="w-max"
+              >
+                <ViewportScaleOptions controller={controller} />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuItem
+              onSelect={() =>
+                controller.setRatioLocked(!controller.ratioLocked)
+              }
+            >
+              {controller.ratioLocked ? <Link2 /> : <Unlink2 />}
+              {controller.ratioLocked ? "Unlock" : "Lock"} aspect ratio
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={controller.disabled || size === null}
+              onSelect={onRotate}
+            >
+              <RotateCw /> Rotate viewport
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </div>
+          {PRESETS.map(([name, width, height]) => (
+            <DropdownMenuRadioItem
+              key={name}
+              value={name}
+              disabled={controller.disabled}
+              onSelect={() => onSelect(width, height)}
+              className="flex justify-between gap-6"
+            >
+              <span className="truncate">{name}</span>
+              <span className="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">
+                {width} × {height}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <p className="px-2 py-1 text-ui-xs text-muted-foreground">
           Sizes only · device behavior unchanged
@@ -480,7 +495,7 @@ function ViewportScaleOptions({
           controller.setPreviewScale(value === "fit" ? null : Number(value))
         }
       >
-        <DropdownMenuRadioItem value="fit">Auto fit</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem value="fit">Fit to pane</DropdownMenuRadioItem>
         {[0.5, 0.75, 0.9, 1, 1.25, 1.5, 2].map((scale) => (
           <DropdownMenuRadioItem key={scale} value={String(scale)}>
             {Math.round(scale * 100)}%

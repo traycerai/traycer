@@ -25,12 +25,16 @@ import {
   useTaskPanelHasRow,
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
+import { useShownChord } from "@/stores/settings/keybinding-store";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
   readonly tab: EpicCanvasTileRef;
   readonly canCloseRight: boolean;
+  readonly canCloseOthers: boolean;
   readonly onClose: (groupId: string, tabId: string) => void;
   readonly onCloseOthers: (groupId: string, tabId: string) => void;
   readonly onCloseRight: (groupId: string, tabId: string) => void;
@@ -84,7 +88,7 @@ function RevealInSidebarItem(props: {
   return (
     <ContextMenuItem onSelect={props.onSelect}>
       <Eye className="size-4" />
-      Reveal in Sidebar
+      Reveal in task panel
     </ContextMenuItem>
   );
 }
@@ -103,7 +107,7 @@ function RevealRowInSidebarItem(props: {
  * Right-click menu rendered inside a `<ContextMenu>` parent. The
  * close-family items map to the canvas store's `closeTab*` actions; the
  * split-family items move this tab into a new group on the chosen
- * edge. `Reveal in Sidebar` activates the panel that owns the tab's
+ * edge. `Reveal in task panel` activates the panel that owns the tab's
  * artifact and scrolls the tree to highlight it.
  */
 export function TabStripContextMenu(props: TabStripContextMenuProps) {
@@ -114,6 +118,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     groupId,
     tab,
     canCloseRight,
+    canCloseOthers,
     onClose,
     onCloseOthers,
     onCloseRight,
@@ -128,6 +133,12 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
     chatRouting,
   } = props;
   const tabId = tab.instanceId;
+  const closeChord = useShownChord("tab.close");
+  const closeOthersChord = useShownChord("tab.close-others");
+  const closeRightChord = useShownChord("tab.close-right");
+  const closeAllChord = useShownChord("tab.close-all");
+  const splitHorizontalChord = useShownChord("group.split.horizontal");
+  const splitVerticalChord = useShownChord("group.split.vertical");
 
   return (
     <ContextMenuContent
@@ -135,63 +146,43 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       className="w-56"
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
-      <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
-        Close
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={() => onCloseOthers(groupId, tabId)}>
-        Close Others
-      </ContextMenuItem>
-      <ContextMenuItem
-        disabled={!canCloseRight}
-        onSelect={() => onCloseRight(groupId, tabId)}
-      >
-        Close to the Right
-      </ContextMenuItem>
-      <ContextMenuItem onSelect={() => onCloseAll(groupId)}>
-        Close All
-      </ContextMenuItem>
       {canRename ? (
-        <>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={onEditTitle === null}
-            onSelect={onEditTitle ?? undefined}
-          >
-            <Pencil className="size-4" />
-            Edit Title
-          </ContextMenuItem>
-        </>
+        <ContextMenuItem
+          disabled={onEditTitle === null}
+          onSelect={onEditTitle ?? undefined}
+        >
+          <Pencil className="size-4" />
+          Rename
+        </ContextMenuItem>
       ) : null}
-      <ContextMenuSeparator />
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "vertical", true)}
       >
         <ChevronUp className="size-4" />
-        Split Up
+        Split up
       </ContextMenuItem>
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "vertical", false)}
       >
         <ChevronDown className="size-4" />
-        Split Down
+        Split down <MenuChord chord={splitVerticalChord} />
       </ContextMenuItem>
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
       >
         <ChevronLeft className="size-4" />
-        Split Left
+        Split left
       </ContextMenuItem>
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
       >
         <ChevronRight className="size-4" />
-        Split Right
+        Split right <MenuChord chord={splitHorizontalChord} />
       </ContextMenuItem>
-      <ContextMenuSeparator />
       {onCopyFilePath === null ? null : (
         <ContextMenuItem onSelect={onCopyFilePath}>
           <Copy className="size-4" />
-          Copy File Path
+          Copy path
         </ContextMenuItem>
       )}
       {revealRow === null ? (
@@ -202,21 +193,41 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           onSelect={() => onRevealInSidebar(tab)}
         />
       )}
-      {chatRouting === null ? null : (
-        <>
-          <ContextMenuSeparator />
-          <ChatRoutingTabMenu {...chatRouting} />
-        </>
-      )}
+      {chatRouting === null ? null : <ChatRoutingTabMenu {...chatRouting} />}
       {onOpenUsage === null ? null : (
-        <>
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={onOpenUsage}>
-            <LineChart className="size-4" />
-            Usage
-          </ContextMenuItem>
-        </>
+        <ContextMenuItem onSelect={onOpenUsage}>
+          <LineChart className="size-4" />
+          Usage
+        </ContextMenuItem>
       )}
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
+        Close <MenuChord chord={closeChord} />
+      </ContextMenuItem>
+      {canCloseOthers ? (
+        <ContextMenuItem onSelect={() => onCloseOthers(groupId, tabId)}>
+          Close others <MenuChord chord={closeOthersChord} />
+        </ContextMenuItem>
+      ) : null}
+      {canCloseRight ? (
+        <ContextMenuItem onSelect={() => onCloseRight(groupId, tabId)}>
+          Close to the right <MenuChord chord={closeRightChord} />
+        </ContextMenuItem>
+      ) : null}
+      <ContextMenuItem onSelect={() => onCloseAll(groupId)}>
+        Close all <MenuChord chord={closeAllChord} />
+      </ContextMenuItem>
     </ContextMenuContent>
+  );
+}
+
+function MenuChord(props: { readonly chord: string | null }): ReactNode {
+  if (props.chord === null) return null;
+  return (
+    <ShortcutHint>
+      <span className="ml-auto text-ui-xs text-muted-foreground">
+        {formatChordForDisplay(props.chord)}
+      </span>
+    </ShortcutHint>
   );
 }

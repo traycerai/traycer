@@ -727,7 +727,7 @@ describe("PrLocalDiffBody (split)", () => {
     expect(onRangeDrift).toHaveBeenCalledTimes(1);
   });
 
-  it("renders TruncatedBanner and Load Full re-issues with byteBudget null", async () => {
+  it("renders TruncatedBanner and Load full diff re-issues with byteBudget null", async () => {
     const node = tile();
     const tabId = openRealTabWithTile(node);
     const truncatedPatch =
@@ -759,10 +759,10 @@ describe("PrLocalDiffBody (split)", () => {
       preferences: undefined,
     });
 
-    expect(await screen.findByText(/Diff truncated after/u)).toBeTruthy();
+    expect(await screen.findByText(/Diff truncated at/u)).toBeTruthy();
     expect(screen.getByTestId("diff-content").textContent).toContain("+trunc");
 
-    fireEvent.click(screen.getByRole("button", { name: "Load Full" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load full diff" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("diff-content").textContent).toContain("+full");
@@ -877,7 +877,7 @@ describe("PrLocalDiffBody (split)", () => {
     );
   });
 
-  it("resets Load Full to the capped budget when the comparison OIDs change", async () => {
+  it("resets Load full diff to the capped budget when the comparison OIDs change", async () => {
     const node = tile();
     const tabId = openRealTabWithTile(node);
     const queryClient = new QueryClient({
@@ -909,8 +909,8 @@ describe("PrLocalDiffBody (split)", () => {
       }),
     );
 
-    expect(await screen.findByText(/Diff truncated after/u)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Load Full" }));
+    expect(await screen.findByText(/Diff truncated at/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load full diff" }));
     await waitFor(() => {
       expect(tabHostClient.request).toHaveBeenLastCalledWith(
         "pr.getLocalFileDiff",
@@ -991,7 +991,7 @@ describe("PrLocalDiffBody (split)", () => {
     expect(tabHostClient.request).toHaveBeenCalledTimes(1);
   });
 
-  it("resets Load Full when only ignoreWhitespace flips", async () => {
+  it("resets Load full diff when only ignoreWhitespace flips", async () => {
     const node = tile();
     const tabId = openRealTabWithTile(node);
     const queryClient = new QueryClient({
@@ -1019,8 +1019,8 @@ describe("PrLocalDiffBody (split)", () => {
       }),
     );
 
-    expect(await screen.findByText(/Diff truncated after/u)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Load Full" }));
+    expect(await screen.findByText(/Diff truncated at/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load full diff" }));
     await waitFor(() => {
       expect(tabHostClient.request).toHaveBeenLastCalledWith(
         "pr.getLocalFileDiff",

@@ -961,7 +961,7 @@ describe("bounded notification rows", () => {
       "notifications-load-more-attention",
     );
     expect(loadAttention.tagName).toBe("BUTTON");
-    expect(loadAttention.textContent).toContain("Load more attention");
+    expect(loadAttention.textContent).toContain("Load more");
     expect(attentionSection.contains(loadAttention)).toBe(true);
     expect(follows(attentionList, loadAttention)).toBe(true);
 

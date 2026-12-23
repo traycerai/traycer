@@ -506,13 +506,12 @@ describe("SideStripFoot", () => {
       return element;
     });
     expect(dot.getAttribute("aria-label")).toBe(
-      "Host connected. Degraded: cross-host messages paused",
+      "Host connected. Messages to other hosts paused",
     );
     expect(screen.getByTestId("side-strip-host-degraded").textContent).toBe(
-      "Degraded: cross-host messages paused",
+      "Ada's Mac · Messages to other hosts paused",
     );
-    // The fixed-height row has two lines: the degraded line replaces the host
-    // name rather than adding a third.
+    // The name and status share the second line.
     expect(screen.queryByTestId("side-strip-host-line")).toBeNull();
   });
 

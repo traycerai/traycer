@@ -1,3 +1,5 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
@@ -7,6 +9,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { RotateCcw, Smartphone, TriangleAlert, X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   SidebarContent,
   SidebarGroup,
@@ -74,6 +77,7 @@ export function SimulatorsPanelActions(props: LeftPanelSlotProps) {
 export function SimulatorsPanelBody(props: LeftPanelSlotProps) {
   const { epicId, tabId } = props;
   const model = useSimulatorListModel(epicId);
+  const mobile = useIsMobileViewport();
   const listRef = useRef<HTMLDivElement>(null);
   const revealRequest = useSidebarNodeRevealRequest(tabId);
   useLayoutEffect(() => {
@@ -92,6 +96,21 @@ export function SimulatorsPanelBody(props: LeftPanelSlotProps) {
       <SidebarGroup className="min-h-0 flex-1">
         <SidebarGroupContent className="flex min-h-0 flex-1 flex-col">
           <SimulatorListFeedback model={model} />
+          {!mobile &&
+          !model.notReady &&
+          !model.loading &&
+          model.status !== "error" &&
+          model.rowCount === 0 ? (
+            <div className="px-2 pb-2">
+              <SimulatorCreatePicker
+                epicId={epicId}
+                tabId={tabId}
+                onOpened={null}
+                testId="epic-simulators-empty-add"
+                showLabel
+              />
+            </div>
+          ) : null}
           <div
             ref={listRef}
             className="min-w-0 space-y-1"
@@ -173,7 +192,7 @@ export function SimulatorListFeedback(props: {
       className="px-2 py-2 text-ui-xs text-muted-foreground"
       data-testid="simulator-list-empty-state"
     >
-      No simulator open.
+      No simulators open
     </p>
   );
 }
@@ -192,9 +211,16 @@ function SimulatorDeviceGroup(props: {
       data-testid={`simulator-device-group-${group.hostId}`}
     >
       <div className="flex h-7 min-w-0 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate font-medium">
-          {group.name}
-        </span>
+        <TooltipWrapper
+          label={group.name}
+          side="right"
+          sideOffset={6}
+          align={undefined}
+        >
+          <span className="min-w-0 flex-1 font-medium">
+            {shortMachineName(group.name)}
+          </span>
+        </TooltipWrapper>
         {group.offline ? <span className="shrink-0">Offline</span> : null}
         <span className="shrink-0 tabular-nums">{group.rows.length}</span>
       </div>

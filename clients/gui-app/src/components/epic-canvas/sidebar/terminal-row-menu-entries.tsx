@@ -46,7 +46,7 @@ export function terminalRowMenuEntries(
     {
       kind: "item",
       id: "close",
-      label: "Close",
+      label: "Close terminal",
       icon: <Trash2 className="size-3.5" />,
       disabled: props.closeDisabled,
       disabledTooltip: null,

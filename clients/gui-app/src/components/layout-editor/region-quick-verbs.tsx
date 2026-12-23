@@ -63,7 +63,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  *
  * A quick verb does NOT enter the editor: it writes the same value the
  * inspector's own switch writes, through the same `region-control-io` seam, and
- * the toast is what reverses it. "Customize layout..." is the way in, and it
+ * the toast is what reverses it. "Customize layout" is the way in, and it
  * always opens on the region that was right-clicked.
  */
 
@@ -161,7 +161,7 @@ function runQuickVerb(input: {
     onDismiss: () => {
       resolvePendingQuickVerb(false);
     },
-    // Undo is the emphasised button and "Customize layout..." the quiet one,
+    // Undo is the emphasised button and "Customize layout" the quiet one,
     // which is the reverse of sonner's own order: leaving the app for the
     // editor is the larger of the two moves, and it must not be the one a
     // reflex press lands on.
@@ -173,7 +173,7 @@ function runQuickVerb(input: {
       },
     },
     cancel: {
-      label: "Customize layout...",
+      label: "Customize layout",
       onClick: () => {
         resolvePendingQuickVerb(false);
         openLayoutEditor({
@@ -221,7 +221,7 @@ function turnOnVoiceInput(): void {
  *
  * The two halves are separate components because a menu over a CONTAINER of
  * regions offers one set of verbs per region it holds and exactly one way in
- * (the strip's, L-159): "Customize layout..." names a screen, and a menu that
+ * (the strip's, L-159): "Customize layout" names a screen, and a menu that
  * listed it twice would be offering the same door under two labels.
  */
 export function LayoutRegionMenuItems(props: {

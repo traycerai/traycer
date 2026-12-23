@@ -140,7 +140,12 @@ const DIR_ROW_PLAIN_PATH = "src/assets";
 
 function renderTree(hostId: string | null) {
   return render(
-    <FileTreeRowContextMenu hostId={hostId} workspacePath="/repo">
+    <FileTreeRowContextMenu
+      hostId={hostId}
+      workspacePath="/repo"
+      onOpenFile={null}
+      canOpenFile={() => false}
+    >
       <div data-testid="tree">
         <div
           data-testid="row-file"
@@ -167,7 +172,12 @@ function renderTree(hostId: string | null) {
 
 function renderTreeWithChildren(hostId: string | null, children: ReactElement) {
   return render(
-    <FileTreeRowContextMenu hostId={hostId} workspacePath="/repo">
+    <FileTreeRowContextMenu
+      hostId={hostId}
+      workspacePath="/repo"
+      onOpenFile={null}
+      canOpenFile={() => false}
+    >
       {children}
     </FileTreeRowContextMenu>,
   );
@@ -206,14 +216,46 @@ describe("<FileTreeRowContextMenu />", () => {
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual([
-      "VS Code",
-      "Cursor",
-      "Windsurf",
-      "Zed",
-      "Finder",
-      "Copy Path",
-      "Copy Relative Path",
+      "Open in VS Code",
+      "Open in Cursor",
+      "Open in Windsurf",
+      "Open in Zed",
+      "Reveal in Finder",
+      "Copy path",
+      "Copy relative path",
     ]);
+  });
+
+  it("opens only a recognized file in Traycer", () => {
+    const openFile = vi.fn();
+    render(
+      <FileTreeRowContextMenu
+        hostId="host-1"
+        workspacePath="/repo"
+        onOpenFile={openFile}
+        canOpenFile={(path) => path === FILE_ROW_PATH}
+      >
+        <div>
+          <div
+            data-testid="open-file"
+            {...{ [PIERRE_ITEM_PATH_ATTR]: FILE_ROW_PATH }}
+          >
+            File
+          </div>
+          <div
+            data-testid="open-dir"
+            {...{ [PIERRE_ITEM_PATH_ATTR]: DIR_ROW_PLAIN_PATH }}
+          >
+            Directory
+          </div>
+        </div>
+      </FileTreeRowContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByTestId("open-file"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+    expect(openFile).toHaveBeenCalledWith(FILE_ROW_PATH);
+    fireEvent.contextMenu(screen.getByTestId("open-dir"));
+    expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
   });
 
   it("labels Finder identically for a directory row", () => {
@@ -223,7 +265,7 @@ describe("<FileTreeRowContextMenu />", () => {
 
     fireEvent.contextMenu(screen.getByTestId("row-dir-trailing"));
 
-    screen.getByRole("menuitem", { name: "Finder" });
+    screen.getByRole("menuitem", { name: "Reveal in Finder" });
   });
 
   // One select per render: a second launch inside the same menu instance is
@@ -232,7 +274,7 @@ describe("<FileTreeRowContextMenu />", () => {
     renderTree("host-1");
 
     fireEvent.contextMenu(screen.getByTestId("row-file"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Finder" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reveal in Finder" }));
 
     expect(menuState.mutate).toHaveBeenLastCalledWith({
       editorId: "finder",
@@ -244,7 +286,7 @@ describe("<FileTreeRowContextMenu />", () => {
     renderTree("host-1");
 
     fireEvent.contextMenu(screen.getByTestId("row-dir-trailing"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Finder" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reveal in Finder" }));
 
     expect(menuState.mutate).toHaveBeenLastCalledWith({
       editorId: "finder",
@@ -256,14 +298,14 @@ describe("<FileTreeRowContextMenu />", () => {
     renderTree("host-1");
 
     fireEvent.contextMenu(screen.getByTestId("row-dir-trailing"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy Path" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 
     expect(copyCalls).toEqual(["/repo/src/lib"]);
     expect(toast.success).toHaveBeenLastCalledWith("Copied path");
 
     fireEvent.contextMenu(screen.getByTestId("row-dir-trailing"));
     fireEvent.click(
-      screen.getByRole("menuitem", { name: "Copy Relative Path" }),
+      screen.getByRole("menuitem", { name: "Copy relative path" }),
     );
 
     expect(copyCalls).toEqual(["/repo/src/lib", "src/lib"]);
@@ -285,9 +327,11 @@ describe("<FileTreeRowContextMenu />", () => {
 
     fireEvent.contextMenu(screen.getByTestId("row-file"));
 
-    expect(screen.queryByRole("menuitem", { name: "Finder" })).toBeNull();
-    screen.getByRole("menuitem", { name: "Copy Path" });
-    screen.getByRole("menuitem", { name: "Copy Relative Path" });
+    expect(
+      screen.queryByRole("menuitem", { name: "Reveal in Finder" }),
+    ).toBeNull();
+    screen.getByRole("menuitem", { name: "Copy path" });
+    screen.getByRole("menuitem", { name: "Copy relative path" });
   });
 
   it("renders no editor items when the host entry is not local, while both Copy items still render", () => {
@@ -296,10 +340,14 @@ describe("<FileTreeRowContextMenu />", () => {
 
     fireEvent.contextMenu(screen.getByTestId("row-file"));
 
-    expect(screen.queryByRole("menuitem", { name: "VS Code" })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Cursor" })).toBeNull();
-    screen.getByRole("menuitem", { name: "Copy Path" });
-    screen.getByRole("menuitem", { name: "Copy Relative Path" });
+    expect(
+      screen.queryByRole("menuitem", { name: "Open in VS Code" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Open in Cursor" }),
+    ).toBeNull();
+    screen.getByRole("menuitem", { name: "Copy path" });
+    screen.getByRole("menuitem", { name: "Copy relative path" });
   });
 
   // Radix arms a 700ms long-press timer on a touch/pen pointerdown and opens
@@ -327,7 +375,7 @@ describe("<FileTreeRowContextMenu />", () => {
 
       // `toContain`, not `toBe`: the spinner glyph shares the item's
       // textContent. A label swapped to "Opening…" still fails this.
-      screen.getByRole("menuitem", { name: "Finder" });
+      screen.getByRole("menuitem", { name: "Reveal in Finder" });
     });
 
     it("labels a directory row correctly through the same path", () => {
@@ -340,7 +388,7 @@ describe("<FileTreeRowContextMenu />", () => {
         vi.advanceTimersByTime(700);
       });
 
-      screen.getByRole("menuitem", { name: "Finder" });
+      screen.getByRole("menuitem", { name: "Reveal in Finder" });
     });
 
     it("opens nothing when the long-press hits no row", () => {
@@ -383,22 +431,22 @@ describe("<FileTreeRowContextMenu />", () => {
 
       expect(
         screen
-          .getByRole("menuitem", { name: "VS Code" })
+          .getByRole("menuitem", { name: "Open in VS Code" })
           .getAttribute("data-disabled"),
       ).not.toBeNull();
       expect(
         screen
-          .getByRole("menuitem", { name: "Finder" })
+          .getByRole("menuitem", { name: "Reveal in Finder" })
           .getAttribute("data-disabled"),
       ).not.toBeNull();
       expect(
         screen
-          .getByRole("menuitem", { name: "Copy Path" })
+          .getByRole("menuitem", { name: "Copy path" })
           .getAttribute("data-disabled"),
       ).toBeNull();
       expect(
         screen
-          .getByRole("menuitem", { name: "Copy Relative Path" })
+          .getByRole("menuitem", { name: "Copy relative path" })
           .getAttribute("data-disabled"),
       ).toBeNull();
     });
@@ -414,10 +462,10 @@ describe("<FileTreeRowContextMenu />", () => {
       // the only channel that moves.
       screen.getByTestId("epic-file-tree-row-open-vscode-spinner");
       screen.getByTestId("epic-file-tree-row-open-finder-spinner");
-      screen.getByRole("menuitem", { name: "VS Code" });
+      screen.getByRole("menuitem", { name: "Open in VS Code" });
       // `toContain`, not `toBe`: the spinner glyph shares the item's
       // textContent. A label swapped to "Opening…" still fails this.
-      screen.getByRole("menuitem", { name: "Finder" });
+      screen.getByRole("menuitem", { name: "Reveal in Finder" });
 
       // The Copy items neither disable nor spin - they touch no host.
       expect(
@@ -443,7 +491,9 @@ describe("<FileTreeRowContextMenu />", () => {
       renderTree("host-1");
 
       fireEvent.contextMenu(screen.getByTestId("row-file"));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Finder" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Reveal in Finder" }),
+      );
 
       expect(menuState.mutate).not.toHaveBeenCalled();
     });
@@ -455,11 +505,15 @@ describe("<FileTreeRowContextMenu />", () => {
       renderTree("host-1");
 
       fireEvent.contextMenu(screen.getByTestId("row-file"));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Finder" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Reveal in Finder" }),
+      );
       expect(menuState.mutate).toHaveBeenCalledTimes(1);
 
       fireEvent.contextMenu(screen.getByTestId("row-file"));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Finder" }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Reveal in Finder" }),
+      );
 
       expect(menuState.mutate).toHaveBeenCalledTimes(1);
     });

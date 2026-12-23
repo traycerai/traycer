@@ -319,7 +319,7 @@ async function renderInAppWithQueryClient(
 async function beginStripTitleRename(): Promise<HTMLElement> {
   const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
   fireEvent.contextMenu(row);
-  fireEvent.click(await screen.findByText("Edit Title"));
+  fireEvent.click(await screen.findByText("Rename"));
   const input = await screen.findByTestId(
     `tab-title-input-epic-${EPIC_TAB.id}`,
   );
@@ -502,7 +502,7 @@ describe("useStripTabItem through a bare presentation", () => {
     );
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByText("Edit Title"));
+    fireEvent.click(await screen.findByText("Rename"));
     await screen.findByTestId(`tab-title-input-epic-${EPIC_TAB.id}`);
 
     fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
@@ -585,7 +585,7 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(await screen.findByText("Pin")).toBeDefined();
   });
 
-  it("renames through Edit Title and commits on the epic's write path", async () => {
+  it("renames through Rename and commits on the epic's write path", async () => {
     const writes: EpicWriteCommandIntent[] = [];
     const requesterFixture = createTitleRequesterFixture();
     titleRequesterState.client = requesterFixture.client;
@@ -604,7 +604,7 @@ describe("useStripTabItem through a bare presentation", () => {
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
 
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByText("Edit Title"));
+    fireEvent.click(await screen.findByText("Rename"));
     const input = await screen.findByTestId(
       `tab-title-input-epic-${EPIC_TAB.id}`,
     );
@@ -1068,7 +1068,7 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(titleUpdateCalls(requesterFixture.messenger)).toEqual([]);
   });
 
-  it("keeps Edit Title present but disabled while the task-title overlay is retained", async () => {
+  it("keeps Rename present but disabled while the task-title overlay is retained", async () => {
     const handle = registerEditableEpicSession({
       epicId: EPIC_ID,
       title: "Row task",
@@ -1094,7 +1094,7 @@ describe("useStripTabItem through a bare presentation", () => {
     );
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
     fireEvent.contextMenu(row);
-    const editTitle = screen.getByRole("menuitem", { name: "Edit Title" });
+    const editTitle = screen.getByRole("menuitem", { name: "Rename" });
     expect(editTitle.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(editTitle);
     fireEvent.keyDown(editTitle, { key: "Enter", code: "Enter" });
@@ -1103,7 +1103,7 @@ describe("useStripTabItem through a bare presentation", () => {
     ).toBeNull();
   });
 
-  it("keeps Edit Title absent for a denied user while the real task-title key is occupied", async () => {
+  it("keeps Rename absent for a denied user while the real task-title key is occupied", async () => {
     const handle = registerEditableEpicSession({
       epicId: EPIC_ID,
       title: "Row task",
@@ -1137,10 +1137,10 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
       true,
     );
-    expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
   });
 
-  it("keeps Edit Title absent without a grant while the task-title key is idle", async () => {
+  it("keeps Rename absent without a grant while the task-title key is idle", async () => {
     const handle = registerEditableEpicSession({
       epicId: EPIC_ID,
       title: "Row task",
@@ -1159,7 +1159,7 @@ describe("useStripTabItem through a bare presentation", () => {
     );
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
     fireEvent.contextMenu(row);
-    expect(screen.queryByRole("menuitem", { name: "Edit Title" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
   });
 
   it("shows the Alt-digit badge only while the header-tab scope owns alt", async () => {
@@ -1281,7 +1281,7 @@ describe("TabItem hover card", () => {
     await renderTabItem();
     const row = await screen.findByTestId(`tab-epic-${EPIC_TAB.id}`);
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByText("Edit Title"));
+    fireEvent.click(await screen.findByText("Rename"));
     await screen.findByTestId(`tab-title-input-epic-${EPIC_TAB.id}`);
     // The rename input replaces the title trigger outright, so there is
     // nothing left to hover into a card - dwelling on the row itself must

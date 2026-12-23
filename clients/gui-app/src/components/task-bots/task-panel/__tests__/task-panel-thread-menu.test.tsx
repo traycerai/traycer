@@ -518,10 +518,10 @@ function entryId(kind: MenuKind, entry: string, chatId: string): string {
 
 const THREAD_MENU = [
   "Rename",
-  "Archive",
   "Share with task",
   "Move thread…",
   "Make bot…",
+  "Archive",
   "Delete",
 ];
 
@@ -534,8 +534,8 @@ it("keeps thread moves off hosts that only accept generic parent changes", async
   await openMore(LIVE);
   expect(entryLabels()).toEqual([
     "Rename",
-    "Archive",
     "Share with task",
+    "Archive",
     "Delete",
   ]);
 });
@@ -694,10 +694,10 @@ describe.each<MenuKind>(["more", "context"])(
 
       expect(entryLabels()).toEqual([
         "Rename",
-        "Archive",
         "Make private",
         "Move thread…",
         "Make bot…",
+        "Archive",
         "Delete",
       ]);
     });
@@ -1087,7 +1087,7 @@ describe("Show archived in the Bots tab", () => {
     ).not.toBeNull();
   });
 
-  it("offers Unarchive and Delete on it, and Unarchive restores that thread", async () => {
+  it("offers Restore and Delete on it, and Unarchive restores that thread", async () => {
     setCloudChats([published("t-old", "private")]);
     showArchived(true);
     renderTab("bots", false);
@@ -1095,10 +1095,10 @@ describe("Show archived in the Bots tab", () => {
 
     expect(entryLabels()).toEqual([
       "Rename",
-      "Unarchive",
       "Share with task",
       "Move thread…",
       "Make bot…",
+      "Restore",
       "Delete",
     ]);
     await userEvent
@@ -1291,7 +1291,7 @@ describe("Show archived in the Bots tab", () => {
     expect(host.isConnected).toBe(false);
   });
 
-  it("holds an off-window archived thread while its individual Unarchive is pending", async () => {
+  it("holds an off-window archived thread while its individual Restore is pending", async () => {
     const target = "bulk-0001";
     mountManyArchivedThreads();
     const user = userEvent.setup();
@@ -1524,10 +1524,10 @@ describe("Show archived lists every archived thread, titled or not", () => {
       await openMore("t-blank");
       expect(entryLabels()).toEqual([
         "Rename",
-        "Unarchive",
         "Share with task",
         "Move thread…",
         "Make bot…",
+        "Restore",
         "Delete",
       ]);
 
@@ -1548,7 +1548,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     },
   );
 
-  it("keeps a live untitled anchored thread's row, with Unarchive and Delete, once it is archived from its own menu", async () => {
+  it("keeps a live untitled anchored thread's row, with Restore and Delete, once it is archived from its own menu", async () => {
     setCloudChats([published("t-anchored", "private")]);
     warmTaskWith([thread("t-anchored", "", { anchorMessageId: "message-2" })]);
     showArchived(true);
@@ -1570,10 +1570,10 @@ describe("Show archived lists every archived thread, titled or not", () => {
     await openMore("t-anchored");
     expect(entryLabels()).toEqual([
       "Rename",
-      "Unarchive",
       "Share with task",
       "Move thread…",
       "Make bot…",
+      "Restore",
       "Delete",
     ]);
     expect(

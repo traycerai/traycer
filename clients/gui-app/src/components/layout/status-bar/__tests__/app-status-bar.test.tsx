@@ -692,7 +692,7 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
     ];
   }
 
-  it("opens on the bar's own surface and lists the watched host's windowed providers", () => {
+  it("opens on the bar's own surface without provider rows on desktop", () => {
     windowedProviders = twoWindowedProviders();
     render(<AppStatusBar />);
 
@@ -700,11 +700,11 @@ describe("<AppStatusBar /> right-click visibility menu", () => {
 
     expect(screen.getByRole("menu")).toBeTruthy();
     expect(
-      screen.getByRole("menuitemcheckbox", { name: "Codex" }),
-    ).not.toBeNull();
+      screen.queryByRole("menuitemcheckbox", { name: "Codex" }),
+    ).toBeNull();
     expect(
-      screen.getByRole("menuitemcheckbox", { name: "Claude Code" }),
-    ).not.toBeNull();
+      screen.queryByRole("menuitemcheckbox", { name: "Claude Code" }),
+    ).toBeNull();
   });
 
   it("does not open from a right-click on the rate-limit trigger", () => {
@@ -886,10 +886,7 @@ describe("<AppStatusBar /> on a mobile viewport", () => {
     resourceProjection.value = null;
   });
 
-  it("draws the same full readings on a phone as on a desktop window", () => {
-    // Nothing about the viewport decides what the strip draws: every drawn
-    // account's segment is in the DOM at every width, each printing every
-    // part the display switches ask for, and what does not fit scrolls.
+  it("shows a single usage item on desktop and keeps full phone readings", () => {
     windowedProviders = [
       {
         providerId: "codex",
@@ -952,10 +949,7 @@ describe("<AppStatusBar /> on a mobile viewport", () => {
       ],
     };
 
-    // The same readings, part by part, on both viewports: the percentage and
-    // the window's label in the text and one mini bar per reading (a
-    // running-low profile is the expanded form) - with every account drawn
-    // and none folded away.
+    // The phone keeps each account's reading and mini bar.
     function expectFullReadings(): void {
       expect(
         screen
@@ -979,7 +973,12 @@ describe("<AppStatusBar /> on a mobile viewport", () => {
 
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
     const desktop = render(<AppStatusBar />);
-    expectFullReadings();
+    expect(
+      screen.queryByTestId("status-bar-provider-segment-codex"),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Usage · Codex · Near limit" }),
+    ).not.toBeNull();
     desktop.unmount();
 
     setViewportWidth(MOBILE_VIEWPORT_WIDTH);

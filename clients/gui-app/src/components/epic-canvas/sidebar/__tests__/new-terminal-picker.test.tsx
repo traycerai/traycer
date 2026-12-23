@@ -495,6 +495,23 @@ describe("<NewTerminalPicker />", () => {
     resetEpicTerminalDurableCreatesForTests();
   });
 
+  it("opens the inline picker independently of the header picker", () => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    renderWithClient(
+      <TooltipProvider>
+        <NewTerminalPicker
+          epicId="epic-1"
+          tabId={tabId}
+          onLaunched={null}
+          inline
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "New terminal" }));
+    expect(screen.getByTestId("new-terminal-picker-popover")).not.toBeNull();
+    expect(usePanelHeaderMenuStore.getState().openBySurfaceKey).toEqual({});
+  });
+
   it("opens the staged sandbox's terminal in its own directory once it is ready, with the picker closed", () => {
     // The task binds workspace rows on host-1 and host-2; the picker that
     // staged the sandbox closed while it booted, and the run handed it off.

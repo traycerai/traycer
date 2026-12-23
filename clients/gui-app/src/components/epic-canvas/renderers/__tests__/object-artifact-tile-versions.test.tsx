@@ -306,7 +306,7 @@ describe("a file tile's version history", () => {
     await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
     await openVersionMenu(tile.user);
     const retry = await screen.findByRole("menuitem", {
-      name: "Couldn't load versions. Retry",
+      name: "Couldn’t load versions · Retry",
     });
     expect(screen.getByText("beta notes, revised")).toBeTruthy();
 

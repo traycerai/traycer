@@ -11,7 +11,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * "Customize layout..." in a menu on the app's own chrome (L-19, L-33).
+ * "Customize layout" in a menu on the app's own chrome (L-19, L-33).
  *
  * Its own module rather than a second export beside the quick verbs: those
  * need the whole region registry, and the registry reaches every real leaf the
@@ -59,7 +59,7 @@ export function CustomizeLayoutMenuItem(props: {
     >
       <SlidersHorizontal aria-hidden />
       <ExplainedMenuItemLabel
-        label={door === "absent" ? "Layout settings..." : "Customize layout..."}
+        label={door === "absent" ? "Layout settings" : "Customize layout"}
         reason={heldElsewhere ? LAYOUT_EDITOR_HELD_ELSEWHERE_REASON : null}
         reasonId={reasonId}
       />

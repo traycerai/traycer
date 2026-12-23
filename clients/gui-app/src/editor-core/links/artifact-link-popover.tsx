@@ -1534,7 +1534,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
               <Input
                 ref={urlInputRef}
                 id={urlFieldId}
-                aria-label="Link URL"
+                aria-label="Page or URL"
                 value={href}
                 onChange={(event) => {
                   hrefDirtyRef.current = true;
@@ -1544,7 +1544,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
             </div>
             {unusualScheme ? (
               <p role="status" className="text-ui-xs text-warning-foreground">
-                This scheme can be saved, but Traycer will not open it.
+                This link can be saved, but Traycer won’t open it.
               </p>
             ) : null}
             <div className="flex flex-col gap-1.5">
@@ -1552,11 +1552,11 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
                 htmlFor={displayFieldId}
                 className="text-ui-xs font-medium text-muted-foreground"
               >
-                Link title
+                Text
               </label>
               <Input
                 id={displayFieldId}
-                aria-label="Link display text"
+                aria-label="Text"
                 value={displayText}
                 onChange={(event) => {
                   textDirtyRef.current = true;
@@ -1578,6 +1578,26 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
                 </Button>
               </div>
             ) : null}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (
+                    target.mode === "edit" &&
+                    revertTriggerRef.current !== null
+                  )
+                    revertDraft();
+                  else dismissAndFocusEditor();
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                Save
+              </Button>
+            </div>
           </form>
         )}
       </div>

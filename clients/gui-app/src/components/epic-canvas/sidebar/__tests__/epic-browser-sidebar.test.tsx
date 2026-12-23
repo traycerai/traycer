@@ -920,7 +920,7 @@ describe("BrowsersPanelBody", () => {
     );
 
     expect(screen.getByText("Couldn't load browser tabs.")).toBeTruthy();
-    expect(screen.queryByText("No browsers yet.")).toBeNull();
+    expect(screen.queryByText("No browsers yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
   });
@@ -1100,7 +1100,7 @@ describe("BrowsersPanelBody", () => {
     );
 
     expect(screen.getByTestId("browser-list-empty-state").textContent).toBe(
-      "No browsers yet.",
+      "No browsers yet",
     );
     expect(
       screen.queryByRole("button", { name: "Search browsers" }),

@@ -106,7 +106,7 @@ const TICKET_STATUS_DOT_CLASSES: Record<TicketStatus, string> = {
 
 const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   0: "Todo",
-  1: "In Progress",
+  1: "In progress",
   2: "Done",
   3: "Cancelled",
 };

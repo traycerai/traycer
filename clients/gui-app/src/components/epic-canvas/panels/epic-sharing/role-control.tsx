@@ -90,6 +90,11 @@ export function RoleDropdown({ className, ...props }: RoleDropdownProps) {
             }
           }}
         >
+          {value === "owner" ? (
+            <DropdownMenuRadioItem value="owner">
+              {EPIC_COLLABORATOR_ROLE_LABELS.owner}
+            </DropdownMenuRadioItem>
+          ) : null}
           {ASSIGNABLE_COLLABORATOR_ROLES.map((role) => (
             <DropdownMenuRadioItem key={role} value={role}>
               {EPIC_COLLABORATOR_ROLE_LABELS[role]}

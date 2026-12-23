@@ -1,3 +1,4 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useCallback,
   useEffect,
@@ -1137,7 +1138,7 @@ function NotificationsFeedSections(
             />
             {props.canLoadMoreAttention ? (
               <LoadMoreButton
-                label="Load more attention"
+                label="Load more"
                 isLoading={props.isLoadingMoreAttention}
                 hasError={props.hasAttentionLoadError}
                 onClick={props.onLoadMoreAttention}
@@ -1216,6 +1217,7 @@ function NotificationsPopoverHeader({
   onOpenSettings,
   subtitle,
 }: NotificationsPopoverHeaderProps): ReactNode {
+  const mobile = useIsMobileViewport();
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-border/60 px-4 pt-3 pb-2.5">
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -1239,7 +1241,7 @@ function NotificationsPopoverHeader({
             onPointerDownOutside={onFilterPointerDownOutside}
           />
           <TooltipWrapper
-            label="Mark all as read"
+            label="Mark all read"
             side="bottom"
             sideOffset={6}
             align="end"
@@ -1247,12 +1249,12 @@ function NotificationsPopoverHeader({
             <Button
               type="button"
               variant="muted"
-              size="icon-sm"
+              size={mobile ? "icon-sm" : "sm"}
               onClick={onMarkAllRead}
               disabled={isMarkAllReadDisabled || isMarkingAllRead}
               aria-busy={isMarkingAllRead}
               data-testid="notifications-mark-all-read"
-              aria-label="Mark all notifications as read"
+              aria-label="Mark all notifications read"
             >
               {isMarkingAllRead ? (
                 <AgentSpinningDots
@@ -1263,11 +1265,12 @@ function NotificationsPopoverHeader({
               ) : (
                 <CheckCheck className="size-3.5" aria-hidden />
               )}
+              <span className="hidden md:inline">Mark all read</span>
             </Button>
           </TooltipWrapper>
           {showClearAll ? (
             <TooltipWrapper
-              label="Clear notifications"
+              label="Clear all notifications"
               side="bottom"
               sideOffset={6}
               align="end"
@@ -1275,12 +1278,12 @@ function NotificationsPopoverHeader({
               <Button
                 type="button"
                 variant="muted"
-                size="icon-sm"
+                size={mobile ? "icon-sm" : "sm"}
                 onClick={onClearAll}
                 disabled={isClearAllDisabled || isClearingAll}
                 aria-busy={isClearingAll}
                 data-testid="notifications-clear-all"
-                aria-label="Clear notifications"
+                aria-label="Clear all notifications"
               >
                 {isClearingAll ? (
                   <AgentSpinningDots
@@ -1291,6 +1294,7 @@ function NotificationsPopoverHeader({
                 ) : (
                   <Trash2 className="size-3.5" aria-hidden />
                 )}
+                <span className="hidden md:inline">Clear all</span>
               </Button>
             </TooltipWrapper>
           ) : null}
@@ -1544,7 +1548,7 @@ function RecentSectionBody(props: RecentSectionBodyProps): ReactNode {
       data-testid="notifications-recent-empty"
       className="py-4 text-center text-ui-xs text-muted-foreground"
     >
-      Nothing here yet.
+      No recent activity
     </p>
   );
 }

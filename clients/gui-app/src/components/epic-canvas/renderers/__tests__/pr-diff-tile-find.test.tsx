@@ -707,10 +707,10 @@ describe("<PrDiffTile /> bundle find", () => {
     });
   });
 
-  it("drops a retained truncated patch from find when 'Load Full' fails", async () => {
+  it("drops a retained truncated patch from find when 'Load full diff' fails", async () => {
     // A retained loaded patch outranks any coverage state in the coverage
     // counts, and the session keeps it past the section's unmount on purpose.
-    // So when the "Load Full" re-ask (a NEW query key: byteBudget null) fails,
+    // So when the "Load full diff" re-ask (a NEW query key: byteBudget null) fails,
     // the section must unregister the truncated bytes it no longer renders -
     // otherwise find keeps matching text that is not in the DOM and reports
     // the file as truncated instead of failed.
@@ -747,7 +747,9 @@ describe("<PrDiffTile /> bundle find", () => {
       useTileFindStore.getState().close(node.instanceId);
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Load Full" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load full diff" }),
+    );
     await screen.findByText("Diff Loading Error");
 
     search(node.instanceId, TRUNCATED_TOKEN);
@@ -757,8 +759,8 @@ describe("<PrDiffTile /> bundle find", () => {
     expect(message).not.toMatch(/truncated/u);
   });
 
-  it("drops a retained truncated patch from find while 'Load Full' is still pending", async () => {
-    // Past "Load Full" the section will never render the truncated bytes
+  it("drops a retained truncated patch from find while 'Load full diff' is still pending", async () => {
+    // Past "Load full diff" the section will never render the truncated bytes
     // again (the approval only moves forward), so they are dead for find
     // from the moment the new query key is pending - not only once it fails.
     // The tail token appears ONLY in the full patch, so the counts tell the
@@ -794,7 +796,9 @@ describe("<PrDiffTile /> bundle find", () => {
       useTileFindStore.getState().close(node.instanceId);
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Load Full" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load full diff" }),
+    );
     await screen.findByTestId("diff-content-loading-skeleton");
 
     search(node.instanceId, TRUNCATED_TOKEN);

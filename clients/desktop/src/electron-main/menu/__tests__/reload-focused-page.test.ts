@@ -145,7 +145,7 @@ describe("reloadFocusedPage", () => {
 
   it.each([
     ["Reload", false],
-    ["Force Reload", true],
+    ["Force reload", true],
   ] as const)(
     "uses the guest captured before mouse focus changes for %s",
     (_label, ignoreCache) => {

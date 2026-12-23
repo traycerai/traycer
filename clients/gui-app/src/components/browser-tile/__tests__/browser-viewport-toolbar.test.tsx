@@ -46,7 +46,7 @@ function chooseFit(): void {
     screen.getByRole("button", { name: "Viewport dimensions" }),
     { button: 0 },
   );
-  fireEvent.click(screen.getByRole("menuitem", { name: "Fit to pane" }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Fit to pane" }));
 }
 
 function handlesScrollRef(clientWidth: number): { current: HTMLDivElement } {
@@ -184,7 +184,7 @@ describe("BrowserViewportToolbar", () => {
       screen.getByRole("button", { name: "Viewport dimensions" }),
       { button: 0 },
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: /Desktop/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Desktop/ }));
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(1440, 900, null);
     expect(resize).not.toHaveBeenCalledWith(700, 844, null);

@@ -238,7 +238,7 @@ describe("T9 split interactions", () => {
 
     expect(choices.map((choice) => choice.label)).toEqual([
       "Partner",
-      "New Task",
+      "New task",
     ]);
     expect(
       resolveFillableSlotDestination("split-a", "left", {

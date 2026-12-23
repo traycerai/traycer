@@ -325,7 +325,7 @@ export function A2aReviewDeskList(props: {
             onClick={props.onRefresh}
           >
             <PendingDots shown={props.refreshing} />
-            Try again
+            Retry
           </Button>
         </div>
       ) : null}

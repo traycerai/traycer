@@ -885,9 +885,7 @@ function PanelToggle(props: {
   readonly inDrawer: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
-  const label = props.expanded
-    ? "Hide what's in this task"
-    : "Show what's in this task";
+  const label = props.expanded ? "Hide task panel" : "Show task panel";
   return (
     <span
       className={cn("flex shrink-0 items-center", !props.inDrawer && "pe-1.25")}

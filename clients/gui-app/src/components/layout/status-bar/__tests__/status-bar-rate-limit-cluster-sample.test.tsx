@@ -72,6 +72,10 @@ vi.mock("@/hooks/host/use-refresh-provider-rate-limits-on-mount", () => ({
   useRefreshProviderRateLimitsOnMount: () => undefined,
 }));
 
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => true,
+}));
+
 import { StatusBarRateLimitCluster } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
 
 const PROFILE_SELECTION: RateLimitProfileSelection = {

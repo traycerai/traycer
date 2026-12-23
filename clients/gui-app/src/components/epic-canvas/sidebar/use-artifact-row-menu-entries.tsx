@@ -76,6 +76,20 @@ export function useArtifactRowMenuEntries(
     const entries: SidebarRowMenuEntry[] = [
       {
         kind: "item",
+        id: "rename",
+        label: "Rename",
+        icon: <Pencil className="size-3.5" />,
+        disabled: !canMutate || renameBusy,
+        disabledTooltip: null,
+        variant: "default",
+        testIds: {
+          dropdown: `epic-sidebar-rename-${nodeId}`,
+          context: `epic-sidebar-context-rename-${nodeId}`,
+        },
+        onSelect: onStartRename,
+      },
+      {
+        kind: "item",
         id: "export-markdown",
         label: "Export as Markdown",
         icon: exportIcon,
@@ -121,21 +135,6 @@ export function useArtifactRowMenuEntries(
             onSelect: () => exportNested(format),
           }))
         : []),
-      { kind: "separator", id: "after-export" },
-      {
-        kind: "item",
-        id: "rename",
-        label: "Rename",
-        icon: <Pencil className="size-3.5" />,
-        disabled: !canMutate || renameBusy,
-        disabledTooltip: null,
-        variant: "default",
-        testIds: {
-          dropdown: `epic-sidebar-rename-${nodeId}`,
-          context: `epic-sidebar-context-rename-${nodeId}`,
-        },
-        onSelect: onStartRename,
-      },
       copyIdEntry,
       { kind: "separator", id: "before-delete" },
       {
@@ -157,10 +156,7 @@ export function useArtifactRowMenuEntries(
     return markdown
       ? entries
       : entries.filter(
-          (entry) =>
-            !["export-markdown", "export-pdf", "after-export"].includes(
-              entry.id,
-            ),
+          (entry) => !["export-markdown", "export-pdf"].includes(entry.id),
         );
   }, [
     markdown,

@@ -1048,7 +1048,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
     });
 
     // Zero loaded attention rows must not hide Load more when the cursor still has more.
-    it("keeps Load more attention when all loaded attention rows leave and the cursor remains", async () => {
+    it("keeps Load more when all loaded attention rows leave and the cursor remains", async () => {
       bindHostClient();
       const cursor = attentionCursor(50, "older-prompt");
       applyHostSnapshot({
@@ -2430,7 +2430,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
 
       it("steps on from its tick, Down to the notification below and Up to the one above", async () => {
         const { shell, row } = await renderLineBetweenTwoNotifications();
-        const tick = within(row).getByRole("button", { name: "Mark as read" });
+        const tick = within(row).getByRole("button", { name: "Mark read" });
 
         tick.focus();
         expect(document.activeElement).toBe(tick);
@@ -2451,7 +2451,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
         expect(document.activeElement).toBe(row);
 
         fireEvent.keyDown(
-          within(row).getByRole("button", { name: "Mark as read" }),
+          within(row).getByRole("button", { name: "Mark read" }),
           { key: "Enter" },
         );
         expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
@@ -2811,7 +2811,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(within(rows[1]).getByText("Skill 0 changed")).toBeTruthy();
       expect(within(rows[1]).getByText("2m ago")).toBeTruthy();
       expect(
-        within(rows[1]).getByRole("button", { name: "Mark as read" }),
+        within(rows[1]).getByRole("button", { name: "Mark read" }),
       ).toBeTruthy();
       expect(screen.queryByText("Changed without approval")).toBeNull();
     });

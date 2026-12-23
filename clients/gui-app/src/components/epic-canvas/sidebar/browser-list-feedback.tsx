@@ -58,7 +58,7 @@ export function BrowserListFeedback(props: BrowserListFeedbackProps) {
 function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   const { model } = props;
   const noSearchMatches = props.query.trim().length > 0;
-  let message = "No browsers yet.";
+  let message = "No browsers yet";
   if (model.filteredEmpty) message = "Browsers on offline hosts are hidden.";
   if (noSearchMatches) message = "No matching browsers.";
   return (

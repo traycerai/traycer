@@ -79,7 +79,7 @@ function buildState(platform: NodeJS.Platform): MenuState {
 
 /**
  * Flattens every reachable label in the built menu template, recursing into
- * submenus. Used to assert Restart Host's absence/presence across the WHOLE
+ * submenus. Used to assert Restart host's absence/presence across the WHOLE
  * tree (macOS app menu, Help menu, and anywhere a future item might move it)
  * rather than pinning the assertion to one submenu.
  */
@@ -193,7 +193,7 @@ describe("buildApplicationMenu", () => {
     const appAbout = menuByLabel(appMenu, "About Traycer");
     const helpMenu = menuByLabel(items, "Help").submenu ?? [];
     const documentation = menuByLabel(helpMenu, "Documentation");
-    const releaseNotes = menuByLabel(helpMenu, "Release Notes");
+    const releaseNotes = menuByLabel(helpMenu, "Release notes");
     const helpAbout = menuByLabel(helpMenu, "About Traycer");
     expect(appAbout.role).toBeUndefined();
     appAbout.click?.(null, null, MENU_CLICK);
@@ -236,13 +236,13 @@ describe("buildApplicationMenu", () => {
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
-    const item = menuByLabel(fileMenu, "Open task in New Window...");
+    const item = menuByLabel(fileMenu, "Open task in new window…");
     expect(item.enabled).toBe(true);
     item.click?.(null, null, MENU_CLICK);
     expect(commands).toEqual(["epic.openInNewWindow"]);
   });
 
-  it("enables and dispatches File Close Tab when the state has a closable tab", () => {
+  it("enables and dispatches File Close tab when the state has a closable tab", () => {
     const commands: MenuCommandId[] = [];
     const items = template(
       buildApplicationMenu(buildState("darwin"), {
@@ -253,7 +253,7 @@ describe("buildApplicationMenu", () => {
       }),
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
-    const item = menuByLabel(fileMenu, "Close Tab");
+    const item = menuByLabel(fileMenu, "Close tab");
     expect(item.enabled).toBe(true);
     expect(item.accelerator).toBe("CmdOrCtrl+Shift+W");
     item.click?.(null, null, MENU_CLICK);
@@ -342,7 +342,7 @@ describe("buildApplicationMenu", () => {
         const reload = menuByLabel(viewMenu, "Reload");
 
         reload.click?.(null, senderWindow, { triggeredByAccelerator: true });
-        menuByLabel(viewMenu, "Force Reload").click?.(null, senderWindow, {
+        menuByLabel(viewMenu, "Force reload").click?.(null, senderWindow, {
           triggeredByAccelerator: true,
         });
 
@@ -371,9 +371,9 @@ describe("buildApplicationMenu", () => {
       }),
     );
     const viewMenu = menuByLabel(items, "View").submenu ?? [];
-    const actualSize = menuByLabel(viewMenu, "Actual Size");
-    const zoomIn = menuByLabel(viewMenu, "Zoom In");
-    const zoomOut = menuByLabel(viewMenu, "Zoom Out");
+    const actualSize = menuByLabel(viewMenu, "Actual size");
+    const zoomIn = menuByLabel(viewMenu, "Zoom in");
+    const zoomOut = menuByLabel(viewMenu, "Zoom out");
 
     expect(viewMenu.some((item) => item.role === "resetZoom")).toBe(false);
     expect(viewMenu.some((item) => item.role === "zoomIn")).toBe(false);
@@ -400,10 +400,10 @@ describe("buildApplicationMenu", () => {
     );
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
-    const closeTab = menuByLabel(fileMenu, "Close Tab");
+    const closeTab = menuByLabel(fileMenu, "Close tab");
     const minimize = menuByLabel(windowMenu, "Minimize");
     const zoom = menuByLabel(windowMenu, "Zoom");
-    const closeWindow = menuByLabel(windowMenu, "Close Window");
+    const closeWindow = menuByLabel(windowMenu, "Close window");
 
     expect(fileMenu.some((item) => item.role === "close")).toBe(false);
     expect(windowMenu.some((item) => item.role === "minimize")).toBe(false);
@@ -446,13 +446,13 @@ describe("buildApplicationMenu", () => {
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-    expect(menuByLabel(fileMenu, "Open task in New Window...").enabled).toBe(
+    expect(menuByLabel(fileMenu, "Open task in new window…").enabled).toBe(
       true,
     );
-    expect(menuByLabel(fileMenu, "Close Tab").enabled).toBe(false);
+    expect(menuByLabel(fileMenu, "Close tab").enabled).toBe(false);
     expect(menuByLabel(windowMenu, "Minimize").enabled).toBe(true);
     expect(menuByLabel(windowMenu, "Zoom").enabled).toBe(true);
-    expect(menuByLabel(windowMenu, "Close Window").enabled).toBe(true);
+    expect(menuByLabel(windowMenu, "Close window").enabled).toBe(true);
   });
 
   it("disables app-specific macOS Window actions when no windows exist", () => {
@@ -466,7 +466,7 @@ describe("buildApplicationMenu", () => {
 
     expect(menuByLabel(windowMenu, "Minimize").enabled).toBe(false);
     expect(menuByLabel(windowMenu, "Zoom").enabled).toBe(false);
-    expect(menuByLabel(windowMenu, "Close Window").enabled).toBe(false);
+    expect(menuByLabel(windowMenu, "Close window").enabled).toBe(false);
   });
 
   it("forwards Electron's sender window to app-specific command handlers", () => {
@@ -484,7 +484,7 @@ describe("buildApplicationMenu", () => {
 
     menuByLabel(windowMenu, "Minimize").click?.(null, senderWindow, MENU_CLICK);
     menuByLabel(windowMenu, "Zoom").click?.(null, senderWindow, MENU_CLICK);
-    menuByLabel(windowMenu, "Close Window").click?.(
+    menuByLabel(windowMenu, "Close window").click?.(
       null,
       senderWindow,
       MENU_CLICK,
@@ -501,7 +501,7 @@ describe("buildApplicationMenu", () => {
       const fileMenu = menuByLabel(items, "File").submenu ?? [];
       const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-      expect(menuByLabel(fileMenu, "Close Tab").accelerator).toBe(
+      expect(menuByLabel(fileMenu, "Close tab").accelerator).toBe(
         "CmdOrCtrl+Shift+W",
       );
       expect(fileMenu.some((item) => item.role === "quit")).toBe(true);
@@ -511,7 +511,7 @@ describe("buildApplicationMenu", () => {
         "CmdOrCtrl+M",
       );
       expect(windowMenu.some((item) => item.role === "close")).toBe(true);
-      expect(windowMenu.some((item) => item.label === "Close Window")).toBe(
+      expect(windowMenu.some((item) => item.label === "Close window")).toBe(
         false,
       );
     }
@@ -527,11 +527,11 @@ describe("buildApplicationMenu", () => {
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
       const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-      const closeTab = menuByLabel(fileMenu, "Close Tab");
-      const settings = menuByLabel(fileMenu, "Settings...");
+      const closeTab = menuByLabel(fileMenu, "Close tab");
+      const settings = menuByLabel(fileMenu, "Settings");
       const find = menuByLabel(editMenu, "Find");
-      const findNext = menuByLabel(editMenu, "Find Next");
-      const findPrevious = menuByLabel(editMenu, "Find Previous");
+      const findNext = menuByLabel(editMenu, "Find next");
+      const findPrevious = menuByLabel(editMenu, "Find previous");
       const minimize = menuByLabel(windowMenu, "Minimize");
 
       expect(closeTab.accelerator).toBe("CmdOrCtrl+Shift+W");
@@ -561,15 +561,15 @@ describe("buildApplicationMenu", () => {
     const viewMenu = menuByLabel(items, "View").submenu ?? [];
     const windowMenu = menuByLabel(items, "Window").submenu ?? [];
 
-    expect(menuByLabel(appMenu, "Settings...").registerAccelerator).toBe(true);
-    expect(menuByLabel(fileMenu, "Close Tab").registerAccelerator).toBe(true);
+    expect(menuByLabel(appMenu, "Settings").registerAccelerator).toBe(true);
+    expect(menuByLabel(fileMenu, "Close tab").registerAccelerator).toBe(true);
     expect(menuByLabel(editMenu, "Find").registerAccelerator).toBe(true);
-    expect(menuByLabel(editMenu, "Find Next").registerAccelerator).toBe(true);
+    expect(menuByLabel(editMenu, "Find next").registerAccelerator).toBe(true);
     expect(menuByLabel(windowMenu, "Minimize").registerAccelerator).toBe(true);
     expect(menuByRole(editMenu, "selectAll").registerAccelerator).toBe(true);
   });
 
-  it("routes View Reload and Force Reload to the owning renderer instead of native roles", () => {
+  it("routes View Reload and Force reload to the owning renderer instead of native roles", () => {
     const senderWindow = { id: 7 };
     for (const platform of ["darwin", "win32", "linux"] as const) {
       const command = vi.fn();
@@ -581,7 +581,7 @@ describe("buildApplicationMenu", () => {
       );
       const viewMenu = menuByLabel(items, "View").submenu ?? [];
       const reload = menuByLabel(viewMenu, "Reload");
-      const forceReload = menuByLabel(viewMenu, "Force Reload");
+      const forceReload = menuByLabel(viewMenu, "Force reload");
 
       expect(viewMenu.some((item) => item.role === "reload")).toBe(false);
       expect(viewMenu.some((item) => item.role === "forceReload")).toBe(false);
@@ -603,14 +603,14 @@ describe("buildApplicationMenu", () => {
     }
   });
 
-  it("disables File Close Tab when no target window tab is closable", () => {
+  it("disables File Close tab when no target window tab is closable", () => {
     const state = { ...buildState("darwin"), canCloseTab: false };
     const items = template(buildApplicationMenu(state, NO_ACTIONS));
     const fileMenu = menuByLabel(items, "File").submenu ?? [];
-    expect(menuByLabel(fileMenu, "Close Tab").enabled).toBe(false);
+    expect(menuByLabel(fileMenu, "Close tab").enabled).toBe(false);
   });
 
-  it("installs an app-only Toggle Developer Tools item instead of the native role", () => {
+  it("installs an app-only Toggle developer tools item instead of the native role", () => {
     for (const platform of ["darwin", "win32", "linux"] as const) {
       const commands: MenuCommandId[] = [];
       const toggled: unknown[] = [];
@@ -630,7 +630,7 @@ describe("buildApplicationMenu", () => {
         ),
       );
       const helpMenu = menuByLabel(items, "Help").submenu ?? [];
-      const devTools = menuByLabel(helpMenu, "Toggle Developer Tools");
+      const devTools = menuByLabel(helpMenu, "Toggle developer tools");
 
       expect(devTools.role).toBeUndefined();
       expect(helpMenu.some((item) => item.role === "toggleDevTools")).toBe(
@@ -648,7 +648,7 @@ describe("buildApplicationMenu", () => {
     }
   });
 
-  it("omits Toggle Developer Tools entirely when the production policy disables it", () => {
+  it("omits Toggle developer tools entirely when the production policy disables it", () => {
     for (const platform of ["darwin", "win32", "linux"] as const) {
       const items = template(
         buildApplicationMenu(
@@ -659,7 +659,7 @@ describe("buildApplicationMenu", () => {
       const helpMenu = menuByLabel(items, "Help").submenu ?? [];
 
       expect(
-        helpMenu.some((item) => item.label === "Toggle Developer Tools"),
+        helpMenu.some((item) => item.label === "Toggle developer tools"),
       ).toBe(false);
       expect(helpMenu.some((item) => item.role === "toggleDevTools")).toBe(
         false,
@@ -667,8 +667,8 @@ describe("buildApplicationMenu", () => {
     }
   });
 
-  describe("Restart Host (offerRestartHost)", () => {
-    it("omits Restart Host everywhere in the tree when offerRestartHost is false, on every platform", () => {
+  describe("Restart host (offerRestartHost)", () => {
+    it("omits Restart host everywhere in the tree when offerRestartHost is false, on every platform", () => {
       for (const platform of ["darwin", "win32", "linux"] as const) {
         const items = template(
           buildApplicationMenu(
@@ -676,11 +676,11 @@ describe("buildApplicationMenu", () => {
             NO_ACTIONS,
           ),
         );
-        expect(collectLabels(items)).not.toContain("Restart Host");
+        expect(collectLabels(items)).not.toContain("Restart host");
       }
     });
 
-    it("shows Restart Host in Help (and the app menu on darwin) when offerRestartHost is true, and dispatches host.restart", () => {
+    it("shows Restart host in Help (and the app menu on darwin) when offerRestartHost is true, and dispatches host.restart", () => {
       for (const platform of ["darwin", "win32", "linux"] as const) {
         const commands: MenuCommandId[] = [];
         const items = template(
@@ -696,13 +696,13 @@ describe("buildApplicationMenu", () => {
         );
 
         const helpMenu = menuByLabel(items, "Help").submenu ?? [];
-        const helpRestart = menuByLabel(helpMenu, "Restart Host");
+        const helpRestart = menuByLabel(helpMenu, "Restart host");
         helpRestart.click?.(null, null, MENU_CLICK);
         expect(commands).toEqual(["host.restart"]);
 
         if (platform === "darwin") {
           const appMenu = menuByLabel(items, "Traycer").submenu ?? [];
-          expect(appMenu.some((item) => item.label === "Restart Host")).toBe(
+          expect(appMenu.some((item) => item.label === "Restart host")).toBe(
             true,
           );
         } else {

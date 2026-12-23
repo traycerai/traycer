@@ -479,6 +479,23 @@ describe("SimulatorCreatePicker", () => {
   });
   afterEach(cleanup);
 
+  it("opens the labelled empty-state picker", async () => {
+    const user = userEvent.setup();
+    render(
+      wrap(
+        <SimulatorCreatePicker
+          epicId={EPIC}
+          tabId="tab-1"
+          onOpened={null}
+          testId="empty-add"
+          showLabel
+        />,
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Add simulator" }));
+    expect(await screen.findByTestId("simulator-create-picker")).not.toBeNull();
+  });
+
   it("sends every open with a requestId: Watch names the instance, Boot another says new, Boot says auto", async () => {
     const user = await openPicker();
     const picks: ReadonlyArray<() => HTMLElement> = [

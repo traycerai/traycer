@@ -1,3 +1,4 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -247,6 +248,7 @@ interface TerminalSidebarBodyProps {
 
 function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
   const { panel } = props;
+  const mobile = useIsMobileViewport();
   const listRef = useRef<HTMLUListElement>(null);
   const navigatorResourceMetrics = useNavigatorResourceMetrics();
   const revealRequest = useSidebarNodeRevealRequest(props.tabId);
@@ -287,6 +289,16 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
     return (
       <>
         <TerminalsEmptyState testIdPrefix={TERMINALS_TEST_ID_PREFIX} />
+        {mobile ? null : (
+          <div className="px-2 pb-2">
+            <NewTerminalPicker
+              epicId={props.epicId}
+              tabId={props.tabId}
+              onLaunched={null}
+              inline
+            />
+          </div>
+        )}
         <NavigatorResourceHotspotChip
           owner={null}
           metrics={navigatorResourceMetrics}

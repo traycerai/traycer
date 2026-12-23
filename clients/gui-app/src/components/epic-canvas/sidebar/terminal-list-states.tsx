@@ -10,7 +10,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
  *
  * These carry the surface's answers to "why is this list not showing me a
  * terminal", which is exactly where a re-implemented list drifts: a phone that
- * renders only rows shows "No terminals yet." while the query is still
+ * renders only rows shows "No terminals yet" while the query is still
  * pending, and again when it has failed outright, with no way back. Sharing
  * them means both surfaces say the same true thing, and the phone gets the
  * retry path too. Test ids differ per surface via `testIdPrefix`; the copy and
@@ -107,7 +107,7 @@ export function TerminalsEmptyState(props: { readonly testIdPrefix: string }) {
       className="px-2 py-2 text-ui-xs text-muted-foreground"
       data-testid={`${props.testIdPrefix}-empty`}
     >
-      No terminals yet.
+      No terminals yet
     </p>
   );
 }

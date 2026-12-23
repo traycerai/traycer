@@ -203,7 +203,7 @@ export function SplitSlotChooserContent(
             onClick={() => openDestination({ kind: "new-draft" })}
           >
             <FilePlus2 />
-            New Task
+            New task
           </Button>
         </SplitDestinationGroup>
 

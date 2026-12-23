@@ -196,7 +196,7 @@ export function GitDiffRepoSwitcherDropdown(
             ref={searchInputRef}
             value={props.searchQuery}
             onChange={handleSearchChange}
-            placeholder="Search branch, folder, submodule, or path..."
+            placeholder="Search branch, folder, submodule, or path…"
             aria-label="Search folders"
           />
           <InputGroupAddon>

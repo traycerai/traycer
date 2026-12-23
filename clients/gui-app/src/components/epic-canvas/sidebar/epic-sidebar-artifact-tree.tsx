@@ -1,3 +1,5 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 /**
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
  * their child artifacts with full tree navigation and management.
@@ -59,6 +61,7 @@ import {
   useArtifactFilter,
   useArtifactSort,
   useLocalRootCreatePending,
+  useEpicLeftPanelStore,
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
 import {
@@ -166,11 +169,7 @@ import {
   type ArtifactTreeRow,
   type ArtifactTreeRowsInput,
 } from "./artifact-tree-rows";
-import {
-  ARTIFACT_FILTER_EMPTY_DESCRIPTION,
-  FILTERED_EMPTY_TITLE,
-  useArtifactFilterMatchIds,
-} from "./epic-sidebar-panel-filters";
+import { useArtifactFilterMatchIds } from "./epic-sidebar-panel-filters";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { arrayShallowEq } from "@/stores/epics/open-epic/projection-helpers";
@@ -981,13 +980,13 @@ function arrangeArtifactTree(rows: ReadonlyArray<PanelMountedRow>): ReactNode {
   );
 }
 
-export function EmptyArtifacts() {
+export function EmptyArtifacts(props: { readonly action: ReactNode }) {
   return (
     <SidebarPanelEmptyState
       icon={FileText}
-      title="No artifacts yet."
+      title="No artifacts yet"
       description={null}
-      action={null}
+      action={props.action}
       testId="epic-artifact-sidebar-empty"
     />
   );
@@ -998,6 +997,11 @@ export function EmptyArtifacts() {
 // eslint-disable-next-line complexity
 export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const { epicId, tabId } = props;
+  const mobile = useIsMobileViewport();
+  const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
+  const clearArtifactFilter = useEpicLeftPanelStore(
+    (state) => state.clearArtifactFilter,
+  );
   const panelId: RootCreatePanelId = "artifacts";
   const sort = useArtifactSort(epicId);
   const comparator = useMemo<NodeComparator | null>(
@@ -1325,7 +1329,20 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   if (showEmptyState) {
     panelContent = (
       <div className="flex h-full flex-col">
-        <EmptyArtifacts />
+        <EmptyArtifacts
+          action={
+            !mobile && canMutate ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMenuOpen(tabId, panelId, "create", true)}
+              >
+                Add artifact
+              </Button>
+            ) : null
+          }
+        />
       </div>
     );
   } else if (filteredTreeEmpty) {
@@ -1333,9 +1350,18 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
       <div className="flex h-full flex-col">
         <SidebarPanelEmptyState
           icon={FileText}
-          title={FILTERED_EMPTY_TITLE}
-          description={ARTIFACT_FILTER_EMPTY_DESCRIPTION}
-          action={null}
+          title="No artifacts match"
+          description={null}
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => clearArtifactFilter(epicId)}
+            >
+              Clear filters
+            </Button>
+          }
           testId="epic-artifact-sidebar-filter-empty"
         />
       </div>
@@ -2093,7 +2119,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
           blockedReason={null}
           open={confirmDeleteOpen}
           onOpenChange={onConfirmDeleteOpenChange}
-          title={`Delete ${artifactType} "${nodeName}"?`}
+          title={`Delete ${artifactType} “${nodeName}”?`}
           description={deleteDisclosure.description}
           cascadeSummary={deleteDisclosure.cascadeSummary}
           cascadeNestedUnder={deleteDisclosure.cascadeNestedUnder}

@@ -64,6 +64,8 @@ interface FileTreeContextMenuRow {
 export interface FileTreeRowContextMenuProps {
   readonly hostId: string | null;
   readonly workspacePath: string;
+  readonly onOpenFile: ((path: string) => void) | null;
+  readonly canOpenFile: (path: string) => boolean;
   /**
    * The tree container, which becomes the menu's trigger. Exactly ONE element:
    * `ContextMenuTrigger asChild` merges its props onto this node through
@@ -128,6 +130,8 @@ export function FileTreeRowContextMenu(props: FileTreeRowContextMenuProps) {
           row={row}
           hostId={props.hostId}
           workspacePath={props.workspacePath}
+          onOpenFile={props.onOpenFile}
+          canOpenFile={props.canOpenFile}
         />
       )}
     </ContextMenu>
@@ -138,6 +142,8 @@ interface FileTreeRowContextMenuContentProps {
   readonly row: FileTreeContextMenuRow;
   readonly hostId: string | null;
   readonly workspacePath: string;
+  readonly onOpenFile: ((path: string) => void) | null;
+  readonly canOpenFile: (path: string) => boolean;
 }
 
 function FileTreeRowContextMenuContent(
@@ -204,6 +210,11 @@ function FileTreeRowContextMenuContent(
 
   return (
     <ContextMenuContent data-testid="epic-file-tree-row-menu">
+      {props.onOpenFile === null || !props.canOpenFile(row.treePath) ? null : (
+        <ContextMenuItem onSelect={() => props.onOpenFile?.(row.treePath)}>
+          Open
+        </ContextMenuItem>
+      )}
       {openTargets.map((target) => {
         const Icon = OPEN_TARGET_ICONS[target.id];
         return (
@@ -222,7 +233,11 @@ function FileTreeRowContextMenuContent(
             ) : (
               <Icon className="size-3.5" aria-hidden />
             )}
-            <span>{target.label}</span>
+            <span>
+              {target.id === "finder"
+                ? "Reveal in Finder"
+                : `Open in ${target.label}`}
+            </span>
           </ContextMenuItem>
         );
       })}
@@ -232,14 +247,14 @@ function FileTreeRowContextMenuContent(
         onSelect={() => copyAbsolutePath(absolutePath)}
       >
         <Copy className="size-3.5" aria-hidden />
-        <span>Copy Path</span>
+        <span>Copy path</span>
       </ContextMenuItem>
       <ContextMenuItem
         data-testid="epic-file-tree-row-copy-relative-path"
         onSelect={() => copyRelativePath(relativePath)}
       >
         <Copy className="size-3.5" aria-hidden />
-        <span>Copy Relative Path</span>
+        <span>Copy relative path</span>
       </ContextMenuItem>
     </ContextMenuContent>
   );
