@@ -69,6 +69,7 @@ export function NewSkillsSettings(props: {
       ? null
       : (offered.find(({ sourceId }) => sourceId === newSkillsIn.sourceId) ??
         null);
+  const writable = target !== null && takesPullRequests(target);
   return (
     <SettingsGroup
       group={SKILLS.definitions.newSkills}
@@ -79,8 +80,13 @@ export function NewSkillsSettings(props: {
     >
       <SettingsRow
         row={SKILLS.definitions.madeHere}
+        status={
+          writable && target.isPublic === true
+            ? `New skills go to ${target.owner}/${target.repo}, which is public.`
+            : undefined
+        }
         hint={
-          target === null || takesPullRequests(target)
+          target === null || writable
             ? null
             : `Traycer can't write to ${target.owner}/${target.repo}. New skills can't be saved.`
         }
