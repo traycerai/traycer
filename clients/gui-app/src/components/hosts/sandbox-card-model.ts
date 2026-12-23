@@ -17,6 +17,7 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
+import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
@@ -461,6 +462,14 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }
+}
+
+/** `null` while there is room, and while the card already says that the disk is full. */
+export function sandboxLowDiskLine(summary: SandboxSummary): string | null {
+  const freeMb = summary.lowDiskFreeMb ?? null;
+  if (freeMb === null || summary.guestConfigFailureReason === "disk-full")
+    return null;
+  return `This sandbox's disk is almost full: ${formatMemory(freeMb)} left.`;
 }
 
 /**
