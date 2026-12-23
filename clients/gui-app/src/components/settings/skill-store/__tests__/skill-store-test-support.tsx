@@ -790,7 +790,6 @@ export class SkillStoreShell {
     if (
       route === "repository/list" ||
       route === "repository/follow" ||
-      route === "repository/change" ||
       route === "repository/stop"
     )
       throw new Error(`No screen sends ${route}.`);
