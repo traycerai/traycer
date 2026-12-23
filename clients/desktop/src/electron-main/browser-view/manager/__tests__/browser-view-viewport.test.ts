@@ -8,6 +8,10 @@ import type {
   BrowserViewNativeTabCapability,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserAnnotationTheme } from "../../../../ipc-contracts/browser-annotation-types";
+import {
+  GUEST_FRAMES_KEY,
+  PRELOAD_WORLD_ID,
+} from "../../../../ipc-contracts/guest-frames";
 import { log } from "../../../app/logger";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import {
@@ -19,7 +23,10 @@ import type {
   BrowserViewWebSource,
 } from "../../browser-view-port";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
-import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import {
+  commandKey,
+  FakeWebContents,
+} from "../../debug/__tests__/browser-debug-session-test-support";
 import { isRecord } from "../../guards";
 import {
   requireSurface,
@@ -125,6 +132,17 @@ class ZoomScaledReadbackWebContents extends FakeWebContents {
   setZoomFactor(zoom: number): void {
     this.zoom = zoom;
   }
+}
+
+/** How often the page was asked whether another is embedded at a point. */
+function pointAsks(
+  scripts: MockInstance<
+    BrowserViewWebContents["executeJavaScriptInIsolatedWorld"]
+  >,
+): number {
+  return scripts.mock.calls.filter(([, sources]) =>
+    sources.some((source) => source.code.includes("isFrameAt(")),
+  ).length;
 }
 
 function createEntry(webContents: BrowserViewWebContents): BrowserViewEntry {
@@ -4218,104 +4236,75 @@ describe("BrowserViewViewport phone density", () => {
     ).toEqual([undefined]);
   });
 
-  /** A document or an open shadow root, as the page's script asks it. */
-  interface PointedRoot {
-    readonly elementFromPoint: (x: number, y: number) => PointedElement;
-  }
+  type IsFrameAt = (x: number, y: number) => boolean;
 
-  interface PointedElement {
-    readonly localName: string;
-    readonly shadowRoot: PointedRoot | null;
-  }
+  const overAnEmbeddedPage: IsFrameAt = () => true;
+  const overTheTabsOwnPage: IsFrameAt = () => false;
 
-  interface PointedPage {
-    readonly visualViewport: {
-      readonly scale: number;
-      readonly offsetLeft: number;
-      readonly offsetTop: number;
-    };
-    readonly document: PointedRoot;
-  }
-
-  function element(localName: string): PointedElement {
-    return { localName, shadowRoot: null };
-  }
-
-  /** An unpinched page with `under` wherever it is asked. */
-  function pageShowing(under: PointedElement): PointedPage {
-    return {
-      visualViewport: { scale: 1, offsetLeft: 0, offsetTop: 0 },
-      document: { elementFromPoint: () => under },
-    };
-  }
-
-  /** Has `page` answer what the mouse is on, by running the script it is sent. */
-  function answerFrom(webContents: PhoneDensityWebContents, page: PointedPage) {
+  /** Has the page's preload answer what the mouse is on with `isFrameAt`. */
+  function answerFrom(
+    webContents: PhoneDensityWebContents,
+    isFrameAt: IsFrameAt,
+  ) {
     return vi
       .spyOn(webContents, "executeJavaScriptInIsolatedWorld")
       .mockImplementation((_worldId, scripts) =>
         Promise.resolve(
           runInNewContext(scripts.map((script) => script.code).join(";"), {
-            ...page,
+            [GUEST_FRAMES_KEY]: { isFrameAt },
           }),
         ),
       );
   }
 
-  /** A phone-held tab showing `page`, the mouse come to rest on it just now. */
-  async function restingOver(page: PointedPage) {
+  /** A phone-held tab, the mouse come to rest on its page just now. */
+  async function restingOver(isFrameAt: IsFrameAt) {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);
-    const asks = answerFrom(tab.harness.webContents, page);
+    const asks = answerFrom(tab.harness.webContents, isFrameAt);
     tab.move();
     await tab.settled();
     return { ...tab, asks };
   }
 
-  it.each(["iframe", "frame"])(
-    "leaves the enlargement off while the mouse rests over an %s",
-    async (localName) => {
-      const tab = await restingOver(pageShowing(element(localName)));
+  it("leaves the enlargement off while the mouse rests over an embedded page", async () => {
+    const tab = await restingOver(overAnEmbeddedPage);
 
-      expect(await tab.after(10_500)).toBe(1);
-      expect(await tab.after(19_500)).toBe(1);
-    },
-  );
+    expect(await tab.after(10_500)).toBe(1);
+    expect(await tab.after(19_500)).toBe(1);
+  });
 
   it("brings the enlargement back for a mouse at rest over the page's own button", async () => {
-    const tab = await restingOver(pageShowing(element("button")));
+    const tab = await restingOver(overTheTabsOwnPage);
 
     expect(await tab.after(10_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
   it("asks again after another rest, and enlarges once the frame is gone", async () => {
-    let under = element("iframe");
-    const tab = await restingOver({
-      ...pageShowing(under),
-      document: { elementFromPoint: () => under },
-    });
+    let isFrame = true;
+    const tab = await restingOver(() => isFrame);
     expect(await tab.after(10_500)).toBe(1);
 
-    under = element("button");
+    isFrame = false;
 
     expect(await tab.after(10_499)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
   it("brings the enlargement back when the page does not answer in time", async () => {
-    const tab = await restingOver(pageShowing(element("iframe")));
+    const tab = await restingOver(overAnEmbeddedPage);
     tab.asks.mockReturnValue(Promise.withResolvers<boolean>().promise);
 
     expect(await tab.after(10_500)).toBe(1);
     expect(await tab.after(3_999)).toBe(1);
     // The checks went on meanwhile, without asking a second time.
-    expect(tab.asks).toHaveBeenCalledTimes(1);
+    expect(pointAsks(tab.asks)).toBe(1);
     expect(await tab.after(1)).toBeCloseTo(ENLARGED, 6);
   });
 
   it("brings the enlargement back when the page cannot be asked", async () => {
-    const tab = await restingOver(pageShowing(element("iframe")));
+    const tab = await restingOver(overAnEmbeddedPage);
     tab.asks.mockRejectedValue(new Error("The page is gone."));
 
     expect(await tab.after(10_499)).toBe(1);
@@ -4323,7 +4312,7 @@ describe("BrowserViewViewport phone density", () => {
   });
 
   it("enlarges at the next check when the mouse leaves with the question open, whatever the late answer", async () => {
-    const tab = await restingOver(pageShowing(element("button")));
+    const tab = await restingOver(overTheTabsOwnPage);
     const answer = Promise.withResolvers<boolean>();
     tab.asks.mockReturnValueOnce(answer.promise);
     expect(await tab.after(10_500)).toBe(1);
@@ -4335,11 +4324,11 @@ describe("BrowserViewViewport phone density", () => {
 
     expect(await tab.after(20_000)).toBeCloseTo(ENLARGED, 6);
     expect(tab.harness.presentations).toHaveLength(presented);
-    expect(tab.asks).toHaveBeenCalledTimes(1);
+    expect(pointAsks(tab.asks)).toBe(1);
   });
 
   it("does not take an answer asked for before a phone took the tab anew", async () => {
-    const tab = await restingOver(pageShowing(element("button")));
+    const tab = await restingOver(overTheTabsOwnPage);
     const answer = Promise.withResolvers<boolean>();
     tab.asks.mockReturnValueOnce(answer.promise);
     expect(await tab.after(10_500)).toBe(1);
@@ -4375,7 +4364,7 @@ describe("BrowserViewViewport phone density", () => {
   ])(
     "does not enlarge for a late answer once the mouse $label",
     async ({ pointerTo, events }) => {
-      const tab = await restingOver(pageShowing(element("button")));
+      const tab = await restingOver(overTheTabsOwnPage);
       const answer = Promise.withResolvers<boolean>();
       tab.asks.mockReturnValueOnce(answer.promise);
       expect(await tab.after(10_500)).toBe(1);
@@ -4392,7 +4381,7 @@ describe("BrowserViewViewport phone density", () => {
   );
 
   it("enlarges a tab that is not shown, whatever is under the mouse", async () => {
-    const tab = await restingOver(pageShowing(element("iframe")));
+    const tab = await restingOver(overAnEmbeddedPage);
     tab.harness.entry.desiredVisible = false;
 
     expect(await tab.after(10_499)).toBe(1);
@@ -4400,7 +4389,7 @@ describe("BrowserViewViewport phone density", () => {
   });
 
   it("enlarges behind another program's window, whatever is under the mouse", async () => {
-    const tab = await restingOver(pageShowing(element("iframe")));
+    const tab = await restingOver(overAnEmbeddedPage);
     tab.harness.setWindowFocused(false);
 
     expect(await tab.after(10_499)).toBe(1);
@@ -4409,20 +4398,14 @@ describe("BrowserViewViewport phone density", () => {
 
   // The pointer is 310 px across and 300 down the page as the screen has it.
   it.each([
-    { windowZoom: 1, x: 310 / 2 + 30, y: 300 / 2 + 40 },
-    { windowZoom: 1.25, x: 248 / 2 + 30, y: 240 / 2 + 40 },
+    { windowZoom: 1, x: 310, y: 300 },
+    { windowZoom: 1.25, x: 248, y: 240 },
   ])(
-    "asks a pinched page for the spot under the mouse, at window zoom $windowZoom",
+    "asks the page about the spot under the mouse, at window zoom $windowZoom",
     async ({ windowZoom, x, y }) => {
       vi.useFakeTimers();
       const tab = await phoneHeldTabInWindow(false, windowZoom);
-      answerFrom(tab.harness.webContents, {
-        visualViewport: { scale: 2, offsetLeft: 30, offsetTop: 40 },
-        document: {
-          elementFromPoint: (atX, atY) =>
-            element(atX === x && atY === y ? "iframe" : "div"),
-        },
-      });
+      answerFrom(tab.harness.webContents, (atX, atY) => atX === x && atY === y);
       tab.move();
       await tab.settled();
 
@@ -4430,15 +4413,135 @@ describe("BrowserViewViewport phone density", () => {
     },
   );
 
-  it("finds a frame inside an open shadow root", async () => {
-    const tab = await restingOver(
-      pageShowing({
-        localName: "div",
-        shadowRoot: { elementFromPoint: () => element("iframe") },
-      }),
+  describe("looking for pages embedded in closed shadow roots", () => {
+    const QUESTION = "question-1";
+
+    /** Each look starts by asking the preload for its question's name. */
+    function watchLooks(webContents: PhoneDensityWebContents) {
+      const looked = vi.fn((): Promise<unknown> => Promise.resolve(QUESTION));
+      vi.spyOn(
+        webContents,
+        "executeJavaScriptInIsolatedWorld",
+      ).mockImplementation((worldId, scripts) =>
+        worldId === PRELOAD_WORLD_ID &&
+        scripts[0]?.code === `${GUEST_FRAMES_KEY}.question`
+          ? looked()
+          : Promise.resolve(false),
+      );
+      return looked;
+    }
+
+    function untakenTab() {
+      return createPhoneDensityViewportHarness({
+        initialDisplayScale: 1,
+        pageKind: "responsive",
+      });
+    }
+
+    it.each([
+      { by: "its density", input: PHONE_INPUT },
+      {
+        by: "touch alone",
+        input: { ...viewportInput(), remoteHolder: true, touch: true },
+      },
+    ])(
+      "looks once in a tab a phone takes by $by, the debugger attached",
+      async ({ input }) => {
+        const { viewport, entry, webContents } = untakenTab();
+        const attached: boolean[] = [];
+        watchLooks(webContents).mockImplementation(() => {
+          attached.push(webContents.debugger.attached);
+          return Promise.resolve(QUESTION);
+        });
+        webContents.debugger.responses.set(
+          commandKey("Target.getTargets", undefined),
+          { targetInfos: [{ type: "iframe", targetId: "embedded" }] },
+        );
+
+        await viewport.apply(entry, input);
+        await sending();
+
+        expect(attached).toEqual([true]);
+        expect(
+          webContents.debugger.commands
+            .filter((command) => command.method === "Runtime.callFunctionOn")
+            .map((command) => command.params["arguments"]),
+        ).toEqual([[{ value: QUESTION }]]);
+      },
     );
 
-    expect(await tab.after(10_500)).toBe(1);
+    it("never looks in a tab no device holds, also after a frame navigates", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents);
+
+      await viewport.apply(entry, viewportInput());
+      // What a frame's commit calls.
+      viewport.findClosedFrames(entry);
+      await sending();
+
+      expect(looked).not.toHaveBeenCalled();
+    });
+
+    it("makes one look of the calls before it starts, and one more of those made while it runs", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      await viewport.apply(entry, PHONE_INPUT);
+      await sending();
+      const running = Promise.withResolvers<unknown>();
+      const looked = watchLooks(webContents).mockReturnValueOnce(
+        running.promise,
+      );
+
+      viewport.findClosedFrames(entry);
+      viewport.findClosedFrames(entry);
+      viewport.findClosedFrames(entry);
+      await sending();
+      expect(looked).toHaveBeenCalledTimes(1);
+
+      viewport.findClosedFrames(entry);
+      viewport.findClosedFrames(entry);
+      await sending();
+      expect(looked).toHaveBeenCalledTimes(1);
+
+      running.resolve(QUESTION);
+      await sending();
+      expect(looked).toHaveBeenCalledTimes(2);
+    });
+
+    it("lands the resize when a look fails, and looks again later", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents).mockRejectedValueOnce(
+        new Error("The page is gone."),
+      );
+
+      await expect(viewport.apply(entry, PHONE_INPUT)).resolves.toEqual(
+        PHONE_INPUT.geometry,
+      );
+      await sending();
+      viewport.findClosedFrames(entry);
+      await sending();
+
+      expect(looked).toHaveBeenCalledTimes(2);
+    });
+
+    it("looks again once the debugger has left a look unanswered for too long", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      await viewport.apply(entry, PHONE_INPUT);
+      await sending();
+      vi.useFakeTimers();
+      watchLooks(webContents);
+      webContents.debugger.deferResponse("Target.getTargets", undefined);
+
+      viewport.findClosedFrames(entry);
+      await vi.advanceTimersByTimeAsync(4_000);
+      viewport.findClosedFrames(entry);
+      await sending();
+
+      expect(
+        webContents.debugger.commands.filter(
+          (command) => command.method === "Target.getTargets",
+        ),
+      ).toHaveLength(2);
+    });
   });
 
   it.each([1, 1.25])(
@@ -4954,6 +5057,7 @@ describe("BrowserViewViewport phone density", () => {
         observeGuestScroll: () => undefined,
         takeGuestMouse: (_entry, mouse, pressSender) =>
           viewport.takeGuestMouse(entry, mouse, pressSender),
+        findClosedFrames: (tabEntry) => viewport.findClosedFrames(tabEntry),
         takeMisroutedPress: (_entry, press) =>
           viewport.takeMisroutedPress(entry, press),
         observeGuestMouse: (_entry, mouse, sender) =>
@@ -7746,11 +7850,12 @@ describe("BrowserViewViewport phone density", () => {
         const script = vi
           .spyOn(webContents, "executeJavaScriptInIsolatedWorld")
           .mockImplementation(async (_worldId, scripts) => {
-            const code = scripts[0]?.code ?? "";
-            const at = {
-              x: Number(/const x = (\S+) \//.exec(code)?.[1]),
-              y: Number(/const y = (\S+) \//.exec(code)?.[1]),
-            };
+            const asked = /isFrameAt\((\S+), (\S+)\)/.exec(
+              scripts[0]?.code ?? "",
+            );
+            // A look for closed roots, which this page has none of.
+            if (asked === null) return undefined;
+            const at = { x: Number(asked[1]), y: Number(asked[2]) };
             const answer = isIn(box, at);
             const gate = scriptGate;
             scriptGate = null;
@@ -8241,7 +8346,7 @@ describe("BrowserViewViewport phone density", () => {
           expect(tab.got()).toEqual([`frame mouseDown ${inFrame(INSIDE)}`]);
           expect(tab.dispatched).toHaveLength(1);
           // Asked again for the layout the page has now.
-          expect(tab.script.mock.calls.length).toBeGreaterThanOrEqual(2);
+          expect(pointAsks(tab.script)).toBeGreaterThanOrEqual(2);
           expect(tab.observed).toEqual(["press"]);
         },
       );

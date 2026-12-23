@@ -110,6 +110,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   /** Who each event was said to be a press of, in order. */
   const saidPressSender: Array<MouseSender | null> = [];
   const navigations: string[] = [];
+  const frameLooks: BrowserViewEntry[] = [];
   /** The presses said to be on an element that holds an embedded page. */
   const framePresses: Array<{
     readonly entry: BrowserViewEntry;
@@ -165,6 +166,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
       return taken.has(mouse) ? "taken" : "other";
     },
     takeMisroutedPress: (entry, press) => framePresses.push({ entry, press }),
+    findClosedFrames: (entry) => frameLooks.push(entry),
     observeGuestMouse: (entry, mouse) => {
       mice.push({ entry, mouse });
       return lostPresses.has(mouse);
@@ -195,6 +197,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     taken,
     saidPressSender,
     framePresses,
+    frameLooks,
     navigations,
     reports,
     reportedRefusals,
@@ -560,6 +563,7 @@ describe("BrowserViewEntryFactory", () => {
       observeGuestMouse: () => false,
       takeGuestMouse: () => "other",
       takeMisroutedPress: () => undefined,
+      findClosedFrames: () => undefined,
       isRemoteDebuggingOn: () => false,
       observeNavigation: () => undefined,
       userActivation: new BrowserViewUserActivation(
@@ -662,6 +666,17 @@ describe("BrowserViewEntryFactory", () => {
     ]);
     expect(navigationStarted.mock.calls).toEqual([[entry]]);
     expect(loadingStopped.mock.calls).toEqual([[entry]]);
+  });
+
+  it("looks for embedded pages when a subframe commits and when loading stops", () => {
+    const { contents, entry, frameLooks } = createHarness({ now: 0 }, false);
+    const url = "https://example.test/frame";
+
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", false, 3, 4);
+    expect(frameLooks).toEqual([entry]);
+    contents.emit("did-stop-loading");
+
+    expect(frameLooks).toEqual([entry, entry]);
   });
 
   it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
