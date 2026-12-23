@@ -121,13 +121,20 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Verify release is published
         env:
+          EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.compute.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! is_draft="$(node scripts/with-gh-retry.cjs --release-must-exist gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft --jq '.isDraft')"; then
-            echo "::error::Release '$TAG' could not be read from ${RELEASE_REPO}."
+          # A dispatched tag is typed by hand, so there `release not found` is the
+          # answer; after a release event it can only be early.
+          must_exist=""
+          if [ "$EVENT_NAME" = "release" ]; then
+            must_exist="yes"
+          fi
+          if ! is_draft="$(node scripts/with-gh-retry.cjs ${must_exist:+--release-must-exist} gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft --jq '.isDraft')"; then
+            echo "::error::Release '$TAG' does not exist on ${RELEASE_REPO}, or could not be read."
             exit 1
           fi
           if [ "$is_draft" = "true" ]; then

@@ -186,10 +186,11 @@ function download(entry, destination, mirror) {
         continue;
       }
       if (origin === "upstream") {
-        // The error itself stays out: Node prints a cause with curl's stderr.
+        // The error itself stays out: Node prints a cause with curl's stderr,
+        // and its message for a curl killed by a signal holds that too.
         const reason = Number.isInteger(error.status)
           ? `curl exit ${error.status}`
-          : (error.code ?? error.message);
+          : (error.code ?? error.signal ?? error.message);
         throw new Error(
           `Both origins failed for ${objectKey(entry)}: ${reason}`,
         );

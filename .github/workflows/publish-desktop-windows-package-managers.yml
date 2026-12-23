@@ -83,13 +83,20 @@ jobs:
           node-version: "24.20.0"
       - name: Download the Windows installer from the desktop release
         env:
+          EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.resolve.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! node scripts/with-gh-retry.cjs --release-must-exist gh release view "desktop-v${VERSION}" --repo "$RELEASE_REPO" >/dev/null; then
-            echo "::error::Release 'desktop-v${VERSION}' could not be read from ${RELEASE_REPO}."
+          # A dispatched tag is typed by hand, so there `release not found` is the
+          # answer; after a release event it can only be early.
+          must_exist=""
+          if [ "$EVENT_NAME" = "release" ]; then
+            must_exist="yes"
+          fi
+          if ! node scripts/with-gh-retry.cjs ${must_exist:+--release-must-exist} gh release view "desktop-v${VERSION}" --repo "$RELEASE_REPO" >/dev/null; then
+            echo "::error::Release 'desktop-v${VERSION}' does not exist on ${RELEASE_REPO}, or could not be read."
             exit 1
           fi
           mkdir -p desktop-artifacts

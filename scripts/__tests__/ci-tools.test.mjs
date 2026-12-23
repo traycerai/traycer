@@ -36,7 +36,9 @@ const UNAVAILABLE = { exit: 22, http: "503" };
 const FAKE_CURL = `if (answer.body !== undefined) {
   fs.writeFileSync(args[args.indexOf("--output") + 1], answer.body);
 }
-process.stderr.write("curl: ${CURL_STDERR}\\n");
+// Synchronous, so it is out before a signal ends the process.
+fs.writeSync(2, "curl: ${CURL_STDERR}\\n");
+if (answer.signal !== undefined) process.kill(process.pid, answer.signal);
 if (args.includes("--write-out")) {
   const format = args[args.indexOf("--write-out") + 1];
   process.stdout.write(format.replace("%{http_code}", answer.http));
@@ -116,6 +118,20 @@ describe.skipIf(process.platform === "win32")("ci-tools download", () => {
     expect(result.output).toContain(
       `threw=Both origins failed for ${OBJECT_KEY}`,
     );
+    expect(result.saved).toBeNull();
+  });
+
+  // Node's message for a curl ended by a signal holds its command and stderr.
+  it("names the signal that ended curl, printing neither its command nor its stderr", () => {
+    const result = download([{ signal: "SIGKILL" }, SERVED], null);
+
+    expect(result.urls).toEqual([ENTRY.upstreamUrl]);
+    expect(result.waits).toEqual([]);
+    expect(result.output).toContain(
+      `threw=Both origins failed for ${OBJECT_KEY}: SIGKILL`,
+    );
+    expect(result.output).not.toContain(CURL_STDERR);
+    expect(result.output).not.toContain("--fail");
     expect(result.saved).toBeNull();
   });
 

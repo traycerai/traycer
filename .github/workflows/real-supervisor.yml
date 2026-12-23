@@ -76,7 +76,7 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
     steps:
       # Every commit, for the range below, but no file contents: the diff reads
-      # trees only, and the job's two files are both in `scripts/`.
+      # trees only, and the job's files are all in `scripts/`.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0

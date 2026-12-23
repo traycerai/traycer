@@ -65,7 +65,7 @@ function ghCalls() {
         (match) => {
           const before = statement.slice(0, match.index);
           const through =
-            /with-gh-retry\.cjs["']?\s+(--release-must-exist\s+)?$/u.exec(
+            /with-gh-retry\.cjs["']?\s+(?:(--release-must-exist)\s+|(\$\{must_exist:\+--release-must-exist\})\s+)?$/u.exec(
               before,
             );
           return {
@@ -73,6 +73,7 @@ function ghCalls() {
             command: statement.slice(match.index).trim(),
             through: through !== null,
             mustExist: through?.[1] !== undefined,
+            conditional: through?.[2] !== undefined,
           };
         },
       ),
@@ -103,12 +104,30 @@ describe("gh calls and with-gh-retry", () => {
     );
 
     expect(downloads).not.toEqual([]);
-    expect(reads.filter((call) => !call.mustExist).map(name)).toEqual([]);
+    expect(
+      reads.filter((call) => !call.mustExist && !call.conditional).map(name),
+    ).toEqual([]);
     expect(
       downloads
         .filter((call) => !/\s--clobber\b/u.test(call.command))
         .map(name),
     ).toEqual([]);
+  });
+
+  // These take the flag from the event: a dispatched tag is typed by hand.
+  it("leaves the flag to the event on the first release read of three publishers only", () => {
+    expect(
+      calls
+        .filter((call) => call.conditional)
+        .map(
+          ({ file, command }) => `${file}: ${command.split(" ", 3).join(" ")}`,
+        )
+        .sort(),
+    ).toEqual([
+      ".github/workflows/publish-cli-package-managers.yml: gh release view",
+      ".github/workflows/publish-desktop-cask.yml: gh release view",
+      ".github/workflows/publish-desktop-windows-package-managers.yml: gh release view",
+    ]);
   });
 
   it("checks out the helper in every job before the first step that runs it", () => {

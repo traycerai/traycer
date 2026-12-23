@@ -51,6 +51,15 @@ describe.skipIf(process.platform === "win32")("with-gh-retry", () => {
       "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
     ],
     ["a dropped request", 'Get "https://api.github.com/repos/o/r": EOF'],
+    ["a body that ends early", "unexpected end of JSON input"],
+    [
+      "a reset connection",
+      "read tcp 10.0.0.2:50432->140.82.112.6:443: read: connection reset by peer",
+    ],
+    [
+      "an HTTP/2 GOAWAY",
+      'http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR, debug=""',
+    ],
   ])("sends the same call again after %s", (_name, stderr) => {
     const result = withRetry([failed(stderr), OK], ["gh", ...ARGS]);
 
@@ -88,22 +97,24 @@ describe.skipIf(process.platform === "win32")("with-gh-retry", () => {
   });
 
   it.each([
-    ["without", [], 1, []],
-    ["with", ["--release-must-exist"], 2, [2]],
-  ])(
-    "reads `release not found` as an answer %s --release-must-exist or not",
-    (_name, flags, attempts, waits) => {
-      const result = withRetry(
-        [failed("release not found"), OK],
-        [...flags, "gh", "release", "view", "v1"],
-      );
+    ["takes `release not found` as the answer", [], 1, []],
+    [
+      "sends the call again on `release not found` under --release-must-exist",
+      ["--release-must-exist"],
+      2,
+      [2],
+    ],
+  ])("%s", (_name, flags, attempts, waits) => {
+    const result = withRetry(
+      [failed("release not found"), OK],
+      [...flags, "gh", "release", "view", "v1"],
+    );
 
-      expect(result.calls).toEqual(
-        Array(attempts).fill(["release", "view", "v1"]),
-      );
-      expect(result.waits).toEqual(waits);
-    },
-  );
+    expect(result.calls).toEqual(
+      Array(attempts).fill(["release", "view", "v1"]),
+    );
+    expect(result.waits).toEqual(waits);
+  });
 
   it("prints the last attempt's stdout alone", () => {
     const result = withRetry(
