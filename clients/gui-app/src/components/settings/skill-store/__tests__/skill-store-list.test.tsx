@@ -29,6 +29,7 @@ import {
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -101,7 +102,7 @@ describe("the page's tabs", () => {
       {},
     );
 
-    await screen.findByRole("region", { name: "Needs approval" });
+    await openNeedsApproval();
     expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
   });
 });

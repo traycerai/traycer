@@ -42,6 +42,7 @@ import {
   type ListedSkill,
   type SkillMode,
   type SkillSourceRef,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -1081,9 +1082,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
       await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
       const review = await screen.findByRole("dialog", {
         name: "deploy-checks",
@@ -1170,9 +1169,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
-      const strip = await screen.findByRole("region", {
-        name: "Needs approval",
-      });
+      const strip = await openNeedsApproval();
       await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
       const review = await screen.findByRole("dialog", {
         name: "deploy-checks",
@@ -1228,7 +1225,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
     const review = await screen.findByRole("dialog", { name: "deploy-checks" });
 
@@ -1319,7 +1316,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     const updateRow = needsApprovalRowButton(strip, "deploy-checks", false);
     expect(within(updateRow).getByText("Update · acme/skills")).toBeTruthy();
     await user.click(
@@ -1392,7 +1389,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     expect(
       within(strip).getByTestId("skills-needs-approval-count").textContent,
     ).toBe("1 waiting");
@@ -1492,7 +1489,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const strip = await openNeedsApproval();
     const row = needsApprovalRowButton(strip, "deploy-checks", false);
     expect(await tooltipOf(within(row).getByText("Customized"))).toBe(
       "Edited here.",

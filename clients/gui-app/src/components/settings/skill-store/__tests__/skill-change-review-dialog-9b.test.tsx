@@ -28,6 +28,7 @@ import {
   waitingChange,
   type ListedSkill,
   type WaitingChange,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -212,7 +213,7 @@ async function openReview(
   user: UserEvent,
   skillId: string,
 ): Promise<HTMLElement> {
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButton(strip, skillId, false));
   return screen.findByRole("dialog");
 }

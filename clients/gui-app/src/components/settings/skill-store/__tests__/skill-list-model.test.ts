@@ -6,23 +6,26 @@ import {
   type SkillList,
   type TraycerSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import type { SkillsPick } from "@/lib/skill-store/skills-pick";
+import type {
+  SkillsPick,
+  SkillsPickEnvironment,
+} from "@/lib/skill-store/skills-pick";
 import {
   listedRows,
   listRows,
   orderedWaitingChanges,
   pickList,
-  pickListing,
   type PickList,
   type SubGroup,
+  waitingRows,
   type WaitingRow,
 } from "../skill-list-model";
 import {
   ACME_OWNER,
   EVERYWHERE,
   HOTFIX_BOT,
-  HOTFIX_TASK,
   HOTFIX_TASK_ID,
+  PERSONAL_ENVIRONMENT,
   PERSONAL_OWNER,
   PERSONAL_PICK,
   RELEASE_BOT,
@@ -412,28 +415,28 @@ describe("where Traycer's skills are listed", () => {
   });
 });
 
-describe("what Needs approval holds for a pick", () => {
-  function waitingRows(
-    pick: SkillsPick,
+describe("what Needs approval holds", () => {
+  function rowsOf(
+    environment: SkillsPickEnvironment,
     skills: readonly ListedSkill[],
   ): readonly WaitingRow[] {
-    return pickListing(pick, answered(skills, TRAYCER_SKILLS)).waiting;
+    return waitingRows(environment, answered(skills, TRAYCER_SKILLS).skills);
   }
 
   /** Each row as "skill:[v1,v2]", longest-waiting first. */
   function rowsSummary(
-    pick: SkillsPick,
+    environment: SkillsPickEnvironment,
     skills: readonly ListedSkill[],
   ): string[] {
-    return waitingRows(pick, skills).map(
+    return rowsOf(environment, skills).map(
       (row) =>
         `${skillName(row.skill)}:${row.changes.map((c) => c.version).join(",")}`,
     );
   }
 
-  it("lists one row per skill for a bot's skills and a new skill that would apply to it", () => {
+  it("lists every skill of the environment with a change waiting, a new one and a removed one whose restore waits included, whichever tasks and bots they are for", () => {
     expect(
-      rowsSummary(RELEASE_BOT_PICK, [
+      rowsSummary(TEAM_ENVIRONMENT, [
         withWaiting(
           skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
           "w-steps",
@@ -449,13 +452,20 @@ describe("what Needs approval holds for a pick", () => {
           "w-style",
           40,
         ),
-        newSkillWaiting("new-for-release-bot", [RELEASE_BOT], 30),
-        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 20),
+        skillOn(TEAM_OWNER, "nothing-waits", [WHOLE_ENVIRONMENT]),
+        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 30),
+        // A removed skill a member restored: nothing in use, shared before.
+        {
+          ...newSkillWaiting("restored", [RELEASE_TASK], 20),
+          shared: "restored-v1",
+        },
       ]),
     ).toEqual([
       "review-steps:w-steps",
+      "triage:w-triage",
       "style-guide:w-style",
-      "new-for-release-bot:new-for-release-bot-w",
+      "new-for-hotfix-bot:new-for-hotfix-bot-w",
+      "restored:restored-w",
     ]);
   });
 
@@ -472,7 +482,7 @@ describe("what Needs approval holds for a pick", () => {
     });
 
     expect(
-      rowsSummary(TEAM_PICK, [
+      rowsSummary(TEAM_ENVIRONMENT, [
         waitingAt(skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]), "b-w1"),
         waitingAt(
           skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
@@ -520,7 +530,7 @@ describe("what Needs approval holds for a pick", () => {
   it("carries a new skill's waiting description, collapses multiline descriptions, and tracks oldestAt vs latestAt", () => {
     const olderAt = minutesAgo(180);
     const newerAt = minutesAgo(25);
-    const [rowNew, rowCompeting] = waitingRows(TEAM_PICK, [
+    const [rowNew, rowCompeting] = rowsOf(TEAM_ENVIRONMENT, [
       {
         ...listedSkill({ skillId: "brand-new", owner: TEAM_OWNER }),
         shared: null,
@@ -558,7 +568,9 @@ describe("what Needs approval holds for a pick", () => {
     ]);
 
     expect(rowNew.descriptionLine).toBe("First line second line");
-    expect(rowNew.places).toEqual([{ ...RELEASE_BOT, appearance: null }]);
+    expect(rowNew.places).toEqual([
+      { ...RELEASE_BOT, taskName: null, appearance: null },
+    ]);
     expect(rowCompeting.descriptionLine).toBe("The team's text.");
     expect(rowCompeting.oldestAt).toBe(olderAt + 1000);
     expect(rowCompeting.latestAt).toBe(newerAt);
@@ -568,27 +580,9 @@ describe("what Needs approval holds for a pick", () => {
     ]);
   });
 
-  it("lists a waiting restore of a removed skill, which has no row, only where it would apply", () => {
-    // A skill someone removed, restored by a member: nothing is in use, but it was shared before.
-    const restoring = (
-      name: string,
-      places: readonly Place[],
-    ): ListedSkill => ({
-      ...newSkillWaiting(name, places, 20),
-      shared: `${name}-v1`,
-    });
-
-    expect(
-      rowsSummary(RELEASE_BOT_PICK, [
-        restoring("restore-for-release-bot", [RELEASE_BOT]),
-        restoring("restore-for-hotfix-bot", [HOTFIX_BOT]),
-      ]),
-    ).toEqual(["restore-for-release-bot:restore-for-release-bot-w"]);
-  });
-
   it("leaves a change to a team's skill out of Personal, which the team decides", () => {
     expect(
-      rowsSummary(PERSONAL_PICK, [
+      rowsSummary(PERSONAL_ENVIRONMENT, [
         withWaiting(
           skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]),
           "w-mine",
@@ -601,39 +595,5 @@ describe("what Needs approval holds for a pick", () => {
         ),
       ]),
     ).toEqual(["my-notes:w-mine"]);
-  });
-
-  it("picks the waiting change that reaches a task pick for a rowless multi-change skill", () => {
-    const hotfixTaskPick: SkillsPick = {
-      kind: "task",
-      taskId: HOTFIX_TASK_ID,
-      name: "Hotfix",
-      environment: TEAM_ENVIRONMENT,
-    };
-    const rowlessCompeting: ListedSkill = {
-      ...listedSkill({ skillId: "draft-gate", owner: TEAM_OWNER }),
-      shared: null,
-      inUse: null,
-      waiting: [
-        waitingChange({
-          version: "draft-release",
-          name: "draft-gate",
-          places: [RELEASE_TASK],
-          at: 100,
-        }),
-        waitingChange({
-          version: "draft-hotfix",
-          name: "draft-gate",
-          places: [HOTFIX_TASK],
-          at: 200,
-        }),
-      ],
-    };
-
-    const [forRelease] = waitingRows(RELEASE_TASK_PICK, [rowlessCompeting]);
-    const [forHotfix] = waitingRows(hotfixTaskPick, [rowlessCompeting]);
-
-    expect(forRelease.places).toEqual([RELEASE_TASK]);
-    expect(forHotfix.places).toEqual([HOTFIX_TASK]);
   });
 });

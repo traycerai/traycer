@@ -1261,6 +1261,23 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   return row;
 }
 
+/**
+ * One of the page's tabs, pressed unless it is the one on screen already:
+ * a press closes what is open over the page.
+ */
+export async function openPageTab(
+  name: "Skills" | "Needs approval" | "Settings",
+): Promise<void> {
+  const tab = await screen.findByRole("tab", { name: new RegExp(`^${name}`) });
+  if (tab.getAttribute("aria-selected") !== "true") fireEvent.mouseDown(tab);
+}
+
+/** The Needs approval tab's list of what waits. */
+export async function openNeedsApproval(): Promise<HTMLElement> {
+  await openPageTab("Needs approval");
+  return screen.findByRole("region", { name: "Needs approval" });
+}
+
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
   "Decline",
   "Accept",
