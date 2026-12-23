@@ -678,7 +678,7 @@ function AttachedMarkedSendDriver(props: {
   const stage = useStagedSandbox(pendingSendSurfaceKey(send.id));
   const attachTeam = useStagedTeamAttach(send, stage);
   const [checked, setChecked] = useState(false);
-  const [checkingSince] = useState(() => Date.now());
+  const goesOnAt = useRef<number | null>(null);
   const [attempt, setAttempt] = useState(0);
   // A claimed create may have reached the sandbox: its own answer decides.
   const checking =
@@ -695,6 +695,12 @@ function AttachedMarkedSendDriver(props: {
     const retryIn = (ms: number): void => {
       retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
     };
+    // Also ends an attempt still pending then, so its late answer is ignored.
+    goesOnAt.current ??= Date.now() + HELD_LANDING_SEND_DEADLINE_MS;
+    const goOn = window.setTimeout(
+      () => setChecked(true),
+      goesOnAt.current - Date.now(),
+    );
     void attachTeam().then(
       () => {
         if (isCurrent()) setChecked(true);
@@ -702,12 +708,12 @@ function AttachedMarkedSendDriver(props: {
       async (error: unknown) => {
         if (!isCurrent()) return;
         if (!stagedAttachRefused(error)) {
-          const left =
-            checkingSince + HELD_LANDING_SEND_DEADLINE_MS - Date.now();
-          if (left <= 0) setChecked(true);
-          else retryIn(Math.min(ATTACH_RECHECK_MS, left));
+          retryIn(ATTACH_RECHECK_MS);
           return;
         }
+        // Refused is an answer: the send no longer goes on by itself.
+        window.clearTimeout(goOn);
+        goesOnAt.current = null;
         const returned = await returnMarkedSendToDrafts(send, stage, {
           error,
           line: stagedAttachRefusalLine(error),
@@ -717,9 +723,10 @@ function AttachedMarkedSendDriver(props: {
     );
     return () => {
       disposed = true;
+      window.clearTimeout(goOn);
       if (retry !== null) window.clearTimeout(retry);
     };
-  }, [attachTeam, attempt, checking, checkingSince, send, stage]);
+  }, [attachTeam, attempt, checking, send, stage]);
   return checking ? null : <ActivePendingSendDriver id={send.id} />;
 }
 
@@ -736,6 +743,22 @@ interface MarkedReturnNotice {
 }
 
 /**
+ * Sends going back to Drafts with nobody at the keyboard. Whichever finishes
+ * the return, its caller or the return driver, says where the message went.
+ */
+const recoveredReturns = new Map<string, PendingSandboxSend>();
+
+function recordRecoveredReturn(
+  id: string,
+  returned: ReturnedPendingSandboxSend,
+): void {
+  const send = recoveredReturns.get(id);
+  if (send === undefined || returned.kind !== "landing-draft") return;
+  recoveredReturns.delete(id);
+  recordRecoveredSandboxSend(send, returned);
+}
+
+/**
  * Gives a marked send back to Drafts and says why and where. Resolves whether
  * it goes back: once main recorded the return, its own driver finishes it.
  */
@@ -746,6 +769,7 @@ async function returnMarkedSendToDrafts(
 ): Promise<boolean> {
   const sameAccount = (): boolean =>
     (useAuthStore.getState().profile?.userId ?? null) === send.userId;
+  recoveredReturns.set(send.id, send);
   const end = await endMarkedPendingSandboxSend(
     send.id,
     {
@@ -755,12 +779,14 @@ async function returnMarkedSendToDrafts(
     sameAccount,
   );
   logLandingSendStop("left-send", { pendingId: send.id, step: "return", end });
-  if (end === "held") return false;
+  if (end === "held") {
+    recoveredReturns.delete(send.id);
+    return false;
+  }
   if (notice !== null && sameAccount())
     toastSendRefusal(notice.error, notice.line);
-  // Nobody may be looking at its task: say where the message went.
   if (end === "returned")
-    recordRecoveredSandboxSend(send, {
+    recordRecoveredReturn(send.id, {
       kind: "landing-draft",
       draftId: pendingSandboxRecoveryDraftId(send.id),
     });
@@ -1004,6 +1030,7 @@ function PendingMessageReturnDriver(props: {
       }
       running = true;
       void resumePendingSandboxMessageReturnAfterCurrent(id, witness, eligible)
+        .then((returned) => recordRecoveredReturn(id, returned))
         .catch(() => undefined)
         .finally(() => {
           running = false;
@@ -1019,9 +1046,9 @@ function PendingMessageReturnDriver(props: {
     };
     const stop = subscribeAccountPreferences(wake);
     // Mount can observe an intent while its original owner is still settling.
-    void resumePendingSandboxMessageReturnOnMount(id, eligible).catch(
-      () => undefined,
-    );
+    void resumePendingSandboxMessageReturnOnMount(id, eligible)
+      .then((returned) => recordRecoveredReturn(id, returned))
+      .catch(() => undefined);
     return () => {
       disposed = true;
       stop();
@@ -1038,7 +1065,9 @@ function PendingMessageReturnDriver(props: {
   useEffect(() => {
     if (observedIntent === null || observedIntent === undefined) return;
     // As it was decided when it began, sandbox and all.
-    void resumePendingSandboxMessageReturn(id).catch(() => undefined);
+    void resumePendingSandboxMessageReturn(id)
+      .then((returned) => recordRecoveredReturn(id, returned))
+      .catch(() => undefined);
   }, [id, observedIntent, mainCoverage, mainDraftRevision]);
   return null;
 }

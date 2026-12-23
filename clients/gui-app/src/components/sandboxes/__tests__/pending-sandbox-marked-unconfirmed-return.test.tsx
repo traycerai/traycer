@@ -38,6 +38,7 @@ import {
   TEAM_PLAN_STAGED_SEND_COPY,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
 
 /** How long a held check or a lookup that could not tell waits before it asks again. */
 const RETRY_MS = 30_000;
@@ -506,29 +507,98 @@ describe("a marked send an older version confirmed before its task was attached"
     expect(createChatCalls()).toHaveLength(0);
   });
 
-  it("goes on when the check has no answer by the held-landing deadline", async () => {
-    const checked = deferred<TaskEnvironmentAttachmentResult>();
-    mocks.attachTask.mockReturnValue(checked.promise);
-    const now = Date.now.bind(Date);
-    const clock = vi
-      .spyOn(Date, "now")
-      .mockImplementation(() => now() - HELD_LANDING_SEND_DEADLINE_MS);
-    onTestFinished(() => {
-      clock.mockRestore();
+  it("goes on at the held-landing deadline while an attempt is still pending, whatever that answers later", async () => {
+    const late = deferred<TaskEnvironmentAttachmentResult>();
+    mocks.attachTask
+      .mockResolvedValueOnce({ kind: "no_response" })
+      .mockReturnValue(late.promise);
+    // Time also passes by itself: the delivery waits on timers of its own.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
     });
-    await leftConfirmed();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { said } = await leftConfirmed();
     await waitFor(() => {
       expect(mocks.attachTask).toHaveBeenCalledTimes(1);
     });
-    clock.mockRestore();
+    await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
+    expect(mocks.attachTask).toHaveBeenCalledTimes(2);
+    expect(createChatCalls()).toHaveLength(0);
 
+    await act(() => vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS));
+    await waitForCreateChats(1);
     await act(async () => {
-      checked.resolve({ kind: "no_response" });
-      await checked.promise;
+      late.resolve({ kind: "team_plan_required" });
+      await late.promise;
     });
 
-    await waitForCreateChats(1);
+    expect(said).not.toHaveBeenCalled();
+    expect(syncCount("return-driver")).toBe(0);
+    expect(createChatCalls()).toHaveLength(1);
+  });
+
+  it("does not go on at the deadline once refused, while main holds the give-back", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+    for (let asked = 0; asked < 6; asked += 1)
+      main.script("return-driver", "held", false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await leftConfirmed();
+    await main.whenAsked("return-driver", 1);
+
+    await act(() =>
+      vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS + RETRY_MS),
+    );
+
+    expect(syncCount("return-driver")).toBeGreaterThan(1);
+    expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it("says where the message went when its return is finished later", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "team_plan_required" });
+    main.holdPrepares(Number.POSITIVE_INFINITY);
+    const { row, said } = await leftConfirmed();
+    await waitFor(() => {
+      expect(said).toHaveBeenCalledTimes(1);
+    });
     expect(main.commits).toBe(0);
+    expect(receiptRecordedFor(row.id)).toBeUndefined();
+
+    // Main lets the return through, and announces it by a new draft revision.
+    main.holdPrepares(0);
+    act(() => {
+      useLandingSendStamps.setState({
+        view: {
+          coverage: "complete",
+          displacedDraftRevision: 1,
+          retiredDraftIds: [],
+          deliveryRevision: 0,
+          deliveries: [],
+        },
+      });
+    });
+    onTestFinished(() => {
+      useLandingSendStamps.setState({ view: null });
+    });
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    await waitFor(() => {
+      expect(receiptRecordedFor(row.id)).toMatchObject({
+        kind: "recovered",
+        returned: {
+          kind: "landing-draft",
+          draftId: recoveryDraftIdOf(row.id),
+        },
+      });
+    });
+    expect(said).toHaveBeenCalledTimes(1);
   });
 });
 
