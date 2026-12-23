@@ -1483,6 +1483,15 @@ type ResolveBodyWork = (
   binding: WriteBinding,
 ) => OwedBodyWork | null;
 
+/**
+ * Notes on the device that the body's kept edits are about to be placed in
+ * `docGuid`. Null when there is nothing to wait for.
+ */
+type NotePlacing = (
+  artifactId: string,
+  docGuid: string,
+) => Promise<void> | null;
+
 export interface OpenEpicStoreHandle {
   readonly epicId: string;
   readonly userId: string | null;
@@ -1516,6 +1525,7 @@ export interface OpenEpicStoreHandle {
    */
   readonly body: EpicRuntimeBodyReturnTarget;
   readonly bindOwedBodyWork?: (resolve: ResolveBodyWork) => void;
+  readonly bindPlacingNotes?: (note: NotePlacing) => void;
   readonly getBodyWriteBinding?: () => WriteBinding;
   readonly observeBodyCuts?: (
     observer: (event: RendererBodyCutEvent) => void,
@@ -4022,6 +4032,15 @@ export function createOpenEpicStore(
   }
 
   let resolveBodyWork: ResolveBodyWork | undefined;
+  let notePlacing: NotePlacing | undefined;
+  async function notePlacingWhile(
+    isFresh: () => boolean,
+    artifactId: string,
+    docGuid: string,
+  ): Promise<void> {
+    if (isFresh()) await notePlacing?.(artifactId, docGuid);
+  }
+
   function bodyProgressDestination(
     artifactId: string,
     heldContext: BodyProgressHeldContext,
@@ -4791,6 +4810,7 @@ export function createOpenEpicStore(
         seed,
         heldSessions({ archives, cuts, sources, seed }),
       );
+      await notePlacingWhile(isFresh, artifactId, seed.docGuid);
       if (!isFresh()) return { kind: "wait", for: "proof" };
       // Let the destination receive the pool's acknowledged words before
       // placing later typing on them. The bound preserves the replay backstop.
@@ -5848,6 +5868,7 @@ export function createOpenEpicStore(
         namedBodies.displayed(artifactId) === null
           ? await withinBodyOpening(answer)
           : await answer;
+      await notePlacing?.(artifactId, body.docGuid);
       return { ...body, records };
     },
     endGrant: async (docKey, binding, hold, displayed) => {
@@ -7234,6 +7255,9 @@ export function createOpenEpicStore(
     getBodyWriteBinding,
     bindOwedBodyWork: (resolve) => {
       resolveBodyWork = resolve;
+    },
+    bindPlacingNotes: (note) => {
+      notePlacing = note;
     },
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     hasUnattributedWork: () => {

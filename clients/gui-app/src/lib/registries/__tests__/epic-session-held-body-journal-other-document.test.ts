@@ -12,7 +12,10 @@
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
-import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import {
+  forgetPlaces,
+  journalKeys,
+} from "@/lib/persist/test-support/held-body-journal-reader";
 import {
   FIRST_ACCOUNT,
   line,
@@ -149,6 +152,8 @@ describe("kept words restored onto another computer's document", () => {
     await waitFor(async () =>
       expect((await journalKeys()).length).toBeGreaterThan(0),
     );
+    // An older app kept it, which did not note where it placed an edit.
+    await forgetPlaces();
     // The record says that it did not arrive in the document it was typed in.
     first.rig.serversRecordWhatArrived("answered");
     const { sessionRecords } = first.rig.transportSpy;
