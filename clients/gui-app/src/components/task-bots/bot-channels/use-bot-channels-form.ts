@@ -333,6 +333,7 @@ export function useBotChannelsForm(args: {
     sendPicture(args.saved, () => true);
   const slackApp = useBotSlackApp({
     bot,
+    botName: args.botName,
     stamp,
     canEdit,
     channels: claim.channels.data,
