@@ -81,6 +81,7 @@ import {
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { nearestScrollContainer } from "@/lib/dom/nearest-scroll-container";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   composerClipboardPlainText,
@@ -2590,22 +2591,6 @@ function restoreScrollSnapshot(snapshot: ScrollSnapshot): void {
     container.scrollLeft = snapshot.left;
     container.scrollTop = snapshot.top;
   });
-}
-
-function nearestScrollContainer(element: HTMLElement): HTMLElement | null {
-  let parent = element.parentElement;
-  while (parent !== null) {
-    const overflowY = window.getComputedStyle(parent).overflowY;
-    if (
-      overflowY === "auto" ||
-      overflowY === "scroll" ||
-      overflowY === "overlay"
-    ) {
-      return parent;
-    }
-    parent = parent.parentElement;
-  }
-  return null;
 }
 
 /**

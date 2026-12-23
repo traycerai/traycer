@@ -31,6 +31,7 @@ import type {
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import type { ChatSearchResultTarget } from "@/lib/chat-search/open-chat-search-result";
 import type { NotificationNavigate } from "@/lib/notifications";
+import { chatSearchDateRange } from "@/lib/chat-search/chat-search-results";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 
 // The section asks the mutation cache whether a hit's task is being deleted
@@ -51,6 +52,10 @@ const testState = vi.hoisted(() => ({
     readonly hostId: string | null;
     readonly query: string;
     readonly scopeKind: string;
+  }>,
+  filterArgs: [] as Array<{
+    readonly roleFilter: string;
+    readonly from: number | null;
   }>,
   navigate: vi.fn(),
   close: vi.fn<() => void>(),
@@ -88,7 +93,13 @@ vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
     readonly hostId: string | null;
     readonly query: string;
     readonly scope: ChatSearchSurfaceScope | null;
+    readonly roleFilter: string;
+    readonly dateRange: { readonly from: number | null } | null;
   }): ChatSearchMessageHitsStatus => {
+    testState.filterArgs.push({
+      roleFilter: args.roleFilter,
+      from: args.dateRange?.from ?? null,
+    });
     testState.hitsArgs.push({
       hostId: args.hostId,
       query: args.query,
@@ -173,6 +184,19 @@ function messageMatch(
   };
 }
 
+function titleMatch(chatId: string): ChatSearchChatMatch {
+  return {
+    epicId: "epic-1",
+    ownerUserId: "user-1",
+    chatId,
+    title: `Chat ${chatId}`,
+    lifecycleState: "active",
+    updatedAt: 1_700_000_000_000,
+    titleHighlights: [],
+    messageMatchCount: 3,
+  };
+}
+
 const EXPANSION_BASE: ChatSearchBaseRequest = {
   query: "browser",
   scope: { kind: "all-accessible-tasks" },
@@ -228,6 +252,11 @@ function renderSection(overrides: {
   readonly onShowTasks: () => void;
   /** Re-renders the same props, so a changed `testState` is picked up. */
   readonly rerender: () => void;
+  /** Goes to another scope of History, the section staying mounted. */
+  readonly goTo: (scope: {
+    readonly display: "list" | "count-only";
+    readonly standalone: boolean;
+  }) => void;
 } {
   const onRowKeyDown = vi.fn<() => void>();
   const onCountChange = vi.fn<(count: string | null) => void>();
@@ -236,6 +265,10 @@ function renderSection(overrides: {
   // a subtree whose element is reference-identical to the last render's, so
   // re-rendering the same object would do nothing at all and every assertion
   // after it would pass vacuously.
+  let scope = {
+    display: overrides.display ?? "list",
+    standalone: overrides.standalone ?? false,
+  };
   const element = () => (
     <QueryClientProvider client={queryClient}>
       <HistoryMessageHits
@@ -243,8 +276,8 @@ function renderSection(overrides: {
         filtersActive={overrides.filtersActive ?? false}
         taskListSettled={overrides.taskListSettled ?? true}
         onRowKeyDown={onRowKeyDown}
-        display={overrides.display ?? "list"}
-        standalone={overrides.standalone ?? false}
+        display={scope.display}
+        standalone={scope.standalone}
         onCountChange={onCountChange}
         onShowTasks={onShowTasks}
       />
@@ -259,6 +292,10 @@ function renderSection(overrides: {
     rerender: () => {
       view.rerender(element());
     },
+    goTo: (next) => {
+      scope = next;
+      view.rerender(element());
+    },
   };
 }
 
@@ -270,6 +307,7 @@ beforeEach(() => {
   testState.status = { kind: "absent" };
   testState.historyOverlayActive = false;
   testState.hitsArgs = [];
+  testState.filterArgs = [];
   testState.navigate.mockReset();
   testState.close.mockReset();
   testState.openResult.mockReset();
@@ -704,6 +742,22 @@ describe("HistoryMessageHits: the count it reports upward", () => {
     expect(onCountChange).toHaveBeenLastCalledWith(null);
   });
 
+  it("reports no number for agents found by name alone, never a zero beside them", () => {
+    const ready = readyStatus([]);
+    testState.status = {
+      ...ready,
+      results: {
+        ...ready.results,
+        chatMatches: [{ ...titleMatch("titled"), messageMatchCount: 0 }],
+      },
+    };
+
+    const { onCountChange } = renderSection({ standalone: true });
+
+    expect(onCountChange).toHaveBeenLastCalledWith(null);
+    expect(screen.getByRole("button", { name: /Chat titled/ })).toBeTruthy();
+  });
+
   it("reports a real zero when a ready search found nothing", () => {
     testState.status = readyStatus([]);
 
@@ -720,6 +774,88 @@ describe("HistoryMessageHits: the count it reports upward", () => {
     rerender();
 
     expect(onCountChange).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("HistoryMessageHits: its own filters", () => {
+  const choose = async (menu: string, option: string): Promise<void> => {
+    fireEvent.keyDown(screen.getByRole("combobox", { name: menu }), {
+      key: "Enter",
+    });
+    fireEvent.keyDown(await screen.findByRole("option", { name: option }), {
+      key: "Enter",
+    });
+  };
+
+  it("offers only what a search can keep to: everything, or the person's own words", async () => {
+    testState.status = readyStatus([messageMatch("chat-1", 1)]);
+    renderSection({ standalone: true });
+
+    fireEvent.keyDown(
+      screen.getByRole("combobox", { name: "Message filter" }),
+      {
+        key: "Enter",
+      },
+    );
+
+    expect(
+      (await screen.findAllByRole("option")).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(["All messages", "Your messages"]);
+  });
+
+  it("hands the message search the window it was searching, not a later one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const chosenAt = 1_766_500_000_000;
+      const day = 24 * 60 * 60 * 1000;
+      vi.setSystemTime(chosenAt);
+      testState.status = readyStatus([messageMatch("chat-1", 1)]);
+      renderSection({ standalone: true });
+      await choose("Message filter", "Your messages");
+      await choose("Date", "Past day");
+      expect(testState.filterArgs.at(-1)).toEqual({
+        roleFilter: "human",
+        from: chosenAt - day,
+      });
+
+      vi.setSystemTime(chosenAt + day / 2);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open in message search" }),
+      );
+
+      const dialog = useChatSearchStore.getState();
+      expect(dialog).toMatchObject({
+        open: true,
+        initialQuery: "browser",
+        roleFilter: "human",
+        datePreset: "day",
+      });
+      expect(
+        chatSearchDateRange(dialog.datePreset, dialog.dateAnchorMs)?.from,
+      ).toBe(chosenAt - day);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks the same in every scope, and shows a filter that is on in each that lists hits", async () => {
+    testState.status = readyStatus([]);
+    const { container, goTo } = renderSection({ standalone: true });
+    await choose("Message filter", "Your messages");
+
+    goTo({ display: "count-only", standalone: false });
+    expect(testState.filterArgs.at(-1)?.roleFilter).toBe("human");
+    expect(container.textContent).toBe("");
+
+    goTo({ display: "list", standalone: false });
+    expect(testState.filterArgs.at(-1)?.roleFilter).toBe("human");
+    await choose("Message filter", "All messages");
+
+    // With none on there is nothing to show, and nothing was found.
+    expect(testState.filterArgs.at(-1)?.roleFilter).toBe("any");
+    expect(container.textContent).toBe("");
   });
 });
 
@@ -855,12 +991,16 @@ describe("HistoryMessageHits: loading and failure", () => {
     expect(screen.getByRole("alert").textContent).toBe("The host went away.");
   });
 
-  it("says so when the search found nothing", () => {
+  it("says so in its own scope when the search found nothing, and draws nothing under the tasks", () => {
     testState.status = readyStatus([]);
 
-    renderSection({});
-
+    renderSection({ standalone: true });
     expect(screen.getByText("No agents or messages match")).toBeTruthy();
+    cleanup();
+
+    const { container, onCountChange } = renderSection({ standalone: false });
+    expect(container.textContent).toBe("");
+    expect(onCountChange).toHaveBeenLastCalledWith("0");
   });
 });
 
@@ -1033,20 +1173,7 @@ describe("HistoryMessageHits: a new request", () => {
 });
 
 describe("HistoryMessageHits: an agent matched by its title", () => {
-  function titleMatch(chatId: string): ChatSearchChatMatch {
-    return {
-      epicId: "epic-1",
-      ownerUserId: "user-1",
-      chatId,
-      title: `Chat ${chatId}`,
-      lifecycleState: "active",
-      updatedAt: 1_700_000_000_000,
-      titleHighlights: [],
-      messageMatchCount: 0,
-    };
-  }
-
-  it("lists it under Agents, counts it, opens it at no message and offers more", () => {
+  it("lists it under Agents, counts its messages, opens it at no message and offers more", () => {
     const showMoreChats = vi.fn<(cursor: string) => void>();
     const ready = readyStatus([messageMatch("chat-2", 1)]);
     testState.status = {
@@ -1063,7 +1190,7 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
 
     expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy();
     expect(screen.getByRole("status").textContent).toBe("2+ agents");
-    expect(onCountChange).toHaveBeenLastCalledWith("2+");
+    expect(onCountChange).toHaveBeenLastCalledWith("4+");
     fireEvent.click(screen.getByRole("button", { name: /Chat titled/ }));
     expect(testState.openResult.mock.calls[0][1]).toEqual({
       hostId: "host-test",

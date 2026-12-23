@@ -26,6 +26,16 @@ import {
   type AnalyticsCommand,
 } from "@/lib/analytics";
 
+/**
+ * What a page's search field says: what the page lists, else its title without
+ * the verb it opens with.
+ */
+export function subpageSearchHint(page: CommandSubpage): string {
+  if (page.lists !== undefined) return `Search ${page.lists}…`;
+  const things = page.title.replace(/^(open|change) /i, "");
+  return `Search ${things.charAt(0).toLowerCase()}${things.slice(1)}…`;
+}
+
 export function buildCmdkValue(item: CommandItemShape): string {
   return `${item.id} ${item.label}`;
 }
@@ -140,7 +150,9 @@ export function paletteFilter(
   // item's haystack. Empty query already returns 1 from `defaultFilter`.
   const parsed = parseScopePrefix(search);
   const query = parsed?.restQuery ?? search;
-  const score = defaultFilter(value, query, keywords);
+  const score = matchesOwnTexts(query, [value, ...(keywords ?? [])])
+    ? boundedScore(value, query, keywords)
+    : 0;
   if (score > 0 && PRIMARY_ITEM_IDS.some((id) => value.startsWith(`${id} `)))
     return 1 + score;
   if (score > 0 || keywords === undefined || !isPathLikeQuery(query)) {
@@ -152,6 +164,95 @@ export function paletteFilter(
   // rows - whose keyword is the workspace-relative path - would vanish. Treat a
   // trailing-sub-path match as a top hit so the pasted file sorts to the top.
   return keywords.some((keyword) => matchesPathQuery(query, keyword)) ? 1 : 0;
+}
+
+/** How much of each text cmdk scores. Its time grows with the square of it. */
+const SCORED_LENGTH = 160;
+/** The score of a match past {@link SCORED_LENGTH}: listed, under the rest. */
+const FAR_MATCH_SCORE = 0.0001;
+
+/** cmdk's score of a row that matches, quick for a title of any length. */
+function boundedScore(
+  value: string,
+  query: string,
+  keywords: string[] | undefined,
+): number {
+  const texts = [value, ...(keywords ?? [])];
+  if (texts.every((text) => text.length <= SCORED_LENGTH)) {
+    return defaultFilter(value, query, keywords);
+  }
+  const [head, ...rest] = texts.map((text) => text.slice(0, SCORED_LENGTH));
+  return defaultFilter(head, query, rest) || FAR_MATCH_SCORE;
+}
+
+/**
+ * Whether each word of `query` is found in the row's own texts: whole in one of
+ * them, or shortened ({@link abbreviates}) from the words of one of them, or
+ * from its one-word aliases read together, so "bugreport" and "kbsc" find rows
+ * filed under "bug", "report" and "keybindings", "shortcuts". An alias gives
+ * two letters or more: single ones line up in almost any row.
+ *
+ * The scorer alone finds letters in order across all of them joined, from
+ * inside a word too, so a row with many keywords matches almost any word and
+ * shows nothing that says why.
+ */
+function matchesOwnTexts(
+  query: string,
+  fields: ReadonlyArray<string>,
+): boolean {
+  const lowered = fields.map((field) => field.toLowerCase());
+  const words = fields.map(wordsOf);
+  const aliases = words.flatMap((field) => (field.length === 1 ? field : []));
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .every(
+      (term) =>
+        lowered.some((field) => field.includes(term)) ||
+        words.some((field) =>
+          wordsOf(term).every((part) => abbreviates(part, field, 1)),
+        ) ||
+        abbreviates(term, aliases, 2),
+    );
+}
+
+/** The words of a label or a path, `camelCase` ones apart. */
+function wordsOf(text: string): ReadonlyArray<string> {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 0);
+}
+
+/**
+ * Whether `term` shortens some of `words`, in order: each word it takes from
+ * gives its first letter, then more of its own in order, `least` in all or
+ * more, so "cmpmenu" is "composer menu". One pass over the words, whatever
+ * repeats in them: a palette asks this of every row at every keystroke.
+ */
+function abbreviates(
+  term: string,
+  words: ReadonlyArray<string>,
+  least: number,
+): boolean {
+  // How many of the term's first letters the words so far can give.
+  let given = new Set([0]);
+  for (const word of words) {
+    const next = new Set(given);
+    for (const start of given) {
+      if (word[0] !== term[start]) continue;
+      let taken = start;
+      for (const letter of word) {
+        if (letter !== term[taken]) continue;
+        taken += 1;
+        if (taken - start >= least) next.add(taken);
+      }
+    }
+    if (next.has(term.length)) return true;
+    given = next;
+  }
+  return false;
 }
 
 /** The text a row is matched on: what cmdk scores as its value + keywords. */

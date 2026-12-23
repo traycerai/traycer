@@ -55,7 +55,7 @@ describe("themeSource", () => {
     useSettingsStore.getState().setTheme("system");
   });
 
-  it("emits a single 'Change theme' root entry", () => {
+  it("emits a single root entry, which opens the theme list", () => {
     const root = readSyncItems(themeSource.getItems(ctx()));
     expect(root).toHaveLength(1);
     expect(root[0].id).toBe("theme:change");

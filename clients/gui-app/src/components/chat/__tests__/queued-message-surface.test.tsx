@@ -725,7 +725,11 @@ describe("<QueuedMessagePanel />", () => {
     expect(screen.getAllByTestId("queued-message-row")).toHaveLength(3);
     expect(screen.getAllByTestId("queued-message-drag-handle")).toHaveLength(3);
     expect(screen.getByText("Frozen steering prompt")).not.toBeNull();
-    expect(screen.getByText(QUEUED_MESSAGE_STEER_LABEL)).not.toBeNull();
+    expect(
+      screen
+        .getAllByTestId("queued-message-status-badge")
+        .map((badge) => badge.textContent),
+    ).toContain(QUEUED_MESSAGE_STEER_LABEL);
 
     const frozenRow = screen.getAllByTestId("queued-message-row")[1];
     expect(within(frozenRow).queryByRole("button")).toBeNull();

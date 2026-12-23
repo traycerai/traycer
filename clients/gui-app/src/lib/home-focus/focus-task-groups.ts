@@ -174,10 +174,13 @@ export function taskGroupNeedsYou(group: FocusTaskGroup): boolean {
   return group.prompts.length > 0 || group.task?.needsYou === true;
 }
 
-/** The two sections Home draws, in the order it draws them. */
+/** The three sections Home draws, in the order it draws them. */
 export interface FocusTaskSections {
   readonly needsYou: ReadonlyArray<FocusTaskGroup>;
+  /** An agent or a job is at work in each. */
   readonly running: ReadonlyArray<FocusTaskGroup>;
+  /** Nothing at work, only a browser page left open. */
+  readonly waiting: ReadonlyArray<FocusTaskGroup>;
 }
 
 /**
@@ -200,11 +203,14 @@ export function selectTaskSections(
 ): FocusTaskSections {
   const needsYou: FocusTaskGroup[] = [];
   const running: FocusTaskGroup[] = [];
+  const waiting: FocusTaskGroup[] = [];
   for (const group of groups) {
     if (taskGroupNeedsYou(group)) needsYou.push(group);
+    else if (group.task === null && group.jobs.length === 0)
+      waiting.push(group);
     else running.push(group);
   }
-  return { needsYou, running };
+  return { needsYou, running, waiting };
 }
 
 /**

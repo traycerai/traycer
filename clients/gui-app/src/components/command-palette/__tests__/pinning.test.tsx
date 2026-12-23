@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { CommandPaletteRoot } from "@/providers/command-palette-provider";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -85,11 +86,32 @@ describe("pinning in palette shell", () => {
     const pinButton = await screen.findByTestId(
       "command-palette-pin-action:app.history.open",
     );
-    fireEvent.pointerDown(pinButton);
+    fireEvent.click(pinButton);
     expect(useCommandPaletteStore.getState().pinnedIds).toContain(
       "action:app.history.open",
     );
   });
+
+  it.each([[[]], [["help:keybindings"]]])(
+    "finds the keybindings row by its aliases run together, with %j pinned",
+    async (pinnedIds) => {
+      useCommandPaletteStore.setState({ pinnedIds });
+      render(wrap(<div>app</div>));
+      act(() => {
+        useCommandPaletteStore.getState().setOpen(true);
+      });
+      fireEvent.change(await screen.findByRole("combobox"), {
+        target: { value: "kbsc" },
+      });
+      await waitFor(() => {
+        expect(
+          screen
+            .getAllByRole("option")
+            .map((option) => option.getAttribute("data-value")),
+        ).toContain("help:keybindings Open keybindings reference");
+      });
+    },
+  );
 
   it("clicking pin on an already-pinned item removes it", async () => {
     useCommandPaletteStore.setState({ pinnedIds: ["action:app.history.open"] });
@@ -100,7 +122,7 @@ describe("pinning in palette shell", () => {
     const pinButton = await screen.findByTestId(
       "command-palette-pin-action:app.history.open",
     );
-    fireEvent.pointerDown(pinButton);
+    fireEvent.click(pinButton);
     expect(useCommandPaletteStore.getState().pinnedIds).not.toContain(
       "action:app.history.open",
     );
@@ -139,7 +161,7 @@ describe("pinning in palette shell", () => {
       unmount();
       useCommandPaletteStore.setState({ open: true, recentIds: [] });
       render(palette);
-      fireEvent.pointerDown(
+      fireEvent.click(
         await screen.findByTestId(`command-palette-pin-${rowId}`),
       );
       expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
@@ -155,7 +177,7 @@ describe("pinning in palette shell", () => {
     });
     render(wrap(<div>app</div>));
     expect(await screen.findAllByText("Open history")).toHaveLength(1);
-    fireEvent.pointerDown(
+    fireEvent.click(
       screen.getByTestId("command-palette-pin-action:app.history.open"),
     );
     expect(useCommandPaletteStore.getState().pinnedIds).toEqual(["x:1"]);
@@ -167,7 +189,7 @@ describe("pinning in palette shell", () => {
       pinnedIds: ["nav:epics", "action:app.history.open", "x:1", "x:2", "x:3"],
     });
     render(wrap(<div>app</div>));
-    fireEvent.pointerDown(
+    fireEvent.click(
       await screen.findByTestId("command-palette-pin-nav:settings"),
     );
     expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
@@ -197,7 +219,7 @@ describe("pinning in palette shell", () => {
     );
     expect(screen.queryByText(/^Unpin/)).toBeNull();
 
-    fireEvent.pointerDown(settingsPin);
+    fireEvent.click(settingsPin);
     const missing = await screen.findByRole("group", {
       name: "Pinned, not available here",
     });
@@ -214,9 +236,7 @@ describe("pinning in palette shell", () => {
     ]);
     fireEvent.click(within(missing).getByText("Unpin a task"));
     expect(useCommandPaletteStore.getState().open).toBe(true);
-    fireEvent.pointerDown(
-      screen.getByTestId("command-palette-pin-nav:settings"),
-    );
+    fireEvent.click(screen.getByTestId("command-palette-pin-nav:settings"));
     expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
       "nav:epics",
       "composer:switch-provider",
@@ -263,9 +283,45 @@ describe("pinning in palette shell", () => {
     const pinButton = await screen.findByTestId(
       "command-palette-pin-action:app.history.open",
     );
-    fireEvent.pointerDown(pinButton);
+    fireEvent.click(pinButton);
     // Palette stays open - dispatch closes on success. Pin alone
     // must not close.
     expect(useCommandPaletteStore.getState().open).toBe(true);
   });
+
+  it.each(["{Enter}", " "])(
+    "%j on a focused pin pins or unpins its own row, runs nothing, and keeps the focus",
+    async (key) => {
+      const user = userEvent.setup();
+      useCommandPaletteStore.setState({
+        open: true,
+        pinnedIds: ["action:app.history.open", "nav:settings"],
+      });
+      render(wrap(<div>app</div>));
+      const pinOf = (id: string) =>
+        screen.getByTestId(`command-palette-pin-${id}`);
+      await screen.findByTestId("command-palette-pin-nav:settings");
+      // Another row than the pin's is the selected one.
+      const selected = screen.getAllByRole("option", { selected: true });
+      expect(selected).toHaveLength(1);
+      expect(selected[0].contains(pinOf("nav:settings"))).toBe(false);
+
+      pinOf("nav:settings").focus();
+      await user.keyboard(key);
+
+      const state = useCommandPaletteStore.getState();
+      expect(state.pinnedIds).toEqual(["action:app.history.open"]);
+      expect(state.open).toBe(true);
+      expect(state.recentIds).toEqual([]);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(pinOf("nav:settings")),
+      );
+
+      await user.keyboard(key);
+      expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
+        "action:app.history.open",
+        "nav:settings",
+      ]);
+    },
+  );
 });

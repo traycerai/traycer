@@ -170,7 +170,7 @@ describe("<LiveSandboxStatusRow /> a confirmation across a read-only spell", () 
       screen.getByRole("button", { name: "Actions for build-box" }),
     );
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Destroy" }),
+      await screen.findByRole("menuitem", { name: "Destroy sandbox…" }),
     );
     expect((await screen.findByRole("dialog")).textContent).toContain(
       "Destroy build-box?",

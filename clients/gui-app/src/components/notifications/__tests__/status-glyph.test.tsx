@@ -15,19 +15,14 @@ afterEach(() => cleanup());
 const TONE_CASES: ReadonlyArray<readonly [string, IndicatorTone, string]> = [
   ["done", DONE_TONE, "lucide-message-square-check"],
   ["failure", FAILURE_TONE, "lucide-message-square-x"],
-];
-
-/** What waits on the person, whichever way it asks. */
-const WAITING_TONES: ReadonlyArray<IndicatorTone> = [
-  INTERVIEW_TONE,
-  APPROVAL_TONE,
-  NOTIFICATION_STATUS_TONES.browser,
+  ["interview", INTERVIEW_TONE, "lucide-message-square-question-mark"],
+  ["approval", APPROVAL_TONE, "lucide-message-square-warning"],
+  ["browser", NOTIFICATION_STATUS_TONES.browser, "lucide-globe-alert"],
 ];
 
 /** Every branch, keyed by the `data-status-glyph` value it draws. */
 const STATUS_CASES: ReadonlyArray<readonly [string, StatusGlyphStatus]> = [
   ...TONE_CASES.map(([, tone]) => [tone.testId, tone] as const),
-  ...WAITING_TONES.map((tone) => [tone.testId, tone] as const),
   ["running", "running"],
   ["background", "background"],
 ];
@@ -52,24 +47,6 @@ describe("StatusGlyph", () => {
       expect(glyph?.classList.contains(tone.className)).toBe(true);
     },
   );
-
-  it("draws one amber dot for everything that waits on the person", () => {
-    const { container } = render(
-      WAITING_TONES.map((tone) => (
-        <StatusGlyph
-          key={tone.testId}
-          status={tone}
-          className="size-3"
-          testId={undefined}
-          label={null}
-        />
-      )),
-    );
-    expect(container.querySelectorAll(".bg-warning")).toHaveLength(
-      WAITING_TONES.length,
-    );
-    expect(container.querySelector("svg")).toBeNull();
-  });
 
   it.each(STATUS_CASES)(
     "hides the %s glyph from assistive tech when label is null",

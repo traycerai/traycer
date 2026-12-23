@@ -557,7 +557,11 @@ async function confirmOnCard(
       name: `Actions for ${sandboxId}`,
     }),
   );
-  await userEvent.click(await screen.findByRole("menuitem", { name: label }));
+  await userEvent.click(
+    await screen.findByRole("menuitem", {
+      name: verb === "destroy" ? "Destroy sandbox…" : label,
+    }),
+  );
   // A wake acts at once, as Settings' does.
   if (verb === "resume" || verb === "start") return;
   const dialog = await screen.findByRole("dialog", {
@@ -637,7 +641,9 @@ describe("the sandbox card", () => {
     expect(actions.contains(select)).toBe(false);
     await userEvent.click(actions);
     expect(screen.getByRole("menuitem", { name: "Suspend" })).toBeDefined();
-    expect(screen.getByRole("menuitem", { name: "Destroy" })).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+    ).toBeDefined();
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
     await userEvent.click(screen.getByRole("menuitem", { name: "Suspend" }));
     expect(
@@ -655,57 +661,57 @@ describe("the sandbox card", () => {
       {
         id: "sbx-awake",
         overrides: { state: "awake" },
-        offered: ["Open", "Suspend", "Destroy"],
+        offered: ["Open", "Suspend", "Destroy sandbox…"],
       },
       {
         id: "sbx-burst",
         overrides: { state: "awake", burst: true },
-        offered: ["Open", "Suspend", "Destroy"],
+        offered: ["Open", "Suspend", "Destroy sandbox…"],
       },
       {
         id: "sbx-unconfigured",
         overrides: { state: "awake", guestConfigured: false },
-        offered: ["Open", "Stop", "Destroy"],
+        offered: ["Open", "Stop", "Destroy sandbox…"],
       },
       {
         id: "sbx-burst-unconfigured",
         overrides: { state: "awake", burst: true, guestConfigured: false },
-        offered: ["Open", "Stop", "Destroy"],
+        offered: ["Open", "Stop", "Destroy sandbox…"],
       },
       {
         id: "sbx-frozen",
         overrides: { state: "awake", frozen: true },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-suspended",
         overrides: { state: "suspended" },
-        offered: ["Open", "Resume", "Destroy"],
+        offered: ["Open", "Resume", "Destroy sandbox…"],
       },
       {
         id: "sbx-burst-suspended",
         overrides: { state: "suspended", burst: true },
-        offered: ["Open", "Resume", "Destroy"],
+        offered: ["Open", "Resume", "Destroy sandbox…"],
       },
       {
         id: "sbx-stopped",
         overrides: { state: "stopped" },
-        offered: ["Open", "Start", "Destroy"],
+        offered: ["Open", "Start", "Destroy sandbox…"],
       },
       {
         id: "sbx-frozen-suspended",
         overrides: { state: "suspended", frozen: true },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-suspending",
         overrides: { state: "suspending" },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-stopping",
         overrides: { state: "stopping" },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-destroying",
@@ -715,12 +721,12 @@ describe("the sandbox card", () => {
       {
         id: "sbx-creating",
         overrides: { state: "creating" },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-failed",
         overrides: { state: "failed" },
-        offered: ["Open", "Destroy"],
+        offered: ["Open", "Destroy sandbox…"],
       },
       {
         id: "sbx-automation",
@@ -1136,7 +1142,7 @@ describe("the sandbox card", () => {
       await screen.findByRole("button", { name: "Actions for sbx-destroy" }),
     );
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Destroy" }),
+      await screen.findByRole("menuitem", { name: "Destroy sandbox…" }),
     );
     const dialog = await screen.findByRole("dialog", {
       name: "Destroy sbx-destroy?",
@@ -1337,12 +1343,14 @@ describe("the sandbox card", () => {
       }),
     );
     expect(screen.queryByRole("menuitem", { name: "Resume" })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Destroy" })).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+    ).toBeDefined();
   });
 
   it.each([
-    { role: "admin", offered: ["Open", "Destroy"] },
-    { role: "editor", offered: ["Open", "Resume", "Destroy"] },
+    { role: "admin", offered: ["Open", "Destroy sandbox…"] },
+    { role: "editor", offered: ["Open", "Resume", "Destroy sandbox…"] },
   ] as const)(
     "offers Resume on a team's out-of-credits sandbox as Settings does to its $role",
     async ({ role, offered }) => {
@@ -1387,7 +1395,9 @@ describe("the sandbox card", () => {
       expect(screen.queryByRole("menuitem", { name: "Resume" }) !== null).toBe(
         offered.some((label) => label === "Resume"),
       );
-      expect(screen.getByRole("menuitem", { name: "Destroy" })).toBeDefined();
+      expect(
+        screen.getByRole("menuitem", { name: "Destroy sandbox…" }),
+      ).toBeDefined();
     },
   );
 });

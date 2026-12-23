@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Moon } from "lucide-react";
+import { ChevronRight, Moon } from "lucide-react";
 import type { MentionMenuEntry } from "@/lib/composer/mentions";
 
+import { MiddleTruncatedText } from "@/components/ui/middle-truncated-text";
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { formatCompactRelativeTime } from "@/lib/relative-time";
 export type { MentionMenuEntry } from "@/lib/composer/mentions";
@@ -31,6 +33,9 @@ export interface MentionMenuItemProps {
 export function MentionMenuItem(props: MentionMenuItemProps) {
   const { entry } = props;
   const trailing = entry.detail || entry.description;
+  // A path is told apart by its ends: the name's extension, and the folders
+  // nearest to it.
+  const isPath = entry.preview?.kind === "path";
   return (
     <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
       <span className="shrink-0">{entry.icon}</span>
@@ -41,9 +46,22 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
           {entry.labelPrefix}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
-        {entry.label}
-      </span>
+      {isPath ? (
+        <span className="min-w-0 flex-1 text-ui-sm font-medium text-foreground">
+          <MiddleTruncatedText
+            text={entry.label}
+            className={undefined}
+            data-testid={undefined}
+          />
+        </span>
+      ) : (
+        <span
+          data-mention-label=""
+          className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground"
+        >
+          {entry.label}
+        </span>
+      )}
       {entry.archived ? (
         // Mirrors the sidebar's archived marker (semibold, muted). A separate
         // element rather than text inside `detail`, so it can never truncate
@@ -79,9 +97,15 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
           sideOffset={undefined}
           align={undefined}
         >
-          <span className="min-w-0 shrink max-w-[45%] truncate text-ui-xs text-muted-foreground">
-            {trailing}
-          </span>
+          {isPath ? (
+            <StartTruncatedText className="min-w-0 max-w-[45%] shrink text-ui-xs text-muted-foreground">
+              {trailing}
+            </StartTruncatedText>
+          ) : (
+            <span className="min-w-0 max-w-[45%] shrink truncate text-ui-xs text-muted-foreground">
+              {trailing}
+            </span>
+          )}
         </TooltipWrapper>
       ) : null}
       {entry.updatedAt !== null ? (
@@ -90,6 +114,12 @@ export function MentionMenuItem(props: MentionMenuItemProps) {
         // DIFFERENT Agent - without the key, the frozen label would keep the
         // previous occupant's time.
         <MentionRowTime key={entry.id} timestamp={entry.updatedAt} />
+      ) : null}
+      {entry.action.kind === "navigate" ? (
+        <ChevronRight
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
       ) : null}
     </div>
   );

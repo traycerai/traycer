@@ -61,7 +61,7 @@ Worktree changes apply to the next agent turn. If Traycer needs to create or set
 
 Existing worktrees are useful when you already have a checkout for a branch and want Traycer to use that folder instead of creating another one.
 
-Pick **Existing worktree** in the folder's run location menu, then choose a worktree from the list. Each entry shows its branch, its path, and how many uncommitted changes it has. With more than five worktrees, a **Search worktrees** box appears.
+Open the folder's run location menu and choose one under **Existing worktrees**. Each entry shows its branch, its path, and how many uncommitted changes it has. With more than five worktrees, a **Search worktrees** box appears.
 
 When you select an existing worktree:
 
@@ -71,7 +71,7 @@ When you select an existing worktree:
 
 ## Setup and Teardown
 
-A repository can run a **setup script** in each new worktree, for example to install dependencies, and a **teardown script** before a worktree is removed. You edit both, and the repository's branch prefix, with the gear **Repository settings** button on the folder's row in the workspace picker. They are stored in the repository's `.traycer/environment.json`.
+A repository can run a **setup script** in each new worktree, for example to install dependencies, and a **teardown script** before a worktree is removed. You edit both, and the repository's branch prefix, with the gear **Repository settings** button on the folder's row in the workspace picker. **Branch prefix…** under a new worktree's branch opens the same settings. They are stored in the repository's `.traycer/environment.json`.
 
 While Traycer creates and sets up a worktree, the agent shows a setup card: **Creating worktree**, **Setting up worktree**, then **Worktree ready**. If something goes wrong, the card shows **Setup failed**, **Setup cancelled**, or **Worktree creation failed**, with **Open terminal** and **Retry setup** or **Retry creation**.
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Command,
   CommandInput,
@@ -65,10 +65,10 @@ describe("Clear search from the keyboard", () => {
       await user.type(field, "zzz");
       expect(screen.queryByText("Release notes")).toBeNull();
 
+      // One of them, not the field's icon too.
+      const clear = screen.getByRole("button", { name: "Clear search" });
       await user.tab();
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "Clear search" }),
-      );
+      expect(document.activeElement).toBe(clear);
       await user.keyboard(key);
 
       expect(screen.getByText("Release notes")).toBeTruthy();
@@ -77,6 +77,60 @@ describe("Clear search from the keyboard", () => {
       expect(field).toHaveProperty("value", "rel");
     },
   );
+
+  it.each(["{Enter}", " "])(
+    "clears a field with matches with %j on its icon, and picks no row",
+    async (key) => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      render(
+        <Command>
+          <CommandInput aria-label="Search tabs" />
+          <CommandList>
+            <CommandItem value="Release notes" onSelect={onSelect}>
+              Release notes
+            </CommandItem>
+          </CommandList>
+        </Command>,
+      );
+      const field = screen.getByRole("combobox");
+      await user.type(field, "rel");
+
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Clear search" }),
+      );
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        "Clear search",
+      );
+      await user.keyboard(key);
+
+      expect(field).toHaveProperty("value", "");
+      expect(document.activeElement).toBe(field);
+      expect(onSelect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("has a press in the field that does the same, only while there is text", async () => {
+    const user = userEvent.setup();
+    render(
+      <Command>
+        <CommandInput aria-label="Search tabs" />
+        <CommandList>
+          <CommandItem value="Release notes">Release notes</CommandItem>
+        </CommandList>
+      </Command>,
+    );
+    const field = screen.getByRole("combobox");
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+    await user.type(field, "rel");
+
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+
+    expect(field).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(field);
+    expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+  });
 
   it("is a menu's own item, and leaves the menu open", async () => {
     const user = userEvent.setup();

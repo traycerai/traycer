@@ -91,6 +91,8 @@ export interface HomeFocusTaskGroupEntry {
    * shares of one task open independently. */
   readonly key: string;
   readonly group: FocusTaskGroup;
+  /** Nothing is at work on this row's host, and something is on another. */
+  readonly runsElsewhere: boolean;
   readonly stopAllHostLabel: string | null;
 }
 
@@ -108,6 +110,7 @@ export function HomeFocusTaskGroups(props: {
           actions={props.actions}
           expanded={props.disclosure.isExpanded(entry.key)}
           onToggle={() => props.disclosure.toggle(entry.key)}
+          runsElsewhere={entry.runsElsewhere}
           stopAllHostLabel={entry.stopAllHostLabel}
         />
       ))}
@@ -120,9 +123,15 @@ function HomeFocusTaskGroupRow(props: {
   readonly actions: HomeFocusRowActions;
   readonly expanded: boolean;
   readonly onToggle: () => void;
+  readonly runsElsewhere: boolean;
   readonly stopAllHostLabel: string | null;
 }): ReactNode {
   const { group, actions, expanded } = props;
+  const state = focusTaskState(
+    group.task,
+    group.prompts.length,
+    group.jobs.length,
+  );
   const title = focusTaskTitleOf(group.taskTitle);
   const body = selectTaskGroupBody(group);
   const hasBody =
@@ -205,7 +214,9 @@ function HomeFocusTaskGroupRow(props: {
             <TaskGroupSummary group={group} />
           </div>
           <RowStatus
-            state={focusTaskState(group.task, group.prompts.length)}
+            state={
+              state === "waiting" && props.runsElsewhere ? "elsewhere" : state
+            }
             detail={null}
           />
         </RowMetaLine>

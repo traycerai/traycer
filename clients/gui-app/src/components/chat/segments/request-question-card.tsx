@@ -157,6 +157,9 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
+  const answeredCount = answers.filter(
+    (answer) => answer.value.optionIds.length > 0 || answer.value.text !== null,
+  ).length;
   const send = (answerList: typeof answers | null): void => {
     setPressed(answerList === null ? "skip" : "send");
     if (session.requestAnswer(requestId, answerList) === null) return;
@@ -180,10 +183,7 @@ function OpenQuestionCard(props: {
       }}
       askedAt={props.askedAt}
       actions={{
-        canSend: answers.every(
-          (answer) =>
-            answer.value.optionIds.length > 0 || answer.value.text !== null,
-        ),
+        answeredCount,
         pending: session.busy ? pressed : null,
         onSend: () => send(answers),
         onSkip: () => send(null),
@@ -337,7 +337,7 @@ const NO_MENTION_ROOTS: AnswerMentionRoots = {
 
 /** A frozen card's footer does nothing. */
 const FROZEN_ACTIONS: CardActions = {
-  canSend: false,
+  answeredCount: 0,
   pending: null,
   onSend: () => undefined,
   onSkip: () => undefined,
@@ -526,7 +526,8 @@ function InterruptNow(props: {
 }
 
 interface CardActions {
-  readonly canSend: boolean;
+  /** How many questions have an answer; sending needs all of them. */
+  readonly answeredCount: number;
   /** The press whose answer is in flight; its button shows the spinner. */
   readonly pending: "send" | "skip" | null;
   readonly onSend: () => void;
@@ -568,7 +569,13 @@ function QuestionCardBody(props: {
   const titleIsLabel = input.title === null && shown.length === 1;
   const title = titleIsLabel ? shown[0].label : input.title;
   const next = (): void => setPage(safePage + 1);
-  const onEnter = enterAction(props.disabled, isLast, actions, next);
+  const onEnter = enterAction({
+    disabled: props.disabled,
+    isLast,
+    total: input.fields.length,
+    actions,
+    next,
+  });
   const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
@@ -635,7 +642,8 @@ function CardActionsRow(props: {
   readonly onNext: () => void;
 }): ReactNode {
   const { actions, frozen } = props;
-  const one = props.fields.length === 1;
+  const total = props.fields.length;
+  const one = total === 1;
   let sendLabel = one ? "Send answer" : "Send answers";
   if (frozen === "sent") sendLabel = one ? "Answer sent" : "Answers sent";
   return (
@@ -649,7 +657,7 @@ function CardActionsRow(props: {
             REQUEST_PRIMARY_TARGET,
             frozen === "sent" && "disabled:opacity-100",
           )}
-          disabled={props.disabled || !actions.canSend}
+          disabled={props.disabled || actions.answeredCount < total}
           onClick={actions.onSend}
         >
           {frozen === "sent" ? <Check aria-hidden /> : null}
@@ -674,6 +682,11 @@ function CardActionsRow(props: {
           Next
         </Button>
       )}
+      {one || frozen !== null ? null : (
+        <span className="text-ui-xs text-muted-foreground tabular-nums">
+          {actions.answeredCount} of {total} answered
+        </span>
+      )}
       <Button
         type="button"
         size="sm"
@@ -686,7 +699,7 @@ function CardActionsRow(props: {
         onClick={actions.onSkip}
       >
         {frozen === "skipped" ? <Check aria-hidden /> : null}
-        {skipLabel(frozen, props.paged)}
+        {skipLabel(frozen, total)}
         {actions.pending === "skip" ? (
           <AgentSpinningDots
             className={undefined}
@@ -700,20 +713,23 @@ function CardActionsRow(props: {
 }
 
 /** Enter in a typed answer presses the footer's primary button, while it is on. */
-function enterAction(
-  disabled: boolean,
-  isLast: boolean,
-  actions: CardActions,
-  next: () => void,
-): (() => void) | null {
-  if (disabled) return null;
-  if (!isLast) return next;
-  return actions.canSend ? actions.onSend : null;
+function enterAction(input: {
+  readonly disabled: boolean;
+  readonly isLast: boolean;
+  readonly total: number;
+  readonly actions: CardActions;
+  readonly next: () => void;
+}): (() => void) | null {
+  if (input.disabled) return null;
+  if (!input.isLast) return input.next;
+  const { answeredCount, onSend } = input.actions;
+  return answeredCount === input.total ? onSend : null;
 }
 
-function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
+function skipLabel(frozen: FrozenAnswer, total: number): string {
   if (frozen === "skipped") return "Skipped";
-  return paged ? "Skip all" : "Skip";
+  if (total === 2) return "Skip both";
+  return total === 1 ? "Skip" : "Skip all";
 }
 
 /** One field's control, with the agent's recommendation tagged beside it. */

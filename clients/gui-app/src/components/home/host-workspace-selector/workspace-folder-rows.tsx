@@ -128,7 +128,7 @@ export function WorkspaceFolderRows(props: {
     >
       <div className="@container flex min-w-0 flex-1 flex-col items-stretch gap-1.5">
         <div
-          className="grid w-full min-w-0 grid-cols-[1.5rem_minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,1.1fr)_auto] items-center gap-x-1.5 gap-y-1.5 @max-[28rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]"
+          className="grid w-full min-w-0 grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,auto)_auto] items-center gap-x-1.5 gap-y-1.5 @max-[24rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]"
           data-testid="workspace-folder-grid"
         >
           {items.map((item) => (

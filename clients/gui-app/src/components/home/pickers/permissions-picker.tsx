@@ -205,7 +205,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
       )}
       <DropdownMenuContent
         align="start"
-        className="min-w-[min(90vw,20rem)]"
+        className="w-[min(90vw,20rem)]"
         aria-describedby={
           dismissRemovedModesNotice === null ? undefined : removedModesNoticeId
         }

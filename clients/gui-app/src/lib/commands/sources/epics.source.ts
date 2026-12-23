@@ -137,6 +137,17 @@ function historyMatchKeywords(row: HistoryItem): ReadonlyArray<string> {
   ];
 }
 
+/** Where a task's work is and when it last moved, to tell same-named tasks apart. */
+function taskHint(row: HistoryItem | undefined): { hint?: string } {
+  if (row === undefined) return {};
+  const repo = row.linkedRepos.at(0)?.split("/").at(-1);
+  return {
+    hint: [repo, row.recentLabel ?? row.updatedLabel]
+      .filter(Boolean)
+      .join(" · "),
+  };
+}
+
 function buildOpenItem(
   epicId: string,
   name: string,
@@ -156,6 +167,7 @@ function buildOpenItem(
     scope: "epics",
     shortcut: null,
     actionId: null,
+    ...taskHint(row),
     run: (ctx) => ctx.router.navigateToEpic(epicId),
     subpage: null,
   };
@@ -175,6 +187,7 @@ function buildRecentItem(row: HistoryItem): CommandItem {
     scope: "epics",
     shortcut: null,
     actionId: null,
+    ...taskHint(row),
     run: (ctx) => ctx.router.navigateToEpic(epicId),
     subpage: null,
   };

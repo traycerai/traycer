@@ -27,6 +27,13 @@ import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { useOpenAgentTile } from "@/hooks/agent/use-open-agent-tile";
 import { cn } from "@/lib/utils";
 
+/** What each row's agent is doing, in the word its dot stands for. */
+function activityWord(activity: AgentRow["activity"]): string {
+  if (activity === "turn") return "Working";
+  if (activity === "background") return "Background work";
+  return "Idle";
+}
+
 function ActivityDot(props: {
   readonly activity: AgentRow["activity"];
   readonly agentId: string;
@@ -172,6 +179,9 @@ function AgentStopRow(props: {
           >
             {agent.title}
           </span>
+          <span className="shrink-0 text-ui-xs text-muted-foreground">
+            {activityWord(agent.activity)}
+          </span>
         </button>
       </TooltipWrapper>
       {self ? (
@@ -183,7 +193,7 @@ function AgentStopRow(props: {
           hostId={agent.hostId}
           label="Stop all"
           iconOnly
-          scope={null}
+          scope="this chat and its workers"
           testId="agent-stop-all"
         />
       ) : (
@@ -192,7 +202,7 @@ function AgentStopRow(props: {
             epicId={epicId}
             agentId={agent.id}
             hostId={agent.hostId}
-            label="Stop"
+            label={`Stop ${agent.title}`}
             iconOnly
             scope={null}
             testId={undefined}

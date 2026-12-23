@@ -48,6 +48,14 @@ export function HarnessModelPickerSearch(props: HarnessModelPickerSearchProps) {
         <InputGroupAddon>
           <Search />
         </InputGroupAddon>
+        {/* The placeholder names the provider until the first letter. */}
+        {value.length > 0 && providerLabel.length > 0 ? (
+          <InputGroupAddon align="inline-end" aria-hidden>
+            <span className="max-w-32 truncate text-ui-xs">
+              in {providerLabel}
+            </span>
+          </InputGroupAddon>
+        ) : null}
       </InputGroup>
     </div>
   );

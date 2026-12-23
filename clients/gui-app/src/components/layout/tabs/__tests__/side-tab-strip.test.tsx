@@ -1292,7 +1292,7 @@ describe("<SideTabStrip />", () => {
 
       const row = screen.getByTestId("tab-epic-e-alpha");
       const needs = within(row).getByTestId("side-tab-needs-you-ping");
-      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("");
+      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("1");
       expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
     });
 
@@ -4507,7 +4507,7 @@ describe("<SideTabStrip />", () => {
           };
         };
         expect(pills("e-alpha")).toEqual({
-          needs: ["", "1 needs you"],
+          needs: ["1", "1 needs you"],
           failed: null,
         });
         expect(pills("e-beta")).toEqual({
@@ -4515,7 +4515,7 @@ describe("<SideTabStrip />", () => {
           failed: ["1", "Failed"],
         });
         expect(pills("e-gamma")).toEqual({
-          needs: ["", "1 needs you"],
+          needs: ["1", "1 needs you"],
           failed: ["1", "Failed"],
         });
         expect(pills("e-delta")).toEqual({ needs: null, failed: null });
@@ -4649,7 +4649,7 @@ describe("<SideTabStrip />", () => {
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
           expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
           expect(ping.querySelector(".sr-only")?.textContent).toBe(
             "1 needs you",
           );
@@ -4683,7 +4683,7 @@ describe("<SideTabStrip />", () => {
             screen.getByTestId("tab-epic-e-alpha"),
           ).getByTestId("side-tab-needs-you-ping");
           expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
           expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
         } finally {
           disposeAllChatSessions();
@@ -4973,7 +4973,7 @@ describe("<SideTabStrip />", () => {
         expect(
           within(alpha).queryByTestId("side-tab-needs-you-ping"),
         ).toBeNull();
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
         const betaRenders = needsYouRenderProbe.rowCalls["e-beta"] ?? 0;
         const mapCalls = needsYouRenderProbe.countMapCalls;
 
@@ -4989,7 +4989,7 @@ describe("<SideTabStrip />", () => {
             within(alpha)
               .getByTestId("side-tab-needs-you-ping")
               .querySelector("[aria-hidden]")?.textContent,
-          ).toBe("");
+          ).toBe("1");
         });
         const alphaRendersAfterAdd =
           needsYouRenderProbe.rowCalls["e-alpha"] ?? 0;
@@ -5018,7 +5018,7 @@ describe("<SideTabStrip />", () => {
           betaRendersAfterAdd,
         );
         expect(needsYouRenderProbe.countMapCalls - mapCallsAfterAdd).toBe(1);
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("");
+        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
         expect(alpha.isConnected).toBe(true);
         expect(beta.isConnected).toBe(true);
         cleanup();

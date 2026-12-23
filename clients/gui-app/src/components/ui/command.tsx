@@ -2,11 +2,17 @@ import * as React from "react";
 import { Command as CommandPrimitive, useCommandState } from "cmdk";
 
 import { cn } from "@/lib/utils";
-import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
-import { SearchIcon, CheckIcon } from "lucide-react";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+} from "@/components/ui/input-group";
+import { SearchIcon, CheckIcon, XIcon } from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
+import { ClearSearchShownContext } from "@/components/ui/clear-search-context";
 import { NoMatchState } from "@/components/ui/empty-state";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { fitWholeRows } from "@/lib/dom/fit-whole-rows";
 import { mergeRefs } from "@/lib/merge-refs";
 
@@ -19,7 +25,14 @@ const CommandSearchContext = React.createContext<{
   readonly search: string;
   readonly setSearch: (search: string) => void;
   readonly clearRef: React.RefObject<(() => void) | null>;
-}>({ search: "", setSearch: () => undefined, clearRef: { current: null } });
+  /** The list says "Clear search" itself, so the field does not as well. */
+  readonly clearShown: boolean;
+}>({
+  search: "",
+  setSearch: () => undefined,
+  clearRef: { current: null },
+  clearShown: false,
+});
 
 function Command({
   className,
@@ -48,25 +61,28 @@ function Command({
 }) {
   const [search, setSearch] = React.useState("");
   const clearRef = React.useRef<(() => void) | null>(null);
+  const [clearShown, setClearShown] = React.useState(false);
   const heldSearch = React.useMemo(
-    () => ({ search, setSearch, clearRef }),
-    [search],
+    () => ({ search, setSearch, clearRef, clearShown }),
+    [search, clearShown],
   );
   return (
     <CommandSearchContext value={heldSearch}>
-      <CommandPrimitive
-        data-slot="command"
-        data-variant={variant}
-        data-selection={selection}
-        className={cn(
-          "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
-          variant === "embedded" || variant === "opener"
-            ? "bg-transparent p-0"
-            : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
-          className,
-        )}
-        {...props}
-      />
+      <ClearSearchShownContext value={setClearShown}>
+        <CommandPrimitive
+          data-slot="command"
+          data-variant={variant}
+          data-selection={selection}
+          className={cn(
+            "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
+            variant === "embedded" || variant === "opener"
+              ? "bg-transparent p-0"
+              : "rounded-xl bg-[var(--command-surface-background,var(--popover))] p-1",
+            className,
+          )}
+          {...props}
+        />
+      </ClearSearchShownContext>
     </CommandSearchContext>
   );
 }
@@ -79,12 +95,13 @@ function CommandInput({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input> & {
   /**
-   * Optional leading affordance rendered in place of the search icon - e.g. a
-   * back button when the surface has drilled into a sub-page.
+   * Optional leading affordance before the search icon - e.g. a back button
+   * when the surface has drilled into a sub-page.
    */
   leading?: React.ReactNode;
 }) {
   const held = React.use(CommandSearchContext);
+  const hasLeading = leading !== undefined && leading !== null;
   const changeSearch = (next: string): void => {
     held.setSearch(next);
     onValueChange?.(next);
@@ -93,7 +110,10 @@ function CommandInput({
   return (
     <div
       data-slot="command-input-wrapper"
-      className="p-1 pb-0 group-data-[variant=opener]/command:p-0"
+      className={cn(
+        "p-1 pb-0 group-data-[variant=opener]/command:p-0",
+        hasLeading && "@container",
+      )}
     >
       <InputGroup
         variant="search"
@@ -110,10 +130,43 @@ function CommandInput({
           {...props}
         />
         <InputGroupAddon>
-          {leading ?? (
-            <SearchIcon className="size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100" />
-          )}
+          {leading}
+          <SearchIcon
+            className={cn(
+              "size-4 shrink-0 opacity-50 group-data-[variant=opener]/command:opacity-100",
+              // Beside a Back button in a narrow pane, the words need its room.
+              hasLeading && "@max-[16rem]:hidden",
+            )}
+          />
         </InputGroupAddon>
+        {(value ?? held.search) === "" || held.clearShown ? null : (
+          <InputGroupAddon align="inline-end">
+            <TooltipWrapper
+              label="Clear search"
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <InputGroupButton
+                size="icon-xs"
+                aria-label="Clear search"
+                // Enter here clears; the list would take it as its own pick.
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  changeSearch("");
+                  event.currentTarget
+                    .closest('[data-slot="input-group"]')
+                    ?.querySelector("input")
+                    ?.focus();
+                }}
+              >
+                <XIcon />
+              </InputGroupButton>
+            </TooltipWrapper>
+          </InputGroupAddon>
+        )}
       </InputGroup>
     </div>
   );

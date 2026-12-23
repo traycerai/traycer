@@ -28,6 +28,52 @@ describe("paletteFilter", () => {
     expect(paletteFilter(value, "/Users/me/other/baz.ts", keywords)).toBe(0);
   });
 
+  it("matches a word in one of the row's texts, whole or shortened", () => {
+    const row = "epic:1 Report an issue";
+    expect(paletteFilter(row, "report", ["bug"])).toBeGreaterThan(0);
+    expect(paletteFilter(row, "issue report", ["bug"])).toBe(0);
+    expect(paletteFilter(row, "rpt iss", ["bug"])).toBeGreaterThan(0);
+    expect(paletteFilter(value, "cmpfoo", keywords)).toBeGreaterThan(0);
+  });
+
+  it("drops a row whose letters only line up across several of its texts", () => {
+    expect(
+      paletteFilter("app.tab.reopen Reopen closed tab", "report", [
+        "restore",
+        "tab",
+      ]),
+    ).toBe(0);
+  });
+
+  it("reads a row's one-word aliases together, in letters enough to mean them", () => {
+    const report = ["help", "bug", "report", "feedback", "issue", "github"];
+    const keys = ["help", "keybindings", "shortcuts", "hotkeys"];
+    const reportRow = "help:report-issue Report issue";
+    const keysRow = "help:keybindings Open keybindings reference";
+    expect(paletteFilter(reportRow, "bugreport", report)).toBeGreaterThan(0);
+    expect(paletteFilter(keysRow, "kbsc", keys)).toBeGreaterThan(0);
+    // One letter from each alias would find almost any row.
+    expect(
+      paletteFilter("epic:1 Weekly sync", "ter", ["task", "epic", "recent"]),
+    ).toBe(0);
+    // An abbreviation begins where a word does.
+    expect(
+      paletteFilter("customize:layout-settings Layout settings", "ayt", [
+        "layout",
+      ]),
+    ).toBe(0);
+  });
+
+  // Trying every way to take the letters from the repeated words never ends.
+  it("answers a long title of repeated words at once", () => {
+    const title = `epic:1 ${"retry the carrier retry ".repeat(60)}`;
+    expect(paletteFilter(title, "rtcrrtcrrtcrz", [title])).toBe(0);
+    expect(paletteFilter(title, "rtcrrtcrrtcr", [title])).toBeGreaterThan(0);
+    expect(paletteFilter(`${title} zebra`, "zebra", [title])).toBeGreaterThan(
+      0,
+    );
+  });
+
   it("does not rescue non-path queries", () => {
     expect(paletteFilter(value, "zzz", keywords)).toBe(0);
   });

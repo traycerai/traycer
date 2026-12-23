@@ -398,11 +398,11 @@ function chatRow(group: HTMLElement, agentId: string): HTMLElement {
   return found;
 }
 
-function sectionOf(name: "needs-you" | "running"): HTMLElement {
+function sectionOf(name: "needs-you" | "running" | "waiting"): HTMLElement {
   return screen.getByTestId(`home-focus-section-${name}`);
 }
 
-function headingOf(name: "needs-you" | "running"): string {
+function headingOf(name: "needs-you" | "running" | "waiting"): string {
   return screen.getByTestId(`home-focus-section-${name}-heading`).textContent;
 }
 
@@ -485,7 +485,7 @@ describe("<HomeFocusView /> section headings", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
     expect(headingOf("needs-you")).toBe("Needs you · 1");
-    expect(headingOf("running")).toBe("Running · 2");
+    expect(headingOf("running")).toBe("Running tasks · 2");
   });
 
   it("keeps every caption out of the heading and on its own line", () => {
@@ -494,7 +494,7 @@ describe("<HomeFocusView /> section headings", () => {
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(headingOf("running")).toBe("Running · 1");
+    expect(headingOf("running")).toBe("Running tasks · 1");
     expect(
       screen
         .getAllByTestId("home-focus-section-running-caption")
@@ -560,15 +560,12 @@ describe("<HomeFocusView /> summary line", () => {
     ).toEqual(["1 need you", "2 running"]);
   });
 
-  it("omits a segment whose count is zero", () => {
+  it("leaves one section's count to its heading", () => {
     modelMock.value = model({ tasks: [taskRow({ epicId: "epic-a" })] });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(
-      screen
-        .getAllByTestId("home-focus-summary-segment")
-        .map((element) => element.getAttribute("data-segment")),
-    ).toEqual(["running"]);
+    expect(headingOf("running")).toBe("Running tasks · 1");
+    expect(screen.queryByTestId("home-focus-summary")).toBeNull();
   });
 
   it("points each segment at a section that is actually mounted", () => {
@@ -589,7 +586,10 @@ describe("<HomeFocusView /> summary line", () => {
 
   it("counts an unplaced prompt in the Needs you segment", () => {
     modelMock.value = model({
-      tasks: [taskRow({ epicId: "epic-a", needsYou: true })],
+      tasks: [
+        taskRow({ epicId: "epic-a", needsYou: true }),
+        taskRow({ epicId: "epic-b" }),
+      ],
       prompts: [promptRow({ epicId: null, taskTitle: null })],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
@@ -598,7 +598,7 @@ describe("<HomeFocusView /> summary line", () => {
       screen
         .getAllByTestId("home-focus-summary-segment")
         .map((element) => element.textContent),
-    ).toEqual(["2 need you"]);
+    ).toEqual(["2 need you", "1 running"]);
     expect(headingOf("needs-you")).toBe("Needs you · 2");
   });
 });
@@ -2009,17 +2009,26 @@ describe("<HomeFocusView /> status column", () => {
     );
   });
 
-  it("gives a task with no agent of its own the waiting state", () => {
+  it("counts a task with only an open page as waiting, and one with a job as running", () => {
     modelMock.value = model({
-      background: [backgroundRow({ epicId: "epic-idle", chatId: "chat-1" })],
+      background: [backgroundRow({ epicId: "epic-job", chatId: "chat-1" })],
+      browsers: [browserRow({ epicId: "epic-page" })],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    expect(
-      within(taskGroup("epic-idle"))
+    const stateOf = (epicId: string): string | null =>
+      within(taskGroup(epicId))
         .getAllByTestId("home-focus-row-status")[0]
-        .getAttribute("data-state"),
-    ).toBe("waiting");
+        .getAttribute("data-state");
+    expect(stateOf("epic-job")).toBe("background");
+    expect(stateOf("epic-page")).toBe("waiting");
+    expect(headingOf("running")).toBe("Running tasks · 1");
+    expect(headingOf("waiting")).toBe("Waiting tasks · 1");
+    expect(
+      screen
+        .getAllByTestId("home-focus-summary-segment")
+        .map((segment) => segment.textContent),
+    ).toEqual(["1 running", "1 waiting"]);
   });
 
   it("shows an agent's word with no duration, since the plane has no start time", () => {
@@ -2302,6 +2311,66 @@ describe("<HomeFocusView /> host grouping", () => {
     ).toEqual(["a", "b"]);
   });
 
+  it.each([
+    {
+      work: "an agent",
+      tasks: [
+        taskRow({
+          epicId: "epic-shared",
+          agents: [agentRow({ agentId: "a", hostId: "host-local" })],
+        }),
+      ],
+      background: [],
+      states: ["turn", "elsewhere"],
+    },
+    {
+      work: "a job",
+      tasks: [],
+      background: [
+        backgroundRow({ epicId: "epic-shared", hostId: "host-local" }),
+      ],
+      states: ["background", "elsewhere"],
+    },
+  ])(
+    "counts a task once that has $work on one host and only a page on another",
+    ({ tasks, background, states }) => {
+      twoHosts();
+      modelMock.value = model({
+        tasks,
+        background,
+        browsers: [
+          browserRow({ epicId: "epic-shared", hostId: "host-remote" }),
+          browserRow({
+            epicId: "epic-page",
+            tabId: "page",
+            hostId: "host-remote",
+          }),
+        ],
+      });
+      render(<HomeFocusView />, { wrapper: HostRuntime });
+
+      expect(headingOf("running")).toBe("Running tasks · 1");
+      expect(headingOf("waiting")).toBe("Waiting tasks · 1");
+      expect(
+        screen
+          .getAllByTestId("home-focus-summary-segment")
+          .map((segment) => [segment.textContent, segment.dataset.hosts]),
+      ).toEqual([
+        ["1 running", "Laptop 1"],
+        ["1 waiting", "Remote Box 1"],
+      ]);
+      expect(
+        within(sectionOf("running"))
+          .getAllByTestId("home-focus-task-group")
+          .map((group) =>
+            within(group)
+              .getByTestId("home-focus-row-status")
+              .getAttribute("data-state"),
+          ),
+      ).toEqual(states);
+    },
+  );
+
   it("gives each host's share of one task its own body id", () => {
     // The two slices carry the SAME `epicId`, so an id derived from it put two
     // elements in the document under one id and left both twisties'
@@ -2482,11 +2551,12 @@ describe("<HomeFocusView /> host grouping", () => {
           epicId: "epic-there",
           agents: [agentRow({ agentId: "b", hostId: "host-remote" })],
         }),
+        taskRow({ epicId: "epic-asking", needsYou: true }),
       ],
     });
     render(<HomeFocusView />, { wrapper: HostRuntime });
 
-    const segment = screen.getByTestId("home-focus-summary-segment");
+    const segment = screen.getAllByTestId("home-focus-summary-segment")[1];
     expect(segment.textContent).toBe("2 running");
     expect(segment.getAttribute("data-hosts")).toBe("Laptop 1 · Remote Box 1");
   });
@@ -3234,7 +3304,7 @@ describe("<HomeFocusView /> a split task with a prompt on one host", () => {
         .getAllByTestId("home-focus-section-needs-you-group-label")
         .map((element) => element.textContent),
     ).toEqual(["Box A · 1", "Box B · 1"]);
-    expect(headingOf("needs-you")).toBe("Needs you · 2");
+    expect(headingOf("needs-you")).toBe("Needs you · 1");
 
     // The prompt is under B's reviewer chat, and A's slice carries neither the
     // row nor the badge.

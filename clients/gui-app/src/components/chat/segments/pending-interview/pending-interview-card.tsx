@@ -279,7 +279,7 @@ function InterviewProgress(props: InterviewProgressProps) {
   if (props.total === 0) return null;
   return (
     <div className="text-ui-xs text-muted-foreground">
-      Answered {props.answeredCount}/{props.total}
+      {props.answeredCount} of {props.total} answered
     </div>
   );
 }

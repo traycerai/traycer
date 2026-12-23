@@ -562,7 +562,9 @@ describe("<ChatLowerDock />", () => {
       name: /Background.*1 running/,
     });
     expect(backgroundPanel).not.toBeNull();
-    const stopAll = screen.getByRole("button", { name: "Stop all" });
+    const stopAll = screen.getByRole("button", {
+      name: "Stop all background tasks",
+    });
     fireEvent.click(stopAll);
     expect(onBackgroundItemsStopAll).toHaveBeenCalledTimes(1);
 

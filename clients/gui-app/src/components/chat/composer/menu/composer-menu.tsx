@@ -354,7 +354,7 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
         // and vertically, and size() writes a max-height no taller than that
         // area, which the column layout takes out of the list (CLAUDE.md
         // sizing).
-        className="pointer-events-auto fixed top-0 left-0 z-50 flex w-max min-w-[min(90vw,16rem)] max-w-[min(90vw,26rem)] flex-col overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-lg"
+        className="pointer-events-auto fixed top-0 left-0 z-50 flex w-max min-w-[min(90vw,18rem)] max-w-[min(90vw,26rem)] flex-col overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-lg"
       >
         <div
           // The marker Shift+Tab's explicit focus move targets (see
@@ -392,9 +392,9 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           ref={listRef}
           id={menuId}
           role="listbox"
-          // The first menu (mention categories, slash commands) stays compact:
-          // tall enough for the full category roster without a scrollbar,
-          // while typed-query results scroll behind the cap. A provider
+          // The first menu stays compact: tall enough for the full category
+          // roster without a scrollbar, while typed-query results and slash
+          // commands scroll behind the cap. A provider
           // submenu gets more room than root - several providers (files, the
           // GitHub sections) fill their 25-row result limit routinely, and a
           // roster reads better with more of it on screen - and its cap is
@@ -402,10 +402,8 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           // display shows more of the list instead of scrolling it behind a
           // fixed ceiling.
           className={cn(
-            "min-h-0 overflow-y-auto py-1",
-            kind === "mention" && step.kind === "provider"
-              ? "max-h-[70vh]"
-              : "max-h-[min(50vh,16rem)]",
+            "min-h-0 overflow-x-hidden overflow-y-auto py-1",
+            menuListMaxHeightClass(kind, step),
           )}
         >
           {/* One child, which `fitWholeRows` measures the rows in. */}
@@ -450,12 +448,32 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
           panelRef={previewPanelRef}
           listRef={listRef}
           activeIndex={activeIndex}
+          title={previewTitle(items, activeIndex, slashTrigger)}
           preview={activePreview}
           disabledReason={activeDisabledReason}
         />
       )}
     </>
   );
+}
+
+/** The preview is beside the list, so it names the command it describes. */
+function previewTitle(
+  items: ReadonlyArray<ComposerPickerItem>,
+  activeIndex: number,
+  slashTrigger: ComposerSlashTrigger | null,
+): string | null {
+  const active = activeIndex < 0 ? undefined : items.at(activeIndex);
+  if (active?.kind !== "slash") return null;
+  return `${slashTrigger ?? "/"}${active.command.name}`;
+}
+
+function menuListMaxHeightClass(
+  kind: "mention" | "slash" | null,
+  step: MentionFlowStep,
+): string {
+  if (kind !== "mention") return "max-h-[min(50vh,16rem)]";
+  return step.kind === "provider" ? "max-h-[70vh]" : "max-h-[min(60vh,25rem)]";
 }
 
 /**

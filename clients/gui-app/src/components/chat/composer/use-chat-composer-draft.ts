@@ -7,6 +7,8 @@ import {
   type RefObject,
 } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
+import { splitLeadingSideChatCommand } from "@/lib/chats/side-chat-command";
+import { annotationHasCrop } from "@/lib/composer/annotation-image-atoms";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -35,6 +37,7 @@ import {
   containsFileAttachments,
   containsPendingFileAttachment,
 } from "@/lib/composer/file-attachments";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
@@ -113,6 +116,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
   const draftHasText = useDraftContentFact(storedAddress, hasText);
+  const draftAsksAside = useDraftContentFact(storedAddress, asksAside);
+  const draftWordsAsideQuestion = useDraftContentFact(
+    storedAddress,
+    wordsAsideQuestion,
+  );
   const draftHasImageAtoms = useDraftContentFact(storedAddress, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(storedAddress, hasFiles);
   const draftHasPendingFile = useDraftContentFact(
@@ -126,6 +134,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
           .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
+  const draftHasCrops = useComposerDraftStore(
+    (state) =>
+      storedAddress !== undefined &&
+      selectComposerDraft(state.drafts, storedAddress)?.browserAnnotations.some(
+        annotationHasCrop,
+      ) === true,
+  );
   const ownerLifetime = useSyncExternalStore(
     subscribeDraftOwnerLifetime,
     readDraftOwnerLifetimeSnapshot,
@@ -281,6 +296,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     initialContent,
     initialSelection,
     draftHasText,
+    draftAsksAside,
+    draftAsksAsideQuestion:
+      draftWordsAsideQuestion || (draftAsksAside && draftHasCrops),
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,
@@ -312,6 +330,15 @@ const hasText = factPerDocument(
   (content) =>
     extractPlainTextFromComposerJSONContent(content).trim().length > 0,
 );
+/** Leads with `/btw`, so a submit starts a side conversation. */
+const asksAside = factPerDocument(
+  (content) => splitLeadingSideChatCommand(content) !== null,
+);
+/** The same with something of its own to ask, which a bare `/btw` has not. */
+const wordsAsideQuestion = factPerDocument((content) => {
+  const aside = splitLeadingSideChatCommand(content);
+  return aside !== null && contentIsSubmittable(aside.rest);
+});
 const hasImageAtoms = factPerDocument(containsImageAtoms);
 const hasFiles = factPerDocument(containsFileAttachments);
 const hasPendingFile = factPerDocument(containsPendingFileAttachment);

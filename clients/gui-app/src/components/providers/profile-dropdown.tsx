@@ -351,7 +351,7 @@ function ProfileDropdownView({
         sideOffset={4}
         container={contentContainer}
         className={cn(
-          "min-w-[var(--radix-dropdown-menu-trigger-width)]",
+          "w-(--radix-dropdown-menu-trigger-width) max-w-[var(--spacing-safe-dvw)]",
           picker !== null && "flex flex-col overflow-hidden",
         )}
         onCloseAutoFocus={(event) => {
@@ -788,34 +788,30 @@ function ProfileSelectionContents(props: {
       />
       <span className="flex min-w-0 flex-1 items-center gap-2">
         {terminalLine === null ? (
-          <span
-            className={cn(
-              "min-w-0 truncate",
-              nameGrows && !state.selected && "flex-1",
+          <span className={cn("flex min-w-0 flex-col", nameGrows && "flex-1")}>
+            <span className="truncate">{state.identity.label}</span>
+            {state.identity.badge === null ? null : (
+              <span className="truncate text-ui-xs text-muted-foreground">
+                {state.identity.badge}
+              </span>
             )}
-          >
-            {state.identity.label}
           </span>
         ) : (
-          <span
-            className={cn(
-              "flex min-w-0 flex-col",
-              nameGrows && !state.selected && "flex-1",
-            )}
-          >
+          <span className={cn("flex min-w-0 flex-col", nameGrows && "flex-1")}>
             <span className="truncate">{state.identity.label}</span>
             <span className="truncate text-overline text-muted-foreground">
               {terminalLine}
             </span>
           </span>
         )}
-        {state.selected ? <CheckIcon className="size-4" /> : null}
         {nameGrows ? null : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <ProfileOtherNameChips otherNames={otherNames} />
           </span>
         )}
-        <LocalSignInNote label={state.identity.badge} />
+        {terminalLine === null ? null : (
+          <LocalSignInNote label={state.identity.badge} />
+        )}
         {!props.grouped || props.enablementPending ? (
           <ProfileEnablementLabel
             enabled={profile.enabled}
@@ -840,6 +836,10 @@ function ProfileSelectionContents(props: {
         profileEnabled={profile.enabled}
         enablementPending={props.enablementPending}
       />
+      {/* Every row keeps the slot, so the check has its own column. */}
+      <span className="flex size-4 shrink-0 items-center justify-center">
+        {state.selected ? <CheckIcon className="size-4" aria-hidden /> : null}
+      </span>
     </span>
   );
 }

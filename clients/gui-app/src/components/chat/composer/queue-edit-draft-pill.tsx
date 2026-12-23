@@ -3,6 +3,10 @@ import { PencilLine, X } from "lucide-react";
 /** Beside the pill while a save-and-steer would only save: the edit changes folders. */
 export const QUEUE_EDIT_STEER_OFF_NOTE = "Can't steer: folders changed";
 
+/** Beside the pill while the text asks a side question, which takes the place of the queued message. */
+export const QUEUE_EDIT_SIDE_QUESTION_NOTE =
+  "Starting the side conversation removes this message from the queue";
+
 interface QueueEditDraftPillProps {
   readonly editingQueueItemId: string | null;
   readonly onCancel: (() => void) | null;

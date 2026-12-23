@@ -1,9 +1,9 @@
 /**
- * Pin icon shown next to a palette row's title. Hidden via
- * `display: none` when the row is not pinned, not hovered, and not
- * cmdk-selected so it reserves zero layout width - `opacity-0`
- * would still leave a ~24px gap between the title and the trailing
- * shortcut.
+ * Pin button in its own slot at the end of a palette row, left of the
+ * shortcut. The slot always keeps its width, so showing the button moves
+ * nothing. A pinned row shows a solid pin at rest; any other row shows an
+ * outline, only while it is hovered or cmdk-selected. `invisible`, not
+ * `opacity-0`: a tap there must run the row, not pin it.
  *
  * Keyboard users reach pin via cmdk's arrow-key selection, which
  * sets `data-selected` on the row; that's the second reveal
@@ -12,13 +12,28 @@
  * The host row passes `pinned` + `onToggle`; host reads
  * `command-palette-store` and calls `togglePin`.
  */
-import { Pin, PinOff } from "lucide-react";
+import { Pin } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface PinToggleProps {
   readonly itemId: string;
   readonly pinned: boolean;
   readonly onToggle: () => void;
+}
+
+/**
+ * A pin redraws its row in another group, which drops the focus: it goes to the
+ * row's new pin button, or to the search field where that one does not show.
+ */
+function keepFocus(palette: HTMLElement, itemId: string): void {
+  requestAnimationFrame(() => {
+    const pin = Array.from(
+      palette.querySelectorAll<HTMLElement>("[data-pin-of]"),
+    ).find((button) => button.dataset.pinOf === itemId);
+    pin?.focus();
+    if (pin !== undefined && pin.ownerDocument.activeElement === pin) return;
+    palette.querySelector<HTMLElement>("[cmdk-input]")?.focus();
+  });
 }
 
 export function PinToggle(props: PinToggleProps) {
@@ -29,26 +44,31 @@ export function PinToggle(props: PinToggleProps) {
       aria-pressed={pinned}
       aria-label={pinned ? "Unpin command" : "Pin command"}
       data-testid={`command-palette-pin-${itemId}`}
+      data-pin-of={itemId}
+      // The search field keeps the focus under a pointer.
       onPointerDown={(event) => {
-        // cmdk intercepts clicks on rows to fire `onSelect`; run
-        // the toggle on pointerdown before that handler + stop
-        // propagation so pin actions don't also dispatch the
-        // command.
         event.preventDefault();
         event.stopPropagation();
-        onToggle();
       }}
-      // A refused pin leaves the row in place, so the click that follows the
-      // press would still reach it and run the command.
-      onClick={(event) => event.stopPropagation()}
+      // cmdk runs the selected row's command on any Enter that reaches it, and
+      // the row under this button on any click.
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        const palette = event.currentTarget.closest<HTMLElement>("[cmdk-root]");
+        onToggle();
+        if (event.detail === 0 && palette !== null) keepFocus(palette, itemId);
+      }}
       className={cn(
-        "size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground group-data-[selected=true]/command-item:text-primary",
+        "inline-flex size-5 shrink-0 items-center justify-center rounded outline-none focus-visible:ring-2 focus-visible:ring-ring",
         pinned
-          ? "inline-flex text-foreground"
-          : "hidden group-hover/command-item:inline-flex group-data-[selected=true]/command-item:inline-flex",
+          ? "text-primary"
+          : "invisible text-muted-foreground group-hover/command-item:visible group-data-[selected=true]/command-item:visible hover:text-foreground",
       )}
     >
-      {pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+      <Pin className={cn("size-3.5", pinned && "fill-current")} />
     </button>
   );
 }

@@ -173,7 +173,7 @@ function personalHost(hostId: string): RunningHost {
   };
 }
 
-function renderHomeSection() {
+function renderHomeSection(folded: boolean) {
   const harness = mountTeamPage(personalPoolSource(), {
     "environment.host.list": () => ({ hosts: [] }),
     "environment.list": () => ({
@@ -198,7 +198,7 @@ function renderHomeSection() {
   });
   return render(
     <harness.Wrapper>
-      <HomeGettingStartedSection />
+      <HomeGettingStartedSection folded={folded} />
     </harness.Wrapper>,
   );
 }
@@ -232,12 +232,11 @@ describe("HomeGettingStartedSection", () => {
   });
 
   it("renders open with the heading, the count, and the cards as buttons while steps are incomplete", () => {
-    renderHomeSection();
+    renderHomeSection(false);
 
     expect(
-      screen.getByRole("heading", { name: "Getting started" }),
+      screen.getByRole("heading", { name: "Getting started 0 of 4 complete" }),
     ).toBeTruthy();
-    expect(screen.getByText("0 of 4 complete")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Start a task, Not started" }),
     ).toBeTruthy();
@@ -245,14 +244,28 @@ describe("HomeGettingStartedSection", () => {
     expect(screen.queryByTestId("set-up-team-group")).toBeNull();
   });
 
+  it("stands folded while there is work, naming the next step, and opens on a press", () => {
+    renderHomeSection(true);
+    const toggle = screen.getByRole("button", { name: /^Getting started/ });
+    expect(toggle.textContent).toMatch(/Next: \S/);
+    expect(
+      screen.queryByRole("button", { name: "Start a task, Not started" }),
+    ).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(
+      screen.getByRole("button", { name: "Start a task, Not started" }),
+    ).toBeTruthy();
+  });
+
   it("carries no settings-only markers on the home cards", () => {
-    const { container } = renderHomeSection();
+    const { container } = renderHomeSection(false);
 
     expect(container.querySelector("[data-settings-anchor]")).toBeNull();
   });
 
   it("opens Providers from the provider card", () => {
-    renderHomeSection();
+    renderHomeSection(false);
 
     fireEvent.click(screen.getByTestId("getting-started-card-provider"));
 
@@ -271,7 +284,7 @@ describe("HomeGettingStartedSection", () => {
     mocks.tasks = [{ id: "task-1" }];
     mocks.secrets = [secret()];
     mocks.hosts = [personalHost("a"), personalHost("b")];
-    renderHomeSection();
+    renderHomeSection(false);
 
     await waitFor(() => {
       expect(screen.queryByTestId("home-getting-started")).toBeNull();
@@ -284,7 +297,7 @@ describe("HomeGettingStartedSection", () => {
     mocks.secrets = [secret()];
     mocks.hosts = [personalHost("a"), personalHost("b")];
     mocks.staged = { target: { kind: "new" } };
-    renderHomeSection();
+    renderHomeSection(false);
 
     expect(screen.getByTestId("home-getting-started")).toBeTruthy();
     await waitFor(() => {

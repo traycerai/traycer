@@ -322,27 +322,44 @@ function SearchRun({
       return <StatusRow>Invalid regular expression.</StatusRow>;
     }
     if (data.results.length === 0) return <StatusRow>No lines match</StatusRow>;
+    const files = Map.groupBy(data.results, (match) => match.relPath);
     return (
       <>
-        <CommandGroup heading={sourceLabel}>
-          {data.results.map((match) => (
-            <SearchResultRow
-              key={`${match.relPath}:${match.lineNumber}:${match.column}`}
-              target={target}
-              match={match}
-              artifactTitle={
-                target.kind === "artifact"
-                  ? (resolveArtifact(match.relPath)?.title ?? null)
-                  : null
-              }
-              onOpen={() =>
-                target.kind === "artifact"
-                  ? openArtifactMatch(match.relPath)
-                  : openCodeMatch(match.relPath, match.lineNumber, match.column)
-              }
-            />
-          ))}
-        </CommandGroup>
+        <p
+          role="status"
+          className="px-3 pt-2 text-ui-xs text-muted-foreground tabular-nums"
+        >
+          {matchSummary(data.results.length, files.size, data.truncated)}
+        </p>
+        {Array.from(files, ([relPath, matches]) => (
+          <CommandGroup
+            key={relPath}
+            heading={
+              <SearchFileHeading
+                relPath={relPath}
+                title={
+                  target.kind === "artifact"
+                    ? (resolveArtifact(relPath)?.title ?? null)
+                    : null
+                }
+                count={matches.length}
+              />
+            }
+          >
+            {matches.map((match) => (
+              <SearchResultRow
+                key={`${match.lineNumber}:${match.column}`}
+                target={target}
+                match={match}
+                onOpen={() =>
+                  target.kind === "artifact"
+                    ? openArtifactMatch(relPath)
+                    : openCodeMatch(relPath, match.lineNumber, match.column)
+                }
+              />
+            ))}
+          </CommandGroup>
+        ))}
         {data.truncated ? <TruncatedHint /> : null}
       </>
     );
@@ -387,57 +404,66 @@ function matchingData(
   return "root" in data && data.root === target.root ? data : undefined;
 }
 
+function matchSummary(
+  matches: number,
+  files: number,
+  truncated: boolean,
+): string {
+  const more = truncated ? "+" : "";
+  return `${matches}${more} ${matches === 1 ? "match" : "matches"} in ${files}${more} ${files === 1 ? "file" : "files"}`;
+}
+
+/** The file its matching lines stand under. */
+function SearchFileHeading(props: {
+  readonly relPath: string;
+  /** A live artifact's title, which leads its path; else `null`. */
+  readonly title: string | null;
+  readonly count: number;
+}) {
+  const { relPath, title } = props;
+  const nameStart = relPath.lastIndexOf("/") + 1;
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="min-w-0 truncate">
+        {title === null ? null : (
+          <span className="mr-2 text-foreground">{title}</span>
+        )}
+        {relPath.slice(0, nameStart)}
+        <span className={title === null ? "text-foreground" : undefined}>
+          {relPath.slice(nameStart)}
+        </span>
+      </span>
+      <span className="shrink-0 rounded bg-foreground/8 px-1 text-micro tabular-nums">
+        {props.count}
+      </span>
+    </span>
+  );
+}
+
 interface SearchResultRowProps {
   readonly target: SearchRunTarget;
   readonly match: WorkspaceSearchTextMatch;
-  /** Live artifact title for an artifact match, or `null` (code / unresolved). */
-  readonly artifactTitle: string | null;
   readonly onOpen: () => void;
 }
 
-function SearchResultRow({
-  target,
-  match,
-  artifactTitle,
-  onOpen,
-}: SearchResultRowProps) {
-  const slash = match.relPath.lastIndexOf("/");
-  const dir = slash === -1 ? "" : match.relPath.slice(0, slash + 1);
-  const base = slash === -1 ? match.relPath : match.relPath.slice(slash + 1);
+function SearchResultRow({ target, match, onOpen }: SearchResultRowProps) {
   return (
     <PaletteItemRow
       value={`${target.kind}:${match.relPath}:${match.lineNumber}:${match.column}`}
       keywords={[]}
       onSelect={onOpen}
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        {target.kind === "artifact" ? (
-          // Logical artifact path (its folder chain); the resolved title, when
-          // the artifact is still live, leads for readability.
-          <span className="truncate text-ui-xs">
-            <span className="text-foreground">
-              {artifactTitle ?? match.relPath}
-            </span>
-            {artifactTitle !== null ? (
-              <span className="ml-2 text-muted-foreground">
-                {match.relPath}
-              </span>
-            ) : null}
-          </span>
-        ) : (
-          <span className="truncate text-ui-xs">
-            <span className="text-muted-foreground">{dir}</span>
-            <span className="text-foreground">{base}</span>
-            <span className="text-muted-foreground">:{match.lineNumber}</span>
-          </span>
-        )}
-        <span className="truncate font-mono text-ui-xs text-muted-foreground">
+      <span className="flex min-w-0 items-baseline gap-2 font-mono text-ui-xs text-muted-foreground">
+        <span className="min-w-[3ch] shrink-0 text-right tabular-nums">
+          {match.lineNumber}
+        </span>
+        <span className="min-w-0 truncate">
           <HighlightedText
             text={match.preview.text}
             ranges={match.preview.ranges}
           />
         </span>
-      </div>
+      </span>
     </PaletteItemRow>
   );
 }
@@ -490,8 +516,8 @@ function SearchOptionsBar(props: SearchOptionsBarProps) {
         label="Files to include"
         placeholder={
           props.artifactSource
-            ? "include, e.g. .md, tickets/**"
-            : "include, e.g. .ts, src/**"
+            ? "Include, e.g. .md, tickets/**"
+            : "Include, e.g. .ts, src/**"
         }
         value={props.includeText}
         onChange={props.onIncludeText}
@@ -500,8 +526,8 @@ function SearchOptionsBar(props: SearchOptionsBarProps) {
         label="Files to exclude"
         placeholder={
           props.artifactSource
-            ? "exclude, e.g. drafts/**"
-            : "exclude, e.g. *.test.*, dist/**"
+            ? "Exclude, e.g. drafts/**"
+            : "Exclude, e.g. *.test.*, dist/**"
         }
         value={props.excludeText}
         onChange={props.onExcludeText}
@@ -545,10 +571,10 @@ function OptionToggle({
         onClick={onToggle}
         onKeyDown={isolateFromCmdk}
         className={cn(
-          "flex h-6 min-w-6 items-center justify-center rounded-sm px-1.5 font-mono text-ui-xs transition-colors",
+          "flex h-6 min-w-6 items-center justify-center rounded-sm border px-1.5 font-mono text-ui-xs transition-colors",
           active
-            ? "bg-primary/15 text-foreground ring-1 ring-primary/40"
-            : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
+            ? "border-primary/40 bg-primary/15 text-foreground"
+            : "border-border text-muted-foreground hover:bg-muted/55 hover:text-foreground",
         )}
       >
         {children}
@@ -579,7 +605,7 @@ function GlobInput({ label, placeholder, value, onChange }: GlobInputProps) {
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={isolateFromCmdk}
-        className="h-6 min-w-[7rem] flex-1 rounded-sm bg-muted/40 px-1.5 text-ui-xs outline-hidden placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-primary/40"
+        className="h-6 min-w-[7rem] flex-1 rounded-sm border border-control-border bg-muted/40 px-1.5 text-ui-xs outline-hidden placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50"
       />
     </TooltipWrapper>
   );

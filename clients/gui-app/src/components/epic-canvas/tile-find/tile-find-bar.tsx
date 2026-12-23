@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Replace,
   ReplaceAll,
+  Search,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -215,6 +216,10 @@ export function TileFindBar(props: TileFindBarProps) {
         !replaceEnabled && "flex-wrap",
       )}
     >
+      <Search
+        className="ml-1 size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
       <Input
         ref={inputRef}
         type="text"

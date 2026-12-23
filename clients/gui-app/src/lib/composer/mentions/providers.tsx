@@ -545,7 +545,7 @@ class FileMentionProvider extends ComposerMentionProvider {
   readonly id = "files" as const;
   readonly rootOrder = 0;
   protected readonly label = "Files";
-  protected readonly description = "Search by name or path";
+  protected readonly description = "Name or path";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.roots.length === 0) return null;
@@ -714,7 +714,7 @@ class GitMentionProvider extends ComposerMentionProvider {
   readonly id = "git" as const;
   readonly rootOrder = 30;
   protected readonly label = "Git";
-  protected readonly description = "Branches, commits, changes";
+  protected readonly description = "Branches, commits";
 
   rootEntry(context: ComposerMentionProviderContext): MentionMenuEntry | null {
     if (context.roots.length === 0) return null;

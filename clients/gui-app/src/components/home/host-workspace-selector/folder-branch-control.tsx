@@ -5,6 +5,7 @@ import {
   PickerPopoverContent,
   PickerPopoverTrigger,
 } from "@/components/home/pickers/picker-popover";
+import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import {
@@ -32,8 +33,10 @@ export function FolderBranchControl(props: {
   /** Portal target inside a modal, outside the workspace picker scroll area. */
   readonly boundaryEl: HTMLElement | null;
   readonly readOnly: boolean;
+  /** Opens the repository settings, or `null` while they are unavailable. */
+  readonly onEditPrefix: (() => void) | null;
 }) {
-  const { item } = props;
+  const { item, onEditPrefix } = props;
   const sourceLabel = workspaceRunBranchSourceLabel(item.currentIntent);
   const tooltipLabel = branchTooltipLabel(item);
   const [open, setOpen] = useState(false);
@@ -265,6 +268,20 @@ export function FolderBranchControl(props: {
           defaultNewBranchName={item.defaultNewBranchName}
           onEmit={item.onEmit}
         />
+        {onEditPrefix === null ? null : (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="self-start"
+            onClick={() => {
+              handlePopoverOpenChange(false);
+              onEditPrefix();
+            }}
+          >
+            Branch prefix…
+          </Button>
+        )}
       </PickerPopoverContent>
     </PickerPopover>
   );

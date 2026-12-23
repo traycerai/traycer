@@ -1528,7 +1528,7 @@ describe("History scope bar: the sr-only status", () => {
     const status = scopeStatus();
     expect(status.className).toContain("sr-only");
     expect(status.textContent).toBe(
-      "1 task · 2 agents matching on Tanveer's MacBook",
+      "1 task · 2 matches in messages on Tanveer's MacBook",
     );
     // No Tasks heading badge, no visible message count anywhere in a header.
     expect(tasksHeading()?.parentElement?.textContent).not.toMatch(/\d/);
@@ -1548,17 +1548,17 @@ describe("History scope bar: the sr-only status", () => {
     setHits(readyHits(["chat-hit"], false));
     expect(scopeStatus()).toBe(status);
     expect(status.textContent).toBe(
-      "1 task · 1 agent matching on this computer",
+      "1 task · 1 match in messages on this computer",
     );
 
     setHits(readyHits(["chat-hit", "chat-two"], true));
     expect(status.textContent).toBe(
-      "1 task · 2+ agents matching on this computer",
+      "1 task · 2+ matches in messages on this computer",
     );
 
     await user.click(scopeTab("messages"));
     expect(scopeStatus()).toBe(status);
-    expect(status.textContent).toBe("2+ agents matching on this computer");
+    expect(status.textContent).toBe("2+ matches in messages on this computer");
 
     await user.click(scopeTab("tasks"));
     expect(scopeStatus()).toBe(status);
@@ -1566,7 +1566,7 @@ describe("History scope bar: the sr-only status", () => {
 
     await user.click(scopeTab("all"));
     expect(scopeStatus()).toBe(status);
-    expect(status.textContent).toContain("2+ agents");
+    expect(status.textContent).toContain("2+ matches in messages");
   });
 
   it("has no ScopeNote and repeats no count in visible text", async () => {

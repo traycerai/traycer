@@ -752,7 +752,7 @@ describe("running commands in the Background panel", () => {
     // the finished half while the other was still running - one button, one
     // in-flight state.
     const stopAllButton = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Stop all",
+      name: "Stop all background tasks",
     });
     expect(stopAllButton.disabled).toBe(true);
     fireEvent.click(stopAllButton);
@@ -770,7 +770,7 @@ describe("running commands in the Background panel", () => {
     // Harness half gated by the closed stream, managed half in flight: with
     // nothing left for a press to do, the button finally disables.
     const stopAllButton = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Stop all",
+      name: "Stop all background tasks",
     });
     expect(stopAllButton.disabled).toBe(true);
     fireEvent.click(stopAllButton);
@@ -799,7 +799,7 @@ describe("running commands in the Background panel", () => {
     // than dying with it - a reconnect is exactly when a runaway shell
     // needs the one-click stop.
     const stopAllButton = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Stop all",
+      name: "Stop all background tasks",
     });
     expect(stopAllButton.disabled).toBe(false);
     fireEvent.click(stopAllButton);

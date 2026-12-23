@@ -6,6 +6,7 @@
  */
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
@@ -101,7 +102,7 @@ export interface OpenerChatRowMeta {
   readonly archived: boolean;
   /** Local activity tier (`"idle"` for cloud-only rows). */
   readonly activity: "turn" | "background" | "idle";
-  /** Parent bot metadata for threads; `null` for non-threads. */
+  /** The bot of a thread, or of a worker listed under no other worker. */
   readonly parentBot: OpenerChatParentMeta | null;
 }
 
@@ -154,6 +155,8 @@ export interface CommandItem {
   readonly browserHostGestureKey?: string;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
+  /** The provider the row picks or belongs to: drawn as its icon. */
+  readonly harnessId?: GuiHarnessId;
   /** Resolved bot mascot for root "Bots" rows, read from the source's live projection. */
   readonly botMark?: {
     readonly chatId: string;
@@ -214,6 +217,8 @@ export interface CommandItem {
 export interface CommandSubpage {
   readonly id: string;
   readonly title: string;
+  /** What it lists, for its search field, where the title does not say. */
+  readonly lists?: string;
   readonly useItems: (ctx: CommandContext) => ReadonlyArray<CommandItem>;
 }
 

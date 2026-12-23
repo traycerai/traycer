@@ -55,6 +55,7 @@ import {
   buildCmdkValue,
   handlePalettePageNavigation,
   paletteFilter,
+  subpageSearchHint,
   usePaletteController,
   usePaletteScrollReset,
 } from "@/components/command-palette/palette-cmdk-controller";
@@ -242,9 +243,10 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
               ref={inputRef}
               value={query}
               onValueChange={handleQueryChange}
-              // The page's heading names it; the field does not say it again.
               placeholder={
-                activeSubpage !== null ? "Search…" : PLACEHOLDER_HINT
+                activeSubpage === null
+                  ? PLACEHOLDER_HINT
+                  : subpageSearchHint(activeSubpage)
               }
               leading={
                 activeSubpage === null ? undefined : (
@@ -481,24 +483,24 @@ function GroupBlock(props: GroupBlockProps) {
             {item.group === "epics" ? (
               <Layers className="size-4 text-muted-foreground" aria-hidden />
             ) : null}
-            <span className="truncate">
+            <span className="min-w-0 flex-1 truncate">
               <MatchedText text={item.label} query={query} part={null} />
             </span>
-            <PinToggle
-              itemId={item.id}
-              pinned={pinnedIdSet.has(item.id)}
-              onToggle={() => onTogglePin(item.id)}
-            />
             {item.hint !== undefined ? (
               // At most half the row, truncating, so a long team name never
               // pushes the label it qualifies out of a narrow palette.
               <span
                 data-slot="command-item-hint"
-                className="ml-auto max-w-1/2 min-w-0 truncate text-ui-xs text-muted-foreground"
+                className="max-w-1/2 min-w-0 truncate text-ui-xs text-muted-foreground"
               >
                 {item.hint}
               </span>
             ) : null}
+            <PinToggle
+              itemId={item.id}
+              pinned={pinnedIdSet.has(item.id)}
+              onToggle={() => onTogglePin(item.id)}
+            />
             {item.shortcut !== null ? (
               <CommandShortcut>
                 {formatChordForDisplay(item.shortcut)}

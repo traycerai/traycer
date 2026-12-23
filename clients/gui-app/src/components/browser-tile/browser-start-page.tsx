@@ -1,3 +1,4 @@
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import { useId } from "react";
 import { AppWindow, RadioTower } from "lucide-react";
 import {
@@ -78,7 +79,7 @@ export function BrowserStartPage(props: BrowserStartPageProps) {
                 className="min-w-0 truncate text-ui-sm font-normal text-muted-foreground"
                 aria-label={hostLabel}
               >
-                on {hostLabel}
+                on {shortMachineName(hostLabel)}
               </span>
             </TooltipWrapper>
           </h2>

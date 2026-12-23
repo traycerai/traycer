@@ -223,7 +223,7 @@ export function useRecentWorkspaces(args: {
         updateState((current) => ({
           ...current,
           failedPaths: withoutPath(current.failedPaths, workspacePath),
-          announcement: "Folder forgotten.",
+          announcement: "Folder removed from recent.",
         }));
         return true;
       } catch {
@@ -231,12 +231,16 @@ export function useRecentWorkspaces(args: {
           ...current,
           hiddenPaths: withoutPath(current.hiddenPaths, workspacePath),
         }));
-        reportableErrorToast("Couldn't forget folder. Try again.", undefined, {
-          title: "Could not forget recent folder",
-          message: null,
-          code: null,
-          source: "Folders",
-        });
+        reportableErrorToast(
+          "Couldn't remove folder from recent. Try again.",
+          undefined,
+          {
+            title: "Could not remove folder from recent",
+            message: null,
+            code: null,
+            source: "Folders",
+          },
+        );
         return false;
       }
     },

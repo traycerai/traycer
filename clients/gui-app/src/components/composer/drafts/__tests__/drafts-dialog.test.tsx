@@ -340,8 +340,8 @@ describe("<DraftsDialog />", () => {
     expect(optionIds()).toHaveLength(3);
     const listText = document.body.textContent;
     expect(listText).toContain("New task");
-    expect(listText).toContain("Payments · Sibling chat");
-    expect(listText).toContain("Billing · New bot");
+    expect(listText).toContain("Payments › Sibling chat");
+    expect(listText).toContain("Billing › New bot");
   });
 
   it("lists a synced Start-page mirror past the local persist cap through the real inventory", async () => {
@@ -446,6 +446,10 @@ describe("<DraftsDialog />", () => {
     const user = userEvent.setup();
 
     await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Open draft" }),
+    );
     await user.tab();
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Copy draft" }),

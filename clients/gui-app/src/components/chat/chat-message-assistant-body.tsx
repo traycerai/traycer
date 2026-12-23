@@ -1362,6 +1362,9 @@ function AssistantElapsedFooterIcon({
   );
 }
 
+/** Clears the line's own buttons (copy, read aloud, fork) to its right. */
+const TIMING_CARD_OFFSET_PX = 92;
+
 function AssistantElapsedFooter({
   messageId,
   createdAt,
@@ -1438,10 +1441,11 @@ function AssistantElapsedFooter({
           completedAt={completedAt}
         />
       }
-      // Under the line: above it is the answer the card is about.
-      side="bottom"
-      align="start"
-      sideOffset={6}
+      // In the blank half of the line, past its buttons: above is the answer
+      // the card is about, below the message box.
+      side="right"
+      align="center"
+      sideOffset={TIMING_CARD_OFFSET_PX}
     >
       {elapsed}
     </TooltipWrapper>

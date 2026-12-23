@@ -1026,7 +1026,6 @@
     display: none;
   }
   /* Its fill is all it is, and every fill but a system one is taken here. */
-  [data-needs-you-dot],
   [data-picked-dot]::after {
     background-color: CanvasText;
   }
@@ -1084,6 +1083,21 @@
   .segment-picked:focus-visible {
     outline-color: CanvasText;
     outline-offset: 1px;
+  }
+  /* The count marks come last: a picked row clears its children's fill, and
+     these are told apart by fill. */
+  [data-needs-you-dot] {
+    background-color: CanvasText;
+  }
+  /* The two counts differ by fill alone, so here one is a ring and one solid. */
+  [data-ping-tone="needs-you"] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  [data-ping-tone="failed"] {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    color: Canvas;
   }
 }
 

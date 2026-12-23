@@ -6,10 +6,13 @@ import {
   type RefObject,
 } from "react";
 import { Globe, TerminalSquare } from "lucide-react";
+import type { ActionId } from "@/lib/keybindings/actions";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Kbd } from "@/components/ui/kbd";
+import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { cn } from "@/lib/utils";
 
 export type LandingNewTabKind = "terminal" | "browser";
@@ -109,25 +112,6 @@ export function LandingNewTabChooser(
   // the key. It is attached natively rather than as an `onKeyDown` prop because
   // `group` is a non-interactive role and the a11y rule forbids the prop there;
   // the role is correct for two cards, so the listener moves instead.
-  // Read from the ACTIVE bindings, not written into the copy: the chords are
-  // `Ctrl+Shift+…` off a Mac, and either can be rebound or unbound entirely -
-  // so a literal is wrong for most readers and goes stale for the rest. The
-  // line's shape stays the same; only the literal symbols were wrong.
-  const terminalChord = useShownChord("app.terminal.new");
-  const browserChord = useShownChord("app.browser.new");
-  const shortcutHint = [
-    // Not a binding: focus starts on a card and Enter activates it.
-    "Enter opens Terminal",
-    // An unbound action is omitted rather than shown blank - there is nothing
-    // to press, so there is nothing to tell the reader.
-    ...(terminalChord === null
-      ? []
-      : [`${formatChordForDisplay(terminalChord)} terminal`]),
-    ...(browserChord === null
-      ? []
-      : [`${formatChordForDisplay(browserChord)} browser`]),
-  ].join(" · ");
-
   const containerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const container = containerRef.current;
@@ -171,7 +155,7 @@ export function LandingNewTabChooser(
       // are what the keyboard should reach.
       tabIndex={-1}
       data-testid="landing-new-tab-chooser"
-      className="flex h-full w-full flex-col items-center justify-center gap-6 p-6 outline-hidden"
+      className="flex h-full w-full flex-col items-center justify-center p-6 outline-hidden"
     >
       <div className="flex w-full max-w-md flex-wrap items-stretch justify-center gap-3">
         <LandingNewTabCard
@@ -197,15 +181,14 @@ export function LandingNewTabChooser(
           onKeyDown={handleKeyDown}
         />
       </div>
-      <p
-        className="text-center text-ui-xs text-muted-foreground"
-        data-testid="landing-new-tab-chooser-shortcuts"
-      >
-        {shortcutHint}
-      </p>
     </div>
   );
 }
+
+const CARD_ACTIONS = {
+  terminal: "app.terminal.new",
+  browser: "app.browser.new",
+} as const satisfies Record<LandingNewTabKind, ActionId>;
 
 /**
  * The ref is named `cardRef` rather than `ref` deliberately: a `ref` inside a
@@ -236,6 +219,7 @@ function LandingNewTabCard({
   // A card in flight refuses a second pick for the same reason the opener's own
   // latch does - one gesture, one tab - and shows why without a second sentence.
   const disabled = disabledReason !== null || pending;
+  const chord = useShownChord(CARD_ACTIONS[kind]);
   return (
     <button
       ref={cardRef}
@@ -246,8 +230,8 @@ function LandingNewTabCard({
       aria-disabled={disabled || undefined}
       data-testid={`landing-new-tab-card-${kind}`}
       className={cn(
-        "flex min-w-0 flex-1 basis-40 flex-col items-center gap-2 rounded-xl border border-border bg-foreground/5 p-4 text-center outline-hidden transition-colors",
-        "focus-visible:ring-2 focus-visible:ring-ring",
+        "group/new-tab-card flex min-w-0 flex-1 basis-40 flex-col items-center gap-2 rounded-xl border border-border bg-foreground/5 p-4 text-center outline-hidden transition-colors",
+        "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",
         disabled
           ? "cursor-not-allowed opacity-60"
           : "hover:border-primary/40 hover:bg-foreground/8",
@@ -272,6 +256,21 @@ function LandingNewTabCard({
         ) : null}
       </span>
       <span className="text-ui-xs text-muted-foreground">{description}</span>
+      <ShortcutHint>
+        <span className="mt-auto flex h-5 items-center gap-1.5">
+          {/* An unbound action has nothing to press, so it shows nothing. */}
+          {chord === null ? null : <Kbd>{formatChordForDisplay(chord)}</Kbd>}
+          <Kbd
+            aria-hidden
+            className={cn(
+              "hidden",
+              !disabled && "group-focus/new-tab-card:inline-flex",
+            )}
+          >
+            Enter
+          </Kbd>
+        </span>
+      </ShortcutHint>
       {disabledReason === null || disabledReason.length === 0 ? null : (
         <span
           className="text-ui-xs text-muted-foreground"

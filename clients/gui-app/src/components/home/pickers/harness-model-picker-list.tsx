@@ -1,8 +1,4 @@
-import {
-  Virtuoso,
-  type IndexLocationWithAlign,
-  type VirtuosoHandle,
-} from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import type { HarnessModelRow } from "@/components/home/data/harness-model-search";
 import type { MaxModeContext } from "@/components/home/data/model-max-mode";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -10,7 +6,8 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { ReactNode, RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
+import { useWholeModelRows } from "@/components/home/pickers/use-whole-model-rows";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -26,7 +23,11 @@ interface HarnessModelPickerListProps {
   readonly hasQuery: boolean;
   readonly query: string;
   readonly onClearQuery: () => void;
-  readonly initialTopMostItemIndex: IndexLocationWithAlign;
+  readonly initialTopMostItemIndex: {
+    readonly index: number;
+    readonly align: "center" | "end" | "start";
+    readonly behavior: "auto";
+  };
   readonly catalogLoading: boolean;
   readonly catalogError: boolean;
   readonly hostUnavailableLabel: string | null;
@@ -55,27 +56,16 @@ export function HarnessModelPickerList(
   props: HarnessModelPickerListProps,
 ): ReactNode {
   const {
-    idPrefix,
     listboxId,
-    listRef,
     listKey,
     rows,
-    maxModeContextKind,
-    selectedRowId,
-    activeRowId,
-    hoveredRowId,
     hasQuery,
-    initialTopMostItemIndex,
     catalogLoading,
     catalogError,
     hostUnavailableLabel,
     activeProvider,
     activeProviderState,
     localSignInShown,
-    hiddenModelProviders,
-    onHover,
-    onActive,
-    onSelect,
     onOpenProviderSettings,
     onOpenHostUpdates,
     terminalLoginSurface,
@@ -121,51 +111,119 @@ export function HarnessModelPickerList(
   }
 
   return (
-    <Virtuoso<undefined>
-      key={listKey}
-      ref={listRef}
-      id={listboxId}
-      role="listbox"
-      aria-label={modelListboxLabel(hasQuery)}
-      className="h-full overscroll-contain"
-      computeItemKey={(index) => rows.at(index)?.id ?? index}
-      defaultItemHeight={44}
-      increaseViewportBy={120}
-      initialItemCount={Math.min(rows.length, 12)}
-      initialTopMostItemIndex={initialTopMostItemIndex}
-      totalCount={rows.length}
-      // eslint-disable-next-line react/no-unstable-nested-components
-      itemContent={(index) => {
-        const row = rows.at(index);
-        if (row === undefined) return null;
-        const previous = index > 0 ? rows.at(index - 1) : null;
-        const groupHeader = providerGroupHeader(row, previous ?? null);
-        return (
-          <div className="px-1 py-0.5">
-            {groupHeader === null ? null : (
-              <ProviderGroupHeader
-                label={groupHeader}
-                hidden={
-                  row.providerGroupId !== null &&
-                  hiddenModelProviders.has(row.providerGroupId)
-                }
-              />
-            )}
-            <HarnessModelPickerItem
-              idPrefix={idPrefix}
-              row={row}
-              selected={row.id === selectedRowId}
-              active={row.id === activeRowId}
-              showCapacity={row.id === activeRowId || row.id === hoveredRowId}
-              maxModeContextKind={maxModeContextKind}
-              onHover={onHover}
-              onActive={onActive}
-              onSelect={onSelect}
-            />
-          </div>
-        );
-      }}
-    />
+    <ModelRows key={listKey} {...props} label={modelListboxLabel(hasQuery)} />
+  );
+}
+
+/** A model's row, its own gap included. */
+const ROW_REM = 2.25;
+/** A provider's heading, over the first of its models. */
+const HEADING_REM = 1.75;
+
+function rowAbove(
+  rows: ReadonlyArray<HarnessModelRow>,
+  index: number,
+): HarnessModelRow | null {
+  return index === 0 ? null : (rows.at(index - 1) ?? null);
+}
+
+function rowHeights(rows: ReadonlyArray<HarnessModelRow>): number[] {
+  const rem = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+  return rows.map((row, index) => {
+    const headed = providerGroupHeader(row, rowAbove(rows, index));
+    return (headed === null ? ROW_REM : ROW_REM + HEADING_REM) * rem;
+  });
+}
+
+/** The rows, in as much of their box as ends where a row does. */
+function ModelRows(
+  props: HarnessModelPickerListProps & { readonly label: string },
+): ReactNode {
+  const {
+    activeRowId,
+    hiddenModelProviders,
+    hoveredRowId,
+    idPrefix,
+    initialTopMostItemIndex: opensAt,
+    label,
+    listboxId,
+    listRef,
+    maxModeContextKind,
+    onActive,
+    onHover,
+    onSelect,
+    rows,
+    selectedRowId,
+  } = props;
+  const heights = useMemo(() => rowHeights(rows), [rows]);
+  const { boxRef, measured, onEndReached, onStartReached, scrollerRef, whole } =
+    useWholeModelRows({
+      heights,
+      opensAt: opensAt.index,
+      active: rows.findIndex((row) => row.id === activeRowId),
+      listRef,
+    });
+  return (
+    <div ref={boxRef} className="h-full">
+      {measured ? (
+        <Virtuoso<undefined>
+          ref={listRef}
+          scrollerRef={scrollerRef}
+          atTopStateChange={onStartReached}
+          atBottomStateChange={onEndReached}
+          id={listboxId}
+          role="listbox"
+          aria-label={label}
+          className="overscroll-contain"
+          style={{ height: whole === null ? "100%" : whole.height }}
+          computeItemKey={(index) => rows.at(index)?.id ?? index}
+          defaultItemHeight={44}
+          heightEstimates={heights}
+          increaseViewportBy={120}
+          initialItemCount={Math.min(rows.length, 12)}
+          initialTopMostItemIndex={
+            whole === null
+              ? opensAt
+              : { index: whole.first, align: "start", behavior: "auto" }
+          }
+          totalCount={rows.length}
+          // eslint-disable-next-line react/no-unstable-nested-components
+          itemContent={(index) => {
+            const row = rows.at(index);
+            if (row === undefined) return null;
+            const groupHeader = providerGroupHeader(row, rowAbove(rows, index));
+            return (
+              <div className="px-1 py-0.5">
+                {groupHeader === null ? null : (
+                  <ProviderGroupHeader
+                    label={groupHeader}
+                    hidden={
+                      row.providerGroupId !== null &&
+                      hiddenModelProviders.has(row.providerGroupId)
+                    }
+                  />
+                )}
+                <HarnessModelPickerItem
+                  idPrefix={idPrefix}
+                  row={row}
+                  selected={row.id === selectedRowId}
+                  active={row.id === activeRowId}
+                  showCapacity={
+                    row.id === activeRowId || row.id === hoveredRowId
+                  }
+                  maxModeContextKind={maxModeContextKind}
+                  onHover={onHover}
+                  onActive={onActive}
+                  onSelect={onSelect}
+                />
+              </div>
+            );
+          }}
+        />
+      ) : null}
+    </div>
   );
 }
 

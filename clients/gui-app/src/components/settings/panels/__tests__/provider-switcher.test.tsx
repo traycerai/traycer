@@ -103,6 +103,7 @@ describe("<ProviderSwitcher />", () => {
     expect(listedProviderNames()).toEqual([]);
     expect(screen.getByText(/No providers match/)).toBeTruthy();
 
+    // getByRole throws on a second one: the field drops its clear icon here.
     fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(listedProviderNames()).toHaveLength(ROWS.length);
   });
@@ -114,6 +115,8 @@ describe("<ProviderSwitcher />", () => {
     await user.keyboard("c");
 
     const disabled = screen.getByRole("button", { name: "Disabled" });
+    // Past the field's clear button, All and Enabled.
+    await user.tab();
     await user.tab();
     await user.tab();
     await user.tab();

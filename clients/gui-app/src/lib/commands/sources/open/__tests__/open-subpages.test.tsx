@@ -867,6 +867,7 @@ import {
   DEFAULT_BROWSER_TILE_URL,
   DEFAULT_BROWSER_VIEWPORT_PRESET,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { subpageSearchHint } from "@/components/command-palette/palette-cmdk-controller";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
@@ -989,25 +990,37 @@ describe("rendered Open palette on a cold pool", () => {
     expect(threads.querySelector(".lucide-thread-spool")).not.toBeNull();
   });
 
-  it("ignores click and Enter on Create new terminal with no ready or wakeable owner", () => {
+  it("ignores click and Enter on New terminal with no ready or wakeable owner", () => {
     extraHostsMock.options = [];
     setColdPool();
     renderOpenPalette("Terminals");
 
-    pressDisabledPaletteOption("Create new terminal", "Create new terminal");
+    pressDisabledPaletteOption("New terminal", "New terminal");
     expect(
-      screen.queryByPlaceholderText("Create terminal in folder"),
+      screen.queryByPlaceholderText("Search folders and hosts…"),
     ).toBeNull();
     expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+  });
+
+  it("finds New terminal by its former name, and opens the folder list from it", () => {
+    mountDefaultComputer();
+    renderOpenPalette("Terminals");
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "create new terminal" },
+    });
+
+    fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
+
+    expect(
+      screen.getByPlaceholderText("Search folders and hosts…"),
+    ).toBeTruthy();
   });
 
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {
     terminalBindingsMock.active.isError = true;
     const authority = mountDefaultComputer();
     renderOpenPalette("Terminals");
-    fireEvent.click(
-      screen.getByRole("option", { name: "Create new terminal" }),
-    );
+    fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
     act(() => {
       authority.goCold(DEFAULT_COMPUTER.hostId);
     });
@@ -2010,6 +2023,17 @@ describe("Workers opener sub-page", () => {
     });
   });
 
+  it("names the bot a worker is for, unless it is listed under another worker", () => {
+    activeEpicProjectionMock.current = workerFixture();
+    const items = renderItems(useAgentsOpenerItems);
+    expect(chatMeta(items, "open:chats:w1").parentBot).toMatchObject({
+      botChatId: "bot",
+      label: "Host bot",
+    });
+    expect(chatMeta(items, "open:chats:w2").parentBot).toBeNull();
+    expect(chatMeta(items, "open:chats:w5").parentBot).toBeNull();
+  });
+
   it("promotes workers past hidden bots, threads, artifacts and other-section parents", () => {
     activeEpicProjectionMock.current = workerFixture();
     const items = renderItems(useAgentsOpenerItems);
@@ -2455,6 +2479,9 @@ describe("Terminals opener sub-page", () => {
     if (newTerminal.subpage === null) {
       throw new Error("expected terminal workspace subpage");
     }
+    expect(subpageSearchHint(newTerminal.subpage)).toBe(
+      "Search folders and hosts…",
+    );
     const poolItems = renderItems(newTerminal.subpage.useItems);
     const poolRetry = poolItems.find(
       (item) => item.label === "Retry folder check",
@@ -2482,7 +2509,7 @@ describe("Terminals opener sub-page", () => {
     const items = renderItems(useTerminalsOpenerItems);
     const newTerminal = items[0];
     expect(newTerminal.id).toBe("open:terminals:new");
-    expect(newTerminal.label).toBe("Create new terminal");
+    expect(newTerminal.label).toBe("New terminal");
     expect(newTerminal.subpage?.title).toBe("Create terminal in folder");
     if (newTerminal.subpage === null) {
       throw new Error("expected terminal workspace subpage");
@@ -3343,7 +3370,7 @@ describe("Browser opener sub-page", () => {
       }),
     ];
     const items = renderBrowserItems([]);
-    const subpage = items[0].subpage;
+    const subpage = items[1].subpage;
     if (subpage === null) throw new Error("Expected browser host subpage");
     const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
     const frozen = hostItems.find((item) => item.label === "Frozen box");
@@ -3356,7 +3383,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const items = renderBrowserItems([]);
-    const subpage = items[0].subpage;
+    const subpage = items[1].subpage;
     if (subpage === null) throw new Error("Expected browser host subpage");
     const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
     const sandbox = hostItems.find((item) => item.label === "Alpha sandbox");
@@ -3381,7 +3408,7 @@ describe("Browser opener sub-page", () => {
     const sleeping = teamSleepingBrowserHost();
     extraHostsMock.options = [sleeping];
     const items = renderBrowserItems([]);
-    const subpage = items[0].subpage;
+    const subpage = items[1].subpage;
     if (subpage === null) throw new Error("Expected browser host subpage");
     const hostItems = renderHook(() => subpage.useItems(CTX)).result.current;
     const sandbox = hostItems.find((item) => item.label === "Alpha sandbox");
@@ -3621,18 +3648,19 @@ describe("Browser opener sub-page", () => {
     ]);
 
     expect(items.map((item) => item.label)).toEqual([
-      "Change host",
       "New browser",
+      "Change host",
       "Example docs",
     ]);
-    expect(items[0]).toMatchObject({
+    expect(items[1]).toMatchObject({
       id: "open:browser:host",
       statusBadge: "Browser Mac",
     });
     expect(items[2].statusBadge).toBe("example.com");
 
-    const hostSubpage = items[0].subpage;
+    const hostSubpage = items[1].subpage;
     if (hostSubpage === null) throw new Error("expected host subpage");
+    expect(subpageSearchHint(hostSubpage)).toBe("Search hosts…");
     const hostItems = renderHook(() => hostSubpage.useItems(CTX)).result
       .current;
     expect(hostItems.map((item) => item.label)).toEqual([
@@ -3764,8 +3792,8 @@ describe("Browser opener sub-page", () => {
     browserInventoryReadyMock.current = false;
     const items = renderBrowserItems([]);
     expect(items.map((item) => item.id)).toEqual([
-      "open:browser:host",
       "open:browser:new",
+      "open:browser:host",
       "open:browser:unsupported",
     ]);
     expect(items[2]).toMatchObject({
@@ -3781,8 +3809,8 @@ describe("Browser opener sub-page", () => {
     });
     const items = renderBrowserItems([]);
     expect(items).toHaveLength(3);
-    expect(items[1].id).toBe("open:browser:new");
-    expect(items[1].label).toBe("New browser");
+    expect(items[0].id).toBe("open:browser:new");
+    expect(items[0].label).toBe("New browser");
     expect(items[2]).toMatchObject({
       id: "open:browser:empty",
       label: "No open tabs",
@@ -3856,18 +3884,18 @@ describe("Browser opener sub-page", () => {
       "  https://example.com/docs?q=1  ",
     );
     expect(items.map((item) => item.id)).toEqual([
-      "open:browser:host",
       "open:browser:new",
       "open:browser:url",
+      "open:browser:host",
       "open:browser:empty",
     ]);
-    expect(items[2]).toMatchObject({
+    expect(items[1]).toMatchObject({
       label: "Open https://example.com/docs?q=1",
       statusBadge: "New tab",
     });
     // The typed text is a keyword so cmdk keeps the row while the query IS
     // the URL (and the root deep view surfaces it without drilling in).
-    expect(items[2].keywords).toContain("https://example.com/docs?q=1");
+    expect(items[1].keywords).toContain("https://example.com/docs?q=1");
 
     act(() => runById(items, "open:browser:url"));
 
@@ -3960,12 +3988,12 @@ describe("Browser opener sub-page", () => {
     });
     const items = renderBrowserItems([]);
 
-    expect(items[0]).toMatchObject({
+    expect(items[1]).toMatchObject({
       id: "open:browser:host",
       statusBadge: "Browser Mac",
     });
 
-    const hostSubpage = items[0].subpage;
+    const hostSubpage = items[1].subpage;
     if (hostSubpage === null) throw new Error("expected host subpage");
     const hostItems = renderHook(() => hostSubpage.useItems(CTX)).result
       .current;

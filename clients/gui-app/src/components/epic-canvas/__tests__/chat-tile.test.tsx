@@ -1378,6 +1378,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetQueuedPromptBlobRepairForTests } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   buildRowSkeleton,
@@ -1762,6 +1763,29 @@ const RESTING_COPY_SANDBOX = {
   }),
   configuration: { kind: "personal" as const },
 };
+/** What is attached for an error on a canvas board, with a picture or none. */
+function canvasAnnotation(
+  crop: Pick<BrowserAnnotationRecord, "imageHash" | "imageFileName">,
+): BrowserAnnotationRecord {
+  return {
+    kind: "browser-annotation",
+    annotationId: "canvas-error",
+    source: {
+      kind: "canvas",
+      artifactId: "board-1",
+      artifactTitle: "Board",
+      boardPath: "board.html",
+      canvasPage: null,
+    },
+    capturedAt: 1,
+    comment: "boom in the page",
+    counts: { elements: 0, regions: 0, strokes: 0 },
+    elements: [],
+    droppedElementCount: 0,
+    ...crop,
+  };
+}
+
 const QUEUED_CONTENT: JsonContent = {
   type: "doc",
   content: [
@@ -17494,7 +17518,7 @@ describe("<ChatTile />", () => {
         UPDATED_QUEUE_SETTINGS.reasoningEffort ?? "",
       );
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save to queue" }));
 
     expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
       "queueEdit",
@@ -17557,6 +17581,58 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("composer-editor").textContent).toBe(
       "Queued prompt",
     );
+    expect(screen.getByRole("button", { name: "Save to queue" })).toBeTruthy();
+    const type = (
+      text: string,
+      browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>,
+    ): void => {
+      act(() => {
+        const { drafts } = useComposerDraftStore.getState();
+        const draft = drafts[chatDraftKey(CHAT_ADDRESS)];
+        if (draft === undefined) throw new Error("the edit has no draft");
+        useComposerDraftStore.setState({
+          drafts: {
+            ...drafts,
+            [chatDraftKey(CHAT_ADDRESS)]: {
+              ...draft,
+              browserAnnotations,
+              content: {
+                type: "doc",
+                content: [
+                  { type: "paragraph", content: [{ type: "text", text }] },
+                ],
+              },
+            },
+          },
+        });
+      });
+    };
+    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    type("/btw what is left?", []);
+    // The submit reads the command first, so the button does not promise a save.
+    expect(screen.queryByRole("button", { name: "Save to queue" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Start side conversation" }),
+    ).toBeTruthy();
+    // A question takes the queued message's place; a bare command leaves it.
+    expect(screen.getByTestId("queue-edit-draft-note").textContent).toBe(
+      "Starting the side conversation removes this message from the queue",
+    );
+    type("/btw ", []);
+    expect(
+      screen.getByRole("button", { name: "Start side conversation" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    // An annotation is sent as its picture: with none it asks nothing.
+    type("/btw ", [canvasAnnotation({ imageHash: null, imageFileName: null })]);
+    expect(screen.queryByTestId("queue-edit-draft-note")).toBeNull();
+    type("/btw ", [
+      canvasAnnotation({
+        imageHash: "a".repeat(64),
+        imageFileName: "crop.png",
+      }),
+    ]);
+    expect(screen.getByTestId("queue-edit-draft-note")).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole("button", {

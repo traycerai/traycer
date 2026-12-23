@@ -578,7 +578,6 @@ function CornerPings(props: { readonly counts: SideTabRowProps["counts"] }) {
       <TaskCountPings
         needsYou={needsYou}
         failed={failed}
-        dotOnly
         testIdPrefix="side-tab-tile"
       />
     </span>

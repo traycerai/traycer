@@ -42,7 +42,6 @@ export function sideTabStatusOf(input: {
           <TaskCountPings
             needsYou={needsYou}
             failed={failed}
-            dotOnly={false}
             testIdPrefix="side-tab"
           />
         </span>

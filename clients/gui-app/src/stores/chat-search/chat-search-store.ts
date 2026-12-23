@@ -51,7 +51,7 @@ export interface ChatSearchState {
   readonly toggleOpen: (now: number) => void;
   /**
    * Open the dialog on a query another surface already has, in a scope it
-   * names - the sidebar's "All tasks", History's "Open in Search chats".
+   * names - the sidebar's "All tasks", History's "Open in message search".
    *
    * Unlike {@link ChatSearchState.setOpen}, a hand-off resets the role and
    * date filters, even when the dialog is already open. It also refreshes the

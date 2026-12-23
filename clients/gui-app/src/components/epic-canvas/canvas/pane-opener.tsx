@@ -43,6 +43,7 @@ import {
 } from "@/components/command-palette/palette-cmdk";
 import {
   paletteRowOnePageAway,
+  subpageSearchHint,
   usePaletteController,
   usePaletteScrollReset,
 } from "@/components/command-palette/palette-cmdk-controller";
@@ -779,7 +780,9 @@ function AvailablePaneOpener(props: PaneOpenerProps) {
 
   const inputPlaceholder = (): string => {
     if (searchRunTarget !== null) return "Text search…";
-    return activeSubpage !== null ? "Search…" : "Open into pane…";
+    return activeSubpage === null
+      ? "Open into pane…"
+      : subpageSearchHint(activeSubpage);
   };
 
   const renderListBody = () => {

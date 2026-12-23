@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
@@ -30,6 +31,7 @@ import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epi
 import { PARTIAL_ACTIVITY_NOTICE } from "@/components/notifications/notification-indicator-icon";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { HistoryTaskOrganizationMenu } from "@/components/organization/task-organization-menu";
+import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -348,7 +350,14 @@ function CurrentTaskGroup(props: {
 }): ReactNode {
   const headingId = useId();
   const [expanded, setExpanded] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const fewerRef = useRef<HTMLButtonElement>(null);
   const remaining = props.items.length - GROUP_PREVIEW_COUNT;
+  const expand = (next: boolean): void => {
+    flushSync(() => setExpanded(next));
+    // The one pressed is gone, so the one that undoes it takes the focus.
+    (next ? fewerRef : moreRef).current?.focus({ preventScroll: true });
+  };
   if (props.items.length === 0 && props.notice === null) return null;
   const visible = expanded
     ? props.items
@@ -358,15 +367,34 @@ function CurrentTaskGroup(props: {
       aria-labelledby={headingId}
       className="flex flex-col [&+section]:mt-4.5"
     >
-      <h3
-        id={headingId}
-        className="mb-1 flex items-baseline gap-2 px-3 text-ui-xs font-medium text-muted-foreground"
+      <div
+        className={cn(
+          "mb-1 flex items-baseline justify-between gap-2 px-3",
+          // A list opened to its end keeps its name and its way back in view.
+          expanded && "sticky top-0 z-20 bg-canvas py-0.5",
+        )}
       >
-        {props.title}
-        <span className="text-micro font-normal tracking-normal tabular-nums">
-          {props.items.length}
-        </span>
-      </h3>
+        <h3
+          id={headingId}
+          className="flex items-baseline gap-2 text-ui-xs font-medium text-muted-foreground"
+        >
+          {props.title}
+          <span className="text-micro font-normal tracking-normal tabular-nums">
+            {props.items.length}
+          </span>
+        </h3>
+        {expanded && remaining > 0 ? (
+          <Button
+            ref={fewerRef}
+            type="button"
+            variant="muted"
+            size="xs"
+            onClick={() => expand(false)}
+          >
+            Show fewer
+          </Button>
+        ) : null}
+      </div>
       <ul className="flex flex-col gap-0.5">
         {visible.map((item) => (
           <CurrentTaskRow
@@ -381,9 +409,10 @@ function CurrentTaskGroup(props: {
       </ul>
       {!expanded && remaining > 0 ? (
         <button
+          ref={moreRef}
           type="button"
           className={MORE_CLASS_NAME}
-          onClick={() => setExpanded(true)}
+          onClick={() => expand(true)}
         >
           Show {remaining} more
         </button>

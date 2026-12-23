@@ -10,21 +10,13 @@ import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { SearchIcon } from "lucide-react";
-import {
-  CHAT_SEARCH_MAX_QUERY_CHARS,
-  type ChatSearchRoleFilter,
-} from "@traycer/protocol/host/chat-search/schemas";
+import { SearchIcon, XIcon } from "lucide-react";
+import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { ChatSearchFilters } from "@/components/chat-search/chat-search-filters";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchNavProvider,
@@ -49,44 +41,11 @@ import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   CHAT_SEARCH_DEBOUNCE_MS,
   chatSearchDateRange,
-  chatSearchRoleLabels,
 } from "@/lib/chat-search/chat-search-results";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
 import { useHostClient } from "@/lib/host";
 import { useActiveEpicId } from "@/stores/epics/canvas/canvas-selectors";
-import {
-  useChatSearchStore,
-  type ChatSearchDatePreset,
-} from "@/stores/chat-search/chat-search-store";
-
-const ROLE_OPTIONS: ReadonlyArray<{
-  readonly value: ChatSearchRoleFilter;
-  readonly label: string;
-}> = [
-  { value: "any", label: "All messages" },
-  // Whose words: only the prompts this user typed, or only the agent's
-  // replies. Notices, cards and prompts sent by other agents match under
-  // "All messages" alone.
-  {
-    value: "human",
-    label: chatSearchRoleLabels({ tier: "user", interAgent: false }).full,
-  },
-  {
-    value: "assistant",
-    label: chatSearchRoleLabels({ tier: "assistant", interAgent: false }).full,
-  },
-];
-
-const DATE_OPTIONS: ReadonlyArray<{
-  readonly value: ChatSearchDatePreset;
-  readonly label: string;
-}> = [
-  { value: "any", label: "Any time" },
-  { value: "day", label: "Past day" },
-  { value: "week", label: "Past week" },
-  { value: "month", label: "Past month" },
-  { value: "year", label: "Past year" },
-];
+import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 
 export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   const { onClose } = props;
@@ -198,7 +157,6 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           client={client}
           base={base}
           {...target}
-          lead="chat"
           onOpenMessage={({ messageId }) =>
             openTarget({
               epicId: target.epicId,
@@ -237,8 +195,29 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           onKeyDown={onInputKeyDown}
           placeholder="Search messages and titles…"
           aria-label="Search messages"
-          className="h-8 min-w-0 flex-1 bg-transparent text-ui-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          className="h-8 min-w-0 flex-1 bg-transparent text-ui-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-search-cancel-button]:hidden"
         />
+        {query === "" ? null : (
+          <TooltipWrapper
+            label="Clear search"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-xs"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+            >
+              <XIcon />
+            </Button>
+          </TooltipWrapper>
+        )}
         {status.kind === "loading" ? (
           <AgentSpinningDots
             className={undefined}
@@ -249,7 +228,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
         ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        <ButtonGroup aria-label="Search scope">
+        <ButtonGroup frame="shared" aria-label="Search scope">
           <Button
             variant="ghost"
             size="xs"
@@ -269,48 +248,14 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             All tasks
           </Button>
         </ButtonGroup>
-        <Select
-          value={roleFilter}
+        <ChatSearchFilters
+          roleFilter={roleFilter}
+          datePreset={datePreset}
+          agentReplies
           disabled={unsupported}
-          onValueChange={(value) => {
-            const option = ROLE_OPTIONS.find((entry) => entry.value === value);
-            if (option !== undefined) setRoleFilter(option.value);
-          }}
-        >
-          <SelectTrigger
-            size="sm"
-            aria-label="Message filter"
-            className="w-auto"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ROLE_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select
-          value={datePreset}
-          disabled={unsupported}
-          onValueChange={(value) => {
-            const option = DATE_OPTIONS.find((entry) => entry.value === value);
-            if (option !== undefined) setDatePreset(option.value, Date.now());
-          }}
-        >
-          <SelectTrigger size="sm" aria-label="Date" className="w-auto">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {DATE_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          onRoleFilterChange={setRoleFilter}
+          onDatePresetChange={(preset) => setDatePreset(preset, Date.now())}
+        />
       </div>
       <p role="status" className="sr-only">
         {resultCountLabel(status, messagesSearched)}

@@ -417,7 +417,7 @@ export function draftRowSourceChip(
     return filter === "all" ? "New task" : null;
   }
   const name = row.kind === "chat" ? row.chatTitle : NEW_CHAT_TITLE_FALLBACK;
-  return row.epicId === scopeEpicId ? name : `${row.epicTitle} · ${name}`;
+  return row.epicId === scopeEpicId ? name : `${row.epicTitle} › ${name}`;
 }
 
 /**

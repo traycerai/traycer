@@ -1,10 +1,7 @@
 import { FileDiff, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { isNoOpCheckpointEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
-import type {
-  TurnCheckpointManifest,
-  TurnCheckpointManifestEntry,
-} from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import type { TurnCheckpointManifest } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -68,6 +65,7 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
       />
       <span className="shrink-0 text-ui-sm font-medium text-foreground/85">
         Changes
+        <span className="@max-[22rem]:sr-only"> in this turn</span>
       </span>
       <span aria-hidden className="shrink-0 text-muted-foreground/85">
         ·
@@ -97,10 +95,9 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
         >
           <Button
             type="button"
-            variant={undoState.enabled ? "default" : "outline"}
+            variant="outline"
             size="xs"
             aria-disabled={!undoState.enabled || undoState.pending}
-            aria-label="Undo changes"
             data-testid="checkpoint-undo-button"
             data-disabled={!undoState.enabled || undoState.pending}
             className="data-[disabled=true]:pointer-events-auto data-[disabled=true]:opacity-50"
@@ -119,7 +116,7 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
             ) : (
               <RotateCcw className="size-3" aria-hidden />
             )}
-            Undo
+            Undo turn
           </Button>
         </TooltipWrapper>
       </div>
@@ -199,13 +196,10 @@ function undoButtonState(
   const effectiveEntries = manifest.entries.filter(
     (entry) => !isNoOpCheckpointEntry(entry),
   );
-  if (effectiveEntries.length === 0) return null;
+  // Nothing here can be undone, so no button offers it.
+  if (!effectiveEntries.some((entry) => entry.undoable)) return null;
   const pending = checkpointRestorePending(manifest, restore);
-  const blockedTooltip = undoBlockedTooltip(
-    manifest,
-    effectiveEntries,
-    restore,
-  );
+  const blockedTooltip = undoBlockedTooltip(manifest, restore);
   if (blockedTooltip !== null) {
     return {
       enabled: false,
@@ -242,9 +236,6 @@ function checkpointRestorePending(
 
 function undoBlockedTooltip(
   manifest: TurnCheckpointManifest,
-  // No-op-filtered entries (see undoButtonState): "Nothing to undo" must
-  // reflect the set that would actually be undone, not the raw capture log.
-  effectiveEntries: ReadonlyArray<TurnCheckpointManifestEntry>,
   restore: ChatRestoreContextValue | null,
 ): string | null {
   if (restore === null) return "Undo isn't available here";
@@ -261,9 +252,6 @@ function undoBlockedTooltip(
   }
   if (restoreBlockedByLocalSnapshotClear(manifest, restore)) {
     return "Undo unavailable on this device";
-  }
-  if (!effectiveEntries.some((entry) => entry.undoable)) {
-    return "Nothing to undo";
   }
   return null;
 }

@@ -515,7 +515,7 @@ describe("composerSource", () => {
     // central dispatcher (Cmd+S opens only the start-page control) - it
     // calls the shared `openDrafts` seam directly, entry point "palette".
     expect(item?.actionId).toBe(null);
-    expect(item?.label).toBe("Drafts");
+    expect(item?.label).toBe("Open drafts");
     expect(item?.shortcut).toBe(null);
 
     void item?.run(ctx(null, "landing"));
@@ -1131,6 +1131,7 @@ describe("composerSource", () => {
         providerItems.find((item) => item.id === "composer:provider:claude")
           ?.statusBadge,
       ).toBe("Signed out");
+      // No answer about sign-in is not an answer that it is signed in.
       expect(
         providerItems.find((item) => item.id === "composer:provider:codex")
           ?.statusBadge,
@@ -1234,7 +1235,7 @@ describe("composerSource", () => {
     ["one", ["work-uuid"]],
     ["two", ["work-uuid", "side-uuid"]],
   ])(
-    "neither badges nor demotes a signed-out-Terminal provider with %s signed-in managed profile(s)",
+    "reads as signed in, and does not demote, a signed-out-Terminal provider with %s signed-in managed profile(s)",
     (_count, managedIds) => {
       const original = catalogMock.harnesses;
       const codex = original[0];
@@ -1282,7 +1283,7 @@ describe("composerSource", () => {
         expect(
           providerItems.find((item) => item.id === "composer:provider:claude")
             ?.statusBadge,
-        ).toBeUndefined();
+        ).toBe("Signed in");
         expect(providerItems.map((item) => item.id)).toEqual([
           "composer:provider:claude",
           "composer:provider:opencode",
@@ -1299,6 +1300,55 @@ describe("composerSource", () => {
         expect(modelItems[0]?.id.startsWith("composer:model:claude")).toBe(
           true,
         );
+      } finally {
+        catalogMock.harnesses = original;
+      }
+    },
+  );
+
+  it.each([
+    ["the signed-out account it is on", "work-uuid", "Signed out"],
+    ["the signed-in account it is on", "side-uuid", "Signed in"],
+    ["the signed-out Terminal login it is on", null, "Signed out"],
+  ])(
+    "answers for %s on the composer's own provider",
+    (_account, profileId, badge) => {
+      const original = catalogMock.harnesses;
+      catalogMock.harnesses = [signedOutClaude()];
+      if (profileId !== null) {
+        catalogMock.profileCatalogs.set(profileId, catalogMock.harnesses);
+      }
+      providersListMock.providers = [
+        {
+          ...providerRow("claude-code", []),
+          profiles: [
+            profileRow("ambient", "ambient", "unauthenticated"),
+            profileRow("work-uuid", "managed", "unauthenticated"),
+            profileRow("side-uuid", "managed", "authenticated"),
+          ],
+        },
+      ];
+      try {
+        registerFocusedComposerControlsWithCatalog({
+          kind: "landing",
+          controls: stubControls({}),
+          hostClient: TEST_HOST_CLIENT,
+          opencodeLine: null,
+          catalogSelection: { harnessId: "claude", profileId },
+        });
+        const subpage = captureItems(null, "landing").find(
+          (item) => item.id === "composer:switch-provider",
+        )?.subpage;
+        if (subpage === null || subpage === undefined) {
+          throw new Error("expected a provider subpage");
+        }
+        expect(collectSubpageItems(subpage, "landing")).toMatchObject([
+          {
+            id: "composer:provider:claude",
+            current: true,
+            statusBadge: badge,
+          },
+        ]);
       } finally {
         catalogMock.harnesses = original;
       }

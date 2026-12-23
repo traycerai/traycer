@@ -298,9 +298,12 @@ function BackgroundStopButton(props: {
   readonly testId: string | undefined;
   readonly onClick: () => void;
 }) {
+  // Workers has a Stop all of its own, so this one's name says what it stops.
+  const name =
+    props.label === "Stop all" ? "Stop all background tasks" : props.label;
   return (
     <TooltipWrapper
-      label={props.iconOnly ? props.label : undefined}
+      label={props.iconOnly || name !== props.label ? name : undefined}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -312,14 +315,14 @@ function BackgroundStopButton(props: {
           size="xs"
           className="shrink-0"
           disabled={props.disabled}
-          aria-label={props.iconOnly ? props.label : undefined}
+          aria-label={name}
           data-testid={props.testId}
           onClick={(event) => {
             event.stopPropagation();
             props.onClick();
           }}
         >
-          <Square aria-hidden className="size-3" />
+          <Square aria-hidden className="size-3 fill-current" />
           {props.iconOnly ? null : props.label}
         </Button>
       </span>
@@ -1074,7 +1077,7 @@ export function BackgroundStopAllButton(
   return (
     <>
       <BackgroundStopButton
-        label={label === "Stop all" ? "Stop all background tasks" : label}
+        label={label}
         iconOnly
         disabled={disabled}
         testId="chat-dock-stop-background"

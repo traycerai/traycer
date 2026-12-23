@@ -94,6 +94,8 @@ import type {
   OpenerChatRowMeta,
 } from "@/lib/commands/types";
 import { MatchedText } from "@/components/matched-text";
+import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
+import type { ProviderId } from "@/components/home/data/landing-options";
 
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
@@ -294,7 +296,9 @@ function chatRowSecondaryLine(
   showArchivedQualifier: boolean,
 ): string {
   const rightSlotOccupied =
-    meta.kind === "thread" || meta.kind === "legacy-chat";
+    meta.parentBot !== null ||
+    meta.kind === "thread" ||
+    meta.kind === "legacy-chat";
   const parts: string[] = [];
   if (meta.ownerLabel !== null) parts.push(meta.ownerLabel);
   if (rightSlotOccupied && item.hostBadge !== undefined) {
@@ -329,7 +333,7 @@ function OpenerChatRowTrailing(props: {
   readonly meta: OpenerChatRowMeta;
 }) {
   const { item, meta } = props;
-  if (meta.kind === "thread" && meta.parentBot !== null) {
+  if (meta.parentBot !== null) {
     return (
       <TooltipWrapper
         label={meta.parentBot.label}
@@ -419,7 +423,14 @@ function OpenerChatRowContent(props: {
   );
 }
 
-function OpenerCreateBotRowContent(props: {
+/** The rows that make something new, drawn with a plus. */
+const CREATE_ROW_IDS: ReadonlySet<string> = new Set([
+  "open:chats:new",
+  "open:terminals:new",
+  "open:browser:new",
+]);
+
+function OpenerCreateRowContent(props: {
   readonly label: string;
   readonly deepPath: ReadonlyArray<string> | null;
 }) {
@@ -560,8 +571,8 @@ function OpenerChatSubpageView(props: {
         disabled={item.disabled === true}
         onSelect={() => props.onSelect(item)}
       >
-        {item.id === "open:chats:new" ? (
-          <OpenerCreateBotRowContent label={item.label} deepPath={null} />
+        {CREATE_ROW_IDS.has(item.id) ? (
+          <OpenerCreateRowContent label={item.label} deepPath={null} />
         ) : (
           <SubpageItemLabel label={item.label} />
         )}
@@ -1080,6 +1091,11 @@ function PathTreeItemLabel(props: {
           <MaterialFileIcon filename={row.path} className="size-4 shrink-0" />
         )}
         <SubpageItemLabel label={props.item.label} />
+        {props.item.hint === undefined ? null : (
+          <span className="ml-auto shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+            {props.item.hint}
+          </span>
+        )}
         {gitStyle === null ? null : (
           <GitStatusBadge
             letter={gitStyle.letter}
@@ -1087,7 +1103,8 @@ function PathTreeItemLabel(props: {
             label={gitStyle.label}
             withTooltip
             className={cn(
-              "ml-auto h-4 min-w-4 px-0.5",
+              "h-4 min-w-4 px-0.5",
+              props.item.hint === undefined && "ml-auto",
               gitStyle.tone === "muted" && "bg-foreground/8",
             )}
           />
@@ -1249,9 +1266,19 @@ function FlatSubpageRows(props: {
       aria-current={item.current === true ? "true" : undefined}
       onSelect={() => props.onSelect(item)}
     >
-      <BrowserHostDetails item={item}>
-        <SubpageItemLabel label={item.label} />
-      </BrowserHostDetails>
+      {item.harnessId === undefined ? null : (
+        <HarnessMark harnessId={item.harnessId} />
+      )}
+      {isFolderRow(item) ? (
+        <Folder aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      ) : null}
+      {CREATE_ROW_IDS.has(item.id) ? (
+        <OpenerCreateRowContent label={item.label} deepPath={null} />
+      ) : (
+        <BrowserHostDetails item={item}>
+          <SubpageItemLabel label={item.label} />
+        </BrowserHostDetails>
+      )}
       {item.hostBadge !== undefined ? (
         <RowStatusBadge>{item.hostBadge}</RowStatusBadge>
       ) : null}
@@ -1268,7 +1295,46 @@ function FlatSubpageRows(props: {
           )}
         />
       ) : null}
+      {item.subpage === null ? null : (
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground",
+            item.statusBadge === undefined &&
+              item.hostBadge === undefined &&
+              "ml-auto",
+          )}
+        />
+      )}
     </PaletteItemRow>
+  ));
+}
+
+function HarnessMark(props: { readonly harnessId: ProviderId }) {
+  const { Icon, className } = PROVIDER_ICON_CONFIG[props.harnessId];
+  return <Icon aria-hidden className={cn("size-4 shrink-0", className)} />;
+}
+
+/** A folder or worktree on the Files, Diff and Search pages. */
+function isFolderRow(item: CommandItemShape): boolean {
+  return item.subpage !== null && /^open:(files|diff|search):/.test(item.id);
+}
+
+/** Settings pages under their groups, as the settings rail lists them. */
+function SettingsSubpageView(props: {
+  readonly items: ReadonlyArray<CommandItemShape>;
+  readonly onSelect: (item: CommandItemShape) => void;
+}) {
+  const headings = [...new Set(props.items.map((item) => item.statusBadge))];
+  return headings.map((heading) => (
+    <CommandGroup key={heading} heading={heading}>
+      <FlatSubpageRows
+        items={props.items
+          .filter((item) => item.statusBadge === heading)
+          .map((item) => ({ ...item, statusBadge: undefined }))}
+        onSelect={props.onSelect}
+      />
+    </CommandGroup>
   ));
 }
 
@@ -1370,6 +1436,10 @@ export function SubpageView(props: SubpageViewProps) {
         onSelect={onSelect}
       />
     );
+  }
+  // A search mixes the groups by match, so there each row says its own.
+  if (subpage.id === "nav:settings" && search.trim().length === 0) {
+    return <SettingsSubpageView items={items} onSelect={onSelect} />;
   }
   let rows: ReactNode;
   let shown: ReadonlyArray<CommandItemShape>;
@@ -1697,8 +1767,8 @@ function OpenerDeepRowContent(props: {
       />
     );
   }
-  if (item.id === "open:chats:new") {
-    return <OpenerCreateBotRowContent label={item.label} deepPath={path} />;
+  if (CREATE_ROW_IDS.has(item.id)) {
+    return <OpenerCreateRowContent label={item.label} deepPath={path} />;
   }
   return (
     <>

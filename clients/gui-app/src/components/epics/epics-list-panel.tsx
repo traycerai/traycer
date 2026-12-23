@@ -1176,9 +1176,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     closeDeleteDialog();
   };
 
-  const handleClear = () => {
-    clearSearch();
-  };
   const handleRetry = () => {
     void refreshHistory();
   };
@@ -1228,7 +1225,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     />
   ) : null;
   const controls: HistoryTaskControlsProps = {
-    filters: { active: hasActiveFilters, onClear: handleClear },
+    // The whole search: the query and the sort with the filters. The filter
+    // menu's own Clear filters is the one that keeps them.
+    filters: { active: hasActiveFilters, onClear: clearSearch },
     showSelection: selectionEnabled,
     selection: selectionMode
       ? {
@@ -2249,7 +2248,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
         canDeleteItem ? "cursor-pointer" : "cursor-not-allowed",
         isSelected && canDeleteItem
           ? "border-primary bg-primary text-primary-foreground"
-          : "border-border bg-background text-transparent hover:border-foreground active:border-foreground active:press-scrim",
+          : "border-control-border bg-background text-transparent hover:border-foreground active:border-foreground active:press-scrim",
       )}
       onClick={
         canDeleteItem ? toggleEpicSelection : blockUnavailableDeleteAction
@@ -2576,7 +2575,7 @@ function HistoryRowSweepControl(props: {
             aria-haspopup="dialog"
             data-history-row-action=""
             data-testid="epics-list-row-sweep"
-            className="absolute right-11 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+            className="absolute right-11 md:pointer-fine:right-20 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
             onClick={props.sweep.requestSweep}
           >
             <Paintbrush />
@@ -2598,7 +2597,7 @@ function HistoryRowSweepControl(props: {
           aria-label={`No worktrees to sweep for ${props.displayTitle}`}
           data-history-row-action=""
           data-testid="epics-list-row-sweep-disabled"
-          className="absolute right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+          className="absolute right-11 md:pointer-fine:right-20 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -2727,7 +2726,7 @@ function HistoryRowDeleteControl(props: {
             aria-haspopup="dialog"
             data-history-row-action=""
             data-testid="epics-list-row-delete"
-            className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+            className="absolute right-2 md:pointer-fine:right-11 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
             onClick={() => {
               props.onRequestDelete([props.item.epicId]);
             }}
@@ -2748,7 +2747,7 @@ function HistoryRowDeleteControl(props: {
           aria-label={`Cannot delete ${historyItemDisplayTitle(props.item)}`}
           data-history-row-action=""
           data-testid="epics-list-row-delete-disabled"
-          className="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+          className="absolute right-2 md:pointer-fine:right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
           onClick={props.onBlockUnavailableDelete}
         >
           <Trash2 className="size-4" />

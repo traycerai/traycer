@@ -9,6 +9,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 
+import {
+  ComposerQueueEditContext,
+  type ComposerQueueEditAction,
+} from "@/components/home/composer/composer-queue-edit-context";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { ComposerSendButton } from "../composer-send-button";
 
@@ -72,6 +76,66 @@ describe("ComposerSendButton attachment preparation", () => {
       screen.getByRole("button", { name: "Send" }).getAttribute("disabled"),
     ).not.toBeNull();
     expect(screen.getByTestId("composer-attachment-pending")).toBeTruthy();
+  });
+});
+
+describe("ComposerSendButton while a queued message is edited", () => {
+  function renderEdit(
+    action: ComposerQueueEditAction,
+    activeTurnStatus: ChatActiveTurn["status"] | null,
+  ) {
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    render(
+      <ComposerQueueEditContext value={action}>
+        {buildButton({
+          activeTurnStatus,
+          canSubmit: true,
+          attachmentPending: false,
+          onSubmit,
+          onStopTurn,
+        })}
+      </ComposerQueueEditContext>,
+    );
+    return { onSubmit, onStopTurn };
+  }
+
+  it("saves beside Stop while a turn runs, and each press does its own thing", () => {
+    const { onSubmit, onStopTurn } = renderEdit("save", "running");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save to queue" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onStopTurn).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("names plain Enter, the key that saves as a press does, and none on a phone", () => {
+    renderEdit("save", null);
+    expect(
+      screen
+        .getByRole("button", { name: "Save to queue" })
+        .getAttribute("aria-keyshortcuts"),
+    ).toBe("Enter");
+    cleanup();
+
+    viewport.mobile = true;
+    renderEdit("save", null);
+    expect(
+      screen
+        .getByRole("button", { name: "Save to queue" })
+        .hasAttribute("aria-keyshortcuts"),
+    ).toBe(false);
+  });
+
+  it("names the side conversation a /btw draft starts instead of a save", () => {
+    renderEdit("side-conversation", null);
+    expect(
+      screen.getByRole("button", { name: "Start side conversation" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save to queue" })).toBeNull();
   });
 });
 

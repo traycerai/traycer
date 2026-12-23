@@ -47,13 +47,14 @@ export function HomeHero({ workspaceFolders }: HomeHeroProps) {
         {firstName === null ? null : `, ${firstName}`}
       </h1>
       <p className="text-ui text-muted-foreground sm:text-title-sm">
-        {prompt}
+        {prompt.slice(0, -1)}
         {projectName !== null ? (
           <span>
             {" "}
             in <span className="text-foreground">{projectName}</span>
           </span>
         ) : null}
+        {prompt.slice(-1)}
       </p>
     </div>
   );

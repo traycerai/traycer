@@ -195,13 +195,24 @@ function expectCompact(row: HTMLElement): void {
   );
 }
 
-/** Unfolded (or never foldable): the usual three-line scroll, no clamp. */
+/** Never foldable: the usual three-line scroll, no clamp. */
 function expectThreeLine(row: HTMLElement): void {
   const scroll = scrollOf(row);
-  expect(scroll.getAttribute("data-compact")).toBe("false");
   expect(classesOf(scroll)).toContain("overflow-y-auto");
   expect(scroll.className).toContain(THREE_LINE_CLASS);
-  expect(classesOf(scroll)).not.toContain("flow-root");
+  expectNoClamp(row);
+}
+
+/** Unfolded: the whole message, with no scroll box of its own. */
+function expectWhole(row: HTMLElement): void {
+  const scroll = scrollOf(row);
+  expect(classesOf(scroll)).not.toContain("overflow-y-auto");
+  expect(scroll.className).not.toContain(THREE_LINE_CLASS);
+  expectNoClamp(row);
+}
+
+function expectNoClamp(row: HTMLElement): void {
+  expect(scrollOf(row).getAttribute("data-compact")).toBe("false");
   const preview = classesOf(previewOf(row));
   for (const clamp of [
     "line-clamp-1",
@@ -229,7 +240,7 @@ describe("a received agent row in the queue panel (#2441)", () => {
 
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expectThreeLine(row);
+    expectWhole(row);
 
     fireEvent.click(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("false");

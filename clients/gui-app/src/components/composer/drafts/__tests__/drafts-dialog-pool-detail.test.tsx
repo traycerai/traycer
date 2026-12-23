@@ -216,7 +216,7 @@ describe("Drafts dialog: a pool draft opened in place", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Back to drafts" })).toBeTruthy();
-    expect(document.body.textContent).toContain("Payments · Sibling chat");
+    expect(document.body.textContent).toContain("Payments › Sibling chat");
     expect(editor().textContent).toContain("offline chat draft");
     expect(screen.getByRole("button", { name: "Copy draft" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /send/i })).toBeNull();

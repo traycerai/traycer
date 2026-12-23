@@ -2726,17 +2726,17 @@ function LandingTerminalPanelToggle(props: {
     <Button
       type="button"
       variant="ghost"
-      size="icon-sm"
-      aria-label="Open panel"
+      size="sm"
       data-testid="landing-terminal-toggle"
       disabled={props.disabled}
-      // Occupies exactly the box the header's collapse button renders in
-      // while the panel is open (1px panel border + an icon-sm button
-      // centered in the h-9 header row, inset by the header's px-2), so
-      // toggling the panel never moves the control under the pointer.
+      // Its icon's end sits where the header's collapse button renders while
+      // the panel is open (1px panel border + an icon-sm button centered in
+      // the h-9 header row, inset by the header's px-2), so toggling the panel
+      // never moves the icon under the pointer.
       className={props.disabled ? undefined : "absolute top-1.25 right-2 z-10"}
       onClick={props.disabled ? undefined : props.onOpenPanel}
     >
+      Terminal &amp; browser
       <PanelRightOpen className="size-4" />
     </Button>
   );

@@ -563,12 +563,14 @@ describe("compact pills are a one-at-a-time switcher", () => {
     const slot = screen.getByTestId("chat-dock-attached-panel-slot");
     const strip = screen.getByTestId("chat-dock-compact-strip");
     const stopAll = within(actionsHost).getByRole("button", {
-      name: "Stop all",
+      name: "Stop all background tasks",
     });
 
     expect(slot.contains(actionsHost)).toBe(true);
     expect(
-      within(strip).queryByRole("button", { name: "Stop all" }),
+      within(strip).queryByRole("button", {
+        name: "Stop all background tasks",
+      }),
     ).toBeNull();
 
     fireEvent.click(stopAll);

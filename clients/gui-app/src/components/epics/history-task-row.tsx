@@ -9,10 +9,12 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { Pin, PinOff } from "lucide-react";
+import { Ellipsis, Pin, PinOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { HistoryRowLeadingIcon } from "@/components/epics/epics-list-shared";
@@ -167,7 +169,12 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
       })}
     >
       {props.renderInteractionTarget(rowDescribedBy)}
-      <div className={historyRowContentClassName(props.hasSweepControl)}>
+      <div
+        className={historyRowContentClassName(
+          props.hasSweepControl,
+          historyRowHasMenuButton(props),
+        )}
+      >
         <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden max-md:basis-full">
           <HistoryRowStatusSlot
             id={statusDescriptionId}
@@ -237,6 +244,9 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
         sweepControl={props.sweepControl}
         deleteControl={props.deleteControl}
       />
+      {historyRowHasMenuButton(props) ? (
+        <HistoryRowMenuButton displayTitle={displayTitle} />
+      ) : null}
     </div>
   );
   return (
@@ -260,17 +270,104 @@ export function HistoryTaskRow(props: HistoryTaskRowProps): ReactNode {
   );
 }
 
+/** Drawn while its row offers the right-click menu it opens. */
+function historyRowHasMenuButton(row: HistoryTaskRowProps): boolean {
+  return !row.isDeleting && !row.selectionMode && row.openMenuItems !== null;
+}
+
+/**
+ * Opens the row's right-click menu under itself. A phone's rows hold to open
+ * theirs, so it is not drawn there.
+ */
+function HistoryRowMenuButton(props: {
+  readonly displayTitle: string;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label={`More actions for ${props.displayTitle}`}
+      aria-haspopup="menu"
+      data-history-row-menu=""
+      data-testid="epics-list-row-more"
+      className="absolute top-1/2 right-2 z-10 -translate-y-1/2 max-md:hidden pointer-coarse:hidden"
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        event.currentTarget.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: box.left,
+            clientY: box.bottom,
+          }),
+        );
+      }}
+    >
+      <Ellipsis />
+    </Button>
+  );
+}
+
+function rowMenuButton(row: HTMLElement | null): HTMLElement | null {
+  return row?.querySelector<HTMLElement>("[data-history-row-menu]") ?? null;
+}
+
 /** The row's right-click menu, around the row; the row alone where it has none. */
 function HistoryRowContextMenu(props: {
   readonly row: HistoryTaskRowProps;
   readonly children: ReactNode;
 }): ReactNode {
   const { row } = props;
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const dismissedRef = useRef(false);
+  /** The row's own button had the focus as the menu opened. */
+  const fromButtonRef = useRef(false);
+  const pinnedRef = useRef(false);
+  const renamingFromButtonRef = useRef(false);
+  const isRenaming = row.renameEditor !== null;
+  // The name's field takes the focus with it as it closes.
+  useLayoutEffect(() => {
+    if (isRenaming || !renamingFromButtonRef.current) return;
+    renamingFromButtonRef.current = false;
+    const button = rowMenuButton(triggerRef.current);
+    if (button === null) return;
+    const page = button.ownerDocument;
+    if (page.activeElement === page.body) button.focus({ preventScroll: true });
+  }, [isRenaming]);
   if (row.isDeleting || row.openMenuItems === null) return props.children;
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{props.children}</ContextMenuTrigger>
-      <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (!open) return;
+        const button = rowMenuButton(triggerRef.current);
+        fromButtonRef.current =
+          button !== null && button.ownerDocument.activeElement === button;
+        dismissedRef.current = false;
+        pinnedRef.current = false;
+      }}
+    >
+      <ContextMenuTrigger asChild ref={triggerRef}>
+        {props.children}
+      </ContextMenuTrigger>
+      <ContextMenuContent
+        onEscapeKeyDown={() => {
+          dismissedRef.current = true;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          // An item may have moved focus (Rename's field) or opened something
+          // that takes it; a dismissal and Pin leave the person on the row.
+          if (
+            dismissedRef.current ||
+            (pinnedRef.current && fromButtonRef.current)
+          ) {
+            rowMenuButton(triggerRef.current)?.focus({ preventScroll: true });
+          }
+          renamingFromButtonRef.current = fromButtonRef.current && isRenaming;
+        }}
+      >
         {row.openMenuItems}
         <ContextMenuSeparator className="last:hidden" />
         {row.onSetPinned === null || row.selectionMode ? null : (
@@ -278,6 +375,9 @@ function HistoryRowContextMenu(props: {
             item={row.item}
             isPending={row.isPinPending}
             onSetPinned={row.onSetPinned}
+            onChosen={() => {
+              pinnedRef.current = true;
+            }}
           />
         )}
         {row.organizeMenuItems}
@@ -388,6 +488,7 @@ function HistoryPinMenuItem(props: {
   readonly item: HistoryItem;
   readonly isPending: boolean;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
+  readonly onChosen: () => void;
 }): ReactNode {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
@@ -406,9 +507,10 @@ function HistoryPinMenuItem(props: {
   return (
     <ContextMenuItem
       disabled={props.isPending}
-      onSelect={() =>
-        props.onSetPinned(props.item.epicId, !props.item.isPinned)
-      }
+      onSelect={() => {
+        props.onChosen();
+        props.onSetPinned(props.item.epicId, !props.item.isPinned);
+      }}
       data-testid="epics-list-row-pin-menu"
     >
       {props.item.isPinned ? <PinOff /> : <Pin />}
@@ -539,11 +641,15 @@ function HistoryRowStatusSlot(props: {
   );
 }
 
-function historyRowContentClassName(hasSweepControl: boolean): string {
+function historyRowContentClassName(
+  hasSweepControl: boolean,
+  hasMenuButton: boolean,
+): string {
   return cn(
     "pointer-events-none relative z-10 flex items-center justify-between gap-3 p-3 text-ui-sm max-md:pr-12 pointer-coarse:pr-12",
     "max-md:flex-wrap max-md:gap-y-1",
     hasSweepControl && "max-md:pr-20 pointer-coarse:pr-20",
+    hasMenuButton && "md:pointer-fine:pr-12",
   );
 }
 

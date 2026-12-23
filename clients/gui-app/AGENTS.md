@@ -282,7 +282,7 @@ the chip is showing.
 Every host RPC around a
 composer — mentions, slash commands, harness/model catalog, providers/profiles,
 pack retry, catalog refresh — and every surface that dispatches into the
-focused composer (the palette's Pick provider/model, via
+focused composer (the palette's Change provider/model, via
 `FocusedComposerEntry.hostClient`) resolves through that host's client
 (`…ForClient` hooks / `runTargetHostId` → `useHostClientForHostId`). The
 default-host wrappers (`useProvidersList()`, `useGuiHarness*Query()`) are for

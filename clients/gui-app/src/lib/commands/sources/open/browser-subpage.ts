@@ -1,5 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostNameFromLabel } from "@/lib/host/host-name";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
   readPoolComputerUnavailable,
@@ -152,6 +153,7 @@ function makeBrowserHostSubpage(surfaceKey: string): CommandSubpage {
   return {
     id: "open:browser:host",
     title: "Open links on",
+    lists: "hosts",
     useItems: (ctx) => useBrowserHostItems(surfaceKey, ctx.activeEpicId),
   };
 }
@@ -224,10 +226,13 @@ export function useBrowserOpenerItems(
   const readRetryDisabled = (): boolean =>
     readPoolComputerUnavailable(targetHostId);
 
+  // The Change host page holds the full names, so here a long one is shortened.
   const hostLabel =
     targetHostId === null
       ? "Current host"
-      : hostNameFromLabel(hostEntry?.label.trim() ?? null, targetHostId);
+      : shortMachineName(
+          hostNameFromLabel(hostEntry?.label.trim() ?? null, targetHostId),
+        );
   const changeHost = {
     ...openerSubpageLeaf({
       id: "open:browser:host",
@@ -272,7 +277,6 @@ export function useBrowserOpenerItems(
     run: () => openNewTab(DEFAULT_BROWSER_TILE_URL),
   });
   const actions = [
-    changeHost,
     {
       ...newBrowser,
       disabled: createDisabled,
@@ -283,6 +287,7 @@ export function useBrowserOpenerItems(
       disabled: createDisabled,
       readDisabled: readCreateDisabled,
     })),
+    changeHost,
   ];
   const openTabs = sessions.items.flatMap((session) =>
     session.tabs.map((tab) => {

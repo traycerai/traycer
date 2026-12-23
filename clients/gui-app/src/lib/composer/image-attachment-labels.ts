@@ -47,6 +47,12 @@ export function fallbackImageAttachmentDisplayLabel(
   };
 }
 
+/** The file's own name, or `null` for a pasted image that has none. */
+export function ownImageFileName(fileName: string): string | null {
+  const name = imageFileNameForDisplay(fileName);
+  return /^image(\.\w+)?$/i.test(name) ? null : name;
+}
+
 function imageFileNameForDisplay(fileName: string): string {
   const trimmed = fileName.trim();
   if (trimmed.length === 0) return "image";

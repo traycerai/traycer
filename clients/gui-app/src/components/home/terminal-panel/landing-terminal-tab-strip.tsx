@@ -83,6 +83,7 @@ export function LandingTerminalTabStrip(
   props: LandingTerminalTabStripProps,
 ): ReactNode {
   const { onAdd } = props;
+  const rows = landingStripRows(props.tabs, props.placeholder);
   const handleStripDoubleClick = (event: MouseEvent<HTMLDivElement>): void => {
     // Only the empty strip background opens a new tab. A double-click that
     // lands on a tab (or on the "+"/close buttons, whose own click handler
@@ -103,7 +104,7 @@ export function LandingTerminalTabStrip(
     >
       <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-stretch">
         <div className="no-scrollbar flex min-w-0 max-w-full flex-[0_1_auto] items-stretch overflow-x-auto overscroll-x-contain">
-          {landingStripRows(props.tabs, props.placeholder).map((row) =>
+          {rows.map((row) =>
             row.kind === "placeholder" ? (
               <LandingPlaceholderTab
                 key={row.placeholder.instanceId}
@@ -116,7 +117,7 @@ export function LandingTerminalTabStrip(
                 active={row.placeholder.instanceId === props.activeInstanceId}
                 onActivate={props.onActivate}
                 onDismiss={props.onDismissPlaceholder}
-                onCloseAll={props.onCloseAll}
+                onCloseAll={rows.length > 1 ? props.onCloseAll : null}
               />
             ) : (
               <LandingPanelTab
@@ -125,7 +126,7 @@ export function LandingTerminalTabStrip(
                 active={row.tab.instanceId === props.activeInstanceId}
                 onActivate={props.onActivate}
                 onClose={props.onClose}
-                onCloseAll={props.onCloseAll}
+                onCloseAll={rows.length > 1 ? props.onCloseAll : null}
                 onRename={props.onRename}
                 canRename={props.canRename(row.tab)}
                 row={landingPanelRowFor({
@@ -199,7 +200,8 @@ function LandingPlaceholderTab(props: {
   readonly active: boolean;
   readonly onActivate: (instanceId: string) => void;
   readonly onDismiss: () => void;
-  readonly onCloseAll: () => void;
+  /** `null` for the only row, which has its own close and no menu. */
+  readonly onCloseAll: (() => void) | null;
 }): ReactNode {
   const { active, instanceId, onActivate } = props;
   const tabRef = useRef<HTMLDivElement | null>(null);
@@ -209,7 +211,7 @@ function LandingPlaceholderTab(props: {
   }, [active]);
   return (
     <ContextMenu modal={false}>
-      <ContextMenuTrigger asChild>
+      <ContextMenuTrigger asChild disabled={props.onCloseAll === null}>
         <div
           ref={tabRef}
           role="tab"
@@ -241,7 +243,10 @@ function LandingPlaceholderTab(props: {
             variant="ghost"
             size="icon-sm"
             aria-label={`Close ${props.label}`}
-            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
+            className={cn(
+              "transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
+              !active && "opacity-0",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               props.onDismiss();
@@ -253,7 +258,9 @@ function LandingPlaceholderTab(props: {
       </ContextMenuTrigger>
       <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
         <ContextMenuItem onSelect={props.onDismiss}>Close</ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
+        <ContextMenuItem onSelect={props.onCloseAll ?? undefined}>
+          Close all
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -345,7 +352,8 @@ function LandingPanelTab(props: {
   readonly active: boolean;
   readonly onActivate: (instanceId: string) => void;
   readonly onClose: (tab: LandingPanelTabRef) => void;
-  readonly onCloseAll: () => void;
+  /** `null` for the only tab, which Close already closes. */
+  readonly onCloseAll: (() => void) | null;
   readonly onRename: (instanceId: string, name: string) => void;
   readonly canRename: boolean;
   readonly row: LandingPanelRowModel;
@@ -435,7 +443,10 @@ function LandingPanelTab(props: {
             variant="ghost"
             size="icon-sm"
             aria-label={`Close ${displayName}`}
-            className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100"
+            className={cn(
+              "transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
+              !active && "opacity-0",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               props.onClose(tab);
@@ -457,7 +468,11 @@ function LandingPanelTab(props: {
         <ContextMenuItem onSelect={() => props.onClose(tab)}>
           Close
         </ContextMenuItem>
-        <ContextMenuItem onSelect={props.onCloseAll}>Close all</ContextMenuItem>
+        {props.onCloseAll === null ? null : (
+          <ContextMenuItem onSelect={props.onCloseAll}>
+            Close all
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -485,7 +500,8 @@ function LandingPanelTabLabel(props: {
     <>
       <TooltipWrapper
         label={props.row.detail}
-        side="bottom"
+        // Under the strip it would cover the terminal's first line.
+        side="top"
         sideOffset={undefined}
         align={undefined}
       >

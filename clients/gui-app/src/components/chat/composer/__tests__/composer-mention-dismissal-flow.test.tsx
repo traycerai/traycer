@@ -373,7 +373,14 @@ describe("mention selection", () => {
     async (query) => {
       const { editor, pickerStore } = makeFixture();
       const source = {
-        hosts: [{ hostId: "machine-42", label: "Studio Laptop" }],
+        hosts: [
+          {
+            hostId: "machine-42",
+            label: "Studio Laptop",
+            isLocal: false,
+            unavailability: null,
+          },
+        ],
         answered: true,
       };
       const empty = { entries: [], matchedCount: 0, candidates: [] };
@@ -426,7 +433,14 @@ describe("mention selection", () => {
   it("navigates Hosts and Back with the keyboard and inserts the host id", async () => {
     const { editor, pickerStore } = makeFixture();
     const source = {
-      hosts: [{ hostId: "host-42", label: "Laptop" }],
+      hosts: [
+        {
+          hostId: "host-42",
+          label: "Laptop",
+          isLocal: false,
+          unavailability: null,
+        },
+      ],
       answered: true,
     };
     const empty = { entries: [], matchedCount: 0, candidates: [] };

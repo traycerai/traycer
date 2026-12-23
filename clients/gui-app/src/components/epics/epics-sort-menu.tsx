@@ -1,4 +1,4 @@
-import { ArrowDownUp } from "lucide-react";
+import { ArrowDownUp, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -54,6 +54,7 @@ export function EpicsSortMenu(props: EpicsSortMenuProps) {
     <Button type="button" variant="muted" size="sm">
       <ArrowDownUp className="size-4" />
       {SORT_LABELS[value]}
+      <ChevronDown className="size-3" />
     </Button>
   );
   return (

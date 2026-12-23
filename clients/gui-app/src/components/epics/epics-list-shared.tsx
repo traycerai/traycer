@@ -514,7 +514,7 @@ export function EpicsListShowMore(props: EpicsListShowMoreProps): ReactNode {
     <div className="mt-3 flex justify-center">
       <Button
         type="button"
-        variant="ghost"
+        variant="outline"
         size="sm"
         disabled={props.isFetchingNextPage || props.isBulkSelectionPending}
         onClick={props.onLoadMore}

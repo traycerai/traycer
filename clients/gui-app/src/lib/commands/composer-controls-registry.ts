@@ -48,8 +48,8 @@ export interface FocusedComposerEntry {
   readonly controls: ComposerControls;
   /**
    * The focused composer's target host - the client its own toolbar store
-   * reads the harness/model catalog through. The palette's "Pick provider" /
-   * "Pick model" subpages list THIS host's catalog, so what they offer is
+   * reads the harness/model catalog through. The palette's "Change provider" /
+   * "Change model" subpages list THIS host's catalog, so what they offer is
    * what `switchHarness` / `selectModel` can actually commit against; listing
    * the app-wide default host's would offer a chat tab bound to another host
    * providers it does not have. `null` while that host's client is still
@@ -68,7 +68,7 @@ export interface FocusedComposerEntry {
     HarnessModelSelection,
     "harnessId" | "profileId"
   > & {
-    /** The composer's current model, which the palette's Pick model checks. */
+    /** The composer's current model, which the palette's Change model checks. */
     readonly modelSlug?: string;
     /** null while the target computer has yet to report its accounts. */
     readonly otherProfileIds?: Readonly<

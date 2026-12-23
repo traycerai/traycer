@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, showsLongNameWhole } from "./support/fixtures.ts";
 
 // Browser regressions for canvas Play and fullscreen: claims jsdom cannot
 // decide because they depend on the SAME iframe document surviving the
@@ -166,7 +166,11 @@ test.describe("fullscreen keeps the same running board", () => {
 
     await page.getByRole("button", { name: "Play A fullscreen" }).click();
     await page.getByRole("button", { name: "Choose board" }).click();
-    await page.getByRole("menuitem", { name: "B" }).click();
+    const other = page.getByRole("menuitemradio", { name: "B" });
+    expect(
+      await showsLongNameWhole(other.getByText("B", { exact: true })),
+    ).toBe(true);
+    await other.click();
 
     await expect(board(page, "B").locator('[data-tid="name"]')).toHaveText("B");
     expect(await tokenOf(page, "B")).toBe(tokenB);
@@ -605,7 +609,10 @@ test.describe("board full view expanded over the window", () => {
   }) => {
     await openFullView(page);
     await fullscreenBoardChoice(page).click();
-    const otherBoard = page.getByRole("menuitem", { name: "B", exact: true });
+    const otherBoard = page.getByRole("menuitemradio", {
+      name: "B",
+      exact: true,
+    });
     await expect(otherBoard).toBeVisible();
     await expandButton(page).hover();
     await expect(tooltip(page)).toContainText("Expand");

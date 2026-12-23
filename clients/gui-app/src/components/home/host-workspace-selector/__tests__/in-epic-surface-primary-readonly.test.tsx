@@ -398,11 +398,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
     DropdownMenuLabel: (props: { readonly children: ReactNode }) => (
       <div>{props.children}</div>
     ),
-    DropdownMenuSub: passthrough,
-    DropdownMenuSubTrigger: item,
-    DropdownMenuSubContent: (props: { readonly children: ReactNode }) => (
-      <div>{props.children}</div>
-    ),
+    DropdownMenuSeparator: () => <hr />,
     DropdownMenuPortal: passthrough,
   };
 });
@@ -642,7 +638,6 @@ describe("an idle chat's folder whose owed worktree failed", () => {
 
     const user = userEvent.setup();
     await user.click(within(alphaRow).getByTestId("folder-location-trigger"));
-    await user.click(within(alphaRow).getByTestId("folder-location-existing"));
     await user.click(
       await within(alphaRow).findByTestId("folder-location-import-/wt/adopted"),
     );

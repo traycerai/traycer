@@ -158,7 +158,7 @@ describe("SideTabDragOverlay needs-you reading", () => {
     );
 
     const ping = screen.getByTestId("side-tab-needs-you-ping");
-    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
     expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
 
     act(() => {
@@ -178,7 +178,7 @@ describe("SideTabDragOverlay needs-you reading", () => {
     });
 
     expect(screen.getByTestId("side-tab-needs-you-ping")).toBe(ping);
-    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("");
+    expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
     expect(ping.querySelector(".sr-only")?.textContent).toBe("1 needs you");
   });
 });
@@ -267,7 +267,7 @@ describe("SideTabDragOverlay tile count snapshot", () => {
       within(dragged)
         .getByTestId("side-tab-tile-needs-you-ping")
         .querySelector("[aria-hidden]")?.textContent,
-    ).toBe("");
+    ).toBe("9+");
     expect(
       within(dragged)
         .getByTestId("side-tab-tile-failed-ping")

@@ -75,15 +75,12 @@ function workspaceRunItem(
   };
 }
 
-/** Opens the Location menu and its "Existing worktree" submenu. */
-async function openWorktreeSubmenu(): Promise<void> {
+/** Opens the Location menu, which lists the existing worktrees. */
+async function openLocationMenu(): Promise<void> {
   fireEvent.pointerDown(screen.getByLabelText("Choose run location"), {
     button: 0,
     ctrlKey: false,
   });
-  const existing = await screen.findByTestId("folder-location-existing");
-  existing.focus();
-  fireEvent.keyDown(existing, { key: "ArrowRight" });
   await screen.findByTestId("folder-location-existing-list");
 }
 
@@ -123,7 +120,7 @@ describe("FolderLocationControl worktree path on touch", () => {
         readOnly={false}
       />,
     );
-    await openWorktreeSubmenu();
+    await openLocationMenu();
 
     const line = pathLine();
     press(line, "touch");
@@ -166,7 +163,7 @@ describe("FolderLocationControl worktree path on touch", () => {
         readOnly={false}
       />,
     );
-    await openWorktreeSubmenu();
+    await openLocationMenu();
 
     press(pathLine(), "mouse");
 
@@ -185,7 +182,7 @@ describe("FolderLocationControl worktree path on touch", () => {
         readOnly={false}
       />,
     );
-    await openWorktreeSubmenu();
+    await openLocationMenu();
 
     const line = pathLine();
     fireEvent.pointerDown(line, {

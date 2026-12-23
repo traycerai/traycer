@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { Command, CommandList } from "@/components/ui/command";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -268,6 +269,33 @@ describe("SearchRunView - code target", () => {
     expect(opened?.groupId).toBe("group-1");
     expect(opened?.ref.type).toBe("workspace-file");
     expect(opened?.navigateNestedFocus).toBe(navigateNestedFocusSpy);
+  });
+
+  it("names each file once over its lines, under a count of both", () => {
+    const line = (relPath: string, lineNumber: number) => ({
+      relPath,
+      lineNumber,
+      column: 1,
+      preview: { text: `const n = ${lineNumber}`, ranges: [] },
+    });
+    state.codeResult = codeReady(
+      [line("src/a.ts", 3), line("src/b.ts", 7), line("src/a.ts", 21)],
+      false,
+    );
+    renderView(CODE_TARGET, "const");
+
+    expect(screen.getByRole("status").textContent).toBe("3 matches in 2 files");
+    expect(
+      screen
+        .getAllByRole("group")
+        .filter((group) => within(group).queryAllByRole("option").length > 0)
+        .map((group) =>
+          within(group)
+            .getAllByRole("option")
+            .map((option) => option.textContent),
+        ),
+    ).toEqual([["3const n = 3", "21const n = 21"], ["7const n = 7"]]);
+    expect(screen.getAllByText("a.ts")).toHaveLength(1);
   });
 
   it("shows a distinct message for an invalid regex", () => {

@@ -18,6 +18,7 @@ import type {
   ChatSearchRange,
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
@@ -266,7 +267,8 @@ export function collapseIdenticalSnippets(
     if (seen.has(identity)) continue;
     seen.add(identity);
     const key = JSON.stringify([
-      chatSearchRoleLabels(hit).short,
+      hit.tier,
+      hit.tier === "user" && hit.interAgent,
       hit.snippet.text.replace(/\s+/g, " ").trim(),
     ]);
     const member = { messageId: hit.messageId, tier: hit.tier };
@@ -286,18 +288,27 @@ export interface ChatSearchRoleLabels {
   readonly full: string;
 }
 
-/** Who wrote a row, with compact and accessible vocabulary. */
-export function chatSearchRoleLabels(hit: {
-  readonly tier: ChatSearchMessageHit["tier"];
-  readonly interAgent: boolean;
-}): ChatSearchRoleLabels {
+/**
+ * Who wrote a row, with compact and accessible vocabulary. A bot's or a
+ * thread's own words read "Bot" whether it sent them to the person or not;
+ * "Agent" is for a chat that is neither, or whose kind is not known here.
+ */
+export function chatSearchRoleLabels(
+  hit: {
+    readonly tier: ChatSearchMessageHit["tier"];
+    readonly interAgent: boolean;
+  },
+  chatKind: ChatTitleKind,
+): ChatSearchRoleLabels {
   switch (hit.tier) {
     case "user":
       return hit.interAgent
         ? { short: "Other agent", full: "From another agent" }
         : { short: "You", full: "You" };
     case "assistant":
-      return { short: "Agent", full: "Agent reply" };
+      return chatKind === "bot" || chatKind === "thread"
+        ? { short: "Bot", full: "From the bot" }
+        : { short: "Agent", full: "Agent reply" };
     case "notice":
       return { short: "Notice", full: "System notice" };
     case "card":

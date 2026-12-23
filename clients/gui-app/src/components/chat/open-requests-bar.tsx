@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
 import { useStore } from "zustand";
@@ -64,6 +65,10 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { cn } from "@/lib/utils";
+import { ChatTranscriptPaneContext } from "@/components/chat/chat-transcript-pane-context";
+import { coveredRequestShift } from "@/lib/chat/covered-request-shift";
+import { nearestScrollContainer } from "@/lib/dom/nearest-scroll-container";
+import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import {
   chatDockKey,
@@ -188,6 +193,7 @@ export function OpenRequestsList(props: {
     if (row !== null) revealInList(list, row);
   }, [currentId, expandedId]);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
+  useOpenRequestStaysInView(listRef);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
     setCurrentId(entry.request.id);
@@ -282,6 +288,89 @@ export function OpenRequestsList(props: {
       />
     </div>
   );
+}
+
+/** Space left between a request's card and the list that opened under it. */
+const CARD_LIST_GAP_PX = 16;
+
+/**
+ * Opening the list covers the end of the conversation, and a child's request
+ * opened in it, or a shorter pane, covers more. When that hides the foot of an
+ * open request in view, where its buttons are, the conversation moves up by
+ * what was covered (`coveredRequestShift`).
+ */
+function useOpenRequestStaysInView(
+  listRef: RefObject<HTMLElement | null>,
+): void {
+  const transcriptPane = use(ChatTranscriptPaneContext);
+  useEffect(() => {
+    const list = listRef.current;
+    const stack = list?.closest<HTMLElement>(
+      "[data-chat-lower-surfaces-overlay]",
+    );
+    const pane =
+      transcriptPane?.current ??
+      stack?.closest<HTMLElement>("[data-chat-pane]");
+    if (!list || !stack || !pane) return undefined;
+    // From the pane's top, so a pane that moves with its cover moved nothing.
+    const coverTop = (): number =>
+      stack.getBoundingClientRect().top -
+      pane.getBoundingClientRect().top -
+      CARD_LIST_GAP_PX;
+    let coverWas = coverTop() + list.getBoundingClientRect().height;
+    let opening = true;
+    const settle = (): void => {
+      const paneTop = pane.getBoundingClientRect().top;
+      const cards = Array.from(
+        pane.querySelectorAll<HTMLElement>(
+          "[data-request-card]:not([data-settled])",
+        ),
+      ).filter((card) => !stack.contains(card));
+      const scroller =
+        cards.length === 0 ? null : nearestScrollContainer(cards[0]);
+      const coverNow = coverTop();
+      const by =
+        scroller === null
+          ? 0
+          : coveredRequestShift({
+              cards: cards.map((card) => {
+                const box = card.getBoundingClientRect();
+                return {
+                  top: box.top - paneTop,
+                  bottom: box.bottom - paneTop,
+                  focused: card.contains(card.ownerDocument.activeElement),
+                };
+              }),
+              viewTop: scroller.getBoundingClientRect().top - paneTop,
+              coverWas,
+              coverNow,
+              opening,
+            });
+      coverWas = coverNow;
+      opening = false;
+      if (scroller === null || by === 0) return;
+      const target = scroller.scrollTop + by;
+      moveChatTimelineScroller(scroller, target, () => {
+        scroller.scrollTop = target;
+      });
+    };
+    let frame = 0;
+    const schedule = (): void => {
+      window.cancelAnimationFrame(frame);
+      // Two frames: the conversation takes its new end inset in the first.
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(settle);
+      });
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(stack);
+    observer.observe(pane);
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(frame);
+    };
+  }, [listRef, transcriptPane]);
 }
 
 /**

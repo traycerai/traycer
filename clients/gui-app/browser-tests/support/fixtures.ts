@@ -39,6 +39,20 @@ export async function boxOf(locator: Locator): Promise<Box> {
 }
 
 /**
+ * Whether the element that draws a name still shows all of it when the name is
+ * longer than any menu: it wraps, where a cut one would hide how it ends.
+ */
+export function showsLongNameWhole(name: Locator): Promise<boolean> {
+  return name.evaluate((element) => {
+    const own = element.textContent;
+    element.textContent = "Release notes and weekly updates ".repeat(4);
+    const whole = element.scrollWidth <= element.clientWidth;
+    element.textContent = own;
+    return whole;
+  });
+}
+
+/**
  * The centre of an element's box, rounded to whole CSS pixels, for a click
  * that must land by COORDINATES: `page.mouse.click(x, y)` dispatches real
  * input wherever the point is, where a locator click first waits for the

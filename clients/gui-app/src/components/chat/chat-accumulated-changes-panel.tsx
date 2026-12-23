@@ -205,7 +205,12 @@ export function ChatAccumulatedChangesPanel(
   // same gates, same pending spinner - only the node they land in differs.
   const actions = (
     <>
-      {reviewAll === null ? null : <ReviewAllButton target={reviewAll} />}
+      {reviewAll === null ? null : (
+        <>
+          <ReviewAllButton target={reviewAll} />
+          <span aria-hidden className="h-4 w-px shrink-0 bg-border" />
+        </>
+      )}
       <TooltipWrapper
         label={undoTooltip(gate, {
           unavailable: hasUndoable ? null : undoableTooltip,
@@ -218,7 +223,7 @@ export function ChatAccumulatedChangesPanel(
         <span className="inline-flex">
           <Button
             type="button"
-            variant="ghost"
+            variant="muted"
             size="xs"
             disabled={!gate.enabled || !hasUndoable}
             aria-label="Undo all changes"
@@ -367,6 +372,10 @@ export function ChatAccumulatedChangesPanel(
               />{" "}
               {fileCount === 1 ? "file" : "files"}
               <span className="@max-[19rem]/changes:sr-only"> changed</span>
+              <span className="@max-[30rem]/changes:sr-only">
+                {" "}
+                in all turns
+              </span>
             </span>
             <DiffLineDeltas
               counts={totals}

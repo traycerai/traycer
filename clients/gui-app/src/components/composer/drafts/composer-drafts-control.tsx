@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { LayersPlus } from "lucide-react";
+import { LayersPlus, Search } from "lucide-react";
 import { useStore } from "zustand";
 
 import {
@@ -52,6 +52,7 @@ import {
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
 import { canDeleteLandingDraft } from "@/lib/drafts/draft-inventory-actions";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
@@ -91,6 +92,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const openRef = useRef(open);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const restoreEditorFocusRef = useRef(false);
+  const listRootRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const pickerOpen = useStore(pickerStore, (state) => state.open);
@@ -249,6 +251,9 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         setOpen(false, "button");
         return;
       }
+      // A button of the list with the focus is pressed, whatever row is
+      // highlighted. The editor keeps the focus otherwise.
+      if (pressesButtonIn(listRootRef.current, event)) return;
       const navigationKey = listNavigationKey(event);
       if (navigationKey === "ArrowDown" || navigationKey === "ArrowUp") {
         if (rows.length === 0) return;
@@ -302,16 +307,38 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
 
   const list = (
     <Command
+      ref={listRootRef}
       loop
       variant="embedded"
       value={selectedId ?? ""}
       onValueChange={setHighlightedId}
       className="max-h-full min-h-0"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+        {/* The one being written is not listed. */}
         <span className="text-ui-xs font-medium text-muted-foreground">
-          Drafts
+          {rows.length === 0 ? "Drafts" : "Other drafts"}
         </span>
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          onPointerDown={mobile ? undefined : (event) => event.preventDefault()}
+          // cmdk would take Enter for the highlighted row.
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.stopPropagation();
+          }}
+          onClick={() => {
+            // The dialog gives the focus back to what had it as it opened.
+            if (restoreEditorFocusRef.current) focusEditor();
+            restoreEditorFocusRef.current = false;
+            setOpenState(false);
+            useDesktopDialogStore.getState().openDrafts("button");
+          }}
+        >
+          <Search aria-hidden />
+          Search all drafts…
+        </Button>
       </div>
       <CommandList ref={listRef} className="max-h-none min-h-0">
         {rows.length === 0 ? (
@@ -328,6 +355,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
                   row={row}
                   sourceChip={null}
                   mobile={mobile}
+                  rowKeys
                   onHighlight={() => setHighlightedId(row.id)}
                   onOpen={(input) => handleOpenRow(row, input)}
                   onCopy={(input) => copyRow(row, input)}
@@ -452,6 +480,20 @@ function DraftsTriggerRail(props: { readonly children: ReactNode }) {
 function draftsTriggerLabel(count: number): string {
   if (count === 0) return "Drafts";
   return `Drafts: ${String(count)}. Open drafts.`;
+}
+
+/** Whether `event` presses a button of `root` that has the focus. */
+function pressesButtonIn(
+  root: HTMLElement | null,
+  event: KeyboardEvent,
+): boolean {
+  if (event.key !== "Enter" && event.key !== " ") return false;
+  const { target } = event;
+  return (
+    target instanceof Element &&
+    root?.contains(target) === true &&
+    target.closest("button") !== null
+  );
 }
 
 function nextRowIndex(

@@ -972,7 +972,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
     description: "Play or stop the soundtrack.",
     category: "app",
     kind: "chord",
-    // Unbound by default: it is a setting, in Sounds, so it earns a palette
+    // Unbound by default: it is a setting, in Music, so it earns a palette
     // row rather than one of the few chords left.
     defaultChord: null,
     secondaryChord: undefined,

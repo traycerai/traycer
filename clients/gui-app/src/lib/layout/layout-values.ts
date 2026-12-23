@@ -193,7 +193,7 @@ export interface ContextUsageValues extends ShownValues {
 
 /**
  * The model picker: a style and no Shown. It always draws - it also owns the
- * picker shortcut and the palette's Pick model - so a Shown switch here had no
+ * picker shortcut and the palette's Change model - so a Shown switch here had no
  * reader (G6).
  *
  * `toolbarStyle` is the odd one out: it is not about the model chip, it is

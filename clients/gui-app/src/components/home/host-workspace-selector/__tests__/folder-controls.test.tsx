@@ -72,17 +72,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
     DropdownMenuLabel: (props: { readonly children: ReactNode }) => (
       <div>{props.children}</div>
     ),
-    DropdownMenuSub: passthrough,
-    DropdownMenuSubTrigger: item,
-    DropdownMenuSubContent: (props: {
-      readonly children: ReactNode;
-      readonly container?: HTMLElement;
-    }) => {
-      const content = <div>{props.children}</div>;
-      return props.container === undefined
-        ? content
-        : createPortal(content, props.container);
-    },
+    DropdownMenuSeparator: () => <hr />,
     DropdownMenuPortal: (props: {
       readonly children: ReactNode;
       readonly container?: HTMLElement;
@@ -245,7 +235,7 @@ describe("FolderLocationControl", () => {
     expect(onSelectMode).toHaveBeenCalledWith("worktree");
   });
 
-  it("adopts an existing worktree from the submenu via onEmit(import)", () => {
+  it("adopts an existing worktree from the menu via onEmit(import)", () => {
     const onEmit = vi.fn();
     renderControl({ onEmit });
     fireEvent.click(
@@ -902,7 +892,7 @@ describe("WorkspaceFolderRows", () => {
     );
   }
 
-  it("keeps location menus and existing-worktree submenus under the dialog boundary", () => {
+  it("keeps the location menu and its worktrees under the dialog boundary", () => {
     render(
       <TooltipProvider>
         <DialogBoundaryRows />
@@ -917,10 +907,11 @@ describe("WorkspaceFolderRows", () => {
     expect(boundary.contains(locationMenu)).toBe(true);
     expect(rowsHost.contains(locationMenu)).toBe(false);
 
-    fireEvent.click(screen.getByTestId("folder-location-existing"));
-    const existingList = screen.getByTestId("folder-location-existing-list");
-    expect(boundary.contains(existingList)).toBe(true);
-    expect(locationMenu.contains(existingList)).toBe(false);
+    expect(
+      locationMenu.contains(
+        screen.getByTestId("folder-location-existing-list"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps the new-branch popover under the dialog boundary, outside the rows", async () => {
@@ -1016,10 +1007,10 @@ describe("WorkspaceFolderRows", () => {
 
     const grid = screen.getByTestId("workspace-folder-grid");
     expect(grid.className).toContain(
-      "grid-cols-[1.5rem_minmax(0,1.35fr)_minmax(0,0.85fr)_minmax(0,1.1fr)_auto]",
+      "grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,auto)_auto]",
     );
     expect(grid.className).toContain(
-      "@max-[28rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]",
+      "@max-[24rem]:grid-cols-[1.5rem_minmax(0,1fr)_auto]",
     );
     expect(grid.className).not.toContain("max-content");
 
@@ -1321,8 +1312,10 @@ describe("WorkspaceSummaryTrigger", () => {
 
 describe("FolderBranchControl — Escape close", () => {
   const AUTOSAVE_DELAY_MS = 500;
+  const onEditPrefix = vi.fn<() => void>();
 
   beforeEach(() => {
+    onEditPrefix.mockClear();
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
@@ -1344,6 +1337,7 @@ describe("FolderBranchControl — Escape close", () => {
           })}
           boundaryEl={null}
           readOnly={false}
+          onEditPrefix={onEditPrefix}
         />
       </TooltipProvider>,
     );
@@ -1378,6 +1372,34 @@ describe("FolderBranchControl — Escape close", () => {
     expect(screen.queryByTestId("folder-branch-popover")).toBeNull();
   });
 
+  it("leaves the form for the repository's prefix setting", async () => {
+    render(
+      <TooltipProvider delayDuration={0}>
+        <FolderBranchControl
+          item={item({
+            mode: "worktree",
+            currentIntent: null,
+            branchLabel: "traycer/swift-otter",
+            summary: GIT_SUMMARY,
+          })}
+          boundaryEl={null}
+          readOnly={false}
+          onEditPrefix={onEditPrefix}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose worktree branch" }),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Branch prefix…" }),
+    );
+
+    expect(onEditPrefix).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("folder-branch-popover")).toBeNull();
+  });
+
   it("returns focus to the chip on Escape without opening the chip tooltip from focus restore", async () => {
     render(
       <TooltipProvider delayDuration={0}>
@@ -1390,6 +1412,7 @@ describe("FolderBranchControl — Escape close", () => {
           })}
           boundaryEl={null}
           readOnly={false}
+          onEditPrefix={onEditPrefix}
         />
       </TooltipProvider>,
     );

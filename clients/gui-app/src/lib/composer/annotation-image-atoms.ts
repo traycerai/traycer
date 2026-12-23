@@ -20,6 +20,16 @@ export type AnnotationImageAtom = {
   readonly hash: string;
 };
 
+/** Whether a send attaches a picture for this annotation, or nothing at all. */
+export function annotationHasCrop(
+  record: BrowserAnnotationRecord,
+): record is BrowserAnnotationRecord & {
+  readonly imageHash: string;
+  readonly imageFileName: string;
+} {
+  return record.imageHash !== null && record.imageFileName !== null;
+}
+
 function atomFor(
   bytes: Uint8Array,
   fileName: string,
@@ -71,7 +81,7 @@ async function readAnnotationImageAtoms(
 ): Promise<ReadonlyArray<AnnotationImageAtom> | null> {
   const atoms: AnnotationImageAtom[] = [];
   for (const record of records) {
-    if (record.imageHash === null || record.imageFileName === null) continue;
+    if (!annotationHasCrop(record)) continue;
     const sessionBytes = sessionImageBytes(record.imageHash);
     const bytes =
       sessionBytes ??
@@ -103,7 +113,7 @@ export function sessionAnnotationImageAtoms(
 ): ReadonlyArray<AnnotationImageAtom> | null {
   const atoms: AnnotationImageAtom[] = [];
   for (const record of records) {
-    if (record.imageHash === null || record.imageFileName === null) continue;
+    if (!annotationHasCrop(record)) continue;
     const bytes = sessionImageBytes(record.imageHash);
     if (bytes === null) return null;
     atoms.push(atomFor(bytes, record.imageFileName, record.imageHash));

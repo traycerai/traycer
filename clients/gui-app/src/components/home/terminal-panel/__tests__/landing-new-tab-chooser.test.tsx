@@ -65,6 +65,10 @@ function browserCard(): HTMLElement {
   return screen.getByTestId("landing-new-tab-card-browser");
 }
 
+function keycaps(card: HTMLElement): (string | null)[] {
+  return Array.from(card.querySelectorAll("kbd"), (cap) => cap.textContent);
+}
+
 describe("<LandingNewTabChooser />", () => {
   afterEach(() => {
     useKeybindingStore.getState().resetAll();
@@ -73,13 +77,12 @@ describe("<LandingNewTabChooser />", () => {
 
   // This is the first thing the panel says
   // about there being two kinds of tab, so a paraphrase here is a product
-  // change, not a wording tweak. The two card blurbs are still verbatim; the
-  // hint line's SHAPE is fixed and its chords are read from the bindings,
-  // because the old literal chord was Mac-only.
+  // change, not a wording tweak. The two card blurbs are verbatim; the chords
+  // are read from the bindings.
   //
   // This suite runs on jsdom's non-Mac user agent, which is the reader the old
   // literal was wrong for.
-  it("renders both cards and the hint line in the core-flows copy", () => {
+  it("renders both cards with their shortcuts", () => {
     openChooser();
 
     expect(screen.getByRole("group", { name: "New tab" })).toBeTruthy();
@@ -94,22 +97,20 @@ describe("<LandingNewTabChooser />", () => {
     // The chords the default bindings actually resolve to on THIS platform -
     // `⇧⌘J` / `⇧⌘B` was a Mac literal, and these are the same two actions as
     // a Windows or Linux reader sees them.
-    expect(
-      screen.getByTestId("landing-new-tab-chooser-shortcuts").textContent,
-    ).toBe("Enter opens Terminal · Ctrl+Shift+J terminal · Ctrl+Alt+B browser");
+    expect(keycaps(terminalCard())).toEqual(["Ctrl+Shift+J", "Enter"]);
+    expect(keycaps(browserCard())).toEqual(["Ctrl+Alt+B", "Enter"]);
   });
 
   // Both actions are rebindable, and either can be left with no chord at all -
-  // so the line has to follow the store rather than restate a default.
+  // so the cards have to follow the store rather than restate a default.
   it("follows a rebind and omits an action the reader has unbound", () => {
     useKeybindingStore.getState().setBinding("app.terminal.new", "mod+alt+t");
     useKeybindingStore.getState().clearBinding("app.browser.new");
     openChooser();
 
     // Nothing to press for the browser, so nothing is claimed about it.
-    expect(
-      screen.getByTestId("landing-new-tab-chooser-shortcuts").textContent,
-    ).toBe("Enter opens Terminal · Ctrl+Alt+T terminal");
+    expect(keycaps(terminalCard())).toEqual(["Ctrl+Alt+T", "Enter"]);
+    expect(keycaps(browserCard())).toEqual(["Enter"]);
   });
 
   // The chooser owns the keyboard when it opens, and Enter is the BROWSER's

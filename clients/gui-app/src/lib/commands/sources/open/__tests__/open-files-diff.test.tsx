@@ -732,7 +732,6 @@ describe("Diff opener sub-page", () => {
     state.changedFiles = [changedFile("src/x.ts")];
     const items = renderItems(useDiffOpenerItems);
     expect(items.map((i) => i.id)).toEqual([
-      "open:diff:default-host:%2Fws%2Fonly:directory:src",
       "open:diff:/ws/only:src/x.ts:unstaged",
     ]);
     runById(items, "open:diff:/ws/only:src/x.ts:unstaged");

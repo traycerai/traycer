@@ -298,7 +298,9 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
     // The gated command forces the session-stop escalation, which ends the
     // scheduled job along with everything else - so the button reads "Stop
     // all", not "Stop all but scheduled jobs" (see the label test below).
-    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Stop all background tasks" }),
+    );
 
     const dialog = screen.getByTestId("confirm-destructive-dialog");
     expect(dialog.textContent).toContain("Stop all 2 background items?");
@@ -334,6 +336,8 @@ describe("<BackgroundItemsPanel /> cron rows (T15)", () => {
     expect(
       screen.queryByRole("button", { name: "Stop all but scheduled jobs" }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Stop all" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Stop all background tasks" }),
+    ).toBeTruthy();
   });
 });

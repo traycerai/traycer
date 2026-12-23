@@ -6703,11 +6703,12 @@ describe("<LandingTerminalPanel />", () => {
       expect(document.activeElement).toBe(pickerInput);
     });
 
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "Cancel terminal creation",
-      }),
-    );
+    const cancel = await screen.findByRole("button", {
+      name: "Cancel terminal creation",
+    });
+    // Enter is the button's own press, never a pick of the listed folder.
+    fireEvent.keyDown(cancel, { key: "Enter" });
+    fireEvent.click(cancel);
 
     // Cancelling leaves the placeholder standing, so the chooser is the
     // topmost surface again and takes the keyboard back - not the "+", which
@@ -6720,10 +6721,17 @@ describe("<LandingTerminalPanel />", () => {
         screen.getByTestId("landing-new-tab-card-terminal"),
       );
     });
-    expect(useLandingPanelStore.getState().placeholder).not.toBeNull();
+    const placeholder = useLandingPanelStore.getState().placeholder;
+    if (placeholder === null) throw new Error("the chooser's tab is gone");
     expect(
       landingTerminalTabs(useLandingPanelStore.getState().tabs),
     ).toHaveLength(0);
+
+    // The only tab has its own close, which is all a menu would offer.
+    fireEvent.contextMenu(
+      screen.getByTestId(`landing-terminal-tab-${placeholder.instanceId}`),
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("clears an open chooser when the panel collapses through the store", async () => {
@@ -7679,7 +7687,7 @@ describe("<LandingTerminalPanel />", () => {
       );
     }
 
-    it("disables Open panel with the starting tooltip, blocks toggle and create chords while awaiting, and enables once ready", async () => {
+    it("disables the panel button with the starting tooltip, blocks toggle and create chords while awaiting, and enables once ready", async () => {
       const user = userEvent.setup();
       mocks.activeHostId = "host-a";
       mocks.clientActiveHostId = "host-a";
@@ -7694,7 +7702,7 @@ describe("<LandingTerminalPanel />", () => {
       const disabledToggle = screen.getByTestId<HTMLButtonElement>(
         "landing-terminal-toggle",
       );
-      expect(disabledToggle.getAttribute("aria-label")).toBe("Open panel");
+      expect(disabledToggle.textContent).toBe("Terminal & browser");
       expect(disabledToggle.disabled).toBe(true);
       const triggerWrapper = disabledToggle.parentElement;
       if (triggerWrapper === null) {

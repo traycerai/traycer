@@ -28,7 +28,9 @@ const stable = vi.hoisted(() => {
   return {
     counts,
     rows: [] as ReadonlyArray<never>,
-    repositories: [] as ReadonlyArray<never>,
+    repositories: [
+      { githubHost: "github.com", owner: "acme", repo: "shop" },
+    ] as const,
     refreshCatalog: (): Promise<void> => {
       counts.catalog += 1;
       return Promise.resolve();

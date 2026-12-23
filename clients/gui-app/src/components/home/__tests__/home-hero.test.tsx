@@ -124,6 +124,10 @@ describe("<HomeHero />", () => {
 
     expect(screen.getByText("draft-app")).toBeTruthy();
     expect(screen.queryByText("global-app")).toBeNull();
+    // One sentence, its mark last.
+    expect(
+      document.querySelector("[data-landing-hero] p")?.textContent,
+    ).toMatch(/^[^?.]+ in draft-app[?.]$/);
   });
 
   it("does not fall back to global folders for an explicit empty draft workspace", () => {
