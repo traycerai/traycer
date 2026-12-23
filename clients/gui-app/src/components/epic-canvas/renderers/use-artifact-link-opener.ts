@@ -2,6 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
+import { v4 as uuidv4 } from "uuid";
+import { EPIC_ARTIFACT_INDEX_FILENAME } from "@traycer/protocol/common/artifact-path";
 import {
   buildChatLinkPolicy,
   firstEagerlyTrueIndex,
@@ -20,6 +22,9 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { displayTitle } from "@/lib/display-title";
 import { useArtifactFolderChain } from "@/lib/epic-selectors";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
@@ -31,6 +36,11 @@ import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path"
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import type {
+  ArtifactProjection,
+  ArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
 
 export interface ArtifactLinkOpener {
   readonly openLink: (
@@ -165,83 +175,6 @@ function resolveAndOpenArtifactRelativeHref(
   });
 }
 
-/** A path to an artifact, by its folder or its index, and not to a file in one. */
-const NAMES_ARTIFACT = /(?:^|\/)(?:index\.md|[^./]*)$/u;
-
-/** A link on an html artifact's page to a place in the artifacts tree. */
-interface ArtifactPageLink {
-  readonly path: string;
-  /** The folder `path` is read from. */
-  readonly folderChain: readonly string[];
-  /** The artifact the page belongs to. */
-  readonly pageArtifactId: string;
-}
-
-/**
- * Opens the artifact a page's link names, or says that it doesn't exist.
- *
- * The host answers a path inside an html or canvas artifact's folder that
- * nothing else claims with that enclosing artifact. For a link to an artifact
- * nested there, that answer means the nested one is gone.
- */
-function resolveAndOpenPageLink(
-  deps: ChatLinkPolicyDeps,
-  lifecycle: ChatLinkLifecycle,
-  epicId: string,
-  link: ArtifactPageLink,
-): void {
-  const clickToken = lifecycle.beginClick();
-  const resolveHostId = deps.activeHostId;
-  const filePath = resolveArtifactRelativeLinkPath(
-    epicId,
-    link.folderChain,
-    link.path,
-  );
-  if (resolveHostId === null || filePath === null) {
-    lifecycle.onAsyncFailure();
-    return;
-  }
-  const isLinkTarget = (artifactId: string): boolean => {
-    const { artifacts } = deps.epicHandle.store.getState();
-    const treePath = artifactTreePath(artifacts, artifactId);
-    // An artifact the app has not heard of yet: the open waits for it.
-    if (treePath === null) return true;
-    if (resolveArtifactRelativeLinkPath(epicId, [], treePath) === filePath)
-      return true;
-    return (
-      !NAMES_ARTIFACT.test(link.path) && artifactId !== link.pageArtifactId
-    );
-  };
-  fetchResolveArtifactByPath({
-    queryClient: deps.queryClient,
-    client: deps.client,
-    hostId: resolveHostId,
-    epicId,
-    filePath,
-  }).then(
-    (artifact) => {
-      if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
-      if (artifact !== null && isLinkTarget(artifact.artifactId)) {
-        openResolvedArtifact(deps, lifecycle, {
-          artifact,
-          target: { artifactEpicId: epicId, resolveHostId, clickToken },
-        });
-      } else if (
-        NAMES_ARTIFACT.test(link.path) ||
-        /\.html?$/iu.test(link.path)
-      ) {
-        toast("This artifact doesn't exist");
-      } else {
-        lifecycle.onAsyncFailure();
-      }
-    },
-    () => {
-      if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
-      lifecycle.onAsyncFailure();
-    },
-  );
-}
-
 /**
  * Opens a link authored somewhere in the artifacts tree. A relative href
  * resolves against `folderChain`, the root-to-leaf folder names of the place
@@ -273,12 +206,9 @@ export function useArtifactLinkOpener(args: {
   return { openLink };
 }
 
-/** What both openers share: the tab's deps and the latest-click-wins lifecycle. */
+/** The tab's deps and the latest-click-wins lifecycle. */
 interface TreeLinkRuntime {
-  /**
-   * `null` until the tab's host client is ready and, for an opener that races
-   * workspace files, the Epic's worktrees have loaded.
-   */
+  /** `null` until the tab's host client is ready and the Epic's worktrees have loaded. */
   readonly chatDeps: ChatLinkPolicyDeps | null;
   readonly openFile: ChatLinkHandler | null;
   /** Why a click finds `chatDeps` missing. */
@@ -290,8 +220,6 @@ interface TreeLinkRuntime {
 function useTreeLinkRuntime(args: {
   readonly epicId: string;
   readonly viewTabId: string;
-  /** `false` for an opener that never races workspace files: it neither loads nor waits for the worktrees. */
-  readonly workspaceFiles: boolean;
 }): TreeLinkRuntime {
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
@@ -299,10 +227,9 @@ function useTreeLinkRuntime(args: {
   const worktrees = useWorktreeListBindingsForEpicForClient({
     client: tabHostClient,
     epicId: args.epicId,
-    enabled: tabHostClient !== null && args.workspaceFiles,
+    enabled: tabHostClient !== null,
   });
   const workspaceRoots = useMemo<ReadonlyArray<string> | null>(() => {
-    if (!args.workspaceFiles) return [];
     if (worktrees.data === undefined) return null;
     const rows = worktrees.data.rows;
     return Array.from(
@@ -310,7 +237,7 @@ function useTreeLinkRuntime(args: {
         rows.flatMap((row) => (isBrowsable(row) ? [row.runningDir] : [])),
       ),
     );
-  }, [args.workspaceFiles, worktrees.data]);
+  }, [worktrees.data]);
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -399,10 +326,9 @@ function useTreeLinkRuntime(args: {
   return {
     chatDeps,
     openFile,
-    unavailableMessage:
-      worktrees.isError || !args.workspaceFiles
-        ? "Couldn't open link"
-        : "Folder links are still loading",
+    unavailableMessage: worktrees.isError
+      ? "Couldn't open link"
+      : "Folder links are still loading",
     supersedePending,
     newLifecycle,
   };
@@ -430,7 +356,7 @@ function useArtifactTreeLinkOpener(args: {
     unavailableMessage,
     supersedePending,
     newLifecycle,
-  } = useTreeLinkRuntime({ ...args, workspaceFiles: true });
+  } = useTreeLinkRuntime(args);
   // `isPending` guards the egress the way the anchors do: each call
   // fires a fresh bridge request, so a double click would open two OS tabs.
   const { isPending: urlOpenPending, openLink: openUrl } =
@@ -490,27 +416,99 @@ function useArtifactTreeLinkOpener(args: {
   );
 }
 
+/** A path to an artifact, by its folder or its index, and not to a file in one. */
+const NAMES_ARTIFACT = /(?:^|\/)(?:index\.md|[^./]*)$/u;
+
+/** A link on an html artifact's page to a place in the artifacts tree. */
+interface ArtifactPageLink {
+  readonly path: string;
+  /** The folder `path` is read from. */
+  readonly folderChain: readonly string[];
+  /** The artifact the page belongs to. */
+  readonly pageArtifactId: string;
+}
+
 /**
- * The artifacts-tree half of the opener alone, for links a page's own script
- * may have written: the path only ever reaches this Epic's tree resolver,
- * whatever it spells (a drive, backslashes, another `epics/…/artifacts`), and
- * never the absolute-path, workspace-file or URL handling markdown links get.
+ * The artifact a page's link names, or `null` when there is none.
+ *
+ * A path inside an html or canvas artifact's folder that no other artifact
+ * claims finds that enclosing artifact. A link to a file there opens it. A
+ * link to an artifact there does not: the one it names is gone.
+ */
+function artifactForPageLink(
+  artifacts: ArtifactsSlice,
+  epicId: string,
+  link: ArtifactPageLink,
+): ArtifactProjection | null {
+  const indexPath = resolveArtifactRelativeLinkPath(
+    epicId,
+    link.folderChain,
+    link.path,
+  );
+  if (indexPath === null) return null;
+  const linkPath = indexPath.slice(
+    0,
+    -`/${EPIC_ARTIFACT_INDEX_FILENAME}`.length,
+  );
+  const found = projectedArtifactForLinkPath(artifacts, linkPath, epicId);
+  if (found === null) return null;
+  const foundPath = artifactTreePath(artifacts, found.artifactId);
+  const isNamedByLink =
+    foundPath !== null &&
+    resolveArtifactRelativeLinkPath(epicId, [], foundPath) === indexPath;
+  const holdsLinkedFile =
+    !NAMES_ARTIFACT.test(link.path) && found.artifactId !== link.pageArtifactId;
+  return isNamedByLink || holdsLinkedFile
+    ? artifacts.byId[found.artifactId]
+    : null;
+}
+
+/**
+ * Opens what an html artifact's page links to elsewhere in the artifacts tree.
+ * The app's own list of the task's artifacts answers, so the click waits for
+ * no host. A page's own script may have written the link: whatever it spells
+ * (a drive, backslashes, another `epics/…/artifacts`), it only ever names an
+ * artifact of this Epic, and never gets the absolute-path, workspace-file or
+ * URL handling markdown links get.
  */
 export function useArtifactTreeOnlyOpener(args: {
   readonly epicId: string;
   readonly viewTabId: string;
 }): (link: ArtifactPageLink) => void {
-  const { chatDeps, unavailableMessage, supersedePending, newLifecycle } =
-    useTreeLinkRuntime({ ...args, workspaceFiles: false });
+  const { epicId, viewTabId } = args;
+  const tabHostId = useTabHostId();
+  const epicHandle = useOpenEpicHandle();
+  const { openTile } = useEpicTileNavigation();
   return useCallback(
     (link: ArtifactPageLink): void => {
-      if (chatDeps === null) {
-        supersedePending();
-        toast(unavailableMessage);
+      const { artifacts } = epicHandle.store.getState();
+      const artifact = artifactForPageLink(artifacts, epicId, link);
+      if (artifact !== null) {
+        const tile = makeOpenableNodeRef({
+          id: artifact.id,
+          instanceId: uuidv4(),
+          type: artifact.kind,
+          name: displayTitle(artifact.title, artifact.kind),
+          hostId: tabHostId,
+        });
+        // `explicit` gives it a tab of its own, see `useTreeLinkRuntime`.
+        openTile(
+          tileIntent(tile, { tabId: viewTabId }, "explicit", "direct_ui"),
+          "user",
+        );
         return;
       }
-      resolveAndOpenPageLink(chatDeps, newLifecycle(), args.epicId, link);
+      const namesArtifactOrPage =
+        NAMES_ARTIFACT.test(link.path) || /\.html?$/iu.test(link.path);
+      // Without the page's own artifact the list has not loaded, and says
+      // nothing about what is missing from it.
+      const listLoaded = Object.hasOwn(artifacts.byId, link.pageArtifactId);
+      toast(
+        namesArtifactOrPage && listLoaded
+          ? "This artifact doesn't exist"
+          : "Couldn't open link",
+      );
     },
-    [args.epicId, chatDeps, newLifecycle, supersedePending, unavailableMessage],
+    [epicHandle, epicId, openTile, tabHostId, viewTabId],
   );
 }

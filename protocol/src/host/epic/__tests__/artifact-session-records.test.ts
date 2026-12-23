@@ -5,6 +5,7 @@ import {
   MAX_ARTIFACT_SESSION_RECORDS,
   artifactSubscribeV16,
   artifactSubscribeV17,
+  artifactSubscribeV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -117,5 +118,58 @@ describe("artifact.subscribe@1.7 session records", () => {
     });
 
     expect(parsed).toMatchObject({ records: [null, none] });
+  });
+});
+
+describe("artifact.subscribe@1.8 session records", () => {
+  const since = { ...question, heldSince: 12 };
+  const nothing = { result: "nothing", docGuid: "older-doc" };
+  const settled = { ...answer, records: [record, none, nothing] };
+
+  it("adds the position to the question and `nothing` to the answer", () => {
+    expect(artifactSubscribeV18.clientFrameSchema.parse(since)).toEqual(since);
+    expect(artifactSubscribeV18.serverFrameSchema.parse(settled)).toEqual(
+      settled,
+    );
+  });
+
+  it("reads a question and an answer without them as @1.7 does", () => {
+    expect(artifactSubscribeV18.clientFrameSchema.parse(question)).toEqual(
+      artifactSubscribeV17.clientFrameSchema.parse(question),
+    );
+    expect(artifactSubscribeV18.serverFrameSchema.parse(answer)).toEqual(
+      artifactSubscribeV17.serverFrameSchema.parse(answer),
+    );
+  });
+
+  it("keeps both out of @1.7, which reads the rest as before", () => {
+    expect(artifactSubscribeV17.clientFrameSchema.parse(since)).toEqual(
+      question,
+    );
+    expect(artifactSubscribeV17.serverFrameSchema.parse(settled)).toEqual({
+      ...answer,
+      records: [record, none, null],
+    });
+  });
+
+  it.each([0, 1.5, -3, "12", null])(
+    "reads the position %j as none, and keeps the question",
+    (heldSince) => {
+      expect(
+        artifactSubscribeV18.clientFrameSchema.parse({
+          ...question,
+          heldSince,
+        }),
+      ).toEqual(question);
+    },
+  );
+
+  it("reads an unreadable entry as no entry", () => {
+    expect(
+      artifactSubscribeV18.serverFrameSchema.parse({
+        ...answer,
+        records: [{ result: "nothing" }, { ...record, result: "partial" }],
+      }),
+    ).toMatchObject({ records: [null, null] });
   });
 });

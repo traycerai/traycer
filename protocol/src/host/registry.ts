@@ -1129,6 +1129,7 @@ import {
   artifactSubscribeV15,
   artifactSubscribeV16,
   artifactSubscribeV17,
+  artifactSubscribeV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -1176,6 +1177,7 @@ import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
   nativeCaptureOpenV12,
+  nativeCaptureOpenV13,
 } from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
@@ -1219,6 +1221,7 @@ import {
   browserScreencastV27,
   browserScreencastV28,
   browserScreencastV29,
+  browserScreencastV210,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1230,6 +1233,7 @@ import {
   browserSessionsV28,
   browserSessionsV29,
   browserSessionsV210,
+  browserSessionsV211,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16766,8 +16770,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
       // addition on the negotiated minor. @1.6 lets the client state the
       // minimum chain position it needs on the established subscription, and
-      // @1.7 ask what saved revisions hold of its earlier documents.
-      latestMinor: 7,
+      // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
+      // it state what it placed again, and the server refuse such a placing.
+      latestMinor: 8,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16792,6 +16797,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         7: {
           contract: artifactSubscribeV17,
+        },
+        8: {
+          contract: artifactSubscribeV18,
         },
       },
     },
@@ -16931,7 +16939,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16980,6 +16988,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         },
         9: { contract: browserSessionsV29 },
         10: { contract: browserSessionsV210 },
+        11: { contract: browserSessionsV211 },
       },
     },
   },
@@ -16996,7 +17005,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17022,6 +17031,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         7: { contract: browserScreencastV27 },
         8: { contract: browserScreencastV28 },
         9: { contract: browserScreencastV29 },
+        10: { contract: browserScreencastV210 },
       },
     },
   },
@@ -17161,7 +17171,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
@@ -17170,6 +17180,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: nativeCaptureOpenV11,
         },
         2: { contract: nativeCaptureOpenV12 },
+        3: { contract: nativeCaptureOpenV13 },
       },
     },
   },

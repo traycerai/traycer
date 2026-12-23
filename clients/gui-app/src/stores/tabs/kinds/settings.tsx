@@ -88,7 +88,6 @@ export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
     requestClose: (_tab, close) => {
       close({ kind: "settings", id: "settings" });
     },
-    requiresCloseConfirm: () => false,
     openInNewWindow: () => undefined,
     matchesPath: (_tab, pathname) => isSettingsPath(pathname),
   },

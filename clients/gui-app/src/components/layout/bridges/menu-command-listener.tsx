@@ -325,7 +325,6 @@ export function MenuCommandListener() {
 
   return (
     <>
-      {closeTabFlow.unsyncedDialog}
       <LocalHostRestartFlow
         requested={pendingHostRestart}
         firstLeg="cooperative"

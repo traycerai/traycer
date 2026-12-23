@@ -1,0 +1,1972 @@
+import { z } from "zod";
+import {
+  BROWSER_CLIPBOARD_TEXT_MAX_LENGTH,
+  type BrowserTouchMenuAction,
+  type BrowserTouchMenuOutcome,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  connectorGuestAction,
+  guestVisibleUrl,
+} from "@traycer/protocol/host/browser/connector-guest-policy";
+import { browserFieldRectSchema } from "@traycer/protocol/host/browser/field-reader";
+import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
+import { config } from "../../../config";
+import { recordValue } from "../guards";
+import {
+  mapTouchPointsForDispatch,
+  type DesktopTouchInput,
+  type DesktopTouchPlan,
+} from "./desktop-touch-frames";
+
+const TOUCH_GESTURE_WORLD = "traycerTouchGesture";
+const TOUCH_GESTURE_BINDING = "traycerTouchGestureReport";
+const MAX_URL_LENGTH = 65_536;
+const MAX_LINK_TEXT_LENGTH = 4_096;
+const TOUCH_SELECTION_FRAME_MS = 16;
+const OPEN_LINK_AIMS = 2;
+export const LONG_PRESS_DELAY_MS = 500;
+const LONG_PRESS_SLOP_DIP = 12;
+
+export type DesktopTouchHandlePhase = "start" | "move" | "end";
+
+export interface DesktopTouchHandleScope {
+  readonly armEpoch: number;
+  readonly viewportEpoch: number;
+}
+
+type TouchMenuReport = NonNullable<
+  Extract<
+    NativeCaptureTouchGestureReport,
+    { readonly kind: "touchContextMenu" }
+  >["menu"]
+>;
+
+type TouchSelectionReport = Extract<
+  NativeCaptureTouchGestureReport,
+  { readonly kind: "touchSelection" }
+>["selection"];
+
+export interface DesktopTouchGesturesObserverSink {
+  readonly touchGesture: (report: NativeCaptureTouchGestureReport) => void;
+  readonly touchGlide: (active: boolean) => void;
+}
+
+export interface DesktopTouchGesturesPort {
+  readonly isReady: () => boolean;
+  readonly isTouchApplied: () => boolean;
+  readonly sendCommand: (
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ) => Promise<unknown>;
+  readonly readPageScale: () => Promise<number>;
+  readonly readDensityScale: () => number;
+  readonly triggerContextMenuClick: (
+    clientX: number,
+    clientY: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ) => Promise<void>;
+  readonly onBindingCalled: (
+    listener: (params: Record<string, unknown>) => void,
+  ) => () => void;
+  readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
+  readonly now: () => number;
+}
+
+/** A first finger as it reached this computer, however late the page hears of it. */
+interface TouchContact {
+  readonly start: DesktopTouchInput;
+  readonly startMs: number;
+  readonly startX: number;
+  readonly startY: number;
+  /** The furthest it has been from its start, in the finger's coordinates. */
+  travel: number;
+  /** When it lifted, moved away or was joined by another. */
+  endMs: number | null;
+}
+
+interface ActiveLongPressHold {
+  readonly token: number;
+  readonly contact: TouchContact;
+  /** The input reset count the finger's own touch was issued under. */
+  readonly issuedAt: number;
+  /** Tile pixels per unit of the finger's coordinates. */
+  readonly tileScale: number;
+  readonly startTileX: number;
+  readonly startTileY: number;
+  lastTileX: number;
+  lastTileY: number;
+  timer: NodeJS.Timeout | null;
+}
+
+function desktopTouchGestureSource(): string {
+  return String.raw`(() => {
+  if (window !== window.top || globalThis.traycerTouchGesture) return;
+  const report = globalThis.${TOUCH_GESTURE_BINDING};
+  if (typeof report !== "function") return;
+  const post = (message) => { try { report(JSON.stringify(message)); } catch {} };
+  const view = () => {
+    const viewport = window.visualViewport;
+    return viewport ? { scale: viewport.scale || 1, x: viewport.offsetLeft, y: viewport.offsetTop } : { scale: 1, x: 0, y: 0 };
+  };
+  const toTile = (box) => {
+    const { scale, x, y } = view();
+    return { x: (box.left - x) * scale, y: (box.top - y) * scale, width: box.width * scale, height: box.height * scale };
+  };
+  const fromTile = (x, y) => {
+    const viewport = view();
+    return { x: x / viewport.scale + viewport.x, y: y / viewport.scale + viewport.y };
+  };
+  const deepActive = () => {
+    let element = document.activeElement;
+    while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
+    return element;
+  };
+  const TEXT_TYPES = new Set(["text", "search", "url", "tel", "email", "password"]);
+  const MAX_CLIPBOARD = ${BROWSER_CLIPBOARD_TEXT_MAX_LENGTH};
+  const textControl = (element) => !!element && element.nodeType === 1 && (element.localName === "textarea" || (element.localName === "input" && TEXT_TYPES.has(element.type)));
+  const writableControl = (element) => textControl(element) && !element.disabled && !element.readOnly && element.isConnected;
+  const editableElement = (node) => {
+    for (let current = node; current; current = current.parentNode || current.host || null) {
+      if (current.nodeType === 1 && (writableControl(current) || (current.isContentEditable && current.isConnected))) return current;
+    }
+    return null;
+  };
+  const captureEditableSnapshot = (requireNonCollapsed) => {
+    const current = deepActive();
+    if (textControl(current)) {
+      if (!writableControl(current)) return null;
+      const start = current.selectionStart, end = current.selectionEnd;
+      if (requireNonCollapsed && (start === null || end === null || start === end)) return null;
+      return {
+        kind: "control",
+        target: current,
+        control: current,
+        value: current.value,
+        start,
+        end,
+        direction: current.selectionDirection,
+      };
+    }
+    const sel = getSelection();
+    if (!sel || sel.rangeCount === 0) {
+      if (requireNonCollapsed) return null;
+      if (current && current !== document.body && current.isContentEditable && current.isConnected) {
+        const host = editableElement(current);
+        if (!host) return null;
+        return { kind: "element", target: current, host, active: current, html: host.innerHTML };
+      }
+      if (document.body && document.body.isContentEditable && document.body.isConnected) {
+        return { kind: "element", target: document.body, host: document.body, active: current, html: document.body.innerHTML };
+      }
+      if (document.designMode === "on" && document.body) {
+        const target = current || document.body;
+        return { kind: "element", target, host: document.body, active: current, html: document.body.innerHTML };
+      }
+      return null;
+    }
+    if (requireNonCollapsed && sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const anchorHost = editableElement(sel.anchorNode);
+    const focusHost = editableElement(sel.focusNode);
+    const ancestorHost = editableElement(range.commonAncestorContainer);
+    const designHost = document.designMode === "on" ? document.body : null;
+    const host = (anchorHost && focusHost && ancestorHost) ? ancestorHost : designHost;
+    if (!host) return null;
+    const node = sel.anchorNode || range.commonAncestorContainer;
+    const target = (node && node.nodeType === 1 ? node : node && node.parentElement) || host;
+    return {
+      kind: "range",
+      target,
+      host,
+      anchorHost,
+      focusHost,
+      active: current,
+      collapsed: sel.isCollapsed,
+      startContainer: range.startContainer,
+      startOffset: range.startOffset,
+      endContainer: range.endContainer,
+      endOffset: range.endOffset,
+      text: String(sel),
+    };
+  };
+  const matchesEditableSnapshot = (snap) => {
+    if (!snap) return false;
+    const current = deepActive();
+    if (snap.kind === "control") {
+      const c = snap.control;
+      return (
+        current === c &&
+        writableControl(c) &&
+        c.value === snap.value &&
+        c.selectionStart === snap.start &&
+        c.selectionEnd === snap.end &&
+        c.selectionDirection === snap.direction
+      );
+    }
+    if (snap.kind === "element") {
+      const sel = getSelection();
+      if (sel && sel.rangeCount > 0) return false;
+      const stillEditable = document.designMode === "on" || (snap.host.isConnected && snap.host.isContentEditable);
+      return current === snap.active && stillEditable && snap.host.innerHTML === snap.html;
+    }
+    const stillEditable =
+      document.designMode === "on" ||
+      (snap.host.isConnected && !!editableElement(snap.host) && (!snap.anchorHost || (snap.anchorHost.isConnected && !!editableElement(snap.anchorHost))) && (!snap.focusHost || (snap.focusHost.isConnected && !!editableElement(snap.focusHost))));
+    if (!stillEditable || current !== snap.active) return false;
+    const sel = getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed !== snap.collapsed) return false;
+    const range = sel.getRangeAt(0);
+    return (
+      range.startContainer === snap.startContainer &&
+      range.startOffset === snap.startOffset &&
+      range.endContainer === snap.endContainer &&
+      range.endOffset === snap.endOffset &&
+      range.startContainer.isConnected &&
+      range.endContainer.isConnected &&
+      String(sel) === snap.text
+    );
+  };
+  const deepElementFromPoint = (x, y) => {
+    let root = document;
+    let hit = root.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot && hit.shadowRoot !== root) {
+      root = hit.shadowRoot;
+      const inner = root.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  const openShadowRootsAt = (x, y, extraNode) => {
+    const roots = [];
+    const seen = new Set();
+    const push = (root) => { if (root && root.nodeType === 11 && !seen.has(root)) { seen.add(root); roots.push(root); } };
+    for (let root = document, hit = root.elementFromPoint(x, y); hit && hit.shadowRoot && hit.shadowRoot !== root; ) {
+      root = hit.shadowRoot;
+      push(root);
+      const inner = root.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    for (let current = extraNode; current; ) {
+      const root = current.getRootNode ? current.getRootNode() : null;
+      if (root && root !== document && root.nodeType === 11) { push(root); current = root.host || null; }
+      else break;
+    }
+    return roots;
+  };
+  let context = null;
+  const measure = (style, text) => {
+    context = context || new OffscreenCanvas(1, 1).getContext("2d");
+    if (!context) return 0;
+    context.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
+    return context.measureText(text).width;
+  };
+  // The row of a wrapped textarea that has the caret, as the page drew it, from
+  // the first offset of each: Chromium alone knows where the text broke. Null
+  // when something covers the rows. A caret at a break is on the lower row for
+  // the start of a selection and on the upper one for its end.
+  const drawnRow = (element, bounds, scale, box, offset, atStart) => {
+    const shadowRoots = openShadowRootsAt(bounds.left, bounds.top, element);
+    const caretAt = (x, y) => {
+      const left = bounds.left + x * scale, top = bounds.top + y * scale;
+      const position = shadowRoots.length > 0
+        ? document.caretPositionFromPoint(left, top, { shadowRoots })
+        : document.caretPositionFromPoint(left, top);
+      if (!position || position.offsetNode !== element) throw new Error("The row is covered.");
+      return position.offset;
+    };
+    const base = Math.max(box.top, -bounds.top / scale);
+    const visible = Math.min(box.bottom, (innerHeight - bounds.top) / scale);
+    const rowStart = (step) => caretAt(box.left + 0.5, base + step);
+    const reaches = (step) => (atStart ? rowStart(step) <= offset : rowStart(step) < offset);
+    const last = Math.ceil(visible - base) - 1;
+    if (last < 0) return null;
+    try {
+      if (!reaches(0)) return { hidden: "above" };
+      let from = 0, to = last;
+      while (from < to) {
+        const step = Math.ceil((from + to) / 2);
+        if (reaches(step)) from = step;
+        else to = step - 1;
+      }
+      const bottom = from, first = rowStart(bottom);
+      if (bottom === last && visible < box.contentBottom - 1) {
+        const end = caretAt(box.right - 0.5, base + bottom);
+        const rest = element.value.slice(end, offset);
+        if (atStart ? end < offset || (end === offset && element.value[offset] !== "\n") : rest.trim() !== "") return { hidden: "below" };
+      }
+      from = 0;
+      to = bottom;
+      while (from < to) {
+        const step = Math.floor((from + to) / 2);
+        if (rowStart(step) < first) from = step + 1;
+        else to = step;
+      }
+      const cut = from === 0 && base > box.contentTop && bottom < last;
+      return { first, top: cut ? base + bottom + 1 - box.line : base + from };
+    } catch {
+      return null;
+    }
+  };
+  const controlCaret = (element, offset, atStart) => {
+    if (element.type === "password") return null;
+    const style = getComputedStyle(element);
+    const bounds = element.getBoundingClientRect();
+    const scale = element.offsetHeight > 0 ? bounds.height / element.offsetHeight : 0;
+    if (!(scale > 0) || !Number.isFinite(scale)) return null;
+    const padLeft = parseFloat(style.paddingLeft) || 0, padTop = parseFloat(style.paddingTop) || 0;
+    const padRight = parseFloat(style.paddingRight) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
+    const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
+    const before = element.value.slice(0, offset);
+    let x, top, covered = false;
+    if (element.localName === "input") {
+      x = element.clientLeft + padLeft + measure(style, before) - element.scrollLeft;
+      top = element.clientTop + padTop + Math.max(0, (element.clientHeight - padTop - padBottom - line) / 2);
+    } else {
+      const width = element.clientWidth - padLeft - padRight;
+      if (!(width > 0)) return null;
+      const wraps = !/^(pre|nowrap)$/.test(style.whiteSpace);
+      const left = element.clientLeft + padLeft - element.scrollLeft;
+      const contentTop = element.clientTop + padTop - element.scrollTop;
+      const row = wraps
+        ? drawnRow(element, bounds, scale, {
+            left,
+            right: left + width,
+            top: Math.max(contentTop, element.clientTop),
+            bottom: element.clientTop + element.clientHeight,
+            contentTop,
+            contentBottom: element.clientTop + element.scrollHeight - element.scrollTop,
+            line,
+          }, offset, atStart)
+        : null;
+      covered = wraps && !row;
+      let lines = 0, used = 0;
+      if (row && !row.hidden) used = measure(style, element.value.slice(row.first, offset));
+      else before.split("\n").forEach((paragraph, index) => {
+        if (index > 0) { lines += 1; used = 0; }
+        for (const word of paragraph.split(/(?<=\s)/)) {
+          if (wraps && used > 0 && used + measure(style, word.trimEnd()) > width) { lines += 1; used = 0; }
+          used += measure(style, word);
+        }
+      });
+      x = left + used;
+      top = contentTop + lines * line;
+      if (row && !row.hidden) {
+        // The rows are found to the pixel: the computed place is finer.
+        const computed = contentTop + Math.round((row.top - contentTop) / line) * line;
+        top = Math.abs(computed - row.top) <= 1 ? computed : row.top;
+      } else if (row) {
+        // The count above can be off, and must not bring it back into view.
+        top = row.hidden === "above" ? Math.min(top, -line) : Math.max(top, element.offsetHeight);
+      }
+    }
+    return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale, covered };
+  };
+  const caretBox = (range, atStart) => {
+    const point = range.cloneRange();
+    point.collapse(atStart);
+    const box = [...point.getClientRects()].find((rect) => rect.height > 0);
+    if (box) return { left: box.left, top: box.top, width: 0, height: box.height };
+    const rects = [...range.getClientRects()].filter((rect) => rect.height > 0);
+    const edge = atStart ? rects[0] : rects[rects.length - 1];
+    return edge ? { left: atStart ? edge.left : edge.right, top: edge.top, width: 0, height: edge.height } : null;
+  };
+  let controlSelection = null;
+  const readControlSelection = (control, start, end) => {
+    const style = getComputedStyle(control), bounds = control.getBoundingClientRect();
+    // All that controlCaret and measure read, besides the text.
+    const key = [
+      start, end, control.type, innerHeight, bounds.left, bounds.top, bounds.width, bounds.height,
+      control.offsetHeight, control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight,
+      control.scrollLeft, control.scrollTop, control.scrollHeight,
+      style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom,
+      style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace,
+    ].join("|");
+    if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
+      controlSelection = { control, key, value: control.value, first: controlCaret(control, start, true), last: controlCaret(control, end, false) };
+    }
+    const answer = controlSelection;
+    // What covers the rows can go without any of that changing.
+    if ((answer.first && answer.first.covered) || (answer.last && answer.last.covered)) controlSelection = null;
+    return answer;
+  };
+  const readSelection = () => {
+    const active = deepActive();
+    if (textControl(active)) {
+      const start = active.selectionStart, end = active.selectionEnd;
+      if (start === null || end === null || start === end) return null;
+      const { first, last } = readControlSelection(active, start, end);
+      return first && last ? { start: toTile(first), end: toTile(last), editable: writableControl(active) } : null;
+    }
+    const selection = getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    const first = caretBox(range, true), last = caretBox(range, false);
+    if (!first || !last) return null;
+    return { start: toTile(first), end: toTile(last), editable: !!editableElement(range.commonAncestorContainer) };
+  };
+  let reported = "null";
+  const reportSelection = () => {
+    const selection = readSelection();
+    if (!selection) drag = null;
+    const json = JSON.stringify(selection);
+    if (json === reported) return;
+    reported = json;
+    post({ type: "selection", selection });
+  };
+  const trusted = (listener) => (event) => { if (event.isTrusted) listener(event); };
+  let watching = false;
+  let frame = 0;
+  const tick = () => {
+    frame = 0;
+    if (!watching) return;
+    reportSelection();
+    frame = requestAnimationFrame(tick);
+  };
+  const watched = () => { if (watching) reportSelection(); };
+  document.addEventListener("selectionchange", trusted(watched), true);
+  addEventListener("scroll", trusted(watched), true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("scroll", trusted(watched));
+    window.visualViewport.addEventListener("resize", trusted(watched));
+  }
+  let touching = false;
+  let singleTouchPrevented = false;
+  let openGuard = null;
+  let motion = "idle";
+  let expiry = null;
+  const resetMotion = () => {
+    if (expiry !== null) clearTimeout(expiry);
+    expiry = null;
+    if (motion === "gliding") post({ type: "glide", active: false });
+    motion = "idle";
+  };
+  const expireIfStill = () => {
+    if (expiry !== null) clearTimeout(expiry);
+    expiry = setTimeout(resetMotion, 200);
+  };
+  document.addEventListener("scroll", trusted(() => {
+    if (motion === "released") motion = "coasting";
+    else if (motion === "coasting") {
+      motion = "gliding";
+      post({ type: "glide", active: true });
+    } else if (motion !== "gliding") return;
+    expireIfStill();
+  }));
+  document.addEventListener("scrollend", trusted(resetMotion));
+  addEventListener("pagehide", trusted(resetMotion));
+  addEventListener("touchmove", trusted((event) => {
+    if (motion === "single") motion = "moving";
+    if (event.touches.length === 1) {
+      setTimeout(() => {
+        if (event.defaultPrevented) singleTouchPrevented = true;
+      }, 0);
+    }
+  }), { capture: true, passive: true });
+  let contact = 0;
+  // The end of a touch goes to the element it began on, and no further once
+  // the page has removed that element.
+  const fingersLifted = trusted((event) => { if (event.touches.length === 0) touching = false; });
+  addEventListener("touchstart", trusted((event) => {
+    const start = event.composedPath()[0];
+    start.addEventListener("touchend", fingersLifted, true);
+    start.addEventListener("touchcancel", fingersLifted, true);
+    resetMotion();
+    if (!touching && event.touches.length === 1) {
+      motion = "single";
+      singleTouchPrevented = false;
+      setTimeout(() => {
+        if (event.defaultPrevented) singleTouchPrevented = true;
+      }, 0);
+    }
+    touching = true;
+    ++contact;
+    post({ type: "contact" });
+    if (openGuard && ++openGuard.touches > 1) openGuard = null;
+  }), true);
+  for (const type of ["touchend", "touchcancel"]) addEventListener(type, trusted((event) => {
+    if (event.touches.length !== 0) return;
+    touching = false;
+    if (type === "touchend" && motion === "moving") {
+      motion = "released";
+      expireIfStill();
+    } else resetMotion();
+  }), true);
+  const url = (value) => typeof value === "string" && value !== "" && value.length <= ${MAX_URL_LENGTH} ? value : null;
+  let menuId = 0;
+  const menuLinks = new Map();
+  addEventListener("contextmenu", trusted((event) => {
+    if (!touching) return;
+    const pressedContact = contact;
+    const path = event.composedPath();
+    const elements = path.filter((node) => node.nodeType === 1);
+    const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
+    const image = elements.find((element) => element.localName === "img");
+    const field = editableElement(path[0]);
+    setTimeout(() => {
+      if (link || image) restoreSelectionBeforeLinkPress();
+      else selectionBeforeLinkPress = null;
+      if (pressedContact !== contact || event.defaultPrevented) return;
+      const id = ++menuId;
+      if (link) {
+        menuLinks.set(id, link);
+        for (const old of menuLinks.keys()) if (menuLinks.size > 4) menuLinks.delete(old);
+      }
+      const target = image ? "image" : link ? "link" : field ? "editable" : "text";
+      const pressed = image || link || field || elements[0] || document.documentElement;
+      let box = pressed.getBoundingClientRect();
+      const selection = getSelection();
+      if (target === "text" && selection && selection.rangeCount > 0 && !selection.isCollapsed) box = selection.getRangeAt(0).getBoundingClientRect();
+      post({
+        type: "menu",
+        id,
+        target,
+        href: link ? url(typeof link.href === "string" ? link.href : link.getAttribute("href")) : null,
+        linkText: link ? (link.innerText || link.textContent || "").trim().slice(0, ${MAX_LINK_TEXT_LENGTH}) : null,
+        src: image ? url(image.currentSrc || image.src) : null,
+        rect: toTile(box),
+      });
+      // The reader may have dropped the last report since, so an unchanged
+      // selection is reported again for a new menu.
+      reported = null;
+      reportSelection();
+    }, 0);
+  }), true);
+  const selectedText = () => {
+    const active = deepActive();
+    if (textControl(active)) return active.type === "password" ? "" : active.value.slice(active.selectionStart || 0, active.selectionEnd || 0);
+    return String(getSelection() || "");
+  };
+  let drag = null;
+  const linkPoint = (menuLink) => {
+    const viewport = window.visualViewport;
+    const left = viewport ? viewport.offsetLeft : 0, top = viewport ? viewport.offsetTop : 0;
+    const width = viewport ? viewport.width : innerWidth, height = viewport ? viewport.height : innerHeight;
+    for (const rect of menuLink.getClientRects()) {
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      if (x < left || y < top || x >= left + width || y >= top + height) continue;
+      const hit = deepElementFromPoint(x, y);
+      if (hit && (hit === menuLink || menuLink.contains(hit))) return { x: x - left, y: y - top };
+    }
+    return null;
+  };
+  addEventListener("click", trusted((event) => {
+    const guard = openGuard;
+    if (!guard || event.pointerType !== "touch") return;
+    openGuard = null;
+    const target = event.composedPath()[0];
+    if (target && target.nodeType === 1 && (target === guard.link || guard.link.contains(target))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    post({ type: "openMissed", id: guard.id });
+  }), true);
+
+  const findLinkOrImage = (node) => {
+    for (let cur = node; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null) {
+      if (cur.nodeType !== 1) continue;
+      if (cur.localName === "img") return cur;
+      if ((cur.localName === "a" || cur.localName === "area") && cur.hasAttribute("href")) return cur;
+    }
+    return null;
+  };
+
+  // A context click selects the link it lands on where the desktop's own
+  // editing does that (macOS). A long press on a link opens its menu and
+  // leaves the selection as it was.
+  let selectionBeforeLinkPress = null;
+  const restoreSelectionBeforeLinkPress = () => {
+    const before = selectionBeforeLinkPress;
+    selectionBeforeLinkPress = null;
+    const sel = getSelection();
+    if (!before || !sel) return;
+    if (
+      sel.anchorNode === before.anchorNode && sel.anchorOffset === before.anchorOffset &&
+      sel.focusNode === before.focusNode && sel.focusOffset === before.focusOffset
+    ) return;
+    if (before.anchorNode && before.focusNode && before.anchorNode.isConnected && before.focusNode.isConnected) {
+      try {
+        sel.setBaseAndExtent(before.anchorNode, before.anchorOffset, before.focusNode, before.focusOffset);
+        return;
+      } catch {}
+    }
+    sel.removeAllRanges();
+  };
+
+  const selectWordInControl = (control, clientX, clientY) => {
+    if (!textControl(control)) return;
+    if (deepActive() !== control) {
+      try { control.focus({ preventScroll: true }); } catch {}
+    }
+    const val = control.value || "";
+    if (val.length === 0 || control.type === "password") {
+      try { control.setSelectionRange(val.length, val.length); } catch {}
+      return;
+    }
+    const style = getComputedStyle(control);
+    const bounds = control.getBoundingClientRect();
+    const scale = control.offsetHeight > 0 ? bounds.height / control.offsetHeight : 1;
+    const padLeft = parseFloat(style.paddingLeft) || 0;
+    const localX = (clientX - bounds.left) / (scale || 1) - control.clientLeft - padLeft + control.scrollLeft;
+    // The caret under the finger names the line as well as the column; the
+    // measured column alone is right for one line only.
+    let idx = -1;
+    try {
+      const shadowRoots = openShadowRootsAt(clientX, clientY, control);
+      const pos = shadowRoots.length > 0
+        ? document.caretPositionFromPoint(clientX, clientY, { shadowRoots })
+        : document.caretPositionFromPoint(clientX, clientY);
+      if (pos && pos.offsetNode === control) idx = Math.max(0, Math.min(val.length, pos.offset));
+    } catch {}
+    if (idx < 0) {
+      idx = 0;
+      for (let i = 1; i <= val.length; i += 1) {
+        if (measure(style, val.slice(0, i)) >= localX) { idx = i - 1; break; }
+        idx = i;
+      }
+    }
+    const curStart = control.selectionStart, curEnd = control.selectionEnd;
+    if (curStart !== null && curEnd !== null && curStart !== curEnd && idx >= curStart && idx <= curEnd) return;
+    let wStart = idx, wEnd = idx;
+    while (wStart > 0 && !/\s/.test(val[wStart - 1])) wStart -= 1;
+    while (wEnd < val.length && !/\s/.test(val[wEnd])) wEnd += 1;
+    try { control.setSelectionRange(wStart, wEnd); } catch {}
+  };
+
+  globalThis.traycerTouchGesture = {
+    prepareLongPress: (tileX, tileY) => {
+      if (!touching || singleTouchPrevented) return { allowed: false, clientX: 0, clientY: 0 };
+      const v = view();
+      const visualX = tileX / v.scale;
+      const visualY = tileY / v.scale;
+      const pt = fromTile(tileX, tileY);
+      const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
+      selectionBeforeLinkPress = null;
+      if (findLinkOrImage(hit)) {
+        const sel = getSelection();
+        selectionBeforeLinkPress = sel
+          ? { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset }
+          : null;
+        return { allowed: true, clientX: visualX, clientY: visualY };
+      }
+      if (textControl(hit)) {
+        selectWordInControl(hit, pt.x, pt.y);
+        return { allowed: true, clientX: visualX, clientY: visualY };
+      }
+      const editable = editableElement(hit);
+      if (editable && deepActive() !== editable && editable.focus) {
+        try { editable.focus({ preventScroll: true }); } catch {}
+      }
+      const userSelect = (getComputedStyle(hit).userSelect || "auto").toLowerCase();
+      if (userSelect !== "none" || editable) {
+        const sel = getSelection();
+        const shadowRoots = openShadowRootsAt(pt.x, pt.y, hit);
+        const pos = shadowRoots.length > 0
+          ? document.caretPositionFromPoint(pt.x, pt.y, { shadowRoots })
+          : document.caretPositionFromPoint(pt.x, pt.y);
+        let alreadyCovers = false;
+        if (sel && pos && sel.rangeCount > 0 && !sel.isCollapsed) {
+          const range = sel.getRangeAt(0), rect = range.getBoundingClientRect();
+          // The box around a selection of more rows than one has other text too.
+          alreadyCovers =
+            pt.x >= rect.left - 8 && pt.x <= rect.right + 8 && pt.y >= rect.top - 8 && pt.y <= rect.bottom + 8 &&
+            range.isPointInRange(pos.offsetNode, pos.offset);
+        }
+        if (!alreadyCovers && sel) {
+          if (pos) {
+            sel.setBaseAndExtent(pos.offsetNode, pos.offset, pos.offsetNode, pos.offset);
+            if (pos.offsetNode.nodeType === 3 && (pos.offsetNode.nodeValue || "").trim().length > 0) {
+              try {
+                // From right before a word, the move would reach the one before it.
+                const next = pos.offsetNode.nodeValue.slice(pos.offset);
+                if (/^[\p{L}\p{N}\p{M}_]/u.test(next)) sel.modify("move", "forward", "character");
+                sel.modify("move", "backward", "word");
+                sel.modify("extend", "forward", "word");
+              } catch {}
+            }
+          }
+        }
+      }
+      return { allowed: true, clientX: visualX, clientY: visualY };
+    },
+    read: readSelection,
+    watch: (on) => {
+      watching = on;
+      if (!on) return;
+      reportSelection();
+      if (!frame) frame = requestAnimationFrame(tick);
+    },
+    openLinkPoint: (id) => {
+      const menuLink = menuLinks.get(id);
+      if (!menuLink || !menuLink.isConnected) { menuLinks.delete(id); return null; }
+      let point = linkPoint(menuLink);
+      if (!point) {
+        menuLink.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+        point = linkPoint(menuLink);
+      }
+      if (point) openGuard = { id, link: menuLink, touches: 0 };
+      return point;
+    },
+    dropOpenGuard: (id) => { if (openGuard && openGuard.id === id) openGuard = null; },
+    selectAll: () => {
+      document.execCommand("selectAll");
+      return readSelection();
+    },
+    moveHandle: (which, phase, x, y) => {
+      if (phase === "start") {
+        drag = null;
+        const selection = readSelection();
+        if (!selection) return false;
+        const box = selection[which];
+        const active = deepActive();
+        let anchor;
+        if (textControl(active)) anchor = { control: active, offset: which === "start" ? active.selectionEnd : active.selectionStart };
+        else {
+          const range = getSelection().getRangeAt(0);
+          anchor = which === "start" ? { node: range.endContainer, offset: range.endOffset } : { node: range.startContainer, offset: range.startOffset };
+        }
+        drag = { which, dx: x - box.x, dy: y - (box.y + box.height / 2), anchor };
+        return false;
+      }
+      const current = drag;
+      if (!current || current.which !== which) return false;
+      if (phase === "end") drag = null;
+      const target = fromTile(x - current.dx, y - current.dy);
+      const { anchor } = current;
+      const shadowRoots = openShadowRootsAt(target.x, target.y, anchor.control || anchor.node);
+      const position = shadowRoots.length > 0
+        ? document.caretPositionFromPoint(target.x, target.y, { shadowRoots })
+        : document.caretPositionFromPoint(target.x, target.y);
+      if (!position) return false;
+      if (anchor.control) {
+        const control = anchor.control;
+        if (position.offsetNode !== control || deepActive() !== control) return false;
+        const fixed = anchor.offset, moved = position.offset;
+        if (moved === fixed) return false;
+        control.setSelectionRange(Math.min(fixed, moved), Math.max(fixed, moved), moved < fixed ? "backward" : "forward");
+        return true;
+      }
+      if (!anchor.node.isConnected) return false;
+      if (position.offsetNode === anchor.node && position.offset === anchor.offset) return false;
+      getSelection().setBaseAndExtent(anchor.node, anchor.offset, position.offsetNode, position.offset);
+      return true;
+    },
+    edit: (action) => {
+      const active = deepActive();
+      const collapseToFocus = () => {
+        if (textControl(active)) {
+          const focus = active.selectionDirection === "backward" ? active.selectionStart : active.selectionEnd;
+          if (focus !== null) try { active.setSelectionRange(focus, focus); } catch {}
+          return;
+        }
+        const selection = getSelection();
+        if (selection && selection.rangeCount > 0 && selection.focusNode) selection.collapse(selection.focusNode, selection.focusOffset);
+      };
+      if (action === "clearSelection") { drag = null; collapseToFocus(); return null; }
+      const dispatchClipboard = (type, target, initialText) => {
+        let clipboardData = null;
+        try {
+          clipboardData = new DataTransfer();
+          if (initialText !== null) clipboardData.setData("text/plain", initialText);
+        } catch {}
+        let event;
+        try {
+          event = new ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData });
+        } catch {
+          event = new Event(type, { bubbles: true, cancelable: true, composed: true });
+        }
+        const notPrevented = target.dispatchEvent(event);
+        return { prevented: !notPrevented, clipboardData: event.clipboardData || clipboardData };
+      };
+      if (action === "copy") {
+        const current = deepActive();
+        const inControl = textControl(current);
+        const sel = inControl ? null : getSelection();
+        const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        const copySnap = inControl
+          ? {
+              kind: "control",
+              control: current,
+              value: current.value,
+              start: current.selectionStart,
+              end: current.selectionEnd,
+            }
+          : range
+            ? {
+                kind: "range",
+                active: current,
+                startContainer: range.startContainer,
+                startOffset: range.startOffset,
+                endContainer: range.endContainer,
+                endOffset: range.endOffset,
+              }
+            : { kind: "none", active: current };
+        const before = selectedText();
+        const node = sel && sel.rangeCount > 0 ? (sel.anchorNode || range.commonAncestorContainer) : null;
+        const target = inControl
+          ? current
+          : ((node && node.nodeType === 1 ? node : node && node.parentElement) || current || document.body || document.documentElement);
+        if (!target) return null;
+        const result = dispatchClipboard("copy", target, null);
+        if (result.prevented) {
+          const custom = result.clipboardData ? result.clipboardData.getData("text/plain") : "";
+          return typeof custom === "string" && custom !== "" && custom.length <= MAX_CLIPBOARD ? custom : null;
+        }
+        if (before === "" || before.length > MAX_CLIPBOARD) return null;
+        if (copySnap.kind === "control") {
+          const c = copySnap.control;
+          if (deepActive() !== c || !c.isConnected || c.value !== copySnap.value || c.selectionStart !== copySnap.start || c.selectionEnd !== copySnap.end) return null;
+        } else if (copySnap.kind === "range") {
+          const afterSel = getSelection();
+          const afterRange = afterSel && afterSel.rangeCount > 0 ? afterSel.getRangeAt(0) : null;
+          if (!afterRange || textControl(deepActive()) || afterRange.startContainer !== copySnap.startContainer || afterRange.startOffset !== copySnap.startOffset || afterRange.endContainer !== copySnap.endContainer || afterRange.endOffset !== copySnap.endOffset || String(afterSel) !== before) return null;
+        } else {
+          return null;
+        }
+        return before;
+      }
+      const snap = captureEditableSnapshot(true);
+      if (!snap) return null;
+      if (snap.kind === "control" && snap.control.type === "password") return null;
+      const before = selectedText();
+      if (before === "") return null;
+      const result = dispatchClipboard("cut", snap.target, null);
+      if (result.prevented) {
+        const custom = result.clipboardData ? result.clipboardData.getData("text/plain") : "";
+        return typeof custom === "string" && custom !== "" && custom.length <= MAX_CLIPBOARD ? custom : null;
+      }
+      if (before.length > MAX_CLIPBOARD) return null;
+      if (!matchesEditableSnapshot(snap)) return null;
+      if (!document.execCommand("delete")) return null;
+      if (snap.kind === "control") {
+        const c = snap.control;
+        if (c.value === snap.value && c.selectionStart === snap.start && c.selectionEnd === snap.end) return null;
+      } else {
+        const afterSel = getSelection();
+        if (afterSel && afterSel.rangeCount > 0 && !afterSel.isCollapsed && selectedText() === before) return null;
+      }
+      return before;
+    },
+    paste: (text) => {
+      if (typeof text !== "string" || text.length === 0 || text.length > MAX_CLIPBOARD) return "not-editable";
+      const snap = captureEditableSnapshot(false);
+      if (!snap) return "not-editable";
+      let clipboardData = null;
+      try {
+        clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", text);
+      } catch {}
+      let event;
+      try {
+        event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData });
+      } catch {
+        event = new Event("paste", { bubbles: true, cancelable: true, composed: true });
+      }
+      const notPrevented = snap.target.dispatchEvent(event);
+      if (!notPrevented) return "handled";
+      if (!matchesEditableSnapshot(snap)) return "not-editable";
+      return document.execCommand("insertText", false, text) ? "insert" : "not-editable";
+    },
+  };
+  post({ type: "ready" });
+})();`;
+}
+
+const selectionSchema = z
+  .object({
+    start: browserFieldRectSchema,
+    end: browserFieldRectSchema,
+    editable: z.boolean(),
+  })
+  .strict()
+  .nullable();
+
+const reportSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("ready") }).strict(),
+  z.object({ type: z.literal("contact") }).strict(),
+  z.object({ type: z.literal("glide"), active: z.boolean() }).strict(),
+  z
+    .object({
+      type: z.literal("menu"),
+      id: z.number().int().positive(),
+      target: z.enum(["link", "image", "text", "editable"]),
+      href: z.string().max(MAX_URL_LENGTH).nullable(),
+      linkText: z.string().max(MAX_LINK_TEXT_LENGTH).nullable(),
+      src: z.string().max(MAX_URL_LENGTH).nullable(),
+      rect: browserFieldRectSchema,
+    })
+    .strict(),
+  z
+    .object({ type: z.literal("selection"), selection: selectionSchema })
+    .strict(),
+  z
+    .object({ type: z.literal("openMissed"), id: z.number().int().positive() })
+    .strict(),
+]);
+
+const prepareLongPressResultSchema = z.object({
+  result: z.object({
+    value: z
+      .object({
+        allowed: z.boolean(),
+        clientX: z.number(),
+        clientY: z.number(),
+      })
+      .strict(),
+  }),
+});
+
+const booleanResultSchema = z.object({
+  result: z.object({ value: z.boolean() }),
+});
+
+const pointResultSchema = z.object({
+  result: z.object({
+    value: z.object({ x: z.number(), y: z.number() }).strict().nullable(),
+  }),
+});
+
+const selectionResultSchema = z.object({
+  result: z.object({ value: selectionSchema }),
+});
+
+const textResultSchema = z.object({
+  result: z.object({ value: z.string().nullable() }),
+});
+
+function clipboardOutcome(text: string | null): BrowserTouchMenuOutcome | null {
+  return text === null ||
+    text === "" ||
+    text.length > BROWSER_CLIPBOARD_TEXT_MAX_LENGTH
+    ? null
+    : { kind: "clipboard", text };
+}
+
+function safeGuestUrl(raw: string | null): string | null {
+  if (raw === null || raw === "") return null;
+  if (connectorGuestAction(raw, config) === "deny") return null;
+  return guestVisibleUrl(raw, config);
+}
+
+/** Whether the finger's own times say it was held too briefly for a long press. */
+function endedEarly(contact: TouchContact): boolean {
+  return (
+    contact.endMs !== null &&
+    contact.endMs - contact.startMs < LONG_PRESS_DELAY_MS
+  );
+}
+
+export class DesktopTouchGestures {
+  private readonly port: DesktopTouchGesturesPort;
+  private readonly sinks = new Set<DesktopTouchGesturesObserverSink>();
+  private unlistenBinding: (() => void) | null = null;
+  private unlistenRenewed: (() => void) | null = null;
+  private contextId: number | null = null;
+  private scriptId: string | null = null;
+  private installing: Promise<void> | null = null;
+  private awaitingContact = false;
+  private gliding = false;
+  private selection: TouchSelectionReport = null;
+  private menu: {
+    readonly report: TouchMenuReport;
+    readonly id: number;
+  } | null = null;
+  private handlesShown = false;
+  private watching = false;
+  private handleDrag: {
+    readonly which: "start" | "end";
+    readonly armEpoch: number;
+    readonly viewportEpoch: number;
+  } | null = null;
+  private handleDropGeneration = 0;
+  private documentGeneration = 0;
+  /** Raised at hand-back: what was waiting to act on the page is void. */
+  private resetGeneration = 0;
+  private viewGeneration = 0;
+  private selectionViewGeneration = 0;
+  private opening: {
+    readonly menuId: number;
+    aims: number;
+    readonly stillValid: () => boolean;
+  } | null = null;
+  private lastSelectionAt: number | null = null;
+  private selectionGeneration = 0;
+  private owedTimerId = 0;
+  private owedSelection: {
+    readonly selection: TouchSelectionReport;
+    readonly generation: number;
+  } | null = null;
+  private owedTimer: NodeJS.Timeout | null = null;
+  private holdToken = 0;
+  private contact: TouchContact | null = null;
+  private activeHold: ActiveLongPressHold | null = null;
+  private longPressConsumedHold = false;
+  private queue: Promise<void> = Promise.resolve();
+  private disposed = false;
+
+  constructor(port: DesktopTouchGesturesPort) {
+    this.port = port;
+    this.unlistenBinding = port.onBindingCalled((params) => {
+      this.handleBindingCalled(params);
+    });
+    this.unlistenRenewed = port.onRenewed((attached) => {
+      this.resetAttachment();
+      if (attached && this.sinks.size > 0) {
+        void this.ensureInstalled();
+      }
+    });
+  }
+
+  subscribe(sink: DesktopTouchGesturesObserverSink): () => void {
+    if (this.disposed) return () => undefined;
+    this.sinks.add(sink);
+    if (this.port.isReady()) {
+      void this.ensureInstalled();
+    }
+    return () => {
+      this.sinks.delete(sink);
+      // Nobody is left to be shown the menu.
+      if (this.sinks.size === 0) this.cancelLongPressHold();
+    };
+  }
+
+  navigationStarted(): void {
+    this.documentGeneration += 1;
+    this.contextId = null;
+    this.installing = null;
+    this.cancelLongPressHold();
+    this.contact = null;
+    this.longPressConsumedHold = false;
+    this.setGliding(false);
+    this.dismissMenu();
+    this.opening = null;
+    this.dropHandleDrag();
+    this.invalidatePendingSelection();
+    this.hideHandles();
+  }
+
+  navigationSettled(): void {
+    if (!this.disposed && this.port.isReady() && this.contextId === null) {
+      void this.ensureInstalled();
+    }
+  }
+
+  reset(): void {
+    this.resetGeneration += 1;
+    // A menu the page still reports is for whoever had the tab.
+    this.awaitingContact = true;
+    this.cancelLongPressHold();
+    this.contact = null;
+    this.longPressConsumedHold = false;
+    this.setGliding(false);
+    this.dismissMenu();
+    this.opening = null;
+    this.dropHandleDrag();
+    this.invalidatePendingSelection();
+    this.hideHandles();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.cancelLongPressHold();
+    this.clearOwedSelection();
+    this.opening = null;
+    this.sinks.clear();
+    this.unlistenBinding?.();
+    this.unlistenBinding = null;
+    this.unlistenRenewed?.();
+    this.unlistenRenewed = null;
+    if (this.scriptId !== null && this.port.isReady()) {
+      const id = this.scriptId;
+      this.scriptId = null;
+      void this.port
+        .sendCommand(
+          "Page.removeScriptToEvaluateOnNewDocument",
+          { identifier: id },
+          undefined,
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  async ensureInstalled(): Promise<number | null> {
+    if (this.disposed || !this.port.isReady()) return null;
+    if (this.contextId !== null) return this.contextId;
+    if (this.installing !== null) {
+      await this.installing;
+      return this.contextId;
+    }
+    const work = this.installWorld();
+    this.installing = work;
+    try {
+      await work;
+    } finally {
+      if (this.installing === work) this.installing = null;
+    }
+    return this.contextId;
+  }
+
+  /**
+   * A touch step on its way to the page, before anything waits on the page.
+   * A busy page can answer later than the long press is due, so a finger that
+   * lifted, moved away or was joined by another ends the hold here. One whose
+   * long press has fired is left alone, unless it was too short to be one.
+   */
+  touchArrived(
+    input: DesktopTouchInput,
+    timestampSeconds: number | null,
+  ): void {
+    const atMs =
+      timestampSeconds === null ? this.port.now() : timestampSeconds * 1_000;
+    const pt =
+      input.touchPoints.length === 1 ? input.touchPoints[0] : undefined;
+    const hold = this.activeHold;
+    if (input.type === "touchStart" && pt !== undefined) {
+      if (hold !== null) this.cancelLongPressHold();
+      this.contact = {
+        start: input,
+        startMs: atMs,
+        startX: pt.x,
+        startY: pt.y,
+        travel: 0,
+        endMs: null,
+      };
+      return;
+    }
+    const contact = this.contact;
+    if (contact === null) return;
+    if (input.type === "touchMove" && pt !== undefined) {
+      contact.travel = Math.max(
+        contact.travel,
+        Math.hypot(pt.x - contact.startX, pt.y - contact.startY),
+      );
+      // Without a hold the page's scale is not known yet: arming one checks.
+      if (
+        hold === null ||
+        contact.travel * hold.tileScale <= LONG_PRESS_SLOP_DIP
+      ) {
+        return;
+      }
+    }
+    contact.endMs ??= atMs;
+    if (hold !== null) this.cancelLongPressHold();
+  }
+
+  async beforeTouchDispatch(
+    input: DesktopTouchInput,
+    plan: DesktopTouchPlan,
+  ): Promise<{
+    readonly effectiveInput: DesktopTouchInput;
+    readonly consumedByLongPress: boolean;
+  }> {
+    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+      this.cancelLongPressHold();
+      this.longPressConsumedHold = false;
+      return { effectiveInput: input, consumedByLongPress: false };
+    }
+    if (input.type === "touchStart") {
+      await this.ensureInstalled();
+      this.setGliding(false);
+      if (plan.previousContactCount === 0) {
+        this.awaitingContact = true;
+        this.dismissMenu();
+        this.longPressConsumedHold = false;
+      }
+      if (plan.nextContactCount >= 2) {
+        this.cancelLongPressHold();
+        // It is a pinch now, which needs its last lift.
+        this.longPressConsumedHold = false;
+      }
+      return { effectiveInput: input, consumedByLongPress: false };
+    }
+    if (
+      input.type === "touchEnd" &&
+      plan.nextContactCount === 0 &&
+      this.longPressConsumedHold
+    ) {
+      this.cancelLongPressHold();
+      this.longPressConsumedHold = false;
+      return {
+        effectiveInput: { type: "touchCancel", touchPoints: [] },
+        consumedByLongPress: true,
+      };
+    }
+    return { effectiveInput: input, consumedByLongPress: false };
+  }
+
+  /**
+   * `issuedAt` is the input reset count `input` was issued under. A long
+   * press keeps it for its context click, so a reset since the finger went
+   * down, even one during that touch's own send, refuses the click.
+   */
+  afterTouchDispatched(
+    input: DesktopTouchInput,
+    plan: DesktopTouchPlan,
+    issuedAt: number,
+  ): void {
+    if (!this.port.isTouchApplied() || plan.recipient.kind !== "top") {
+      this.cancelLongPressHold();
+      return;
+    }
+    const scale =
+      plan.pageScale > 0 && Number.isFinite(plan.pageScale)
+        ? plan.pageScale
+        : 1;
+    if (
+      input.type === "touchStart" &&
+      plan.previousContactCount === 0 &&
+      plan.nextContactCount === 1 &&
+      input.touchPoints.length === 1
+    ) {
+      const pt = input.touchPoints[0];
+      if (pt !== undefined) {
+        this.armLongPressHold(
+          input,
+          pt.x * scale,
+          pt.y * scale,
+          scale,
+          issuedAt,
+        );
+      }
+      return;
+    }
+    if (plan.nextContactCount !== 1) {
+      this.cancelLongPressHold();
+      return;
+    }
+    if (
+      input.type === "touchMove" &&
+      this.activeHold !== null &&
+      input.touchPoints.length === 1
+    ) {
+      const pt = input.touchPoints[0];
+      if (pt !== undefined) {
+        const tx = pt.x * scale;
+        const ty = pt.y * scale;
+        this.activeHold.lastTileX = tx;
+        this.activeHold.lastTileY = ty;
+        const dist = Math.hypot(
+          tx - this.activeHold.startTileX,
+          ty - this.activeHold.startTileY,
+        );
+        if (dist > LONG_PRESS_SLOP_DIP) {
+          this.cancelLongPressHold();
+        }
+      }
+    }
+  }
+
+  moveHandle(
+    which: "start" | "end",
+    phase: DesktopTouchHandlePhase,
+    x: number,
+    y: number,
+    scope: DesktopTouchHandleScope,
+  ): Promise<void> {
+    const generation = this.handleDropGeneration;
+    return this.run(async () => {
+      if (this.disposed || this.handleDropGeneration !== generation) return;
+      if (phase === "start") {
+        this.handleDrag = null;
+        if (!this.handlesShown) return;
+        this.handleDrag = {
+          which,
+          armEpoch: scope.armEpoch,
+          viewportEpoch: scope.viewportEpoch,
+        };
+        await this.evaluateMoveHandle(which, phase, x, y);
+        return;
+      }
+      const current = this.handleDrag;
+      if (
+        current === null ||
+        current.which !== which ||
+        current.armEpoch !== scope.armEpoch ||
+        current.viewportEpoch !== scope.viewportEpoch
+      ) {
+        return;
+      }
+      if (phase === "end") this.handleDrag = null;
+      if (!this.handlesShown) {
+        this.handleDrag = null;
+        return;
+      }
+      await this.evaluateMoveHandle(which, phase, x, y);
+    });
+  }
+
+  dropHandleDrag(): void {
+    this.handleDrag = null;
+    this.handleDropGeneration += 1;
+  }
+
+  refreshSelection(): Promise<void> {
+    this.invalidatePendingSelection();
+    const viewGeneration = this.viewGeneration;
+    return this.run(async () => {
+      if (!this.handlesShown || this.viewGeneration !== viewGeneration) return;
+      const selection = await this.evaluateReadSelection();
+      if (
+        this.disposed ||
+        !this.handlesShown ||
+        this.viewGeneration !== viewGeneration
+      ) {
+        return;
+      }
+      this.selectionViewGeneration = viewGeneration;
+      if (selection === null) this.hideHandles();
+      else this.pushSelection(selection);
+    });
+  }
+
+  menuAction(
+    action: BrowserTouchMenuAction,
+    text: string | null,
+    canExecute: () => boolean,
+  ): Promise<BrowserTouchMenuOutcome | null> {
+    const documentGeneration = this.documentGeneration;
+    const stillValid = (): boolean =>
+      !this.disposed &&
+      this.port.isTouchApplied() &&
+      this.documentGeneration === documentGeneration &&
+      canExecute();
+    return this.run(() => this.act(action, text, stillValid));
+  }
+
+  private async act(
+    action: BrowserTouchMenuAction,
+    text: string | null,
+    stillValid: () => boolean,
+  ): Promise<BrowserTouchMenuOutcome | null> {
+    if (!stillValid()) return null;
+    if (action === "clearSelection") {
+      await this.clearSelection();
+      return null;
+    }
+    const menu = this.menu;
+    if (menu === null && !this.handlesShown) return null;
+    const href = safeGuestUrl(menu?.report.href ?? null);
+    const linkText = menu?.report.linkText ?? null;
+    const src = safeGuestUrl(menu?.report.src ?? null);
+    switch (action) {
+      case "copy":
+      case "cut": {
+        const copied = await this.evaluateEdit(action);
+        if (!stillValid()) return null;
+        return clipboardOutcome(copied);
+      }
+      case "paste": {
+        if (
+          text === null ||
+          text.length === 0 ||
+          text.length > BROWSER_CLIPBOARD_TEXT_MAX_LENGTH ||
+          !this.pasteAllowed()
+        ) {
+          return null;
+        }
+        await this.evaluatePaste(text);
+        return null;
+      }
+      case "selectAll": {
+        const viewGeneration = this.viewGeneration;
+        const selection = await this.evaluateSelectAll();
+        if (!stillValid() || this.viewGeneration !== viewGeneration) {
+          return null;
+        }
+        this.selectionViewGeneration = viewGeneration;
+        if (selection === null) {
+          this.setSelection(null);
+          this.hideHandles();
+          return null;
+        }
+        this.showHandles();
+        this.setSelection(selection);
+        return null;
+      }
+      case "openLink": {
+        if (menu === null || href === null) return null;
+        if (this.menu === menu) this.menu = null;
+        this.opening = {
+          menuId: menu.id,
+          aims: OPEN_LINK_AIMS,
+          stillValid,
+        };
+        await this.aimOpenLink(menu.id);
+        return null;
+      }
+      case "openInNewTab":
+        return href === null ? null : { kind: "openTab", url: href };
+      case "copyLinkAddress":
+        return clipboardOutcome(href);
+      case "copyLinkText":
+        return clipboardOutcome(linkText);
+      case "openImageInNewTab":
+        return src === null ? null : { kind: "openTab", url: src };
+      case "copyImageAddress":
+        return clipboardOutcome(src);
+    }
+  }
+
+  private pasteAllowed(): boolean {
+    return (
+      this.menu?.report.target === "editable" ||
+      (this.handlesShown && this.selection?.editable === true)
+    );
+  }
+
+  private async aimOpenLink(menuId: number): Promise<void> {
+    const opening = this.opening;
+    if (opening === null || opening.menuId !== menuId || opening.aims === 0) {
+      return;
+    }
+    if (!opening.stillValid()) {
+      this.opening = null;
+      return;
+    }
+    opening.aims -= 1;
+    const point = await this.evaluateOpenLinkPoint(menuId);
+    if (point === null || !opening.stillValid()) {
+      this.opening = null;
+      if (point !== null) await this.dropOpenGuard(menuId);
+      return;
+    }
+    const pageScale = await this.port.readPageScale();
+    if (this.opening !== opening || !opening.stillValid()) {
+      if (this.opening === opening) this.opening = null;
+      await this.dropOpenGuard(menuId);
+      return;
+    }
+    const mapped = mapTouchPointsForDispatch(
+      [{ id: 0, x: point.x, y: point.y }],
+      null,
+      pageScale,
+      this.port.readDensityScale(),
+    );
+    const ts = this.port.now() / 1_000;
+    await this.port.sendCommand(
+      "Input.dispatchTouchEvent",
+      {
+        type: "touchStart",
+        touchPoints: mapped,
+        timestamp: ts,
+      },
+      undefined,
+    );
+    await this.port.sendCommand(
+      "Input.dispatchTouchEvent",
+      {
+        type: "touchEnd",
+        touchPoints: [],
+        timestamp: ts + 0.02,
+      },
+      undefined,
+    );
+  }
+
+  /** No tap follows, and the page would take the next one for it. */
+  private async dropOpenGuard(menuId: number): Promise<void> {
+    await this.evaluate(
+      `globalThis.traycerTouchGesture?.dropOpenGuard(${menuId})`,
+      false,
+    );
+  }
+
+  private armLongPressHold(
+    start: DesktopTouchInput,
+    tileX: number,
+    tileY: number,
+    tileScale: number,
+    issuedAt: number,
+  ): void {
+    this.cancelLongPressHold();
+    if (this.sinks.size === 0) return;
+    const { contact } = this;
+    if (
+      contact === null ||
+      contact.start !== start ||
+      contact.endMs !== null ||
+      contact.travel * tileScale > LONG_PRESS_SLOP_DIP
+    ) {
+      return;
+    }
+    const token = (this.holdToken += 1);
+    const hold: ActiveLongPressHold = {
+      token,
+      contact,
+      issuedAt,
+      tileScale,
+      startTileX: tileX,
+      startTileY: tileY,
+      lastTileX: tileX,
+      lastTileY: tileY,
+      timer: null,
+    };
+    hold.timer = setTimeout(() => {
+      hold.timer = null;
+      void this.fireLongPressHold(hold);
+    }, LONG_PRESS_DELAY_MS);
+    this.activeHold = hold;
+  }
+
+  private cancelLongPressHold(): void {
+    // A hold whose page is still being asked about the press is no longer
+    // the active one; the token is what ends it.
+    this.holdToken += 1;
+    const hold = this.activeHold;
+    this.activeHold = null;
+    if (hold !== null && hold.timer !== null) {
+      clearTimeout(hold.timer);
+      hold.timer = null;
+    }
+  }
+
+  private async fireLongPressHold(hold: ActiveLongPressHold): Promise<void> {
+    if (
+      this.disposed ||
+      this.activeHold !== hold ||
+      !this.port.isTouchApplied()
+    ) {
+      return;
+    }
+    this.activeHold = null;
+    const { contact } = hold;
+    const prepared = await this.evaluatePrepareLongPress(
+      hold.lastTileX,
+      hold.lastTileY,
+    );
+    if (
+      prepared === null ||
+      !prepared.allowed ||
+      endedEarly(contact) ||
+      this.disposed ||
+      this.holdToken !== hold.token ||
+      !this.port.isTouchApplied()
+    ) {
+      return;
+    }
+    this.longPressConsumedHold = true;
+    // The click can wait its turn among other input.
+    const { resetGeneration, documentGeneration } = this;
+    const refusal = (): string | null => {
+      if (endedEarly(contact)) {
+        // No menu opens, so the page gets this finger's own lift.
+        if (this.contact === contact) this.longPressConsumedHold = false;
+        return "The finger was not held long enough for a long press.";
+      }
+      return this.resetGeneration === resetGeneration &&
+        this.documentGeneration === documentGeneration &&
+        this.port.isTouchApplied()
+        ? null
+        : "The tab was handed back or left its page before the long press's click was sent.";
+    };
+    await this.port
+      .triggerContextMenuClick(
+        prepared.clientX,
+        prepared.clientY,
+        hold.issuedAt,
+        refusal,
+      )
+      .catch(() => undefined);
+  }
+
+  private dismissMenu(): void {
+    if (this.menu === null) return;
+    this.menu = null;
+    this.emitGesture({ kind: "touchContextMenu", menu: null });
+  }
+
+  private menuShown(menu: TouchMenuReport, id: number): void {
+    if (this.disposed) return;
+    const sanitized: TouchMenuReport = {
+      ...menu,
+      href: safeGuestUrl(menu.href),
+      src: safeGuestUrl(menu.src),
+    };
+    this.menu = { report: sanitized, id };
+    this.emitGesture({ kind: "touchContextMenu", menu: sanitized });
+    if (sanitized.target !== "text" && sanitized.target !== "editable") return;
+    this.showHandles();
+    const current =
+      this.selectionViewGeneration === this.viewGeneration
+        ? this.selection
+        : null;
+    if (current !== null) this.pushSelection(current);
+  }
+
+  private async clearSelection(): Promise<void> {
+    this.menu = null;
+    this.setHandlesHidden();
+    this.clearOwedSelection();
+    try {
+      await this.evaluateEdit("clearSelection");
+    } finally {
+      this.selection = null;
+      this.sendSelection(null);
+    }
+  }
+
+  private showHandles(): void {
+    this.handlesShown = true;
+    if (!this.watching) {
+      this.watching = true;
+      void this.sendWatch(true);
+    }
+  }
+
+  private setHandlesHidden(): void {
+    this.handlesShown = false;
+    this.dropHandleDrag();
+    if (this.watching) {
+      this.watching = false;
+      void this.sendWatch(false);
+    }
+  }
+
+  private hideHandles(): void {
+    if (!this.handlesShown) return;
+    this.setHandlesHidden();
+    this.clearOwedSelection();
+    this.sendSelection(null);
+  }
+
+  private invalidatePendingSelection(): void {
+    this.viewGeneration += 1;
+    this.lastSelectionAt = null;
+    this.clearOwedSelection();
+  }
+
+  private clearOwedSelection(): void {
+    this.selectionGeneration += 1;
+    this.owedTimerId += 1;
+    if (this.owedTimer !== null) {
+      clearTimeout(this.owedTimer);
+      this.owedTimer = null;
+    }
+    this.owedSelection = null;
+  }
+
+  private pushSelection(selection: TouchSelectionReport): void {
+    const last = this.lastSelectionAt;
+    const now = this.port.now();
+    if (last === null || now - last >= TOUCH_SELECTION_FRAME_MS) {
+      this.clearOwedSelection();
+      this.sendSelection(selection);
+      return;
+    }
+    this.selectionGeneration += 1;
+    const generation = this.selectionGeneration;
+    this.owedSelection = { selection, generation };
+    if (this.owedTimer !== null) return;
+    const timerId = (this.owedTimerId += 1);
+    this.owedTimer = setTimeout(
+      () => {
+        if (this.owedTimerId !== timerId) return;
+        this.owedTimer = null;
+        const owed = this.owedSelection;
+        this.owedSelection = null;
+        if (
+          owed !== null &&
+          owed.generation === this.selectionGeneration &&
+          this.handlesShown &&
+          !this.disposed
+        ) {
+          this.sendSelection(owed.selection);
+        }
+      },
+      Math.max(1, last + TOUCH_SELECTION_FRAME_MS - now),
+    );
+  }
+
+  private sendSelection(selection: TouchSelectionReport): void {
+    if (this.disposed) return;
+    this.lastSelectionAt = this.port.now();
+    this.emitGesture({ kind: "touchSelection", selection });
+  }
+
+  private setSelection(selection: TouchSelectionReport): void {
+    if (selection === null && this.selection === null) return;
+    this.selection = selection;
+    if (!this.handlesShown) return;
+    if (selection === null) {
+      this.hideHandles();
+      return;
+    }
+    this.pushSelection(selection);
+  }
+
+  private setGliding(active: boolean): void {
+    if (this.gliding === active) return;
+    this.gliding = active;
+    for (const sink of this.sinks) sink.touchGlide(active);
+  }
+
+  private emitGesture(report: NativeCaptureTouchGestureReport): void {
+    for (const sink of this.sinks) sink.touchGesture(report);
+  }
+
+  private run<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation);
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /** The debugger went away, and with it the page's script and binding. */
+  resetAttachment(): void {
+    this.documentGeneration += 1;
+    this.contextId = null;
+    this.scriptId = null;
+    this.installing = null;
+    this.cancelLongPressHold();
+    this.contact = null;
+    this.longPressConsumedHold = false;
+    this.setGliding(false);
+    this.dismissMenu();
+    this.opening = null;
+    this.dropHandleDrag();
+    this.invalidatePendingSelection();
+    this.hideHandles();
+  }
+
+  private async sendWatch(on: boolean): Promise<void> {
+    await this.evaluate(`globalThis.traycerTouchGesture?.watch(${on})`, false);
+  }
+
+  private async evaluatePrepareLongPress(
+    tileX: number,
+    tileY: number,
+  ): Promise<{
+    readonly allowed: boolean;
+    readonly clientX: number;
+    readonly clientY: number;
+  } | null> {
+    const raw = await this.evaluate(
+      `globalThis.traycerTouchGesture?.prepareLongPress(${tileX}, ${tileY}) ?? null`,
+      false,
+    );
+    const parsed = prepareLongPressResultSchema.safeParse(raw);
+    return parsed.success ? parsed.data.result.value : null;
+  }
+
+  private async evaluateMoveHandle(
+    which: "start" | "end",
+    phase: DesktopTouchHandlePhase,
+    x: number,
+    y: number,
+  ): Promise<boolean> {
+    const raw = await this.evaluate(
+      `globalThis.traycerTouchGesture?.moveHandle(${JSON.stringify(which)}, ${JSON.stringify(phase)}, ${x}, ${y}) ?? false`,
+      false,
+    );
+    const parsed = booleanResultSchema.safeParse(raw);
+    return parsed.success && parsed.data.result.value;
+  }
+
+  private async evaluateReadSelection(): Promise<TouchSelectionReport> {
+    const raw = await this.evaluate(
+      "globalThis.traycerTouchGesture?.read() ?? null",
+      false,
+    );
+    const parsed = selectionResultSchema.safeParse(raw);
+    if (!parsed.success) return null;
+    this.selection = parsed.data.result.value;
+    return parsed.data.result.value;
+  }
+
+  private async evaluateSelectAll(): Promise<TouchSelectionReport> {
+    const raw = await this.evaluate(
+      "globalThis.traycerTouchGesture?.selectAll() ?? null",
+      false,
+    );
+    const parsed = selectionResultSchema.safeParse(raw);
+    return parsed.success ? parsed.data.result.value : null;
+  }
+
+  private async evaluateOpenLinkPoint(
+    menuId: number,
+  ): Promise<{ readonly x: number; readonly y: number } | null> {
+    const raw = await this.evaluate(
+      `globalThis.traycerTouchGesture?.openLinkPoint(${menuId}) ?? null`,
+      false,
+    );
+    const parsed = pointResultSchema.safeParse(raw);
+    return parsed.success ? parsed.data.result.value : null;
+  }
+
+  private async evaluateEdit(
+    action: "copy" | "cut" | "clearSelection",
+  ): Promise<string | null> {
+    const raw = await this.evaluate(
+      `globalThis.traycerTouchGesture?.edit(${JSON.stringify(action)}) ?? null`,
+      action === "copy" || action === "cut",
+    );
+    const parsed = textResultSchema.safeParse(raw);
+    return parsed.success ? parsed.data.result.value : null;
+  }
+
+  private async evaluatePaste(text: string): Promise<void> {
+    await this.evaluate(
+      `globalThis.traycerTouchGesture?.paste(${JSON.stringify(text)}) ?? "not-editable"`,
+      true,
+    );
+  }
+
+  private async evaluate(
+    expression: string,
+    userGesture: boolean,
+  ): Promise<unknown> {
+    // An evaluation that waited for the install was asked for by a document
+    // and a hold that may both be gone by the time the world is there.
+    const documentGeneration = this.documentGeneration;
+    const resetGeneration = this.resetGeneration;
+    const contextId = await this.ensureInstalled();
+    if (
+      this.disposed ||
+      contextId === null ||
+      this.documentGeneration !== documentGeneration ||
+      this.resetGeneration !== resetGeneration
+    )
+      return null;
+    return await this.port
+      .sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId,
+          expression,
+          returnByValue: true,
+          ...(userGesture ? { userGesture: true } : {}),
+        },
+        undefined,
+      )
+      .catch(() => null);
+  }
+
+  private async installWorld(): Promise<void> {
+    const documentGeneration = this.documentGeneration;
+    if (this.disposed || !this.port.isReady()) return;
+    const source = desktopTouchGestureSource();
+    await this.port
+      .sendCommand(
+        "Runtime.addBinding",
+        {
+          name: TOUCH_GESTURE_BINDING,
+          executionContextName: TOUCH_GESTURE_WORLD,
+        },
+        undefined,
+      )
+      .catch(() => undefined);
+    if (this.scriptId === null) {
+      const added = recordValue(
+        await this.port
+          .sendCommand(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+              source,
+              worldName: TOUCH_GESTURE_WORLD,
+              runImmediately: true,
+            },
+            undefined,
+          )
+          .catch(() => null),
+      );
+      if (typeof added?.["identifier"] === "string") {
+        this.scriptId = added["identifier"];
+      }
+    }
+    if (this.contextId !== null || this.disposed || !this.port.isReady())
+      return;
+    const tree = recordValue(
+      await this.port
+        .sendCommand("Page.getFrameTree", {}, undefined)
+        .catch(() => null),
+    );
+    const frameId = recordValue(recordValue(tree?.["frameTree"])?.["frame"])?.[
+      "id"
+    ];
+    if (typeof frameId !== "string") return;
+    const world = recordValue(
+      await this.port
+        .sendCommand(
+          "Page.createIsolatedWorld",
+          {
+            frameId,
+            worldName: TOUCH_GESTURE_WORLD,
+          },
+          undefined,
+        )
+        .catch(() => null),
+    );
+    const executionContextId = world?.["executionContextId"];
+    if (typeof executionContextId !== "number") return;
+    await this.port
+      .sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: executionContextId,
+          expression: source,
+        },
+        undefined,
+      )
+      .catch(() => undefined);
+    // A navigation while this ran left the world it made behind; the new
+    // document's own script reports its world.
+    if (this.documentGeneration !== documentGeneration) return;
+    this.contextId = executionContextId;
+    if (this.watching) void this.sendWatch(true);
+  }
+
+  private handleBindingCalled(params: Record<string, unknown>): void {
+    if (
+      this.disposed ||
+      params["name"] !== TOUCH_GESTURE_BINDING ||
+      typeof params["executionContextId"] !== "number" ||
+      typeof params["payload"] !== "string" ||
+      params["payload"].length > 2 * MAX_URL_LENGTH + 8_192
+    ) {
+      return;
+    }
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(params["payload"]);
+    } catch {
+      return;
+    }
+    const parsed = reportSchema.safeParse(decoded);
+    if (!parsed.success) return;
+    const executionContextId = params["executionContextId"];
+    if (parsed.data.type === "ready") {
+      this.contextId = executionContextId;
+      if (this.watching) void this.sendWatch(true);
+      return;
+    }
+    if (executionContextId !== this.contextId) return;
+    if (parsed.data.type === "contact") {
+      this.awaitingContact = false;
+      this.dismissMenu();
+      return;
+    }
+    if (parsed.data.type === "glide") {
+      this.setGliding(parsed.data.active);
+      return;
+    }
+    if (parsed.data.type === "menu") {
+      if (this.awaitingContact) return;
+      const { type: _type, id, ...menu } = parsed.data;
+      this.menuShown(menu, id);
+      return;
+    }
+    if (parsed.data.type === "openMissed") {
+      const missedId = parsed.data.id;
+      void this.run(() => this.aimOpenLink(missedId));
+      return;
+    }
+    this.selectionViewGeneration = this.viewGeneration;
+    this.setSelection(parsed.data.selection);
+  }
+}

@@ -1,0 +1,759 @@
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
+import { recordValue, stringValue } from "../guards";
+import type {
+  PointerFrameSession,
+  PointerFramesPort,
+} from "./browser-pointer-frames";
+
+export type DesktopTouchEventType =
+  | "touchStart"
+  | "touchMove"
+  | "touchEnd"
+  | "touchCancel";
+
+export interface DesktopTouchPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly id: number;
+}
+
+export interface DesktopTouchInput {
+  readonly type: DesktopTouchEventType;
+  /**
+   * Points in the guest's visual-viewport CSS space (`px = (normX * W) / scale`),
+   * matching `BrowserInputDispatcher.toDispatch`.
+   */
+  readonly touchPoints: readonly DesktopTouchPoint[];
+}
+
+export type DesktopTouchRecipient =
+  | { readonly kind: "top" }
+  | { readonly kind: "oopif"; readonly session: PointerFrameSession };
+
+export interface DesktopTouchViewportMetrics {
+  readonly pageX: number;
+  readonly pageY: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly scale: number;
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  readonly layoutWidth: number;
+  readonly layoutHeight: number;
+  readonly contentWidth: number;
+  readonly contentHeight: number;
+}
+
+export interface DesktopTouchPlan {
+  readonly recipient: DesktopTouchRecipient;
+  readonly sessionId: string | undefined;
+  readonly pageScale: number;
+  readonly viewport: DesktopTouchViewportMetrics | null;
+  /**
+   * Contact coordinates mapped into the pinned OOPIF's local client CSS space
+   * when `recipient.kind === "oopif"`, or `null` when targeting `top`.
+   */
+  readonly localPoints: readonly DesktopTouchPoint[] | null;
+  readonly previousContactCount: number;
+  readonly nextContactCount: number;
+  readonly commit: () => void;
+  readonly rollback: () => void;
+}
+
+interface TouchCoord {
+  readonly x: number;
+  readonly y: number;
+}
+
+type TouchBoxTransform = (layoutPoint: TouchCoord) => TouchCoord;
+
+interface TouchFrameHop {
+  readonly parentSessionId: string | undefined;
+  readonly ownerNodeId: number;
+  readonly session: PointerFrameSession;
+}
+
+const MAX_FRAME_DEPTH = 16;
+/**
+ * How long after the page answered a lift its tap can still follow: Chromium
+ * waits 300 ms for a second tap where one would zoom.
+ */
+const TAP_SETTLE_MS = 350;
+
+/**
+ * Pins a desktop `<webview>` touch gesture's frame recipient (top document or
+ * out-of-process iframe) from first finger-down (`0 -> 1` active contact)
+ * through final release or cancel (`-> 0`), without ever falling back to root
+ * if an OOPIF detaches mid-gesture or moving an active gesture to a sibling
+ * frame when a second finger lands.
+ *
+ * On Electron 45 / Chromium 156, `Input.dispatchTouchEvent` dispatches in the
+ * target widget's own coordinate space:
+ * - Root `<webview>` session (`sessionId === undefined`): guest visual-viewport
+ *   CSS coordinates multiplied by `densityScale` (`k`), matching
+ *   `Input.dispatchMouseEvent`.
+ * - Child OOPIF session (`sessionId !== undefined`): frame-local client CSS
+ *   coordinates divided by root `pageScaleFactor` (`Emulation.setDeviceMetricsOverride`
+ *   scales only the root widget, not out-of-process child frames).
+ */
+export class DesktopTouchFrames {
+  private readonly port: PointerFramesPort;
+  private pinned: DesktopTouchRecipient | null = null;
+  private starting = false;
+  /** Touch steps the page has not answered, by the session they went to. */
+  private readonly unanswered = new Set<{
+    readonly sessionId: string | undefined;
+  }>();
+  private tapSettling: NodeJS.Timeout | null = null;
+  private released: PromiseWithResolvers<void> | null = null;
+  private pinnedHops: readonly TouchFrameHop[] = [];
+  private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
+  private activeIds = new Set<number>();
+  private readonly touchEnabledSessions = new Set<string>();
+  /** Raised when the contacts are dropped: a plan made before is void. */
+  private contactGeneration = 0;
+
+  constructor(port: PointerFramesPort) {
+    this.port = port;
+  }
+
+  hasActiveContacts(): boolean {
+    return this.activeIds.size > 0;
+  }
+
+  pinnedRecipient(): DesktopTouchRecipient | null {
+    return this.pinned;
+  }
+
+  /** Whether a finger is down, or on its way to the page. */
+  hasFinger(): boolean {
+    return this.starting || this.pinned !== null;
+  }
+
+  /** Whether a finger is down, or the last one's tap may still be on its way. */
+  isBusy(): boolean {
+    return this.isTouching() || this.tapSettling !== null;
+  }
+
+  private isTouching(): boolean {
+    return this.hasFinger() || this.unanswered.size > 0;
+  }
+
+  /** Settles once `isBusy` is false. */
+  whenReleased(): Promise<void> {
+    if (!this.isBusy()) return Promise.resolve();
+    this.released ??= Promise.withResolvers<void>();
+    return this.released.promise;
+  }
+
+  setStarting(starting: boolean): void {
+    const wasTouching = this.isTouching();
+    this.starting = starting;
+    this.noteTouching(wasTouching);
+  }
+
+  /**
+   * Runs one touch step, busy until the page has answered it: Chromium makes
+   * the tap only then, however long a slow page takes over the lift.
+   */
+  async whileUnanswered<T>(
+    sessionId: string | undefined,
+    step: () => Promise<T>,
+  ): Promise<T> {
+    const sent = { sessionId };
+    const wasTouching = this.isTouching();
+    this.unanswered.add(sent);
+    this.noteTouching(wasTouching);
+    try {
+      return await step();
+    } finally {
+      this.forgetUnanswered((other) => other === sent);
+    }
+  }
+
+  private forgetUnanswered(
+    isForgotten: (sent: { readonly sessionId: string | undefined }) => boolean,
+  ): void {
+    const wasTouching = this.isTouching();
+    const forgotten = [...this.unanswered].filter(isForgotten);
+    if (forgotten.length === 0) return;
+    for (const sent of forgotten) this.unanswered.delete(sent);
+    this.noteTouching(wasTouching);
+  }
+
+  private pin(recipient: DesktopTouchRecipient | null): void {
+    const wasTouching = this.isTouching();
+    this.pinned = recipient;
+    this.noteTouching(wasTouching);
+  }
+
+  private noteTouching(wasTouching: boolean): void {
+    if (!wasTouching && !this.isTouching()) return;
+    if (this.tapSettling !== null) clearTimeout(this.tapSettling);
+    this.tapSettling = this.isTouching()
+      ? null
+      : setTimeout(() => {
+          this.tapSettling = null;
+          this.released?.resolve();
+          this.released = null;
+        }, TAP_SETTLE_MS);
+  }
+
+  invalidateSession(sessionId: string): void {
+    this.touchEnabledSessions.delete(sessionId);
+    // A page that is gone may never answer.
+    this.forgetUnanswered((sent) => sent.sessionId === sessionId);
+  }
+
+  reset(): void {
+    this.contactGeneration += 1;
+    this.pin(null);
+    this.forgetUnanswered(() => true);
+    this.pinnedHops = [];
+    this.pinnedLocalMapper = null;
+    this.activeIds.clear();
+    this.touchEnabledSessions.clear();
+  }
+
+  /**
+   * Sends a best-effort `touchCancel` to the pinned recipient when contacts
+   * are still down (on swap, viewport hand-back, or attachment renewal), then
+   * clears local state. Never falls back to root for a dead OOPIF.
+   */
+  async cancelActiveTouch(): Promise<void> {
+    this.contactGeneration += 1;
+    const recipient = this.pinned;
+    const hadContacts = this.activeIds.size > 0;
+    this.pin(null);
+    this.forgetUnanswered(() => true);
+    this.pinnedHops = [];
+    this.pinnedLocalMapper = null;
+    this.activeIds.clear();
+    if (!hadContacts || recipient === null) return;
+    if (recipient.kind === "oopif") {
+      if (!recipient.session.isLive()) return;
+      // Not waited for: an embedded page whose process is busy acknowledges
+      // only when it yields, and what follows a cancel is the tab's own.
+      void this.port
+        .send(
+          "Input.dispatchTouchEvent",
+          { type: "touchCancel", touchPoints: [] },
+          recipient.session.sessionId,
+        )
+        .catch(() => undefined);
+      return;
+    }
+    await this.port
+      .send(
+        "Input.dispatchTouchEvent",
+        { type: "touchCancel", touchPoints: [] },
+        undefined,
+      )
+      .catch(() => undefined);
+  }
+
+  /**
+   * Turns touch off in every embedded page that got it for a gesture. The
+   * main page's own switch does not reach them, so after a hand-back the
+   * desktop's mouse would still act as touch inside them. The answers are
+   * not waited for: an embedded page whose process is busy answers only when
+   * it yields, and the hand-back must not wait on a page it does not own.
+   */
+  disableFrameTouchEmulation(): void {
+    const sessions = [...this.touchEnabledSessions];
+    this.touchEnabledSessions.clear();
+    for (const sessionId of sessions) {
+      void this.port
+        .send(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: false },
+          sessionId,
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {
+    const contactGeneration = this.contactGeneration;
+    const rootMetrics = await this.readViewportMetrics(undefined);
+    const pageScale = rootMetrics?.scale ?? 1;
+    const previousPinned = this.pinned;
+    const previousHops = this.pinnedHops;
+    const previousMapper = this.pinnedLocalMapper;
+    const previousIds = new Set(this.activeIds);
+
+    const isFreshFirstFinger =
+      input.type === "touchStart" &&
+      this.activeIds.size === 0 &&
+      input.touchPoints.length === 1;
+
+    let recipient: DesktopTouchRecipient;
+    let hops: readonly TouchFrameHop[] = [];
+    let localMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
+
+    if (isFreshFirstFinger) {
+      const first = input.touchPoints[0];
+      if (first === undefined || rootMetrics === null) {
+        recipient = { kind: "top" };
+      } else {
+        const resolved = await this.resolveRecipient(first, rootMetrics);
+        recipient = resolved.recipient;
+        hops = resolved.hops;
+        localMapper = resolved.localMapper;
+      }
+    } else if (this.pinned !== null) {
+      recipient = this.pinned;
+      hops = this.pinnedHops;
+      localMapper = this.pinnedLocalMapper;
+    } else if (input.type === "touchStart" && input.touchPoints.length > 0) {
+      const first = input.touchPoints[0];
+      if (first === undefined || rootMetrics === null) {
+        recipient = { kind: "top" };
+      } else {
+        const resolved = await this.resolveRecipient(first, rootMetrics);
+        recipient = resolved.recipient;
+        hops = resolved.hops;
+        localMapper = resolved.localMapper;
+      }
+    } else {
+      recipient = { kind: "top" };
+    }
+
+    let localPoints: readonly DesktopTouchPoint[] | null = null;
+    if (recipient.kind === "oopif") {
+      if (!recipient.session.isLive()) {
+        void this.cancelActiveTouch();
+        // Its last lift or cancel has nothing left to end.
+        if (computeNextIds(previousIds, input).size === 0)
+          return this.plan(input);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+      }
+      // A hand-back while the page was read has turned touch off in the
+      // embedded pages; this plan must not turn it back on.
+      if (this.contactGeneration !== contactGeneration)
+        throw new Error("Touch contacts were reset before dispatch.");
+      await this.ensureFrameTouchEmulation(recipient.session);
+      if (input.touchPoints.length === 0) {
+        localPoints = [];
+      } else {
+        if (!isFreshFirstFinger && hops.length > 0 && rootMetrics !== null) {
+          const refreshed = await this.buildPinnedLocalMapper(
+            hops,
+            rootMetrics,
+          );
+          if (refreshed !== null) {
+            localMapper = refreshed;
+          }
+        }
+        const mapCoord = localMapper;
+        localPoints =
+          mapCoord === null
+            ? input.touchPoints
+            : input.touchPoints.map((pt) => {
+                const mapped = mapCoord(pt);
+                return { id: pt.id, x: mapped.x, y: mapped.y };
+              });
+      }
+    }
+
+    const nextIds = computeNextIds(previousIds, input);
+    const nextPinned = nextIds.size === 0 ? null : recipient;
+    const nextHops = nextIds.size === 0 ? [] : hops;
+    const nextMapper = nextIds.size === 0 ? null : localMapper;
+    const sessionId =
+      recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
+
+    return {
+      recipient,
+      sessionId,
+      pageScale,
+      viewport: rootMetrics,
+      localPoints,
+      previousContactCount: previousIds.size,
+      nextContactCount: nextIds.size,
+      commit: () => {
+        if (this.contactGeneration !== contactGeneration)
+          throw new Error("Touch contacts were reset before dispatch.");
+        this.activeIds = nextIds;
+        this.pin(nextPinned);
+        this.pinnedHops = nextHops;
+        this.pinnedLocalMapper = nextMapper;
+      },
+      rollback: () => {
+        if (this.contactGeneration !== contactGeneration) return;
+        this.activeIds = previousIds;
+        this.pin(previousPinned);
+        this.pinnedHops = previousHops;
+        this.pinnedLocalMapper = previousMapper;
+      },
+    };
+  }
+
+  private async ensureFrameTouchEmulation(
+    session: PointerFrameSession,
+  ): Promise<void> {
+    if (this.touchEnabledSessions.has(session.sessionId)) return;
+    // Recorded before the answer, so a hand-back meanwhile turns it off.
+    this.touchEnabledSessions.add(session.sessionId);
+    try {
+      await this.port.send(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: true, maxTouchPoints: 5 },
+        session.sessionId,
+      );
+    } catch (error) {
+      this.touchEnabledSessions.delete(session.sessionId);
+      throw error;
+    }
+  }
+
+  private async resolveRecipient(
+    point: TouchCoord,
+    rootViewport: DesktopTouchViewportMetrics,
+  ): Promise<{
+    readonly recipient: DesktopTouchRecipient;
+    readonly hops: readonly TouchFrameHop[];
+    readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
+  }> {
+    let sessionId: string | undefined;
+    let deepest: PointerFrameSession | null = null;
+    const hops: TouchFrameHop[] = [];
+    const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
+    let at = point;
+    let viewport: DesktopTouchViewportMetrics | null = rootViewport;
+
+    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+      if (viewport === null) break;
+      const vp = viewport;
+      const isRootDepth = depth === 0;
+      const unscaledX = isRootDepth ? at.x : at.x / (vp.scale || 1);
+      const unscaledY = isRootDepth ? at.y : at.y / (vp.scale || 1);
+      let hit: Record<string, unknown> | null;
+      try {
+        hit = recordValue(
+          await this.port.send(
+            "DOM.getNodeForLocation",
+            {
+              x: Math.round(vp.pageX + unscaledX),
+              y: Math.round(vp.pageY + unscaledY),
+              includeUserAgentShadowDOM: true,
+              ignorePointerEventsNone: false,
+            },
+            sessionId,
+          ),
+        );
+      } catch {
+        break;
+      }
+      const ownerNodeId = hit?.["backendNodeId"];
+      const parentFrameId = stringValue(hit?.["frameId"]);
+      if (typeof ownerNodeId !== "number" || parentFrameId === null) break;
+      let node: Record<string, unknown> | null;
+      try {
+        node = recordValue(
+          recordValue(
+            await this.port.send(
+              "DOM.describeNode",
+              { backendNodeId: ownerNodeId },
+              sessionId,
+            ),
+          )?.["node"],
+        );
+      } catch {
+        break;
+      }
+      const frameId = stringValue(node?.["frameId"]);
+      if (frameId === null) break;
+      const box = await this.readBoxTransform(sessionId, ownerNodeId);
+      if (box === null) break;
+      const layoutPoint = {
+        x: vp.offsetX + unscaledX,
+        y: vp.offsetY + unscaledY,
+      };
+      const local = box.project(layoutPoint, true);
+      if (local === null) break;
+      const childSession = await this.port.frameSession(
+        frameId,
+        parentFrameId,
+        sessionId,
+      );
+      if (childSession === null) break;
+      hops.push({
+        parentSessionId: sessionId,
+        ownerNodeId,
+        session: childSession,
+      });
+      const stepScale = vp.scale || 1;
+      const stepOffsetX = vp.offsetX;
+      const stepOffsetY = vp.offsetY;
+      const unboundProject = box.transform;
+      stepMappers.push((incoming) =>
+        unboundProject({
+          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
+          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+        }),
+      );
+      deepest = childSession;
+      sessionId = childSession.sessionId;
+      at = local;
+      viewport = await this.readViewportMetrics(sessionId);
+    }
+
+    if (deepest === null) {
+      return { recipient: { kind: "top" }, hops: [], localMapper: null };
+    }
+    return {
+      recipient: { kind: "oopif", session: deepest },
+      hops,
+      localMapper: composeStepMappers(stepMappers),
+    };
+  }
+
+  private async buildPinnedLocalMapper(
+    hops: readonly TouchFrameHop[],
+    rootViewport: DesktopTouchViewportMetrics,
+  ): Promise<((pt: TouchCoord) => TouchCoord) | null> {
+    const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
+    for (let index = 0; index < hops.length; index += 1) {
+      const hop = hops[index];
+      if (hop === undefined) break;
+      const isRootDepth = index === 0;
+      const vp = isRootDepth
+        ? rootViewport
+        : await this.readViewportMetrics(hop.parentSessionId);
+      if (vp === null) return null;
+      const box = await this.readBoxTransform(
+        hop.parentSessionId,
+        hop.ownerNodeId,
+      );
+      if (box === null) return null;
+      const stepScale = vp.scale || 1;
+      const stepOffsetX = vp.offsetX;
+      const stepOffsetY = vp.offsetY;
+      const unboundProject = box.transform;
+      stepMappers.push((incoming) =>
+        unboundProject({
+          x: stepOffsetX + (isRootDepth ? incoming.x : incoming.x / stepScale),
+          y: stepOffsetY + (isRootDepth ? incoming.y : incoming.y / stepScale),
+        }),
+      );
+    }
+    return stepMappers.length === hops.length
+      ? composeStepMappers(stepMappers)
+      : null;
+  }
+
+  async readViewportMetrics(
+    sessionId: string | undefined,
+  ): Promise<DesktopTouchViewportMetrics | null> {
+    let metrics: Record<string, unknown> | null;
+    try {
+      metrics = recordValue(
+        await this.port.send("Page.getLayoutMetrics", {}, sessionId),
+      );
+    } catch {
+      return null;
+    }
+    const viewport = recordValue(metrics?.["cssVisualViewport"]);
+    const layoutViewport = recordValue(metrics?.["cssLayoutViewport"]);
+    const content = recordValue(metrics?.["cssContentSize"]);
+    const clientWidth = finiteOr(viewport?.["clientWidth"], 0);
+    const clientHeight = finiteOr(viewport?.["clientHeight"], 0);
+    const scale = finiteOr(viewport?.["scale"], 1) || 1;
+    const fallbackWidth = Math.max(1, clientWidth * scale);
+    const fallbackHeight = Math.max(1, clientHeight * scale);
+    const rawLayoutWidth = finiteOr(
+      layoutViewport?.["clientWidth"],
+      fallbackWidth,
+    );
+    const rawLayoutHeight = finiteOr(
+      layoutViewport?.["clientHeight"],
+      fallbackHeight,
+    );
+    const layoutWidth = rawLayoutWidth > 0 ? rawLayoutWidth : fallbackWidth;
+    const layoutHeight = rawLayoutHeight > 0 ? rawLayoutHeight : fallbackHeight;
+    return {
+      pageX: finiteOr(viewport?.["pageX"], 0),
+      pageY: finiteOr(viewport?.["pageY"], 0),
+      offsetX: finiteOr(viewport?.["offsetX"], 0),
+      offsetY: finiteOr(viewport?.["offsetY"], 0),
+      scale,
+      clientWidth,
+      clientHeight,
+      layoutWidth,
+      layoutHeight,
+      contentWidth: finiteOr(content?.["width"], layoutWidth),
+      contentHeight: finiteOr(content?.["height"], layoutHeight),
+    };
+  }
+
+  private async readBoxTransform(
+    sessionId: string | undefined,
+    ownerNodeId: number,
+  ): Promise<{
+    readonly transform: TouchBoxTransform;
+    readonly project: (
+      layoutPoint: TouchCoord,
+      inside: boolean,
+    ) => TouchCoord | null;
+  } | null> {
+    let model: Record<string, unknown> | null;
+    try {
+      model = recordValue(
+        recordValue(
+          await this.port.send(
+            "DOM.getBoxModel",
+            { backendNodeId: ownerNodeId },
+            sessionId,
+          ),
+        )?.["model"],
+      );
+    } catch {
+      return null;
+    }
+    const content = quad(model?.["content"]);
+    const border = quad(model?.["border"]);
+    const width = model?.["width"];
+    const height = model?.["height"];
+    if (
+      content === null ||
+      border === null ||
+      typeof width !== "number" ||
+      typeof height !== "number" ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      return null;
+    }
+    const across = { x: content[2] - content[0], y: content[3] - content[1] };
+    const down = { x: content[6] - content[0], y: content[7] - content[1] };
+    const determinant = across.x * down.y - across.y * down.x;
+    if (determinant === 0) return null;
+    const scaleX =
+      Math.hypot(border[2] - border[0], border[3] - border[1]) / width;
+    const scaleY =
+      Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
+    if (scaleX <= 0 || scaleY <= 0) return null;
+    const acrossLen = Math.hypot(across.x, across.y);
+    const downLen = Math.hypot(down.x, down.y);
+    const project = (
+      layoutPoint: TouchCoord,
+      inside: boolean,
+    ): TouchCoord | null => {
+      const offset = {
+        x: layoutPoint.x - content[0],
+        y: layoutPoint.y - content[1],
+      };
+      const u = (offset.x * down.y - offset.y * down.x) / determinant;
+      const v = (across.x * offset.y - across.y * offset.x) / determinant;
+      if (inside && (u < 0 || u >= 1 || v < 0 || v >= 1)) return null;
+      return {
+        x: (u * acrossLen) / scaleX,
+        y: (v * downLen) / scaleY,
+      };
+    };
+    return {
+      transform: (layoutPoint) => {
+        const offset = {
+          x: layoutPoint.x - content[0],
+          y: layoutPoint.y - content[1],
+        };
+        const u = (offset.x * down.y - offset.y * down.x) / determinant;
+        const v = (across.x * offset.y - across.y * offset.x) / determinant;
+        return {
+          x: (u * acrossLen) / scaleX,
+          y: (v * downLen) / scaleY,
+        };
+      },
+      project,
+    };
+  }
+}
+
+function composeStepMappers(
+  steps: ReadonlyArray<(pt: TouchCoord) => TouchCoord>,
+): (pt: TouchCoord) => TouchCoord {
+  return (initial) => {
+    let cur = initial;
+    for (const step of steps) {
+      cur = step(cur);
+    }
+    return cur;
+  };
+}
+
+/**
+ * Maps guest visual-viewport touch points (`px = (normX * W) / pageScale`) into
+ * the coordinates `Input.dispatchTouchEvent` expects on Electron 45 / Chromium 156:
+ * - Root `<webview>` session (`localPoints === null`): scales by `densityScale`
+ *   (`k`), matching `scaleRootMouseParams` under `Emulation.setDeviceMetricsOverride`.
+ * - Child OOPIF session (`localPoints !== null`): divides frame-local CSS
+ *   coordinates by root `pageScaleFactor`.
+ */
+export function mapTouchPointsForDispatch(
+  points: readonly DesktopTouchPoint[],
+  localPoints: readonly DesktopTouchPoint[] | null,
+  pageScaleFactor: number,
+  densityScale: number,
+): readonly DesktopTouchPoint[] {
+  if (localPoints !== null) {
+    const s =
+      pageScaleFactor > 0 && Number.isFinite(pageScaleFactor)
+        ? pageScaleFactor
+        : 1;
+    return localPoints.map((pt) => ({
+      id: pt.id,
+      x: pt.x / s,
+      y: pt.y / s,
+    }));
+  }
+  const k =
+    densityScale > 0 && Number.isFinite(densityScale) ? densityScale : 1;
+  return points.map((pt) => ({
+    id: pt.id,
+    x: pt.x * k,
+    y: pt.y * k,
+  }));
+}
+
+function computeNextIds(
+  previous: ReadonlySet<number>,
+  input: DesktopTouchInput,
+): Set<number> {
+  if (input.type === "touchCancel") return new Set();
+  if (input.type === "touchEnd") {
+    if (input.touchPoints.length === 0) return new Set();
+    return new Set(input.touchPoints.map((pt) => pt.id));
+  }
+  const next = new Set(previous);
+  for (const pt of input.touchPoints) next.add(pt.id);
+  return next;
+}
+
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function quad(
+  value: unknown,
+):
+  | readonly [number, number, number, number, number, number, number, number]
+  | null {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 8 ||
+    !value.every((entry) => typeof entry === "number" && Number.isFinite(entry))
+  ) {
+    return null;
+  }
+  return [
+    value[0],
+    value[1],
+    value[2],
+    value[3],
+    value[4],
+    value[5],
+    value[6],
+    value[7],
+  ];
+}

@@ -1,7 +1,7 @@
 /**
  * Locks down the Home tab kind's registry dispatch: every per-concern
  * function (`tabSurfaceDescriptor`, `tabDuplicate`, `tabRequestClose`,
- * `tabRequiresCloseConfirm`, `tabEpicId`, `tabResolveIntent`,
+ * `tabResolveIntent`,
  * `tabRouteOptions`, `tabMatchesPath`) must handle `home` without throwing,
  * and must answer with the fixed, singleton shape the design calls for -
  * Home cannot be duplicated, closed, or split, and it owns no epic.
@@ -16,10 +16,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   tabDuplicate,
-  tabEpicId,
   tabMatchesPath,
   tabRequestClose,
-  tabRequiresCloseConfirm,
   tabResolveIntent,
   tabRouteOptions,
   tabSurfaceDescriptor,
@@ -55,14 +53,6 @@ describe("home tab kind - registry dispatch", () => {
     const close = vi.fn<(ref: TabRef) => void>();
     tabRequestClose(homeHeaderTab(), close);
     expect(close).not.toHaveBeenCalled();
-  });
-
-  it("tabRequiresCloseConfirm is false", () => {
-    expect(tabRequiresCloseConfirm(homeHeaderTab())).toBe(false);
-  });
-
-  it("tabEpicId is null", () => {
-    expect(tabEpicId(homeHeaderTab())).toBeNull();
   });
 
   it("tabResolveIntent resolves the home intent", () => {

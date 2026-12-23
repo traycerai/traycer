@@ -267,16 +267,6 @@ export interface TabKindDescriptor<K extends HeaderTabKind> {
     close: (ref: TabRef) => void,
   ) => void;
   /**
-   * Returns `true` when closing this tab should prompt the user first
-   * (e.g., an epic tab with unsynced edits). Returns `false` when the
-   * close is safe to perform silently. Drives the bulk-close skip
-   * behavior in `closeOtherTabs` and the single-close prompt decision
-   * in `useUnsyncedCloseDialog`.
-   */
-  readonly requiresCloseConfirm: (
-    tab: Extract<HeaderTab, { kind: K }>,
-  ) => boolean;
-  /**
    * Opens this tab in a new desktop window. Caller MUST first guard on
    * `tab.canOpenInNewWindow` - a kind that does not support new-window
    * implements this as a no-op for exhaustiveness.

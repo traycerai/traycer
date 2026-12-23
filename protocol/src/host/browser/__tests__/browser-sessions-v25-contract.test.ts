@@ -133,7 +133,7 @@ const v25ClientFrames = [
 
 describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
   it("registers 2.5 contracts while browser.sessions has advanced to 2.10", () => {
-    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(10);
+    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(11);
     expect(
       hostStreamRpcRegistry["browser.sessions"][2].versions[8].contract,
     ).toBe(browserSessionsV28);

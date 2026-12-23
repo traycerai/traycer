@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { MouseInputEvent } from "electron";
 import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
 import { BrowserDebugSession } from "../browser-debug-session";
+import type { DesktopTouchPoint } from "../desktop-touch-frames";
 import {
   FakeWebContents,
   type RecordedCommand,
@@ -2502,4 +2504,508 @@ describe("BrowserDebugSession OOPIF pointer routing", () => {
 
     releaseLease();
   });
+});
+
+describe("BrowserDebugSession phone viewport density override", () => {
+  const DENSITY_OVERRIDE = {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 2.5,
+    scale: 2.5,
+    boxScale: 2.5,
+  } as const;
+
+  it("replays Emulation.setDeviceMetricsOverride across detach for acquireBare and enableWhileLeased, and clears on null", async () => {
+    const harness = simpleCrossOriginHarness();
+    const bareLease = harness.session.acquireBare();
+    await bareLease.ready();
+
+    await harness.session.setViewportDensityOverride(DENSITY_OVERRIDE);
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === "Emulation.setDeviceMetricsOverride",
+      ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2.5,
+          mobile: true,
+          scale: 2.5,
+        },
+        sessionId: undefined,
+      },
+    ]);
+
+    // Bare lease re-attach replays Emulation.setDeviceMetricsOverride.
+    harness.webContents.debugger.commands.length = 0;
+    harness.webContents.debugger.emitDetach("target closed");
+    await bareLease.ready();
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === "Emulation.setDeviceMetricsOverride",
+      ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2.5,
+          mobile: true,
+          scale: 2.5,
+        },
+        sessionId: undefined,
+      },
+    ]);
+
+    // Full lease re-enable (enableWhileLeased) replays Emulation.setDeviceMetricsOverride.
+    const fullLease = harness.session.acquire();
+    await fullLease.ready();
+    harness.webContents.debugger.commands.length = 0;
+    harness.webContents.debugger.emitDetach("target closed");
+    await fullLease.ready();
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === "Emulation.setDeviceMetricsOverride",
+      ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2.5,
+          mobile: true,
+          scale: 2.5,
+        },
+        sessionId: undefined,
+      },
+    ]);
+
+    harness.webContents.debugger.commands.length = 0;
+    await harness.session.setViewportDensityOverride(null);
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (cmd) => cmd.method === "Emulation.clearDeviceMetricsOverride",
+      ),
+    ).toEqual([
+      {
+        method: "Emulation.clearDeviceMetricsOverride",
+        params: {},
+        sessionId: undefined,
+      },
+    ]);
+
+    fullLease.release();
+    bareLease.release();
+  });
+
+  it("scales root Input.dispatchMouseEvent by 2.5 while keeping DOM.getNodeForLocation, (-1, -1) sentinels, and OOPIF coords unscaled", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride(DENSITY_OVERRIDE);
+    harness.webContents.debugger.commands.length = 0;
+
+    // Root move + press + release at CSS (10, 20).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 10, 20, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    // Hover-clear sentinel (-1, -1) on root must stay (-1, -1).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", -1, -1, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    // Pointer moving into OOPIF at CSS (210, 250) -> OOPIF local (170, 50).
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseMoved", 210, 250, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mousePressed", 210, 250, {
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    const hitTests = harness.webContents.debugger.commands
+      .filter(
+        (cmd) =>
+          cmd.method === "DOM.getNodeForLocation" &&
+          cmd.sessionId === undefined,
+      )
+      .map((cmd) => ({ x: cmd.params["x"], y: cmd.params["y"] }));
+    expect(hitTests).toEqual([
+      { x: 10, y: 20 },
+      { x: -1, y: -1 },
+      { x: 210, y: 250 },
+      { x: 210, y: 250 },
+    ]);
+
+    expect(
+      harness.dispatchedMouseCommands().map((cmd) => ({
+        sessionId: cmd.sessionId,
+        type: cmd.params["type"],
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+      })),
+    ).toEqual([
+      { sessionId: undefined, type: "mouseMoved", x: 25, y: 50 },
+      { sessionId: undefined, type: "mouseMoved", x: -1, y: -1 },
+      { sessionId: undefined, type: "mouseMoved", x: 525, y: 625 },
+      { sessionId: oopifSession, type: "mouseMoved", x: 170, y: 50 },
+      { sessionId: oopifSession, type: "mousePressed", x: 170, y: 50 },
+    ]);
+
+    await harness.session.setViewportDensityOverride(null);
+    releaseLease();
+  });
+
+  it("scales mouseWheel deltas by 1 / 2.5 on unguarded session.dispatch", async () => {
+    const harness = simpleCrossOriginHarness();
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride(DENSITY_OVERRIDE);
+    harness.webContents.debugger.commands.length = 0;
+
+    const rootWheel = await harness.session.dispatch(
+      ROOT_TARGET,
+      pointerCommand("mouseWheel", 10, 20, {
+        button: "none",
+        buttons: 0,
+        clickCount: null,
+        deltaX: 25,
+        deltaY: -100,
+      }),
+    );
+    const oopifWheel = await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseWheel", 210, 250),
+    );
+    expect(rootWheel).toEqual({ kind: "cdpDispatchPointerEvent", ok: true });
+    expect(oopifWheel).toEqual({ kind: "cdpDispatchMouseEvent", ok: true });
+
+    const oopifSession = harness.sessionByFrameId.get("oopif-a");
+    expect(oopifSession).toBeTruthy();
+
+    const wheels = harness
+      .dispatchedMouseCommands()
+      .filter((cmd) => cmd.params["type"] === "mouseWheel")
+      .map((cmd) => ({
+        sessionId: cmd.sessionId,
+        x: cmd.params["x"],
+        y: cmd.params["y"],
+        deltaX: cmd.params["deltaX"],
+        deltaY: cmd.params["deltaY"],
+      }));
+    expect(wheels).toEqual([
+      {
+        sessionId: undefined,
+        x: 25,
+        y: 50,
+        deltaX: 10,
+        deltaY: -40,
+      },
+      {
+        sessionId: oopifSession,
+        x: 170,
+        y: 50,
+        deltaX: 0,
+        deltaY: 48,
+      },
+    ]);
+
+    await harness.session.setViewportDensityOverride(null);
+    releaseLease();
+  });
+
+  function toHundredths(value: unknown): number {
+    return Math.round(Number(value) * 100) / 100;
+  }
+
+  /** Where a root finger put down at (24, 152) is sent to. */
+  async function touchSentFrom(harness: FrameTreeHarness) {
+    harness.webContents.debugger.commands.length = 0;
+    for (const type of ["touchStart", "touchEnd"] as const) {
+      await harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDispatchTouchEvent",
+        type,
+        touchPoints: type === "touchStart" ? [{ id: 1, x: 24, y: 152 }] : [],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      });
+    }
+    return harness.webContents.debugger.commands
+      .filter(
+        (cmd) =>
+          cmd.method === "Input.dispatchTouchEvent" &&
+          cmd.params["type"] === "touchStart",
+      )
+      .flatMap((cmd) => {
+        const points = cmd.params["touchPoints"];
+        if (!Array.isArray(points)) return [];
+        return points.map((point: DesktopTouchPoint) => ({
+          x: toHundredths(point.x),
+          y: toHundredths(point.y),
+        }));
+      });
+  }
+
+  function mouseSent(harness: FrameTreeHarness) {
+    return harness.dispatchedMouseCommands().map((cmd) => ({
+      sessionId: cmd.sessionId,
+      type: cmd.params["type"],
+      x: toHundredths(cmd.params["x"]),
+      y: toHundredths(cmd.params["y"]),
+    }));
+  }
+
+  it.each([
+    {
+      label: "only the app window's zoom",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1 },
+      zoom: 1.25,
+      sent: { x: 24, y: 152 },
+    },
+    {
+      label: "a zoom above the density's scale",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1.5,
+      sent: { x: 20, y: 126.67 },
+    },
+    {
+      label: "an unzoomed tab",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1,
+      sent: { x: 30, y: 190 },
+    },
+    {
+      label: "a zoomed tab and no density",
+      override: null,
+      zoom: 1.25,
+      sent: { x: 24, y: 152 },
+    },
+  ])(
+    "sends a root touch and a root press at the zoomed point, with $label",
+    async ({ override, zoom, sent }) => {
+      const harness = simpleCrossOriginHarness();
+      vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      const releaseLease = await harness.ready();
+      await harness.session.setViewportDensityOverride(override);
+
+      expect(await touchSentFrom(harness)).toEqual([sent]);
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        mouseCommand("mousePressed", 24, 152),
+      );
+      expect(mouseSent(harness)).toEqual([
+        { sessionId: undefined, type: "mousePressed", ...sent },
+      ]);
+
+      releaseLease();
+    },
+  );
+
+  it("scales the hover move on the way into a frame by a scale below 1", async () => {
+    const harness = simpleCrossOriginHarness();
+    vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(1.5);
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      ...DENSITY_OVERRIDE,
+      scale: 1.25,
+    });
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 10, 20),
+    );
+    harness.webContents.debugger.commands.length = 0;
+
+    await harness.session.dispatch(
+      ROOT_TARGET,
+      mouseCommand("mouseMoved", 210, 250),
+    );
+
+    expect(mouseSent(harness)).toEqual([
+      { sessionId: undefined, type: "mouseMoved", x: 175, y: 208.33 },
+      {
+        sessionId: harness.sessionByFrameId.get("oopif-a"),
+        type: "mouseMoved",
+        x: 170,
+        y: 50,
+      },
+    ]);
+
+    releaseLease();
+  });
+
+  it("sends the next touch by the tab's new zoom while the density stays", async () => {
+    const harness = simpleCrossOriginHarness();
+    const zoom = vi.spyOn(harness.webContents, "getZoomFactor");
+    const releaseLease = await harness.ready();
+    await harness.session.setViewportDensityOverride({
+      ...DENSITY_OVERRIDE,
+      scale: 1.25,
+    });
+    expect(await touchSentFrom(harness)).toEqual([{ x: 30, y: 190 }]);
+
+    zoom.mockReturnValue(1.25);
+
+    expect(await touchSentFrom(harness)).toEqual([{ x: 24, y: 152 }]);
+    releaseLease();
+  });
+
+  it.each([
+    {
+      label: "only the tab zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 80,
+    },
+    {
+      label: "only the app window zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1 },
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 100,
+    },
+    {
+      label: "nothing zoomed",
+      override: { ...DENSITY_OVERRIDE, scale: 1.25, boxScale: 1.25 },
+      zoom: 1,
+      point: { x: 30, y: 190 },
+      travel: 80,
+    },
+    {
+      label: "no density",
+      override: null,
+      zoom: 1.25,
+      point: { x: 24, y: 152 },
+      travel: 100,
+    },
+  ])(
+    "sends a touch to its point and a wheel's travel by the box's scale, with $label",
+    async ({ override, zoom, point, travel }) => {
+      const harness = simpleCrossOriginHarness();
+      vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      const releaseLease = await harness.ready();
+      await harness.session.setViewportDensityOverride(override);
+
+      expect(await touchSentFrom(harness)).toEqual([point]);
+      harness.webContents.debugger.commands.length = 0;
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        pointerCommand("mouseWheel", 24, 152, {
+          button: "none",
+          buttons: 0,
+          clickCount: null,
+          deltaX: 0,
+          deltaY: 100,
+        }),
+      );
+      expect(
+        harness.dispatchedMouseCommands().map((cmd) => cmd.params),
+      ).toEqual([expect.objectContaining({ ...point, deltaY: travel })]);
+
+      releaseLease();
+    },
+  );
+});
+
+describe("BrowserDebugSession the person's mouse in an embedded page", () => {
+  /** A point of the tab's page inside `oopif-a`, which counts it as 170,50. */
+  const IN_FRAME = { x: 210, y: 250 };
+
+  it.each([
+    { button: "left", bit: 1, other: "right", otherBit: 2 },
+    { button: "middle", bit: 4, other: "left", otherBit: 1 },
+    { button: "right", bit: 2, other: "middle", otherBit: 4 },
+  ] as const)(
+    "sends the $button button with the buttons down, the click count and Shift and Cmd",
+    async ({ button, bit, other, otherBit }) => {
+      const harness = simpleCrossOriginHarness();
+      const releaseLease = await harness.ready();
+      const onSend = vi.fn();
+      // With another button down, and each event naming its own as held.
+      const press: MouseInputEvent = {
+        type: "mouseDown",
+        x: 0,
+        y: 0,
+        button,
+        clickCount: 2,
+        modifiers: [
+          "shift",
+          "cmd",
+          `${other}buttondown`,
+          `${button}buttondown`,
+        ],
+      };
+
+      const pressed = await harness.session.sendPersonMouse(
+        press,
+        IN_FRAME,
+        { point: IN_FRAME, isInFrame: false },
+        () => true,
+        onSend,
+      );
+      const released = await harness.session.sendPersonMouse(
+        { ...press, type: "mouseUp" },
+        IN_FRAME,
+        { point: IN_FRAME, isInFrame: true },
+        () => true,
+        onSend,
+      );
+
+      expect([pressed, released]).toEqual(["sent", "sent"]);
+      expect(onSend).toHaveBeenCalledTimes(2);
+      const sessionId = harness.sessionByFrameId.get("oopif-a");
+      const sent = {
+        x: 170,
+        y: 50,
+        button,
+        clickCount: 2,
+        // CDP's Meta and Shift.
+        modifiers: 4 + 8,
+      };
+      expect(
+        harness
+          .dispatchedMouseCommands()
+          .map((command) => [command.sessionId, command.params]),
+      ).toEqual([
+        [sessionId, { ...sent, type: "mousePressed", buttons: bit + otherBit }],
+        [sessionId, { ...sent, type: "mouseReleased", buttons: otherBit }],
+      ]);
+
+      releaseLease();
+    },
+  );
 });
