@@ -40,6 +40,7 @@ import {
   environmentSectionShown,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 
@@ -63,6 +64,17 @@ export interface SettingsSidebarProps {
   readonly variant: SettingsSidebarVariant;
 }
 
+function useCanReviewMessages(pick: EnvironmentPick): boolean {
+  const list = useEnvironmentListQuery(pick.kind === "team");
+  if (pick.kind !== "team" || !list.isEnabled || !list.isSuccess) return false;
+  return list.data.environments.some(
+    (row) =>
+      row.environmentId === pick.environmentId &&
+      row.ownerKind === "organization" &&
+      row.effectiveRole === "admin",
+  );
+}
+
 /**
  * The sidebar carries the scope model.
  *
@@ -79,6 +91,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const searching = isSettingsSearchActive(query);
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
+  const canReviewMessages = useCanReviewMessages(environmentPick);
   const guideComplete = useGettingStartedGuideIsComplete();
   const groups = guideComplete
     ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
@@ -96,7 +109,11 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
       )}
     >
       <SidebarArtwork />
-      <SettingsSearch query={query} onQueryChange={setQuery} />
+      <SettingsSearch
+        canReviewMessages={canReviewMessages}
+        query={query}
+        onQueryChange={setQuery}
+      />
       {searching
         ? null
         : groups.map((group, groupIndex) => (
@@ -112,6 +129,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 {sections.map((section, index) =>
                   section.group === group.id &&
                   section.id !== "environments" &&
+                  (section.id !== "message-review" || canReviewMessages) &&
                   (group.id !== "personal" ||
                     environmentSectionShown(environmentPick, section.id)) ? (
                     <SettingsSidebarItem
