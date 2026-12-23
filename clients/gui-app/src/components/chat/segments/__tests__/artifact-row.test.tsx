@@ -25,10 +25,6 @@ import type {
   EpicReadArtifactObjectRequest,
   EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
-import type {
-  ReadChatAttachmentRequest,
-  ReadChatAttachmentResponse,
-} from "@traycer/protocol/host/epic/chat-attachment";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentReadClient,
@@ -300,12 +296,6 @@ function latestArtifactFrame(): ArtifactFrame {
   return requireArtifactFrame(sandboxFrameMocks.renders.at(-1));
 }
 
-function isArtifactObjectRequest(
-  params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-): params is EpicReadArtifactObjectRequest {
-  return "sha256" in params;
-}
-
 type ArtifactObjectResponder = (
   params: EpicReadArtifactObjectRequest,
   signal: AbortSignal | undefined,
@@ -314,34 +304,9 @@ type ArtifactObjectResponder = (
 function makeArtifactReadClient(
   respond: ArtifactObjectResponder,
 ): ChatAttachmentReadClient {
-  function requestWithSignal(
-    method: "epic.readArtifactObject",
-    params: EpicReadArtifactObjectRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse>;
-  function requestWithSignal(
-    method: "epic.readChatAttachment",
-    params: ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<ReadChatAttachmentResponse>;
-  function requestWithSignal(
-    method: "epic.readArtifactObject" | "epic.readChatAttachment",
-    params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse | ReadChatAttachmentResponse> {
-    if (
-      method === "epic.readArtifactObject" &&
-      isArtifactObjectRequest(params)
-    ) {
-      return respond(params, signal);
-    }
-    return Promise.reject(
-      new Error(`Unexpected request in this test: ${method}`),
-    );
-  }
   return {
-    requestWithSignal,
-    requestWithSignalRequiringHostMethodVersion() {
+    requestWithSignal: (_method, params, signal) => respond(params, signal),
+    requestWithOptions() {
       return Promise.reject(
         new Error("Unexpected attachment read in artifact row test"),
       );

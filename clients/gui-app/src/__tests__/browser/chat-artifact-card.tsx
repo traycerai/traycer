@@ -8,10 +8,6 @@ import type {
   EpicReadArtifactObjectRequest,
   EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
-import type {
-  ReadChatAttachmentRequest,
-  ReadChatAttachmentResponse,
-} from "@traycer/protocol/host/epic/chat-attachment";
 import type { ArtifactHead } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type { HtmlArtifactVersion } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -443,28 +439,9 @@ function readObject(
   };
 }
 
-function requestWithSignal(
-  method: "epic.readArtifactObject",
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<EpicReadArtifactObjectResponse>;
-function requestWithSignal(
-  method: "epic.readChatAttachment",
-  params: ReadChatAttachmentRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse>;
-function requestWithSignal(
-  method: "epic.readArtifactObject" | "epic.readChatAttachment",
-  params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-): Promise<EpicReadArtifactObjectResponse | ReadChatAttachmentResponse> {
-  if (method === "epic.readArtifactObject" && "sha256" in params)
-    return Promise.resolve(readObject(params));
-  return Promise.reject(new Error(`Unexpected read: ${method}`));
-}
-
 const readClient: ChatAttachmentReadClient = {
-  requestWithSignal,
-  requestWithSignalRequiringHostMethodVersion() {
+  requestWithSignal: (_method, params) => Promise.resolve(readObject(params)),
+  requestWithOptions() {
     return Promise.reject(new Error("Unexpected attachment read"));
   },
 };

@@ -30,6 +30,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
@@ -254,25 +255,25 @@ async function readChatAttachmentFromHost(
     // spent by a session that asked for the disk leg precisely because it may
     // hold none. Binding the floor to the frame is the only check the
     // replacement cannot outrun.
-    const response =
-      plane === null
-        ? await scope.client.requestWithSignal(
-            "epic.readChatAttachment",
-            request,
-            signal,
-          )
-        : await scope.client.requestWithSignalRequiringHostMethodVersion(
-            "epic.readChatAttachment",
-            request,
-            signal,
-            {
-              method: "epic.readChatAttachment",
-              version: {
-                major: 1,
-                minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+    const response = await scope.client.requestWithOptions(
+      "epic.readChatAttachment",
+      request,
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion:
+          plane === null
+            ? null
+            : {
+                method: "epic.readChatAttachment",
+                version: {
+                  major: 1,
+                  minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+                },
               },
-            },
-          );
+        signal,
+      },
+    );
     if (!response.ok) return null;
     const bytes = base64ToBytes(response.bytesBase64);
     if (bytes === null) {

@@ -21,16 +21,13 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import type {
-  EpicReadArtifactObjectRequest,
-  EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
 import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { ImageSourceNotReadyError } from "@/lib/attachments/use-image-blob-url";
 import {
   chatImageWaitsFor,
@@ -103,11 +100,9 @@ const request =
   >();
 
 /**
- * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the plain
- * `requestWithSignal` leg) rather than one spy dispatching on an extra
- * argument: the two are different capabilities on the wire client, and a test
- * asserting "the floor leg was not called" must be able to fail independently
- * of whether the plain leg was.
+ * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the read
+ * without a floor), so that a test asserting "the floor leg was not called"
+ * can fail independently of whether the plain leg was.
  */
 const requestFloor =
   vi.fn<
@@ -119,35 +114,19 @@ const requestFloor =
     ) => Promise<ReadChatAttachmentResponse>
   >();
 
-function requestWithSignal(
-  method: "epic.readChatAttachment",
-  params: ReadChatAttachmentRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse>;
-function requestWithSignal(
-  method: "epic.readArtifactObject",
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<EpicReadArtifactObjectResponse>;
-function requestWithSignal(
-  method: "epic.readChatAttachment" | "epic.readArtifactObject",
-  params: ReadChatAttachmentRequest | EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse | EpicReadArtifactObjectResponse> {
-  if (method === "epic.readChatAttachment" && "chatId" in params) {
-    return request(method, params, signal);
-  }
-  throw new Error("Unexpected artifact read in chat image test");
-}
+const waited = vi.fn<(responseTimeoutMs: number | null) => void>();
 
 const stubClient: ChatAttachmentReadClient = {
-  requestWithSignal,
-  requestWithSignalRequiringHostMethodVersion: (
-    method,
-    params,
-    signal,
-    requirement,
-  ) => requestFloor(method, params, signal, requirement),
+  requestWithSignal: () => {
+    throw new Error("Unexpected artifact read in chat image test");
+  },
+  requestWithOptions: (method, params, options) => {
+    waited(options.responseTimeoutMs);
+    const floor = options.requiredHostMethodVersion;
+    return floor === null
+      ? request(method, params, options.signal)
+      : requestFloor(method, params, options.signal, floor);
+  },
 };
 
 const HOST_VERSION = "1.4.0";
@@ -290,6 +269,14 @@ describe("useChatImageFetcher", () => {
       await readTranscriptImageBytes("__drain__");
       installTranscriptImageBytesBackend(null);
     }
+  });
+
+  it("waits as long as the computer may need for the old room", async () => {
+    request.mockResolvedValue({ ok: false, reason: "missing" });
+    await bytesOnce(scopeValue("host-1", true)).catch(() => null);
+    expect(waited).toHaveBeenLastCalledWith(
+      CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    );
   });
 
   it("falls back to this window's image store when the host answers missing", async () => {
@@ -661,12 +648,12 @@ describe("useChatImageFetcher", () => {
     // The capability read admitted the leg off a render-time / cached
     // negotiation of `@1.1`; the process behind the connection carrying THIS
     // frame has since dropped to `@1.0` and refuses the pinned request - the
-    // dispatch-time gap `requestWithSignalRequiringHostMethodVersion` exists
-    // to close. `HostMethodVersionUnsatisfiedError` is not
-    // `E_HOST_UNSUPPORTED` (`isHostUnsupported` only matches that code), so it
-    // must NOT be swallowed into the "this build predates the method"
-    // degrade, and it must not be treated as "missing" either - both would
-    // quietly serve a stored image in place of a refused disk-only read.
+    // dispatch-time gap `requiredHostMethodVersion` exists to close.
+    // `HostMethodVersionUnsatisfiedError` is not `E_HOST_UNSUPPORTED`
+    // (`isHostUnsupported` only matches that code), so it must NOT be swallowed
+    // into the "this build predates the method" degrade, and it must not be
+    // treated as "missing" either - both would quietly serve a stored image in
+    // place of a refused disk-only read.
     recordNegotiatedHostManifest("host-1", {
       "epic.readChatAttachment": { major: 1, minor: 1 },
     });
