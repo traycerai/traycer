@@ -491,7 +491,7 @@ function SkillListEntry(props: {
         diffingIds.length === 0
           ? "w-full border-t border-border/60"
           : "min-w-0 flex-1",
-        "grid grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
+        "grid grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-4 gap-y-0.5 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @min-[28rem]/skills:h-10 @min-[28rem]/skills:grid-cols-[min(12rem,30%)_minmax(0,1fr)_auto_minmax(4.5rem,min(24%,12rem))] @min-[28rem]/skills:py-0",
       )}
     >
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">

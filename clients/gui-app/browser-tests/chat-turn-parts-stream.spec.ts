@@ -88,7 +88,7 @@ test("scrolling up reveals Jump to latest and holds position while parts append"
   const detached = await geometry(page);
   expect(detached.scrollTop).toBeLessThan(start.scrollTop - 50);
   await expect(
-    page.getByRole("button", { name: "Scroll to end" }),
+    page.getByRole("button", { name: "Jump to latest" }),
   ).toBeVisible();
 
   let current = detached;
@@ -100,7 +100,7 @@ test("scrolling up reveals Jump to latest and holds position while parts append"
       )
       .toBeLessThanOrEqual(2);
     await expect(
-      page.getByRole("button", { name: "Scroll to end" }),
+      page.getByRole("button", { name: "Jump to latest" }),
     ).toBeVisible();
   }
   expect(current.scrollHeight).toBeGreaterThan(detached.scrollHeight);

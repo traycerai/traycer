@@ -104,7 +104,7 @@ export function TouchActionsSheet(props: {
               key={action.label}
               type="button"
               disabled={action.disabled}
-              className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-start text-ui-sm text-foreground transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0"
+              className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-start text-ui-sm text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8 disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0"
               onClick={() => run(action)}
             >
               {action.icon}

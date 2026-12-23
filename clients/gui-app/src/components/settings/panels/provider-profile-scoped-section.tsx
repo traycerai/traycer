@@ -710,7 +710,7 @@ export function ProfileIdentity({
               ? `Hide email for ${profileDisplayLabel(profile)}`
               : `Reveal email for ${profileDisplayLabel(profile)}`
           }
-          className="shrink-0 rounded p-0.5 text-current opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="shrink-0 rounded p-0.5 text-current opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setEmailRevealed(!emailRevealed)}
         >
           {emailRevealed ? (

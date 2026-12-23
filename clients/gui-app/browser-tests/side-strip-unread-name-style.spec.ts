@@ -4,7 +4,7 @@ import { fixture } from "./support/fixtures.ts";
 import { readNameToneColor } from "./support/read-name-tone.ts";
 
 const MARKS = `${fixture("side-tab-strip")}?edge=left&tasks=marks&names=1&unread=1`;
-const WEIGHT = { unread: "700", read: "500" } as const;
+const WEIGHT = { unread: "700", read: "400", selected: "500" } as const;
 
 interface SideTabStripProbe {
   readonly activate: (epicId: string) => void;
@@ -140,7 +140,7 @@ async function assertReadStates(page: Page, phone: boolean): Promise<void> {
     "true",
   );
   await page.mouse.move(1, 1);
-  await assertStyle(read, WEIGHT.read, full);
+  await assertStyle(read, WEIGHT.selected, full);
 }
 
 test("desktop task names show unread weight and read name tones across interaction states", async ({

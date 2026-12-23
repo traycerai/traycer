@@ -2393,7 +2393,7 @@ const WorktreeRepoHeader = memo(function WorktreeRepoHeader(props: {
       aria-expanded={!collapsed}
       aria-label={`${action} ${group.label}`}
       data-testid="worktree-repo-header"
-      className="flex w-full min-w-0 items-start gap-2 border-b border-border/40 bg-background px-5 py-1.5 text-left transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="flex w-full min-w-0 items-start gap-2 border-b border-border/40 bg-background px-5 py-1.5 text-left transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       onClick={handleToggle}
     >
       <ChevronRight
@@ -3129,7 +3129,7 @@ function WorktreeSelectionControl(props: {
       }
       data-testid="worktree-row-select"
       className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
         worktreeSelectionCheckboxVisibility({
           isSelected: props.selected,
           canSelect: props.canSelect,

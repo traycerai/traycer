@@ -62,7 +62,7 @@ export const NeedsYouItem = memo(function NeedsYouItem(props: {
       data-notification-id={item.row.feedId}
       data-needs-you-reason={item.reason}
       onClick={() => props.onActivate(item.row)}
-      className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset active:press-scrim"
+      className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset active:press-scrim"
     >
       <span className="mt-0.5 flex shrink-0">
         <NotificationChatMark

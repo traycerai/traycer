@@ -955,7 +955,7 @@ export function SignInCard({
     <button
       type="button"
       aria-label={SIGN_IN_TEXT}
-      className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
+      className="group flex w-full items-center gap-3 rounded-lg border border-border/60 bg-foreground/3 p-3 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
       disabled={disabled}
       onClick={onSignIn}
     >
@@ -1443,7 +1443,7 @@ export function AddProfileIdentityStep({
             <button
               type="button"
               aria-label={emailRevealed ? "Hide email" : "Reveal email"}
-              className="rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              className="rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setEmailRevealed(!emailRevealed)}
             >
               {emailRevealed ? (

@@ -1845,7 +1845,7 @@ function NeedsYouGroup(props: {
   if (count === 0) return null;
   return (
     <section data-testid="needs-you-group" className="flex flex-col px-4 pt-3">
-      <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-xs font-medium text-warning-foreground">
+      <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-sm font-semibold text-warning-foreground">
         Needs you · {count}
       </div>
       <NeedsYouFeedWindow
@@ -1859,7 +1859,7 @@ function NeedsYouGroup(props: {
 
 function SectionLabel(props: { readonly children: ReactNode }): ReactNode {
   return (
-    <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-xs font-medium text-muted-foreground">
+    <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-ui-sm font-semibold text-foreground/85">
       {props.children}
     </div>
   );

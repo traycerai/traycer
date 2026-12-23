@@ -29,7 +29,7 @@ export function FastModeFooterButton(props: FastModeFooterButtonProps) {
       )}
       aria-pressed={active}
       className={cn(
-        "relative flex min-w-0 max-w-[min(34vw,8rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors aria-[pressed=false]:hover:bg-accent/30 aria-[pressed=false]:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+        "relative flex min-w-0 max-w-[min(34vw,8rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors aria-[pressed=false]:hover:bg-accent/30 aria-[pressed=false]:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
         active && "bg-accent/70 text-foreground",
       )}
       onClick={() => stepServiceTier(config)}

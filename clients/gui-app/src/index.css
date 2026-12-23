@@ -290,16 +290,6 @@
 /* A task going into waiting: its row or tile rings out twice in the warning
    role, 1.2s in total, then stays still. Set only on the transition, and
    only while motion is enabled. */
-@keyframes provider-rail-more {
-  from,
-  99% {
-    visibility: visible;
-  }
-  to {
-    visibility: hidden;
-  }
-}
-
 @keyframes side-strip-waiting-pulse {
   from {
     box-shadow: 0 0 0 0
@@ -1609,10 +1599,14 @@ html[data-chips-as-twins]
      surface, so there the accent keeps its hue and lifts to a readable
      lightness; `text-primary` resolves here, fills keep `--primary`. */
   --primary-text: var(--primary);
+  /* The destructive role as TEXT, held to a lightness that also reads on its
+     own tint; `text-destructive` resolves here, fills keep `--destructive`. */
+  --destructive-text: oklch(from var(--destructive) min(l, 0.47) c h);
 }
 
 :root.dark {
   --press-scrim: #ffffff1a;
+  --destructive-text: oklch(from var(--destructive) max(l, 0.76) c h);
   --primary-text: oklch(from var(--primary) max(l, 0.72) c h);
 }
 
@@ -1820,7 +1814,7 @@ html[data-chips-as-twins]
   --text-badge--letter-spacing: 0;
   --text-badge--font-weight: 600;
 
-  --text-ui-xs: 0.75rem;
+  --text-ui-xs: 0.8rem;
   --text-ui-xs--line-height: 1rem;
   --text-ui-xs--letter-spacing: 0;
 
@@ -1897,6 +1891,7 @@ html[data-chips-as-twins]
   --color-success: var(--success);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive: var(--destructive);
+  --text-color-destructive: var(--destructive-text);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -2175,21 +2170,10 @@ html[data-chips-as-twins]
  * for the composer's contenteditable root.
  */
 @layer components {
-  /* The model picker's rail has more tabs below: a mark in the last visible
-     tab's bottom padding, there until the rail is scrolled to its end. A rail
-     that does not scroll has no active timeline, so it stays hidden. */
-  .provider-rail-more {
-    position: sticky;
-    bottom: -0.25rem;
-    flex-shrink: 0;
-    width: 0.75rem;
-    height: 0.75rem;
-    margin-top: -1rem;
-    color: var(--muted-foreground);
-    pointer-events: none;
-    visibility: hidden;
-    animation: provider-rail-more linear both;
-    animation-timeline: scroll(nearest);
+  /* A rolling number's digits fade over whole pixels; at the default 0.25em a
+     12px number stands 5px taller than its line. */
+  number-flow-react {
+    --number-flow-mask-height: 0.2em;
   }
 
   /* Shrinking tabs spend less room on padding as their own frame narrows. */

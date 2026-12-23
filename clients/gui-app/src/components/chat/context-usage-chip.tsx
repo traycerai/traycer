@@ -213,7 +213,7 @@ export function ContextUsageChipView({
       data-testid="context-usage-chip"
       data-indicator-style={indicatorStyle}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-sm bg-transparent text-ui-sm font-normal tabular-nums whitespace-nowrap transition-colors outline-none hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+        "inline-flex shrink-0 items-center rounded-sm bg-transparent text-ui-sm font-normal tabular-nums whitespace-nowrap transition-colors outline-none hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
         // Held back at rest only where the reading can afford it. A gauge is
         // already small, and an exhausted window is the moment the chip has
         // most to say - dimming either one makes the alarm quieter as the

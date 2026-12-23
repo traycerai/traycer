@@ -380,7 +380,7 @@ export function OptionRow(props: OptionRowProps) {
             describedBy.length === 0 ? undefined : describedBy.join(" ")
           }
           disabled={disabled}
-          className="absolute inset-0 z-0 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
+          className="absolute inset-0 z-0 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
         {choiceKind === null ? null : (
           <InterviewChoiceGlyph

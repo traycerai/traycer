@@ -344,7 +344,7 @@ interface StartPageLayout {
 
 /** The start page's greeting: at the bottom of its row, above the composer. */
 const START_PAGE_HERO =
-  "items-end pb-10 pt-3 md:[@media(max-height:840px)]:pt-18 md:[@media(max-height:840px)]:pb-8 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
+  "items-end pb-2 pt-3 md:pt-[clamp(3rem,22vh-6.6rem,6.75rem)] max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
 
 function startPageLayout(
   showGreeting: boolean,
@@ -353,10 +353,7 @@ function startPageLayout(
   return showGreeting || showRecentHistory
     ? {
         rows: cn(
-          "md:grid-rows-[auto_minmax(0,1fr)_minmax(0,1fr)]",
-          // A short window keeps the greeting near the top, so the task list
-          // has room.
-          "md:[@media(max-height:840px)]:grid-rows-[auto_auto_minmax(0,1fr)]",
+          "md:grid-rows-[auto_auto_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
         hero: cn(START_PAGE_HERO, !showGreeting && "invisible"),

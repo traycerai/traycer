@@ -53,7 +53,7 @@ export function ChatSenderOverline(props: {
   readonly instanceId: string;
 }) {
   return (
-    <span className="text-overline font-medium text-muted-foreground">
+    <span className="text-overline font-medium whitespace-nowrap text-muted-foreground">
       {/* Passive under the layout editor: the stamp beside it is a region
           and stays lit, the sender label is content. */}
       {/* An empty label names no one (`"system"`): the stamp stands alone. */}

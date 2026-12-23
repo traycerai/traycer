@@ -373,7 +373,7 @@ const pillClick = async (page: Page): Promise<void> => {
   await expect
     .poll(() => page.evaluate(() => window.__chatScrollProbe.pillShown()))
     .toBe(true);
-  await page.locator('[aria-label="Scroll to end"]').click();
+  await page.locator("[data-chat-scroll-pill]").click();
 };
 
 test.describe("C1: following, idle", () => {

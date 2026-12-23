@@ -394,7 +394,7 @@ scenario(
   "P8 the pill returns to the tail and keeps following",
   async (page) => {
     await detachWhileStreaming(page);
-    await page.getByLabel("Scroll to end").tap();
+    await page.getByLabel("Jump to latest").tap();
     const view = await expectAtRest(
       page,
       { kind: "tail" },

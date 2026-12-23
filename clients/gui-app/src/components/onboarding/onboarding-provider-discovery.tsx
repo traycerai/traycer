@@ -269,7 +269,7 @@ function DiscoveryPopover(props: {
         <div
           role="region"
           aria-label="Discovered skills and plugins"
-          className="onboarding-discovery-list min-h-0 max-h-[min(40vh,18rem)] space-y-4 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+          className="onboarding-discovery-list min-h-0 max-h-[min(40vh,18rem)] space-y-4 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {pending ? (
             <p

@@ -2570,15 +2570,15 @@ describe("NotificationsPopover", () => {
         );
         expect(separator.className).toContain("text-micro");
         expect(separator.className).toContain("sticky");
-        expect(separator.className).toContain("top-5");
+        expect(separator.className).toContain("top-6");
         expect(separator.className).toContain("bg-popover");
         expect(separator.className).not.toContain("uppercase");
         expect(separator.className).not.toContain("font-semibold");
         expect(separator.className).not.toContain("text-overline");
       }
       const recentHeader = screen.getByText("Recent activity");
-      expect(recentHeader.className).toContain("text-ui-xs");
-      expect(recentHeader.className).toContain("font-medium");
+      expect(recentHeader.className).toContain("text-ui-sm");
+      expect(recentHeader.className).toContain("font-semibold");
       expect(recentHeader.className).toContain("sticky");
       expect(recentHeader.className).toContain("top-0");
       expect(recentHeader.className).toContain("bg-popover");

@@ -913,7 +913,7 @@ function EnvironmentsListPane(props: {
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <div className="shrink-0 p-2.5 pb-1.5">
-        <label className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-foreground/5 px-2.5 py-1.5 text-ui-sm focus-within:ring-2 focus-within:ring-ring/50">
+        <label className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-foreground/5 px-2.5 py-1.5 text-ui-sm focus-within:ring-2 focus-within:ring-ring">
           <Search
             className="size-3.5 shrink-0 text-muted-foreground"
             aria-hidden
@@ -1566,7 +1566,7 @@ function EnvironmentListRow(props: {
         data-testid={props.testId}
         aria-pressed={props.selected}
         onClick={props.onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className={tileClass} aria-hidden>
           <EnvironmentRowIcon
@@ -2009,7 +2009,7 @@ function CloudHostsPreviewSection(props: {
               aria-pressed={picked}
               onClick={() => props.onPreviewHost(host)}
               className={cn(
-                "flex min-w-0 items-center gap-2.5 px-3 py-2 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                "flex min-w-0 items-center gap-2.5 px-3 py-2 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 picked
                   ? "bg-accent text-accent-foreground"
                   : "hover:bg-accent/50",

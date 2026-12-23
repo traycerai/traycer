@@ -56,6 +56,7 @@ export function TaskListSectionHeading(props: {
         <SectionHeaderTitle
           icon={SECTION_ICON[heading.kind]}
           title={heading.title}
+          level="group"
           count={
             <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
               {props.count}

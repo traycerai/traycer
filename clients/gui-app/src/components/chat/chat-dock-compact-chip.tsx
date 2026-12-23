@@ -452,7 +452,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         onClick={props.onClick}
         className={cn(
           "inline-flex shrink-0 items-center gap-1.5 px-2.5 text-ui-xs whitespace-nowrap outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out",
-          "text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+          "text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
           "motion-reduce:transition-none",
           chipShrinkClass(props.caption),
           props.variant === "pill"

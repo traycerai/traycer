@@ -208,7 +208,7 @@ export function InlineTitleInput(props: {
       // sits in, which is where the touch-target size comes from.
       className={cn(
         className,
-        "self-stretch rounded-sm border-0 bg-transparent outline-hidden ring-1 ring-ring/60",
+        "self-stretch rounded-sm border-0 bg-transparent outline-hidden ring-1 ring-ring",
       )}
     />
   );

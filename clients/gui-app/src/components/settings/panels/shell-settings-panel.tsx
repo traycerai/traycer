@@ -970,7 +970,7 @@ function WslAgentCaption() {
           WSL applies to terminal tabs only
           <WslInstallDocsLink
             ariaLabel="Install Traycer in WSL"
-            className="rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            className="rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Info className="size-3" />
           </WslInstallDocsLink>
@@ -1077,7 +1077,7 @@ function WslUnavailableCaption(props: { readonly health: WslHealthValue }) {
             : "WSL has no Linux distribution — terminals won't start"}
           <WslInstallDocsLink
             ariaLabel="Install Traycer in WSL"
-            className="rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            className="rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Info className="size-3" />
           </WslInstallDocsLink>

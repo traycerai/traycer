@@ -348,7 +348,7 @@ export function Fixture() {
       },
       mode: () => scrollNode()?.dataset.scrollMode ?? null,
       pillShown: () => {
-        const pill = document.querySelector('[aria-label="Scroll to end"]');
+        const pill = document.querySelector("[data-chat-scroll-pill]");
         return pill !== null && pill.getAttribute("aria-hidden") !== "true";
       },
       rowTop: (messageId) => {

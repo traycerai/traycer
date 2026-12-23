@@ -458,7 +458,7 @@ function CreditOfferTimeLeft(props: { readonly endsAt: string }): ReactNode {
       {/* A button only so a keyboard can reach it and open the exact end. */}
       <button
         type="button"
-        className="inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-ui-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        className="inline-flex cursor-help items-center gap-1 whitespace-nowrap rounded-sm text-ui-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="credits-offer-time-left"
       >
         <Timer aria-hidden className="size-3.5" />
@@ -487,7 +487,7 @@ function AddCreditsButton(props: {
           }
         })();
       }}
-      className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       Add credits
       <ExternalLink className="size-3" />

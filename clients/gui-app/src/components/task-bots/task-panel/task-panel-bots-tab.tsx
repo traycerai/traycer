@@ -1455,7 +1455,7 @@ function TaskBotRow(props: {
                   <button
                     type="button"
                     className={cn(
-                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                      "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-2 focus-visible:before:ring-ring",
                       props.unread && UNREAD_NAME_CLASS,
                       cursorClass,
                     )}
@@ -1715,7 +1715,7 @@ function TaskThreadRow(props: {
           THREAD_ROW_BODY_CLASS,
           THREAD_ROW_MENU_ROOM_CLASS,
           inDrawer && "pe-10",
-          "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          "hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring",
           SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
           threadToneClass(props.unread),
           inFront && !props.outranked && "bg-foreground/6",
@@ -1861,7 +1861,7 @@ function TeammateBotThreadRow(props: {
       className={cn(
         props.elbow,
         THREAD_ROW_BODY_CLASS,
-        "w-full text-foreground/75 hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+        "w-full text-foreground/75 hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring",
         inFront && "bg-foreground/6",
       )}
       onClick={() => {

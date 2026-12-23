@@ -37,7 +37,7 @@ export function FilterOption(props: {
       role="checkbox"
       aria-checked={props.checked}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
         props.checked && "bg-accent/60",
       )}
       onClick={props.onToggle}

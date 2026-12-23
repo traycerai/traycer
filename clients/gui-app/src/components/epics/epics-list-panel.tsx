@@ -2194,7 +2194,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
       aria-label={`Select ${displayTitle}`}
       data-testid="epics-list-row-select"
       className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
         checkboxVisibilityClass,
         canDeleteItem ? "cursor-pointer" : "cursor-not-allowed",
         isSelected && canDeleteItem
@@ -2269,7 +2269,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
             {...historyRowDeletingLinkProps(isDeleteInFlight)}
             data-history-row-target=""
             className={cn(
-              "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
               isDeleteInFlight && "cursor-not-allowed",
             )}
           />
@@ -2504,7 +2504,7 @@ function HistoryRowSweepControl(props: {
           aria-label={`No worktrees to sweep for ${props.displayTitle}`}
           data-history-row-action=""
           data-testid="epics-list-row-sweep-disabled"
-          className="absolute right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
+          className="absolute right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -2567,7 +2567,7 @@ function HistorySelectionOverlay(props: {
         aria-label={`Toggle selection for ${historyItemDisplayTitle(props.item)}`}
         aria-describedby={props.describedById}
         data-history-row-target=""
-        className="absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={props.onToggleSelection}
         onKeyDown={props.onRowKeyDown}
       />
@@ -2583,7 +2583,7 @@ function HistorySelectionOverlay(props: {
           aria-describedby={props.describedById}
           data-history-row-target=""
           {...{ [ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE]: "" }}
-          className="absolute inset-0 cursor-not-allowed rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="absolute inset-0 cursor-not-allowed rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={props.onBlockUnavailableDelete}
           onKeyDown={props.onRowKeyDown}
         />
@@ -2630,7 +2630,7 @@ function HistoryRowDeleteControl(props: {
           aria-label={`Cannot delete ${historyItemDisplayTitle(props.item)}`}
           data-history-row-action=""
           data-testid="epics-list-row-delete-disabled"
-          className="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
+          className="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
           onClick={props.onBlockUnavailableDelete}
         >
           <Trash2 className="size-4" />

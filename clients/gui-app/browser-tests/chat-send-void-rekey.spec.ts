@@ -195,9 +195,7 @@ test.describe("a following reader", () => {
         readonly pillShown: boolean;
       }> = [];
       const sample = (): void => {
-        const pill = document.querySelector(
-          'button[aria-label="Scroll to end"]',
-        );
+        const pill = document.querySelector("button[data-chat-scroll-pill]");
         frames.push({
           following: document.body.dataset.following,
           // The pill is `aria-hidden` for as long as it is hidden.

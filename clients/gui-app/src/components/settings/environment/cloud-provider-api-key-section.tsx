@@ -175,7 +175,7 @@ function CloudProviderApiKeyControls(props: {
           onClick={() => {
             void openLink(dashboardUrl, "docs", null);
           }}
-          className="inline-flex w-fit items-center gap-1.5 rounded text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
+          className="inline-flex w-fit items-center gap-1.5 rounded text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
           Create an API key
           <ExternalLink className="size-3" />

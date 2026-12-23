@@ -641,7 +641,7 @@ function CardBotRow(props: {
         type="button"
         data-testid="task-hover-card-bot"
         className={cn(
-          "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring",
           // The + takes room at the end, so the state stays in sight beside it.
           props.startsThreads &&
             (inDrawer
@@ -726,7 +726,7 @@ function CardLinkRow(props: {
   return (
     <button
       type="button"
-      className="flex min-h-9.5 min-w-0 items-center gap-2 px-3 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="flex min-h-9.5 min-w-0 items-center gap-2 px-3 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring"
       onClick={props.onClick}
     >
       {props.icon}

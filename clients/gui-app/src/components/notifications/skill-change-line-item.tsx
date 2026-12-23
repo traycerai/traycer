@@ -59,7 +59,7 @@ export function SkillChangeLineItem(props: {
       onKeyDown={onRowKeyDown}
       data-testid="skill-change-line"
       data-notification-id={skillChangeFeedId(line)}
-      className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 outline-none hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
+      className="relative flex items-start gap-2.5 py-2.5 pr-4 pl-6 outline-none hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
     >
       <span
         aria-hidden
@@ -74,7 +74,7 @@ export function SkillChangeLineItem(props: {
       <button
         type="button"
         onClick={() => props.onOpen(line)}
-        className="min-w-0 flex-1 rounded-sm text-left text-ui-sm leading-snug font-semibold wrap-anywhere text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="min-w-0 flex-1 rounded-sm text-left text-ui-sm leading-snug font-semibold wrap-anywhere text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {line.text}
       </button>

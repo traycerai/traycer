@@ -246,7 +246,7 @@ export function ChatAccumulatedChangesPanel(
             ) : (
               <RotateCcw className="size-3" aria-hidden />
             )}
-            Undo all
+            <span className="@max-[22rem]/changes:sr-only">Undo all</span>
           </Button>
         </span>
       </TooltipWrapper>
@@ -336,7 +336,7 @@ export function ChatAccumulatedChangesPanel(
         data-testid="accumulated-changes-panel"
         variant="panel"
       >
-        <div className="flex items-stretch">
+        <div className="@container/changes flex items-stretch">
           <CollapsibleTrigger
             className="group/acc flex min-w-0 flex-1 items-center text-left"
             variant="panel"
@@ -366,10 +366,15 @@ export function ChatAccumulatedChangesPanel(
                 className={undefined}
                 testId={undefined}
               />{" "}
-              {fileCount === 1 ? "file changed" : "files changed"}
+              <span className="@max-[13rem]/changes:sr-only">
+                {fileCount === 1 ? "file changed" : "files changed"}
+              </span>
             </span>
-            <DiffLineDeltas counts={totals} className={undefined} rolling />
-            <span aria-hidden className="flex-1" />
+            <DiffLineDeltas
+              counts={totals}
+              className="@max-[13rem]/changes:hidden"
+              rolling
+            />
           </CollapsibleTrigger>
           <div className="flex shrink-0 items-center gap-1 pr-1.5">
             {actions}

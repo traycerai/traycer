@@ -38,7 +38,7 @@ const AGENT_WORKTREES_SET = "config.worktrees.set";
 
 /** Same shell as the automatic-cleanup chip beside it. */
 const AGENT_WORKTREES_CHIP_CLASS =
-  "inline-flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 px-2.5 py-1 text-ui-xs text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+  "inline-flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 px-2.5 py-1 text-ui-xs text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const POLICY_OPTIONS: ReadonlyArray<{
   readonly value: AgentWorktreeCreatePolicy;

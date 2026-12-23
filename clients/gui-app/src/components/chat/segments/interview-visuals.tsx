@@ -195,7 +195,7 @@ export function InterviewQuestionPager(props: {
 // is underneath and the next option is 6px away, so a 44px box would steal
 // taps from the two things a finger is far more likely to be aiming at.
 const DETAILS_BUTTON_CLASS =
-  "relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/40";
+  "relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:bg-foreground/8 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function InterviewOptionDetailsButton(props: {
   readonly label: string;

@@ -12,7 +12,7 @@ export const builtinPalettes: Partial<
     light: {
       primary: "oklch(0.645 0.246 16.439)",
       "primary-foreground": "oklch(0.969 0.015 12.422)",
-      ring: "oklch(0.645 0.246 16.439)",
+      ring: "oklch(0.6 0.246 16.439)",
       "term-ansi-blue": "var(--primary)",
       "term-ansi-bright-blue": "var(--primary)",
     },
@@ -60,7 +60,7 @@ export const builtinPalettes: Partial<
     light: {
       primary: "oklch(0.648 0.15 160.19)",
       "primary-foreground": "oklch(0.982 0.018 155.826)",
-      ring: "oklch(0.648 0.15 160.19)",
+      ring: "oklch(0.56 0.15 160.19)",
       "term-ansi-blue": "var(--primary)",
       "term-ansi-bright-blue": "var(--primary)",
     },
@@ -76,7 +76,7 @@ export const builtinPalettes: Partial<
     light: {
       primary: "oklch(0.705 0.213 47.604)",
       "primary-foreground": "oklch(0.98 0.016 73.684)",
-      ring: "oklch(0.705 0.213 47.604)",
+      ring: "oklch(0.6 0.213 47.604)",
       "term-ansi-blue": "var(--primary)",
       "term-ansi-bright-blue": "var(--primary)",
     },
@@ -92,7 +92,7 @@ export const builtinPalettes: Partial<
     light: {
       primary: "oklch(0.656 0.241 354.308)",
       "primary-foreground": "oklch(0.971 0.014 343.198)",
-      ring: "oklch(0.656 0.241 354.308)",
+      ring: "oklch(0.6 0.241 354.308)",
       "term-ansi-blue": "var(--primary)",
       "term-ansi-bright-blue": "var(--primary)",
     },
@@ -956,7 +956,7 @@ export const baseThemeColors: Record<
     "info-foreground": "oklch(0.45 0.15 255)",
     border: "oklch(0.922 0 0)",
     input: "oklch(0.922 0 0)",
-    ring: "oklch(0.708 0 0)",
+    ring: "oklch(0.556 0 0)",
     // The far end of the reasoning slider's max gradient and the colour of
     // its glow: a hue the rest of the control is NOT, sitting mid-lightness
     // so it reads whichever end of the gradient `--primary` lands on.

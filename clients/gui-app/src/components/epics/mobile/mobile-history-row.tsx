@@ -503,7 +503,7 @@ function RowActivationOverlay(props: {
   // covering it would take every tap meant for the caret.
   if (props.isRenaming) return null;
   const overlayClassName =
-    "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+    "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring";
   if (props.selectionMode) {
     return (
       <button
@@ -558,7 +558,7 @@ function RowSelectionCheckbox(props: {
       aria-label={`Select ${props.displayTitle}`}
       data-testid="epics-list-row-select"
       className={cn(
-        "flex size-11 shrink-0 self-center items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex size-11 shrink-0 self-center items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
         // An `aria-disabled` control still matches `:active`, so the press has
         // to be suppressed explicitly or the row tints for a tap that does
         // nothing.
@@ -633,7 +633,7 @@ function RowActionTray(props: {
             data-testid={`epics-list-row-tray-${action.kind}`}
             style={{ width: `${TRAY_ACTION_PX}px` }}
             className={cn(
-              "flex shrink-0 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+              "flex shrink-0 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               action.unavailableReason === null &&
                 action.disabled !== true &&
                 "active:press-scrim",

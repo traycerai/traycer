@@ -70,7 +70,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       {showTopControls ? (
         <div className="flex shrink-0 items-center gap-1.5">
           {presentation.searchVisible ? (
-            <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+            <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring">
               <Search
                 className="size-3.5 shrink-0 text-muted-foreground"
                 aria-hidden
@@ -109,7 +109,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
               data-testid="hosts-differs-toggle"
               onClick={props.onToggleDiffers}
               className={cn(
-                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 props.differs
                   ? "border-primary/40 bg-primary/15 text-foreground"
                   : "border-border/60 bg-transparent text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
@@ -410,7 +410,7 @@ function HostRowButton(props: {
       aria-current={props.selected ? "true" : undefined}
       onClick={props.onSelect}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         props.selected
           ? "bg-accent font-semibold text-accent-foreground"
           : "font-medium text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",

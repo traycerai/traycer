@@ -224,7 +224,7 @@ export function PrRow(props: {
           className={cn(
             "relative flex min-w-0 flex-col gap-1.5 py-2.5 pr-3 pl-3 text-left transition-colors",
             clickable &&
-              "cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none",
+              "cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none",
             // Selection reads as a WASH plus the rail's active bar, not the solid
             // `bg-accent` fill a chat/terminal row uses. Those rows are one line
             // of plain text, so a flat fill costs nothing; this row carries the

@@ -47,7 +47,7 @@ export function VariablePhoneRow(props: {
       type="button"
       disabled={props.disabled}
       onClick={props.onEdit}
-      className="flex w-full min-w-0 items-center gap-3 rounded-md px-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 disabled:opacity-50"
+      className="flex w-full min-w-0 items-center gap-3 rounded-md px-3 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8 disabled:opacity-50"
     >
       {content}
     </button>

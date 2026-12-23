@@ -378,7 +378,7 @@ function ShareOnXDialogContent(props: ShareOnXDialogProps): ReactNode {
                   }
                   disabled={opening}
                   onClick={() => selectLine(line, position)}
-                  className="rounded-lg border border-border p-3 text-left text-ui-sm text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                  className="rounded-lg border border-border p-3 text-left text-ui-sm text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                 >
                   <span className="line-clamp-2">
                     {edits[line.id] ?? line.text}
@@ -527,7 +527,7 @@ function ShareImageTile(props: {
         aria-label={label}
         disabled={props.disabled}
         onClick={props.onSelect}
-        className="overflow-hidden rounded-md bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none"
+        className="overflow-hidden rounded-md bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none"
       >
         {props.src === null ? null : (
           <img

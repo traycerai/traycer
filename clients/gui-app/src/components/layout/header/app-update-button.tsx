@@ -148,7 +148,7 @@ function AppUpdateControl(props: {
         data-testid="app-update-row"
         onClick={view.onClick}
         className={cn(
-          "flex w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:hover:bg-transparent [-webkit-app-region:no-drag]",
+          "flex w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring disabled:hover:bg-transparent [-webkit-app-region:no-drag]",
           blocked ? "min-h-8 py-1.5" : "h-8",
         )}
       >

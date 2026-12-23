@@ -151,6 +151,8 @@ export function CurrentTasksSection(): ReactNode {
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useWholeRowHeight(sectionRef, listRef);
   const onRowKeyDown = useCurrentTaskFocus(sectionRef, historyRef);
   const epicIds = useMemo(
     () =>
@@ -184,7 +186,7 @@ export function CurrentTasksSection(): ReactNode {
           ref={sectionRef}
           data-testid="current-tasks-section"
           aria-labelledby={headingId}
-          className="mt-7 flex min-h-0 flex-col"
+          className="mt-7 flex min-h-0 flex-1 flex-col"
         >
           <div className="mb-3 flex shrink-0 items-center justify-between gap-3 px-1">
             <h2
@@ -207,60 +209,62 @@ export function CurrentTasksSection(): ReactNode {
               )}
             </button>
           </div>
-          <div className="min-h-0 overflow-y-auto">
-            {confirmedEmpty ? (
-              <div className="flex flex-col items-center gap-1.5 px-4 py-9 text-center">
-                <p className="text-ui-sm font-medium">No current tasks</p>
-                <p className="max-w-xl text-pretty text-ui-xs leading-relaxed text-muted-foreground">
-                  Pinned tasks, tasks in progress, and open tabs appear here.
-                  Start one above, or pin a task from History to keep it in
-                  reach.
-                </p>
-                <button
-                  type="button"
-                  onClick={openHistory}
-                  className="mt-2.5 rounded-sm bg-foreground/6 px-2.5 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
-                >
-                  View history
-                </button>
-              </div>
-            ) : (
-              <>
-                {isEmpty && isPending ? <EpicsListLoading /> : null}
-                <CurrentTaskGroup
-                  title="In progress"
-                  items={groups.inProgress}
-                  {...groupRowProps}
-                  notice={
-                    // Nothing has answered or failed while `pending`: a
-                    // cold start is still asking, which is no failure.
-                    activityCoverage === "fleet" ||
-                    activityCoverage === "pending"
-                      ? null
-                      : PARTIAL_ACTIVITY_NOTICE
-                  }
-                  onNoticeRetry={retryActivity}
-                />
-                <CurrentTaskGroup
-                  title="Pinned"
-                  items={groups.pinned}
-                  {...groupRowProps}
-                  notice={
-                    !isPending && !pinsComplete
-                      ? pinnedTasksUnavailableNotice(groups.pinned.length)
-                      : null
-                  }
-                  onNoticeRetry={null}
-                />
-                <CurrentTaskGroup
-                  title="Open"
-                  items={groups.open}
-                  {...groupRowProps}
-                  notice={null}
-                  onNoticeRetry={null}
-                />
-              </>
-            )}
+          <div ref={listRef} className="min-h-0 overflow-y-auto">
+            <div>
+              {confirmedEmpty ? (
+                <div className="flex flex-col items-center gap-1.5 px-4 py-9 text-center">
+                  <p className="text-ui-sm font-medium">No current tasks</p>
+                  <p className="max-w-xl text-pretty text-ui-xs leading-relaxed text-muted-foreground">
+                    Pinned tasks, tasks in progress, and open tabs appear here.
+                    Start one above, or pin a task from History to keep it in
+                    reach.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={openHistory}
+                    className="mt-2.5 rounded-sm bg-foreground/6 px-2.5 py-1.25 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                  >
+                    View history
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {isEmpty && isPending ? <EpicsListLoading /> : null}
+                  <CurrentTaskGroup
+                    title="In progress"
+                    items={groups.inProgress}
+                    {...groupRowProps}
+                    notice={
+                      // Nothing has answered or failed while `pending`: a
+                      // cold start is still asking, which is no failure.
+                      activityCoverage === "fleet" ||
+                      activityCoverage === "pending"
+                        ? null
+                        : PARTIAL_ACTIVITY_NOTICE
+                    }
+                    onNoticeRetry={retryActivity}
+                  />
+                  <CurrentTaskGroup
+                    title="Pinned"
+                    items={groups.pinned}
+                    {...groupRowProps}
+                    notice={
+                      !isPending && !pinsComplete
+                        ? pinnedTasksUnavailableNotice(groups.pinned.length)
+                        : null
+                    }
+                    onNoticeRetry={null}
+                  />
+                  <CurrentTaskGroup
+                    title="Open"
+                    items={groups.open}
+                    {...groupRowProps}
+                    notice={null}
+                    onNoticeRetry={null}
+                  />
+                </>
+              )}
+            </div>
           </div>
         </section>
       </NotificationIndicatorsProvider>
@@ -455,6 +459,37 @@ function useCurrentTaskWorktrees(
     epicIds,
   );
   return worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES;
+}
+
+/** Ends the scrolling list on a whole row, so none is cut at rest. */
+function useWholeRowHeight(
+  sectionRef: RefObject<HTMLElement | null>,
+  listRef: RefObject<HTMLDivElement | null>,
+): void {
+  useLayoutEffect(() => {
+    const section = sectionRef.current;
+    const list = listRef.current;
+    const content = list?.firstElementChild ?? null;
+    if (section === null || list === null || content === null) return;
+    const fit = (): void => {
+      const top = content.getBoundingClientRect().top;
+      const available =
+        section.getBoundingClientRect().bottom -
+        list.getBoundingClientRect().top;
+      const ends = [
+        content,
+        ...content.querySelectorAll("li, section > button"),
+      ]
+        .map((element) => element.getBoundingClientRect().bottom - top)
+        .filter((end) => end <= available);
+      list.style.maxHeight =
+        ends.length === 0 ? "" : `${Math.ceil(Math.max(...ends))}px`;
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(section);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [listRef, sectionRef]);
 }
 
 function pinnedTasksUnavailableNotice(pinnedCount: number): string {

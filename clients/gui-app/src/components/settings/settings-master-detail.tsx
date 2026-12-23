@@ -56,7 +56,7 @@ export function SettingsMasterDetail(props: {
       </nav>
       <div
         className={cn(
-          "flex min-w-0 flex-1 flex-col px-5 pt-5 md:min-h-0",
+          "flex min-w-0 flex-1 flex-col px-5 pt-5 md:min-h-0 md:pt-3.5",
           props.phoneDetailHidden && "max-md:hidden",
         )}
       >

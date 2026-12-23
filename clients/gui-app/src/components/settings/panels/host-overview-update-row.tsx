@@ -58,7 +58,7 @@ export function HostOverviewUpdateRow(snapshot: UpdateRowSnapshot): ReactNode {
       role="group"
       aria-label={snapshot.title}
       tabIndex={-1}
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border/40 px-4 py-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border/40 px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid={`${testId}-row`}
     >
       <div className="min-w-0 flex-1">

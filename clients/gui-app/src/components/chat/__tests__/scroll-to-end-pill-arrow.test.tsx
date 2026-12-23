@@ -14,33 +14,26 @@ afterEach(cleanup);
 function renderArrow(state: ScrollToEndPillState) {
   const onClick = vi.fn();
   const result = render(
-    <ScrollToEndPill
-      state={state}
-      onClick={onClick}
-      bottomOffsetPx={84}
-      variant="arrow"
-    />,
+    <ScrollToEndPill state={state} onClick={onClick} bottomOffsetPx={84} />,
   );
   return { ...result, onClick };
 }
 
-describe("ScrollToEndPill arrow variant", () => {
+describe("ScrollToEndPill", () => {
   it.each([
     [{ kind: "plain" }, "Jump to latest"],
-    [{ kind: "streaming", workingVerb: "Noodling" }, "Jump to latest"],
+    [{ kind: "streaming" }, "Jump to latest"],
     [{ kind: "new-reply" }, "New reply, jump to latest"],
   ] as const)("renders only the named arrow for %s", (state, name) => {
     renderArrow(state);
     const button = screen.getByRole("button", { name });
     expect(button.textContent).toBe("");
     expect(screen.getByTestId("scroll-to-end-pill-arrow")).toBeTruthy();
-    expect(screen.queryByTestId("scroll-to-end-pill-spinner")).toBeNull();
-    expect(screen.queryByTestId("scroll-to-end-pill-chevron")).toBeNull();
     expect(button.getAttribute("data-chat-scroll-pill-state")).toBe(state.kind);
     expect(
       Boolean(screen.queryByTestId("scroll-to-end-pill-new-reply-dot")),
     ).toBe(state.kind === "new-reply");
-    expect(button.classList.contains("size-8")).toBe(true);
+    expect(button.classList.contains("size-7")).toBe(true);
     expect(button.classList.contains("pointer-coarse:size-[44px]")).toBe(true);
     expect(
       Array.from(button.classList).some((className) =>
@@ -96,12 +89,7 @@ describe("ScrollToEndPill arrow variant", () => {
     const { onClick, rerender } = renderArrow({ kind: "plain" });
     const renderState = (state: ScrollToEndPillState): void => {
       rerender(
-        <ScrollToEndPill
-          state={state}
-          onClick={onClick}
-          bottomOffsetPx={84}
-          variant="arrow"
-        />,
+        <ScrollToEndPill state={state} onClick={onClick} bottomOffsetPx={84} />,
       );
     };
 

@@ -640,7 +640,7 @@ function NeedsApprovalRow(props: {
       <button
         type="button"
         onClick={props.onOpenReview}
-        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(8.5rem,18%)_minmax(0,min(15.5rem,28%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
+        className="grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(4.5rem,1fr)] items-center gap-x-2.5 gap-y-0.5 py-0.5 text-left text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring @min-[47.5rem]/approval:min-h-10 @min-[47.5rem]/approval:grid-cols-[min(8.5rem,18%)_minmax(0,min(15.5rem,28%))_minmax(0,1fr)_auto_auto] @min-[47.5rem]/approval:py-1.5"
       >
         <span
           className={cn(

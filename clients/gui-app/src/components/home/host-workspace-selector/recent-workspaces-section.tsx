@@ -69,7 +69,7 @@ export function RecentWorkspacesSection(props: {
             type="button"
             aria-disabled={empty}
             aria-label={`Recent folders, ${props.entries.length}`}
-            className="ms-auto inline-flex w-fit min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-ui-sm text-muted-foreground outline-none transition-[background-color,color] hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground [&[data-state=open]>svg]:rotate-90"
+            className="ms-auto inline-flex w-fit min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-ui-sm text-muted-foreground outline-none transition-[background-color,color] hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground [&[data-state=open]>svg]:rotate-90"
           >
             <ChevronRight
               className="size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none"

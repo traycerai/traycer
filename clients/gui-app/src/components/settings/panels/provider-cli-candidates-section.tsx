@@ -540,7 +540,7 @@ function CliBinaryMissingNotice({
             event.preventDefault();
             void openLink(installGuideUrl, "docs", null);
           }}
-          className="mt-1 inline-flex text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 rounded"
+          className="mt-1 inline-flex text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
         >
           {providerLabel} installation guide
         </a>
@@ -1420,7 +1420,7 @@ function ExternalCandidatePathCell({
             ref={advisoryRef}
             type="button"
             aria-label="Why this PATH binary is not used automatically"
-            className="shrink-0 rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            className="shrink-0 rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Info className="size-3.5" aria-hidden="true" />
           </button>
@@ -1509,7 +1509,7 @@ function VersionMenuTrigger({
           ref={triggerRef}
           type="button"
           aria-label={`${data.packDisplayName} version`}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </button>

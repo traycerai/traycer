@@ -157,10 +157,6 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
-import {
-  pickWorkingVerb,
-  WorkingVerbContext,
-} from "@/components/chat/working-verb";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
@@ -8668,10 +8664,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!turnRunning) followLatchRef.current?.reconcileTurnAtRest();
   }, [turnRunning]);
   useStopReadingOnNewReply(instanceId, lastAssistantMessage?.id ?? null);
-  const contextWorkingVerb = use(WorkingVerbContext);
-  const workingVerb =
-    contextWorkingVerb ??
-    pickWorkingVerb(lastAssistantMessage?.workingVerbSeed ?? taskId);
   // Behavior contract: pill visibility mirrors the latch's single live
   // follow authority: immediate hide at the edge and immediate show on the
   // first confirmed reader departure.
@@ -8679,7 +8671,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     visible: showScrollToBottom,
     turnRunning,
     unseenCompletion: hasUnseenTurnCompletion,
-    workingVerb,
   });
   // The rail navigates the transcript, which an open-as-chat view covers; it
   // would float over that view (z-40), so it steps aside until the view closes.
@@ -8828,9 +8819,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       state={scrollToEndPillState}
                       onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
-                      // A bot's conversation says what the bot is doing in
-                      // its working line; its button is only an arrow.
-                      variant={courierSkin ? "arrow" : "words"}
                     />
                   ) : null}
                 </div>

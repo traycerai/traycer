@@ -176,7 +176,7 @@ function ReferenceChipButton(props: {
         data-quote-exclude=""
         className={cn(
           "mx-px inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 align-baseline text-ui-sm font-medium text-foreground/90 no-underline",
-          "transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+          "transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
           // Affordance: whole pill is the drag surface -
           // grab cursor + a subtle border/ring emphasis on hover, no inline grip.
           drag !== null &&

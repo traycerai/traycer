@@ -383,7 +383,7 @@ test.describe("the transcript's jump pill over the row", () => {
     await openComposer(page, "?focus-row");
     await page.mouse.move(300, 70);
     await page.mouse.wheel(0, -200);
-    const pill = page.getByRole("button", { name: "Scroll to end" });
+    const pill = page.getByRole("button", { name: "Jump to latest" });
     await expect(pill).toBeVisible();
     await nextFrames(page, 2);
     return pill;

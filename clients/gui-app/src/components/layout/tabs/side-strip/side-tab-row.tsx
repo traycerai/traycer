@@ -44,6 +44,7 @@ import {
   SIDE_TAB_TILE_ACTIVE_CLASS,
   SIDE_TAB_TILE_CLASS,
   SIDE_TAB_TILE_HOVER_CLASS,
+  SELECTED_NAME_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
   sideTabNameToneClass,
@@ -293,7 +294,7 @@ export function SideTabRow(props: SideTabRowProps) {
           pulse.onAnimationEnd(event);
         }}
         className={cn(
-          "group/side-tab relative flex items-center outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          "group/side-tab relative flex items-center outline-none select-none focus-visible:ring-2 focus-visible:ring-ring",
           collapsed
             ? cn(SIDE_TAB_TILE_CLASS, "shrink-0 justify-center self-center")
             : expandedBox(props.shape, props.section),
@@ -609,7 +610,7 @@ function DisclosureChevron(props: { readonly disclosure: SideTabDisclosure }) {
           // A keyboard click has no pointer position or click count.
           disclosure.onToggle(event.detail > 0);
         }}
-        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ChevronRight
           aria-hidden
@@ -639,6 +640,7 @@ function ExpandedContent(
       data-testid="side-tab-title"
       className={cn(
         SIDE_TAB_TITLE_CLASS,
+        { [SELECTED_NAME_CLASS]: props.active },
         "flex min-w-0 items-center",
         detail === null && "flex-1",
         props.unread !== null &&

@@ -268,7 +268,7 @@ test.describe("the phone strip's open tabs", () => {
     await openPhoneSceneStrip(page, "&replies=1");
 
     for (const id of ["staging", "onboarding", "migration"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "500");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
     }
     for (const id of ["react", "launch", "release"]) {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
@@ -442,7 +442,7 @@ test.describe.skip("the phone strip's sectioned open tabs", () => {
     await openPhoneStrip(page, "&replies=1");
 
     for (const id of ["staging", "onboarding", "migration"]) {
-      await expect(titleText(page, id)).toHaveCSS("font-weight", "500");
+      await expect(titleText(page, id)).toHaveCSS("font-weight", "400");
     }
     for (const id of ["react", "launch", "release"]) {
       await expect(titleText(page, id)).toHaveCSS("font-weight", "700");
@@ -670,6 +670,6 @@ test("bolds task names with unread replies in the desktop list", async ({
     "Onboarding copy",
     "Host watcher fix",
   ]) {
-    await expect(title(name)).toHaveCSS("font-weight", "500");
+    await expect(title(name)).toHaveCSS("font-weight", "400");
   }
 });

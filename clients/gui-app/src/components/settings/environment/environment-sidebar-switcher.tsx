@@ -244,7 +244,7 @@ function EnvironmentGroup(
             setPick(returnTarget.pick);
             clearAfterSwitch();
           }}
-          className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="mx-3 inline-flex min-w-0 items-center gap-1 rounded py-1 text-ui-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
           <StartTruncatedText className="min-w-0 truncate">
@@ -375,7 +375,7 @@ function useSwitcherDisplay(input: {
 }
 
 const CARD_CLASS =
-  "mb-1 flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-foreground/5 px-2 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  "mb-1 flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-foreground/5 px-2 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function EnvironmentDirectoryAction(props: {
   readonly mode: SettingsSidebarMode;
@@ -396,7 +396,7 @@ function EnvironmentDirectoryAction(props: {
           CARD_CLASS,
           "aria-[current=page]:border-primary/40 aria-[current=page]:bg-accent",
         )
-      : "rounded py-1 text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:text-primary",
+      : "rounded py-1 text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:text-primary",
   };
   function prepare(): void {
     props.onPrepareOpen(section);

@@ -976,7 +976,7 @@ function isScrollToEndPillVisible(
   const record = queryHostedRecord(container, instanceId);
   if (record === null) return false;
   const pill = within(record).queryByRole<HTMLButtonElement>("button", {
-    name: "Scroll to end",
+    name: /jump to latest/i,
   });
   if (pill === null) return false;
   return (
@@ -2931,7 +2931,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
     const pill = within(
       hostedRecord(container, CHAT_TRACKED.instanceId),
-    ).getByRole("button", { name: "Scroll to end" });
+    ).getByRole("button", { name: /jump to latest/i });
     const geometry = observeScrollGeometryReads(scrollNode);
 
     act(() => {
@@ -2959,7 +2959,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await advanceLegendListTime(PILL_SHOW_DEBOUNCE_MS + 40);
     const pill = within(
       hostedRecord(container, CHAT_TRACKED.instanceId),
-    ).getByRole("button", { name: "Scroll to end" });
+    ).getByRole("button", { name: /jump to latest/i });
     act(() => {
       fireEvent.click(pill);
     });
@@ -3107,7 +3107,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     const record = hostedRecord(container, CHAT_TRACKED.instanceId);
     const insetBelowPill = (): string => {
       const pill = record.querySelector<HTMLElement>(
-        'button[aria-label="Scroll to end"]',
+        "button[data-chat-scroll-pill]",
       );
       expect(pill).not.toBeNull();
       return pill?.style.bottom ?? "";

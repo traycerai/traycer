@@ -201,7 +201,7 @@ function SweepHostChip(props: {
               props.disabled
                 ? "cursor-not-allowed opacity-60"
                 : "hover:bg-foreground/5 hover:text-foreground",
-              "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
           >
             <Monitor className="size-3.5 shrink-0" aria-hidden />

@@ -57,7 +57,7 @@ export function ProviderRailControls(props: {
   // pins Escape reaching a real Dialog untouched.
 
   return (
-    <div className="flex shrink-0 items-center gap-1 px-2 pt-2 pb-1">
+    <div className="flex shrink-0 items-center gap-1 px-2 pt-2.75 pb-1">
       <InputGroup className="h-7 min-w-0 flex-1">
         <InputGroupAddon align="inline-start">
           <Search className="size-3.5" aria-hidden />

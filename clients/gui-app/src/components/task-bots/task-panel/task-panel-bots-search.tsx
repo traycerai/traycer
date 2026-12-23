@@ -831,7 +831,7 @@ function ResultRowView(
         <button
           type="button"
           disabled={!openable}
-          className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
           onClick={() => {
             onOpen(subject, match === null ? null : match.best);
           }}

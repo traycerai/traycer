@@ -2127,7 +2127,7 @@ function SidebarRowCheckbox(props: {
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none flex size-4 items-center justify-center rounded-sm border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-ring/50",
+          "pointer-events-none flex size-4 items-center justify-center rounded-sm border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-ring",
           isSelected
             ? "border-primary bg-primary text-primary-foreground"
             : "border-border bg-background text-transparent peer-hover:border-foreground",

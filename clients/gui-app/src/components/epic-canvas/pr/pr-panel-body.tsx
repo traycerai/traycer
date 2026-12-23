@@ -446,7 +446,7 @@ function PrRepoGroupSection(props: {
         // Reads as a section label rather than a row: small and muted puts
         // it in a different register from the PR titles below it, so the two
         // are never scanned as the same kind of thing.
-        className="flex w-full min-w-0 items-center gap-1.5 px-3 py-1 text-left text-ui-xs font-medium text-muted-foreground transition-colors enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="flex w-full min-w-0 items-center gap-1.5 px-3 py-1 text-left text-ui-xs font-medium text-muted-foreground transition-colors enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
         data-testid="pr-repo-group-header"
       >
         <ChevronRight

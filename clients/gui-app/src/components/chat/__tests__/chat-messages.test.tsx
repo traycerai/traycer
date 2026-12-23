@@ -615,7 +615,7 @@ async function waitForNavigationSettle(): Promise<void> {
 
 function queryScrollToEndPill(): HTMLButtonElement | null {
   return screen.queryByRole<HTMLButtonElement>("button", {
-    name: "Scroll to end",
+    name: /jump to latest/i,
   });
 }
 
@@ -1843,7 +1843,7 @@ describe("ChatMessages scroll policy", () => {
       await enterFreeScrollingAwayFromEnd();
       await waitForPillVisible();
 
-      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      fireEvent.click(screen.getByRole("button", { name: /jump to latest/i }));
       expect(isJumpPillVisible()).toBe(false);
     });
 
@@ -1872,7 +1872,7 @@ describe("ChatMessages scroll policy", () => {
           return Promise.resolve();
         });
 
-      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      fireEvent.click(screen.getByRole("button", { name: /jump to latest/i }));
       expect(node.dataset.scrollMode).toBe("following-end");
       expect(isJumpPillVisible()).toBe(false);
 
@@ -3599,7 +3599,9 @@ describe("ChatMessages scroll policy", () => {
       // this point the newer animated operation's generation is the only
       // source of freeze ownership, isolating exactly what this pin exercises.
       act(() => {
-        fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+        fireEvent.click(
+          screen.getByRole("button", { name: /jump to latest/i }),
+        );
       });
       const ownedScrollNode = getScrollNode();
       ownedScrollNode.scrollTop = maxScrollTopFor(ownedScrollNode);
@@ -3910,7 +3912,7 @@ describe("ChatMessages scroll policy", () => {
       // element has no accessible name, so it is found by its label attribute.
       const pill = (): HTMLButtonElement => {
         const node = document.querySelector<HTMLButtonElement>(
-          'button[aria-label="Scroll to end"]',
+          "button[data-chat-scroll-pill]",
         );
         if (node === null) throw new Error("scroll-to-end pill is missing");
         return node;
@@ -7847,7 +7849,9 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
 
       act(() => {
-        fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+        fireEvent.click(
+          screen.getByRole("button", { name: /jump to latest/i }),
+        );
       });
       await waitFor(() => {
         expect(isJumpPillVisible()).toBe(false);
@@ -7868,7 +7872,9 @@ describe("ChatMessages scroll policy", () => {
       await waitForPillVisible();
 
       act(() => {
-        fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+        fireEvent.click(
+          screen.getByRole("button", { name: /jump to latest/i }),
+        );
       });
       // Longer than three settles, the tail grows on every frame.
       let streamed: ReadonlyArray<ChatMessageModel> = baseMessages;
@@ -7937,7 +7943,9 @@ describe("ChatMessages scroll policy", () => {
       // scrollToEnd path) so mode flips via the explicit go-live action,
       // matching the contract's "clicking the pill ... resumes follow".
       act(() => {
-        fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+        fireEvent.click(
+          screen.getByRole("button", { name: /jump to latest/i }),
+        );
       });
       await waitFor(
         () => {
@@ -17119,18 +17127,18 @@ describe("ChatMessages scroll policy", () => {
         releasePin?.();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      fireEvent.click(screen.getByRole("button", { name: /jump to latest/i }));
 
       expect(currentSliceKeys()).toContain("message-0");
       expect(currentSliceKeys()).not.toContain("message-39");
       expect(
-        screen.getByRole("button", { name: "Scroll to end" }),
+        screen.getByRole("button", { name: /jump to latest/i }),
       ).toBeTruthy();
 
       act(() => {
         releasePin?.();
       });
-      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      fireEvent.click(screen.getByRole("button", { name: /jump to latest/i }));
 
       expect(currentSliceKeys()).toContain("message-39");
       expect(currentSliceKeys()).not.toContain("message-0");
@@ -17268,7 +17276,7 @@ describe("ChatMessages scroll policy", () => {
         releaseOtherPin?.();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      fireEvent.click(screen.getByRole("button", { name: /jump to latest/i }));
 
       expect(currentSliceKeys()).toContain("message-39");
       expect(currentSliceKeys()).not.toContain("message-0");

@@ -83,7 +83,7 @@ export const SIDE_TAB_TWO_LINE_TRAILING_CLASS = "mt-1.75 self-start";
 export const SIDE_STRIP_GROUND_FILL_CLASS = "bg-canvas md:bg-shell-ground";
 /** A section header's button: the "Tasks" label's type, as a full-width row. */
 export const SIDE_STRIP_SECTION_HEADER_CLASS =
-  "group/side-section flex w-full shrink-0 items-center gap-1 rounded-md px-2 pt-2 pb-1 text-start text-ui-xs font-medium outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]";
+  "group/side-section flex w-full shrink-0 items-center gap-1 rounded-md px-2 pt-2 pb-1 text-start text-ui-xs font-medium outline-none select-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]";
 /**
  * The live list's section header sticks to the top of the list in the strip's
  * own ground, so the rows that scroll under it are hidden and the header of the
@@ -137,21 +137,23 @@ export const SIDE_TAB_LEADING_CLASS = "size-4 me-2";
  */
 export const SIDE_FIXED_ROW_ICON_CLASS = "size-4 me-2";
 export const SIDE_FIXED_ROW_TONE = { title: "normal", detail: null } as const;
-export const SIDE_TAB_TITLE_CLASS = "text-ui-sm leading-4.5 font-medium";
+export const SIDE_TAB_TITLE_CLASS = "text-ui-sm leading-4.5";
+/** The name of the row whose task or tab is on screen. */
+export const SELECTED_NAME_CLASS = "font-medium";
 /**
  * The weight of a name a bot has sent the person an unread message under:
  * a task's, a nested bot's or thread's in the strip, a bot's in the Bots panel.
  */
 export const UNREAD_NAME_CLASS = "font-bold";
 /**
- * The tone a read task name rests in, so the unread names stand out: a step
- * from the foreground towards the muted tone, which keeps a read name at 4.5:1 or
+ * The tone a read task name rests in, so the unread names stand out: halfway
+ * from the muted tone to the foreground, which keeps a read name at 4.5:1 or
  * more on the list's ground wherever the foreground itself is.
  * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
  * preset.
  */
 const READ_NAME_TONE_CLASS =
-  "text-[color-mix(in_oklab,var(--muted-foreground)_20%,var(--foreground))]";
+  "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under
  * the pointer, held by a finger (`useTouchPress`), holds keyboard focus, or is
@@ -280,7 +282,7 @@ export const TASK_ROW_STATE_WORD_CLASS =
  */
 export const STRIP_AGENT_ROW_CLASS = cn(
   "flex h-6.5 w-full min-w-0 items-center gap-2 rounded-md px-2 text-start text-ui-xs text-muted-foreground outline-none select-none",
-  "transition-colors duration-100 ease-[ease] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]",
+  "transition-colors duration-100 ease-[ease] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]",
   SIDE_TAB_TILE_HOVER_CLASS,
 );
 /**

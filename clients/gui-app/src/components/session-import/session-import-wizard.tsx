@@ -970,7 +970,7 @@ function ScanWindowSelect(props: {
           SCOPE_PILL_SHAPE,
           "py-0 data-[size=default]:h-6",
           "text-muted-foreground hover:bg-foreground/6 hover:text-foreground dark:bg-transparent dark:hover:bg-foreground/6",
-          "focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3.5",
+          "focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5",
           tone.border,
         )}
       >
@@ -1106,7 +1106,7 @@ function ProviderPill(props: {
       data-harness={provider.harness}
       onClick={() => onToggle(provider.harness)}
       className={cn(
-        "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+        "inline-flex min-w-0 items-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
         SCOPE_PILL_SHAPE,
         provider.enabled ? tone.pillOn : tone.pillOff,
       )}
@@ -1282,7 +1282,7 @@ function SessionImportSelectAll(props: {
           })
         }
         className={cn(
-          "flex shrink-0 items-center rounded-md border-x border-transparent px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+          "flex shrink-0 items-center rounded-md border-x border-transparent px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
           view.visibleSelectionKeys.length > 0 && tone.rowHover,
         )}
       >

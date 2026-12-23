@@ -285,12 +285,12 @@ test("End from deep in history goes to the latest and follows", async ({
   await expectAtLatest(page, lastRow);
 });
 
-test("the Scroll to end pill goes to the latest and follows", async ({
+test("the Jump to latest button goes to the latest and follows", async ({
   page,
 }) => {
   const lastRow = await openMounted(page, false, TURNS, HEIGHT_CAP);
   await wheelIntoHistory(page, FIRST_ROW);
-  const pill = page.locator('[aria-label="Scroll to end"]');
+  const pill = page.locator("[data-chat-scroll-pill]");
   await expect(pill).toBeVisible();
   await pill.click();
   await expectAtLatest(page, lastRow);

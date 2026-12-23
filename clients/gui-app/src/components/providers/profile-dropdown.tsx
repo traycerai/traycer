@@ -323,7 +323,7 @@ function ProfileDropdownView({
               triggerIdentity,
               triggerProfile?.enabled ?? true,
             )}
-            className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
+            className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
           >
             <ProfileTriggerContents
               profile={triggerProfile}

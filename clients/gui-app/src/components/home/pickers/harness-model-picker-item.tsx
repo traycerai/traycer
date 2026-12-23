@@ -70,7 +70,7 @@ export function HarnessModelPickerItem(props: HarnessModelPickerItemProps) {
         data-active={active}
         data-selected={selected}
         className={cn(
-          "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+          "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           // Hover/keyboard active: subtle, transient feedback.
           active && "bg-accent/30",
           // Selected: the prominent persistent state (matches the primary Check).

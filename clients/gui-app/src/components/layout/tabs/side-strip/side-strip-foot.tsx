@@ -268,7 +268,7 @@ function AccountRowButton(
       aria-label={collapsed ? "Open user menu" : undefined}
       {...buttonProps}
       className={cn(
-        "flex min-w-0 shrink-0 items-center text-left outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-foreground/8",
+        "flex min-w-0 shrink-0 items-center text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-foreground/8",
         SIDE_TAB_HOVER_CLASS,
         collapsed
           ? cn(SIDE_STRIP_NAV_TILE_CLASS, "justify-center")

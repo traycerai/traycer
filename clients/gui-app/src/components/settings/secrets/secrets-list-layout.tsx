@@ -80,7 +80,7 @@ export function SecretsListRowOpener(props: {
   return (
     <button
       type="button"
-      className="col-[1/3] row-start-1 flex min-h-11 min-w-0 items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default sm:gap-3"
+      className="col-[1/3] row-start-1 flex min-h-11 min-w-0 items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default sm:gap-3"
       aria-expanded={props.expanded}
       aria-label={props.ariaLabel}
       disabled={props.disabled}

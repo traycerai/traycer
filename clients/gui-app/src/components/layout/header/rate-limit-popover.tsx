@@ -1292,7 +1292,7 @@ function RateLimitHostUnavailableNotice({
         <button
           type="button"
           onClick={scope.returnToActive}
-          className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="rate-limit-host-return-to-active"
         >
           Show the connected computer
@@ -1477,7 +1477,7 @@ function RateLimitRail({
           type="button"
           aria-label="Status bar settings"
           onClick={openStatusBarSettings}
-          className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Settings className="size-4" />
         </button>
@@ -1519,7 +1519,7 @@ function RailTab({
         // to `text-foreground`; a brand `HarnessIcon` ignores text colour, so a
         // provider tab had no visible cue at all.
         className={cn(
-          "relative flex size-8 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+          "relative flex size-8 shrink-0 items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           selected
             ? "bg-primary/10 text-foreground shadow-sm ring-1 ring-primary/25 hover:bg-primary/15"
             : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
@@ -2570,7 +2570,7 @@ function ManageProviderLink({
       type="button"
       aria-label={`Manage provider: ${providerDisplayName(providerId)}`}
       onClick={() => onManage(providerId)}
-      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
     >
       Manage provider
     </button>
@@ -2774,7 +2774,7 @@ function StatusBarEyeToggle({
           data-testid="rate-limit-profile-status-bar-eye"
           onClick={() => onSetShownOnStrip(!checkedForStrip)}
           className={cn(
-            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
             checkedForStrip ? "text-foreground" : "text-muted-foreground",
           )}
         >
@@ -3536,7 +3536,7 @@ function TraycerAccountCards({
             aria-current={active ? "true" : undefined}
             aria-label={`Use ${account.label} account`}
             className={cn(
-              "flex w-full flex-col gap-2 rounded-lg border border-border/60 bg-background/40 p-2 text-left transition-colors hover:border-border hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+              "flex w-full flex-col gap-2 rounded-lg border border-border/60 bg-background/40 p-2 text-left transition-colors hover:border-border hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               active && "border-primary/60 bg-primary/5",
             )}
           >
@@ -3715,7 +3715,7 @@ function RateLimitZeroState({
       <button
         type="button"
         onClick={openProviderSettings}
-        className="inline-flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-ui-xs font-medium text-foreground outline-none transition-colors hover:bg-accent/80 focus-visible:ring-2 focus-visible:ring-ring/60"
+        className="inline-flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-ui-xs font-medium text-foreground outline-none transition-colors hover:bg-accent/80 focus-visible:ring-2 focus-visible:ring-ring"
       >
         Open provider settings
       </button>

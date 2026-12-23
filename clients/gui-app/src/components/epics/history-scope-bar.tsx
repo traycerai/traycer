@@ -56,7 +56,9 @@ export function HistoryScopedResults(props: {
       }}
       className="min-h-0 flex-1 gap-0"
     >
-      <div className="@container/history-search px-2 pb-2">
+      {/* The list's bleed and its scrollbar's gutter, so the search row ends
+          where the rows do. */}
+      <div className="@container/history-search mx-[calc(50%-50cqw)] -mt-1 overflow-y-hidden px-[calc(50cqw-50%+0.5rem)] pt-1 pb-2 [scrollbar-gutter:stable]">
         <div
           data-history-search-row=""
           className="flex flex-col items-start gap-2 @min-[32rem]/history-search:flex-row @min-[32rem]/history-search:items-center"
@@ -81,7 +83,7 @@ export function HistoryScopedResults(props: {
         <div
           ref={rowsScopeRef}
           data-history-scroll=""
-          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%+0.5rem)] [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
+          className="mx-[calc(50%-50cqw)] min-h-0 flex-1 overflow-y-auto px-[calc(50cqw-50%+0.5rem)] [scrollbar-gutter:stable] [--history-header-clearance:max(var(--history-tasks-header-height,3rem),var(--history-messages-header-height,3rem))] [&_[data-history-row-target]]:scroll-my-(--history-header-clearance) [&_[data-chat-search-nav]]:scroll-my-(--history-header-clearance)"
         >
           <p role="status" className="sr-only">
             {scope !== "messages"

@@ -49,7 +49,7 @@ export const ROW_CLASS =
  * both sides of it. A control BEFORE this button in tree order therefore needs
  * `z-10`, not merely `relative`; see `RowActions` in `home-focus-rows.tsx`. */
 export const ROW_BODY_CLASS =
-  "flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none before:absolute before:inset-0 before:rounded-md before:content-[''] focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset";
+  "flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none before:absolute before:inset-0 before:rounded-md before:content-[''] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 export const TASK_TITLE_CLASS = "shrink-0 truncate font-medium text-foreground";
 

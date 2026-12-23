@@ -175,7 +175,7 @@ function HomeFocusTaskGroupRow(props: {
             // chevron inside it does not grow with the target - a bigger glyph
             // would make the row read as louder on a phone than it does on a
             // desktop, and the hit area is the only part that has to change.
-            "relative z-10 flex shrink-0 items-center rounded-sm p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:p-1",
+            "relative z-10 flex shrink-0 items-center rounded-sm p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:p-1",
             hasBody ? "hover:bg-foreground/8" : "invisible",
           )}
           data-testid="home-focus-task-group-disclosure"

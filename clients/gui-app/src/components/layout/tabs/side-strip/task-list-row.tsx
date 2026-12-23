@@ -27,6 +27,7 @@ import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { TaskCountPings } from "./count-ping";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
+  SELECTED_NAME_CLASS,
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
   SIDE_TAB_HOVER_CLASS,
@@ -173,7 +174,7 @@ export function TaskListRow(props: {
           {...frame}
           className={cn(
             // A size container: the name's floor is a share of its width.
-            "@container flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            "@container flex min-w-0 flex-1 items-center rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
             box.frame,
             frame.className,
           )}
@@ -182,6 +183,7 @@ export function TaskListRow(props: {
             <>
               <RowTitle
                 unread={nameReadStateOf(props.unread, props.row, props.draft)}
+                selected={props.selected}
                 // A row whose card is open keeps its hover fill, and its name
                 // keeps the hover's strength with it.
                 fullStrength={props.selected || card.open || props.lifted}
@@ -278,6 +280,7 @@ function nameReadStateOf(
  */
 function RowTitle(props: {
   readonly unread: boolean | null;
+  readonly selected: boolean;
   /** A read name at full strength, not muted at rest. */
   readonly fullStrength: boolean;
   readonly row: TaskListGroupInput;
@@ -298,6 +301,7 @@ function RowTitle(props: {
         data-testid="task-list-row-name"
         className={cn(
           SIDE_TAB_TITLE_CLASS,
+          props.selected && SELECTED_NAME_CLASS,
           // Its basis is its floor, 4rem or a narrow row's 30%: short of
           // room the meter gives way first, then the name narrows, so the
           // pills and the close never overlap.
@@ -544,7 +548,7 @@ function CardOpener(props: {
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
       className={cn(
-        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
         // The selected row's opener holds its state words, and every other
         // row's the mark alone; each is at least 34px wide so a finger can
         // take it, words or none.

@@ -375,7 +375,7 @@ function statusPillClassName(
     appearance === "quiet" && tone === "danger" && "text-destructive",
     interactive &&
       // muted-fill-ok: same canvas-only pill as above; --canvas never equals --muted
-      "cursor-pointer outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50",
+      "cursor-pointer outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring",
   );
 }
 

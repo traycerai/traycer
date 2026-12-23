@@ -461,7 +461,7 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
                 <button
                   type="button"
                   onClick={props.onRetryLists}
-                  className="shrink-0 rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                  className="shrink-0 rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="settings-host-switcher-retry-lists"
                 >
                   Try again
@@ -535,7 +535,7 @@ function HostSwitcherEmptyList(props: {
         <button
           type="button"
           onClick={props.onRetryLists}
-          className="inline-flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="settings-host-switcher-retry-lists"
         >
           Try again
@@ -559,7 +559,7 @@ function HostSwitcherEmptyList(props: {
         <button
           type="button"
           onClick={trailingAction.onSelect}
-          className="inline-flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-ui-xs text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid={trailingAction.emptyTestId}
         >
           <trailingAction.icon className="size-3.5 shrink-0" />

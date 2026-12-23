@@ -206,7 +206,7 @@ function SettledShell(props: {
       data-settled=""
       data-open={open}
       className={cn(
-        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
+        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-2 has-[[data-settled-toggle]:focus-visible]:ring-ring motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
@@ -318,7 +318,7 @@ export function RequestAnswerDownLink(props: {
     <button
       type="button"
       onClick={props.onJump}
-      className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+      className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       {props.label}
       <ArrowDown className="size-3" aria-hidden />
@@ -465,7 +465,7 @@ export function OutcomeLine(props: {
           onClick={promote ?? (() => setOpen(!open))}
           className={cn(
             rowClass,
-            "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
+            "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8",
           )}
         >
           {row}

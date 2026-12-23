@@ -99,7 +99,7 @@ export function MinimapListCard({
                   // A coarse pointer gets a full touch target. `min-h`, not a
                   // pseudo-element slop area: these rows stack directly on one
                   // another, so slop would overlap the neighbours.
-                  "w-full cursor-pointer rounded-lg py-1.5 pr-3 text-left text-ui-xs font-medium leading-5 transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70 pointer-coarse:min-h-11",
+                  "w-full cursor-pointer rounded-lg py-1.5 pr-3 text-left text-ui-xs font-medium leading-5 transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11",
                   item.level === 1 ? "pl-3" : "pl-7",
                   current
                     ? "bg-foreground/[0.10] text-foreground"

@@ -1467,18 +1467,8 @@ async function enterFreeScrollingAwayFromEnd(): Promise<void> {
   });
 }
 
-function queryScrollToEndPill(): HTMLButtonElement | null {
-  return screen.queryByRole<HTMLButtonElement>("button", {
-    name: "Scroll to end",
-  });
-}
-
-/** True only when the pill is showing its "New reply" label - production's
- * `resolveScrollToEndPillState` renders that label text only in the
- * `"new-reply"` state (chat-scroll-to-end-pill-state.ts), never in
- * `"plain"`/`"streaming"`. */
 /**
- * The Focused view's jump arrow says a reply arrived below the reader with a
+ * The jump arrow says a reply arrived below the reader with a
  * dot, not words.
  */
 function isNewReplyDotVisible(): boolean {
@@ -1487,12 +1477,6 @@ function isNewReplyDotVisible(): boolean {
       '[data-testid="scroll-to-end-pill-new-reply-dot"]',
     ) !== null
   );
-}
-
-function isNewReplyPillVisible(): boolean {
-  const pill = queryScrollToEndPill();
-  if (pill === null) return false;
-  return /new reply/i.test(pill.textContent);
 }
 
 describe("ChatMessages fallback announcer (real store, real observer, real identity formatters)", () => {
@@ -1904,7 +1888,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     await enterFreeScrollingAwayFromEnd();
     // Streaming (not yet completed), off-tail: the pill shows its
     // "streaming" label, never "New reply".
-    expect(isNewReplyPillVisible()).toBe(false);
+    expect(isNewReplyDotVisible()).toBe(false);
 
     // A real fallback-only transition, off-tail: real speech, but this
     // path never touches `hasUnseenTurnCompletion`.
@@ -1929,7 +1913,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // Falsification: a pill wrongly wired to ANY announcement (rather than
     // specifically the completion observer's latch) would flip visible
     // here, on fallback speech alone with no completion at all.
-    expect(isNewReplyPillVisible()).toBe(false);
+    expect(isNewReplyDotVisible()).toBe(false);
 
     // Now a REAL completedAt transition, on the SAME mounted fixture,
     // still off-tail (still free-scrolling, not following-end) - the
@@ -1949,7 +1933,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     });
     await flushAnnouncer();
     expect(scrollNode().dataset.scrollMode).not.toBe("following-end"); // still off-tail
-    expect(isNewReplyPillVisible()).toBe(true);
+    expect(isNewReplyDotVisible()).toBe(true);
   });
 
   it("does not treat a completed line-only turn as a new reply or read-aloud reply", async () => {

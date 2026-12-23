@@ -608,7 +608,7 @@ function PrOwnerRow(props: {
       aria-label={`Open ${label}`}
       data-testid="pr-owner-row"
       style={indent}
-      className="flex w-full min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-left text-ui-xs text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none"
+      className="flex w-full min-w-0 items-center gap-2 rounded py-1.5 pr-2 text-left text-ui-xs text-muted-foreground hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
     >
       {rowIcon}
       <span className="min-w-0 truncate">{label}</span>

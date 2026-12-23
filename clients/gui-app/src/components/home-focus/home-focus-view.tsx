@@ -199,7 +199,7 @@ function HomeSummaryLine(props: {
             <button
               type="button"
               onClick={() => focusSection(segment.id)}
-              className="rounded-sm px-1 py-0.5 outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="rounded-sm px-1 py-0.5 outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="home-focus-summary-segment"
               data-segment={segment.label}
               data-target={segment.id}

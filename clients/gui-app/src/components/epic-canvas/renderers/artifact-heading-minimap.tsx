@@ -202,7 +202,7 @@ export function ArtifactHeadingMinimap(props: ArtifactHeadingMinimapProps) {
           aria-label="Document outline"
           aria-expanded={open}
           className={cn(
-            "relative block h-full cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+            "relative block h-full cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             continuationMaskClassName,
           )}
           data-testid="artifact-heading-minimap-hit-strip"

@@ -217,7 +217,7 @@ interface Frame {
 function railOf(page: Page): Locator {
   return page
     .getByRole("tablist", { name: "Model providers" })
-    .locator("xpath=..");
+    .locator("xpath=../..");
 }
 
 function effortOf(page: Page): Locator {

@@ -341,7 +341,7 @@ function OpenRequestRows(props: {
               props.onSelect(entry);
             }}
             className={cn(
-              "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
+              "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8 pointer-coarse:min-h-11",
               props.current === at && "bg-foreground/8",
             )}
           >

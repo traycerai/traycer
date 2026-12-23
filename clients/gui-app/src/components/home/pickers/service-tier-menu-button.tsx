@@ -67,7 +67,7 @@ export function ServiceTierMenuButton(props: ServiceTierMenuButtonProps) {
             "to change",
           )}
           className={cn(
-            "relative flex min-w-0 max-w-[min(34vw,8rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors hover:bg-accent/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            "relative flex min-w-0 max-w-[min(34vw,8rem)] items-center gap-1.5 rounded-md px-2 py-1 text-ui-xs text-muted-foreground transition-colors hover:bg-accent/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
             selected.length > 0 && "bg-accent/70 text-foreground",
           )}
         >

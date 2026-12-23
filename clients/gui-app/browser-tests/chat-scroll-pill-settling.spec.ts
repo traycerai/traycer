@@ -3,7 +3,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 import { expectAtRest, startTimeline } from "./support/chat-scroll-oracle";
 
 /**
- * The "Scroll to end" pill clicked while LegendList is kept "settling" by
+ * The "Jump to latest" pill clicked while LegendList is kept "settling" by
  * key-sequence commits (a new turn every 250/400ms) under a 16ms paragraph
  * stream. Before the click it logs whether the list is settling (read off the
  * list's state through the React fiber); after it, how long scrollTop took to
@@ -212,7 +212,7 @@ for (const c of CASES) {
         commands: hook.commands(),
       };
     });
-    await page.locator('[aria-label="Scroll to end"]').click();
+    await page.locator("[data-chat-scroll-pill]").click();
     await page.waitForTimeout(c.stopMs);
     await page.evaluate(() => {
       window.__chatScrollProbe.stopStream();

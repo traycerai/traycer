@@ -1100,7 +1100,7 @@ function ShowActiveHost(props: { readonly scope: HostScope }) {
     <button
       type="button"
       onClick={props.scope.returnToActive}
-      className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="resource-monitor-host-return-to-active"
     >
       Show the connected computer

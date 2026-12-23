@@ -5,7 +5,8 @@ import {
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { ChevronDown, Settings } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { useScrollMoreBelow } from "@/hooks/ui/use-scroll-more-below";
 import type {
   HarnessOption,
   ProviderId,
@@ -89,18 +90,22 @@ export function ProviderRail(props: ProviderRailProps) {
     activeProfileIdByHarnessId,
   });
   const activeEntryKey = railEntryKey(activeProviderId);
+  const [tablist, setTablist] = useState<HTMLDivElement | null>(null);
+  const moreBelow = useScrollMoreBelow(tablist);
 
   return (
     // The settings gear is a sibling of the tablist, not a child - only tab
     // elements belong inside `role="tablist"` for correct screen-reader nav.
     <div className="flex min-h-0 flex-col items-center border-r bg-muted/20 p-1">
       {/* The list is as tall as the whole tabs that fit (each 2rem and its
-          0.25rem gap), and scrolls a tab at a time, so none is ever cut. */}
-      <div className="min-h-0 w-10 flex-1 [container-type:size]">
+          0.25rem gap), and scrolls a tab at a time, so none is ever cut. The
+          mark below it has its own line. */}
+      <div className="flex min-h-0 w-10 flex-1 flex-col items-center [container-type:size]">
         <div
+          ref={setTablist}
           role="tablist"
           aria-label="Model providers"
-          className="no-scrollbar flex max-h-[calc(round(down,100cqh-0.25rem,2.25rem)+0.25rem)] snap-y snap-mandatory scroll-py-1 flex-col items-center gap-1 overflow-y-auto overscroll-contain px-1 py-1"
+          className="no-scrollbar flex max-h-[calc(round(down,100cqh-1rem,2.25rem)+0.25rem)] w-full shrink-0 snap-y snap-mandatory scroll-py-1 flex-col items-center gap-1 overflow-y-auto overscroll-contain px-1 py-1"
         >
           {pending && entries.length === 0 ? (
             <span className="mt-1 flex size-8 items-center justify-center rounded-lg text-muted-foreground">
@@ -118,8 +123,13 @@ export function ProviderRail(props: ProviderRailProps) {
               onRetryPack={onRetryPack}
             />
           ))}
-          <ChevronDown aria-hidden className="provider-rail-more" />
         </div>
+        {moreBelow ? (
+          <ChevronDown
+            aria-hidden
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        ) : null}
       </div>
       <RefreshIconButton
         onRefresh={onRefresh}
@@ -137,7 +147,7 @@ export function ProviderRail(props: ProviderRailProps) {
           type="button"
           aria-label="Provider CLI settings"
           onClick={() => onOpenProviderSettings("usage")}
-          className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Settings className="size-4" />
         </button>
@@ -253,7 +263,7 @@ function railButtonClassName(state: {
   readonly packRetryable: boolean;
 }): string {
   return cn(
-    "relative flex size-8 shrink-0 snap-start items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60",
+    "relative flex size-8 shrink-0 snap-start items-center justify-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
     state.active
       ? "bg-primary/10 text-foreground shadow-sm ring-1 ring-primary/25 hover:bg-primary/15 hover:text-foreground"
       : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",

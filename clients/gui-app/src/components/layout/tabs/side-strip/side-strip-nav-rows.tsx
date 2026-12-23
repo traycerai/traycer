@@ -170,7 +170,7 @@ export function NavRowButton(
       data-active={active}
       {...buttonProps}
       className={cn(
-        "relative flex shrink-0 items-center text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:text-foreground [-webkit-app-region:no-drag]",
+        "relative flex shrink-0 items-center text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:text-foreground [-webkit-app-region:no-drag]",
         collapsed
           ? cn(SIDE_STRIP_NAV_TILE_CLASS, "justify-center self-center")
           : cn(SIDE_TAB_ROW_CLASS, "w-full"),

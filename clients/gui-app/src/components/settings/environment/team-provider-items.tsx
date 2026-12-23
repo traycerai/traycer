@@ -204,7 +204,7 @@ function VersionMenuTrigger(props: {
           ref={triggerRef}
           type="button"
           aria-label={`${props.data.packDisplayName} version`}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronDown className="size-3.5" aria-hidden="true" />
         </button>

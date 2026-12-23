@@ -322,7 +322,7 @@ function StripPromptRow(props: {
         onActivate(entry.item.row);
       }}
       className={cn(
-        "group/side-tab flex items-center text-start text-foreground outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 [-webkit-app-region:no-drag]",
+        "group/side-tab flex items-center text-start text-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-app-region:no-drag]",
         SIDE_TAB_ROW_CLASS,
         SIDE_TAB_TWO_LINE_ROW_CLASS,
         SIDE_TAB_HOVER_CLASS,

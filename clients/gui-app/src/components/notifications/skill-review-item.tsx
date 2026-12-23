@@ -135,7 +135,7 @@ function ReviewRow(props: {
         onKeyDown={onRowKeyDown}
         data-notification-id={props.feedId}
         data-notification-departing={leaving ? "" : undefined}
-        className="flex items-start gap-2 rounded-lg px-2.5 py-2 outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/5"
+        className="flex items-start gap-2 rounded-lg px-2.5 py-2 outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset has-[:focus-visible]:bg-foreground/5"
       >
         <span
           aria-hidden
@@ -151,7 +151,7 @@ function ReviewRow(props: {
           aria-labelledby={titleId}
           aria-describedby={detailId}
           onClick={leaving ? undefined : props.onReview}
-          className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:press-scrim"
+          className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring active:press-scrim"
         >
           <span
             id={titleId}

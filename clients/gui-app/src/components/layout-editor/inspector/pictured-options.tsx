@@ -92,7 +92,7 @@ export function PicturedOptions(props: {
                 value={option.id}
                 // Nothing inside it, so it takes its name from here.
                 aria-label={option.label}
-                className="absolute -inset-px rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50 active:press-scrim"
+                className="absolute -inset-px rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring active:press-scrim"
               />
             </div>
           );

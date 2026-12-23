@@ -65,7 +65,7 @@ export function SettingsToggleChips<Value extends string>(
           }}
           className={cn(
             "inline-flex items-center rounded-md border px-2 py-1 text-ui-sm transition-colors",
-            "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             chip.pressed
               ? "border-primary/40 bg-primary/15 text-foreground"
               : "border-border bg-foreground/3 text-muted-foreground hover:text-foreground",

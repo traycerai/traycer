@@ -224,7 +224,8 @@ describe("<ChatAccumulatedChangesPanel />", () => {
     });
 
     expect(summary().textContent).toBe("1 file changed");
-    expect(summary().childElementCount).toBe(1);
+    // The rolling count, then the words a narrow strip leaves out.
+    expect(summary().childElementCount).toBe(2);
     const header = summary().parentElement;
     const additions = header?.querySelector("[data-diff-additions]");
     expect(additions?.childElementCount).toBe(1);

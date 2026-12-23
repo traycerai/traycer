@@ -18,8 +18,8 @@ afterEach(() => {
   cleanUpOldHistoryEnvironment();
 });
 
-describe("ChatMessages scroll pill variant", () => {
-  it("uses the arrow for Courier Skin and words otherwise", () => {
+describe("ChatMessages scroll pill", () => {
+  it("uses the arrow with and without Courier Skin", () => {
     mount(scene(null, TRANSCRIPT));
     expect(screen.getByTestId("scroll-to-end-pill-arrow")).toBeTruthy();
 
@@ -27,7 +27,6 @@ describe("ChatMessages scroll pill variant", () => {
     cleanUpOldHistoryEnvironment();
     installOldHistoryEnvironment();
     mount({ ...scene(null, TRANSCRIPT), courierSkin: false });
-    expect(screen.queryByTestId("scroll-to-end-pill-arrow")).toBeNull();
-    expect(screen.getByText("Jump to latest")).toBeTruthy();
+    expect(screen.getByTestId("scroll-to-end-pill-arrow")).toBeTruthy();
   });
 });

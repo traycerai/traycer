@@ -3,7 +3,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 import { expectAtRest, startTimeline } from "./support/chat-scroll-oracle";
 
 /**
- * The "Scroll to end" pill clicked while detached about 1500px above the
+ * The "Jump to latest" pill clicked while detached about 1500px above the
  * tail, with and without a stream running. After the stream stops the reader
  * must be at the tail, following, with no pill. Each test also records one
  * reading per frame from the click on and reports whether any frame showed
@@ -132,7 +132,7 @@ for (const stream of STREAMS) {
       .toBe(true);
 
     await startFrames(page);
-    await page.locator('[aria-label="Scroll to end"]').click();
+    await page.locator("[data-chat-scroll-pill]").click();
     await nextFrames(page, stream.start === null ? 60 : 120);
     await page.evaluate(() => {
       window.__chatScrollProbe.stopStream();

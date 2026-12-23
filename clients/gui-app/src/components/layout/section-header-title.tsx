@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 export function SectionHeaderTitle(props: {
   readonly icon: LucideIcon;
   readonly title: string;
+  /** A section of its own, or a group inside one (the task list's Pinned). */
+  readonly level: "section" | "group";
   /** What follows the name on its line; `null` for nothing. */
   readonly count: ReactNode;
   /** The line under the name; `null` for none. */
@@ -22,7 +24,14 @@ export function SectionHeaderTitle(props: {
 }): ReactNode {
   const { icon: Icon } = props;
   const title = (
-    <p className="truncate text-ui-xs font-semibold text-foreground/85">
+    <p
+      className={cn(
+        "truncate",
+        props.level === "section"
+          ? "text-ui-sm font-semibold text-foreground/85"
+          : "text-ui-xs font-medium text-muted-foreground",
+      )}
+    >
       {props.title}
     </p>
   );

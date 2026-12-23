@@ -324,7 +324,7 @@ test("windowed: an early span warmed then left, hide collapse, evictCold removes
     );
 
     // Back to the tail, then up into the late middle.
-    await page.locator('[aria-label="Scroll to end"]').click();
+    await page.locator("[data-chat-scroll-pill]").click();
     await expect
       .poll(async () => (await readView(page)).mode, { timeout: 8_000 })
       .toBe("following-end");

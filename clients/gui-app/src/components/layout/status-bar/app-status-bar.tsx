@@ -439,7 +439,7 @@ function StatusBarHostNotice(props: { readonly scope: HostScope }): ReactNode {
           // over it and leaves the platform's alone - the same exemption the two
           // panel triggers carry.
           {...{ [STATUS_BAR_MENU_EXEMPT_ATTRIBUTE]: "" }}
-          className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="status-bar-host-return-to-active"
         >
           Show the connected computer

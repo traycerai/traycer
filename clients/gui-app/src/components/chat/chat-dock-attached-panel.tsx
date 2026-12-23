@@ -796,7 +796,7 @@ export function ChatDockAttachedPanelSlot(props: {
               }}
               className={cn(
                 "group/dock-resize flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center outline-none",
-                "focus-visible:ring-2 focus-visible:ring-ring/60",
+                "focus-visible:ring-2 focus-visible:ring-ring",
               )}
             >
               {/* The grip is a child rather than a border on the grab strip, so

@@ -1099,7 +1099,7 @@ function SidebarSection(props: {
   );
 }
 
-/** The one header row every panel wears: small and muted. */
+/** The one header row every panel wears, titled as the app titles a section. */
 function DioramaPanelHeader(props: {
   readonly title: string;
   readonly icon: ReactNode;
@@ -1109,7 +1109,9 @@ function DioramaPanelHeader(props: {
     <div className="flex h-8 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground">
       <ChevronDown className="size-3 shrink-0" />
       {props.icon}
-      <span className="min-w-0 flex-1 truncate">{props.title}</span>
+      <span className="min-w-0 flex-1 truncate font-semibold text-foreground/85">
+        {props.title}
+      </span>
       {props.actions}
     </div>
   );

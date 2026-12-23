@@ -235,7 +235,7 @@ function HistoryEntryButton(props: {
       aria-pressed={props.chosen}
       onClick={props.onChoose}
       className={cn(
-        "flex w-full flex-col gap-0.5 rounded-md p-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-foreground/8",
+        "flex w-full flex-col gap-0.5 rounded-md p-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-foreground/8",
         props.entry.chat === null ? null : "pr-8",
       )}
     >

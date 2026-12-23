@@ -41,7 +41,7 @@ export function CopyPathButton(props: {
           "inline-flex size-5 shrink-0 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2",
           props.appearance === "tooltip"
             ? "text-current hover:bg-background/10 focus-visible:ring-current"
-            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:ring-ring/60",
+            : "text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:ring-ring",
         )}
       >
         {copied ? (

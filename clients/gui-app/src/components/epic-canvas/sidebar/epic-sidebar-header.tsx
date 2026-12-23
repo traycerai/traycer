@@ -112,6 +112,7 @@ function LeftPanelSectionTitle(props: {
     <SectionHeaderTitle
       icon={props.icon}
       title={props.title}
+      level="section"
       count={
         Count === null ? null : (
           <Count epicId={props.epicId} tabId={props.tabId} />

@@ -126,7 +126,7 @@ function RecoverMissingChip(props: {
           aria-label="Missing folders setting"
           data-testid="worktree-recover-missing-chip"
           className={cn(
-            "inline-flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 px-2.5 py-1 text-ui-xs text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            "inline-flex min-w-0 max-w-full shrink items-center gap-1.5 rounded-full border border-border/60 px-2.5 py-1 text-ui-xs text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             "hover:bg-foreground/5 hover:text-foreground",
           )}
         >

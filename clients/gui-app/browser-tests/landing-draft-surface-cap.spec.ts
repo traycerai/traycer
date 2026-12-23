@@ -156,21 +156,19 @@ async function rectOfLocator(target: Locator): Promise<Rect> {
 }
 
 // A new task opens on the start page: the
-// time-of-day hero above the box. From md up the grid gives the hero row and
-// the composer row one equal share (`1fr` each) of the page below the top
-// notices, so the composer's row starts at the middle of that area. The
-// tolerance is 2px because layout rounds to whole pixels.
-const TOLERANCE_PX = 2;
+// time-of-day hero above the box. From md up the greeting stays near the top
+// at every height, so the task list under the box has the rest of the page.
+const HERO_INSET_MAX_PX = 112;
 const HERO = "[data-landing-hero]";
 
 const AreaSchema = z.object({
   areaTop: z.number(),
-  areaBottom: z.number(),
   composerTop: z.number(),
+  heroTop: z.number(),
   heroBottom: z.number(),
 });
 
-/** The page below the top notices: the hero row's top to the surface's bottom. */
+/** Where the hero row starts, below the top notices, and what it holds. */
 async function measureArea(page: Page): Promise<z.infer<typeof AreaSchema>> {
   return AreaSchema.parse(
     await page.evaluate(
@@ -178,19 +176,17 @@ async function measureArea(page: Page): Promise<z.infer<typeof AreaSchema>> {
         const composer = document.querySelector(composerSelector);
         const hero = document.querySelector(heroSelector);
         const heroRow = composer?.previousElementSibling;
-        const surface = composer?.parentElement;
         if (
           !(composer instanceof HTMLElement) ||
           !(hero instanceof HTMLElement) ||
-          !(heroRow instanceof HTMLElement) ||
-          !(surface instanceof HTMLElement)
+          !(heroRow instanceof HTMLElement)
         ) {
           throw new Error("the start page's rows are missing");
         }
         return {
           areaTop: heroRow.getBoundingClientRect().top,
-          areaBottom: surface.getBoundingClientRect().bottom,
           composerTop: composer.getBoundingClientRect().top,
+          heroTop: hero.getBoundingClientRect().top,
           heroBottom: hero.getBoundingClientRect().bottom,
         };
       },
@@ -211,20 +207,20 @@ async function openStartPage(page: Page): Promise<void> {
 }
 
 test.describe("a new task on desktop", () => {
-  // Taller than the short windows that keep the greeting near the top.
-  test.use({ viewport: { width: 1280, height: 900 } });
+  for (const height of [768, 832, 900, 1200]) {
+    test(`opens on the start page, the hero near the top and above the box (${String(height)}px tall)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height });
+      await openStartPage(page);
 
-  test("opens on the start page, the hero above a box that starts at the middle of the page", async ({
-    page,
-  }) => {
-    await openStartPage(page);
-
-    const area = await measureArea(page);
-    expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
-    expect(
-      Math.abs(area.composerTop - (area.areaTop + area.areaBottom) / 2),
-    ).toBeLessThanOrEqual(TOLERANCE_PX);
-  });
+      const area = await measureArea(page);
+      expect(area.heroBottom).toBeLessThanOrEqual(area.composerTop);
+      expect(area.heroTop - area.areaTop).toBeLessThanOrEqual(
+        HERO_INSET_MAX_PX,
+      );
+    });
+  }
 });
 
 test.describe("a new task on a phone", () => {

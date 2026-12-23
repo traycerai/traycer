@@ -208,7 +208,7 @@ export function SessionImportTaskRow(props: {
           if (row.selectable) onToggle(row.selectionKey);
         }}
         className={cn(
-          "flex w-full min-w-0 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+          "flex w-full min-w-0 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
           // The tour's rows own their hover in `onboarding-import.css`, where
           // the selected state's stronger tint can beat it.
           onboarding && "onboarding-import-task",
@@ -425,7 +425,7 @@ export function SessionImportGroupItem(props: {
               // from what follows it - as the row checkboxes below (4px list
               // padding + 6px row padding = the same 10px).
               className={cn(
-                "flex shrink-0 items-center rounded-md p-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
+                "flex shrink-0 items-center rounded-md p-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 group.selectableCount > 0 && tone.rowHover,
               )}
             >
@@ -445,7 +445,7 @@ export function SessionImportGroupItem(props: {
           data-testid="session-import-group-toggle"
           onClick={() => onToggleExpanded(group.groupKey)}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pr-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
+            "flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pr-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             tone.rowHover,
           )}
         >

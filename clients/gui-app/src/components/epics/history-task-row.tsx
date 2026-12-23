@@ -346,7 +346,7 @@ function HistoryOpenBadge(props: {
   if (!props.isOpen) return null;
   return (
     <Badge
-      variant="secondary"
+      variant="muted"
       data-testid={`task-history-open-${props.epicId}`}
       className="h-4"
       size="sm"
@@ -396,7 +396,7 @@ function HistoryPinControl(props: {
           aria-disabled={pinUnavailable || undefined}
           disabled={props.isPending}
           className={cn(
-            "pointer-events-auto flex size-5 shrink-0 items-center justify-center rounded-sm outline-none transition-[color,opacity] hover:bg-foreground/5 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-wait",
+            "pointer-events-auto flex size-5 shrink-0 items-center justify-center rounded-sm outline-none transition-[color,opacity] hover:bg-foreground/5 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait",
             historyPinClassName({
               pinUnavailable,
               isPinned: props.item.isPinned,

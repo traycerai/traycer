@@ -321,7 +321,7 @@ function PlaceRow(props: {
       type="button"
       aria-current={props.picked || undefined}
       onClick={props.onPick}
-      className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+      className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
       {row.kind === "bot" ? (
         <BotMascot chatId={row.chatId} appearance={row.appearance} />

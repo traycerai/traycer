@@ -42,7 +42,7 @@ export function HomeHero({ workspaceFolders }: HomeHeroProps) {
       data-landing-hero
       className="relative isolate flex flex-col items-center gap-3 text-center"
     >
-      <h1 className="text-display font-medium text-foreground sm:text-display md:[@media(max-height:840px)]:text-title-lg">
+      <h1 className="text-display font-medium text-foreground sm:text-display">
         {greeting}
         {firstName === null ? null : `, ${firstName}`}
       </h1>

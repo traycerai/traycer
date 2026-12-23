@@ -56,6 +56,8 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         // Phone gutters are tighter than the desktop panel's; the compact
         // (modal) density has its own, narrower pair.
         compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
+        // A master-detail body's rail divider runs to the pane's bottom edge.
+        "md:has-[[data-settings-master-detail]]:pb-0",
         fillHeight && "flex h-full flex-col",
       )}
     >

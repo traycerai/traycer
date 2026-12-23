@@ -173,7 +173,7 @@ function DiscardStagedButton(props: {
       tabIndex={props.discardDisabled ? -1 : undefined}
       onClick={discardStaged}
       className={cn(
-        "inline-flex shrink-0 items-center rounded-md px-2 py-1 text-ui-sm text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+        "inline-flex shrink-0 items-center rounded-md px-2 py-1 text-ui-sm text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         props.discardDisabled &&
           "pointer-events-none cursor-not-allowed opacity-50",
       )}

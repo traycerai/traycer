@@ -1038,7 +1038,7 @@ function DeletedArtifactListEntry(props: {
         type="button"
         aria-label={`Preview deleted artifact ${title}`}
         aria-pressed={props.selected}
-        className="min-w-0 flex-1 p-4 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="min-w-0 flex-1 p-4 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         onClick={() => props.onSelect(props.entry.artifactId)}
       >
         <p className="truncate font-medium">{title}</p>
