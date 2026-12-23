@@ -441,6 +441,25 @@ export function useSkillRepositoriesQuery(
 }
 
 /**
+ * The skills in use here from one repository, as `useSkillRepositoriesQuery`
+ * holds them at the moment of asking: once a follow is written, the answer
+ * read after it, before any render shows it.
+ */
+export function useSkillsOfRepository(
+  environmentId: string,
+): (sourceId: string) => readonly string[] {
+  const { userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  return (sourceId) =>
+    queryClient
+      .getQueryData<readonly SkillRepository[]>(
+        skillStoreQueryKeys.repositories(userId, environmentId),
+      )
+      ?.find((repository) => repository.sourceId === sourceId)
+      ?.skills.map((skill) => skill.skillId) ?? [];
+}
+
+/**
  * One skill's versions, oldest first. `null` is a refusal that replaced
  * them: the server refused, or the read was for an account that is no longer
  * signed in. Only a read that succeeds puts versions back. A transport

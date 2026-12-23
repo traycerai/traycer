@@ -31,7 +31,10 @@ export function useNewSkillsSettingChange(
     mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
     mutationFn: async (mode: NewSkillsMode) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
-      return writeNewSkillsSetting({ auth, environmentId, userId }, mode);
+      return writeNewSkillsSetting(
+        { auth, environmentId, userId },
+        { mode, createdIn: undefined },
+      );
     },
     onSuccess: (mode) => {
       toast.success(`New skills start ${skillModeLabel(mode)}`);

@@ -52,10 +52,7 @@ export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
 }
 
-/** Beside the name Add skill read, when the environment already has a skill of that name. */
-export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
-
-/** In the same place, for a name only Traycer's skills may have. */
+/** Beside the name Add skill read, for a name only Traycer's skills may have. */
 export const NAME_IS_TRAYCERS =
   "Names that start with traycer- are Traycer's. Rename it in the file.";
 

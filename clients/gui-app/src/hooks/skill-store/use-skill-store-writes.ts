@@ -3,6 +3,7 @@ import {
   useQueryClient,
   type MutationKey,
   type Query,
+  type QueryClient,
   type UseMutateFunction,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -39,23 +40,28 @@ import {
   skillName,
   skillSettingFields,
   type ListedSkill,
+  type NewSkillsMode,
   type SkillInUse,
   type SkillMode,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
+  type SkillRepositorySource,
   type SkillSetting,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  followSkillRepository,
   importSkillRepository,
   scanSkillRepository,
+  writeNewSkillsSetting,
   writeSkillStore,
 } from "@/lib/skill-store/skill-store-call";
 import {
   sayChangedWhileLooking,
   skillModeLabel,
   sourceUpdateName,
+  whyNotRaised,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -79,7 +85,10 @@ export type SkillWriteResult =
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records. */
   readonly operation: object;
-  /** What the app says once it is written; null for an answer this write cannot give. */
+  /**
+   * What the app says once it is written; null for an answer this write cannot
+   * give. It throws for an answer that says why nothing was written.
+   */
   readonly notice: (answer: SkillWritten) => string | null;
   readonly settles?: readonly string[];
 }
@@ -100,7 +109,7 @@ function useSkillStoreWrite<TVariables>(
   skillId: string,
   mutationKey: MutationKey,
   options: {
-    readonly failure: (variables: TVariables) => string;
+    readonly failure: (variables: TVariables, error: Error) => string;
     readonly prepare: (variables: TVariables) => SkillWrite;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
@@ -150,7 +159,7 @@ function useSkillStoreWrite<TVariables>(
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failure(variables));
+      toastFromAuthError(error, failure(variables, error));
     },
     onSettled: async (result) => {
       const isList = (query: Query): boolean =>
@@ -226,6 +235,8 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
+      case "raised":
+      case "not_raised":
       case "mode_set":
         return null;
     }
@@ -749,6 +760,8 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
+      case "raised":
+      case "not_raised":
       case "mode_set":
         return null;
     }
@@ -802,9 +815,17 @@ export interface SkillAdd {
   readonly mode: SkillMode | null;
 }
 
+/** Where new skills go to a repository, the pull request for one was not opened, and `message` says why. */
+class PullRequestNotOpenedError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "PullRequestNotOpenedError";
+  }
+}
+
 /**
  * Add a skill by hand into `environmentId`: its first version, made by the
- * person. The answer names the new skill.
+ * person. The answer names the new skill, or the pull request that adds it.
  */
 export function useSkillAdd(
   environmentId: string,
@@ -817,7 +838,10 @@ export function useSkillAdd(
     adding,
     skillStoreMutationKeys.write(adding, "add"),
     {
-      failure: ({ skill }: SkillAdd) => `Couldn't add ${skill.name}.`,
+      failure: ({ skill }: SkillAdd, error) =>
+        error instanceof PullRequestNotOpenedError
+          ? "Couldn't open the pull request."
+          : `Couldn't add ${skill.name}.`,
       prepare: ({ skill, appliesTo, mode }: SkillAdd) => ({
         operation: {
           kind: "create",
@@ -829,7 +853,15 @@ export function useSkillAdd(
           reason: "Added",
           mode,
         },
-        notice: liveOrSentNotice("Added"),
+        notice: (answer) => {
+          if (answer.outcome === "raised")
+            return `Pull request #${String(answer.number)} opened.`;
+          if (answer.outcome === "not_raised")
+            throw new PullRequestNotOpenedError(
+              whyNotRaised(answer, skill.name),
+            );
+          return liveOrSentNotice("Added")(answer);
+        },
       }),
     },
   );
@@ -864,14 +896,7 @@ export function useSkillRepositoryScan(
 }
 
 export interface SkillRepositoryImportInput {
-  readonly source: {
-    readonly owner: string;
-    readonly repo: string;
-    readonly refKind: "branch" | "pinned";
-    readonly ref: string;
-    readonly commitSha: string;
-    readonly subpath: string;
-  };
+  readonly source: SkillRepositorySource;
   readonly skillNames: readonly string[];
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode;
@@ -903,11 +928,12 @@ export function useSkillRepositoryImport(
         if (writePressEnded(write))
           throw pressEndedError(write, "skills.repository.import", null, null);
         if (auth === null || userId === null) throw new Error("Sign in again.");
+        const { owner, repo, refKind, ref, commitSha, subpath } = input.source;
         return sendOnPress(write, "skills.repository.import", null, () =>
           importSkillRepository(
             { auth, environmentId, userId },
             {
-              source: input.source,
+              source: { owner, repo, refKind, ref, commitSha, subpath },
               skillNames: input.skillNames,
               appliesTo: appliesToWire(input.appliesTo),
               mode: input.mode,
@@ -936,22 +962,130 @@ export function useSkillRepositoryImport(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, "Couldn't import these skills.");
     },
-    onSettled: async () => {
-      const isList = (query: Query): boolean =>
-        isSkillListOf(userId, query.queryKey);
-      await queryClient.cancelQueries({ predicate: isList });
-      const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: changing }),
-        queryClient.invalidateQueries({
-          predicate: (query) =>
-            isList(query) && !matchQuery({ queryKey: changing }, query),
-        }),
-      ]);
-      const rounds = skillStoreQueryKeys.reviewRounds(userId);
-      void queryClient
-        .cancelQueries({ queryKey: rounds })
-        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
-    },
+    onSettled: () =>
+      rereadAfterRepositoryWrite(queryClient, userId, environmentId),
   });
+}
+
+export interface SkillRepositoryFollowInput {
+  readonly source: SkillRepositorySource;
+  readonly appliesTo: AppliesTo;
+  readonly setting: SkillSetting;
+  /**
+   * New skills are to be raised as pull requests in this repository from now
+   * on. The mode the environment has for them goes with that request; null
+   * leaves where they are made.
+   */
+  readonly newSkillsHere: { readonly mode: NewSkillsMode } | null;
+}
+
+export interface SkillRepositoryFollowed {
+  /** The repository's id in `repository/list`; null when the store did not say it. */
+  readonly sourceId: string | null;
+  readonly added: number;
+  /** New skills were to be raised there, and the request for that failed. */
+  readonly newSkillsFailed: boolean;
+}
+
+/**
+ * Follows a scanned GitHub repository and, when asked, has new skills raised
+ * there. Once it is followed, that second request failing leaves it so.
+ */
+export function useSkillRepositoryFollow(
+  environmentId: string,
+): UseMutationResult<
+  SkillRepositoryFollowed,
+  Error,
+  SkillRepositoryFollowInput
+> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryFollowed,
+    Error,
+    SkillRepositoryFollowInput,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `follow:${environmentId}`,
+      "repository-follow",
+    ),
+    mutationFn: (input: SkillRepositoryFollowInput, write: WritePress) =>
+      failedOnPress(write, "skills.repository.follow", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.follow", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        const caller = { auth, environmentId, userId };
+        const { owner, repo, ref, subpath } = input.source;
+        const { added, sourceId } = await sendOnPress(
+          write,
+          "skills.repository.follow",
+          null,
+          () =>
+            followSkillRepository(caller, {
+              source: { owner, repo, ref, subpath },
+              appliesTo: appliesToWire(input.appliesTo),
+              ...skillSettingFields(input.setting),
+            }),
+        );
+        const { newSkillsHere } = input;
+        if (newSkillsHere === null)
+          return { sourceId, added, newSkillsFailed: false };
+        const newSkillsFailed = await sendOnPress(
+          write,
+          "skills.newSkills",
+          null,
+          async () => {
+            if (sourceId === null) throw new Error();
+            await writeNewSkillsSetting(caller, {
+              mode: newSkillsHere.mode,
+              createdIn: { sourceId, folder: null },
+            });
+          },
+        ).then(
+          () => false,
+          () => true,
+        );
+        return { sourceId, added, newSkillsFailed };
+      }),
+    onSuccess: ({ added, newSkillsFailed }, { source }) => {
+      toast.success(
+        added === 0
+          ? `Following ${source.label}. Its skills arrive in a minute.`
+          : `Following ${source.label}.`,
+      );
+      if (newSkillsFailed)
+        toast.error("Couldn't set where new skills go. Set it in Settings.");
+    },
+    onError: (error, { source }) => {
+      if (error instanceof SupersededAuthEraError) return;
+      toastFromAuthError(error, `Couldn't follow ${source.label}.`);
+    },
+    onSettled: () =>
+      rereadAfterRepositoryWrite(queryClient, userId, environmentId),
+  });
+}
+
+/** Everything a follow or an import changes is read again, and with it the bell's rounds. */
+async function rereadAfterRepositoryWrite(
+  queryClient: QueryClient,
+  userId: string | null,
+  environmentId: string,
+): Promise<void> {
+  const isList = (query: Query): boolean =>
+    isSkillListOf(userId, query.queryKey);
+  await queryClient.cancelQueries({ predicate: isList });
+  const changing = skillStoreQueryKeys.changing(userId, environmentId);
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: changing }),
+    queryClient.invalidateQueries({
+      predicate: (query) =>
+        isList(query) && !matchQuery({ queryKey: changing }, query),
+    }),
+  ]);
+  const rounds = skillStoreQueryKeys.reviewRounds(userId);
+  void queryClient
+    .cancelQueries({ queryKey: rounds })
+    .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
 }

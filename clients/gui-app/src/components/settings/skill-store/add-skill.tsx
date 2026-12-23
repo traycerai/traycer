@@ -10,8 +10,10 @@ import { AddSkillDialog } from "./add-skill-dialog";
 export function AddSkill(props: {
   readonly environment: SkillsPickEnvironment;
   readonly canAdd: boolean;
-  /** A skill added here is in use, and in the list. */
+  /** What was added here is in the list. */
   readonly onAdded: () => void;
+  /** The skill became a pull request, which Activity tells. */
+  readonly onProposed: () => void;
 }): ReactNode {
   const { canAdd } = props;
   const [adding, setAdding] = useState(false);
@@ -22,7 +24,9 @@ export function AddSkill(props: {
       {adding ? (
         <AddSkillDialog
           environment={props.environment}
+          importMoreFrom={null}
           onAdded={props.onAdded}
+          onProposed={props.onProposed}
           onClose={() => setAdding(false)}
         />
       ) : null}

@@ -155,6 +155,7 @@ export function SkillsPage(props: {
           environment={environment}
           canAdd={props.canAdd}
           onAdded={() => showList(NO_TICKS)}
+          onProposed={() => showTab("activity")}
         />
       }
     >
