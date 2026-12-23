@@ -1433,6 +1433,7 @@ export class OpenEpicSessionRegistry {
     { epicId, userId }: OpenEpicStoreHandle,
     artifactId: string,
     docGuid: string,
+    waitMs: number,
   ): Promise<void> | null {
     if (userId === null || this.isBodyProgressFenced(epicId)) return null;
     const noted = this.heldBodyJournal?.beginPlacing(
@@ -1442,13 +1443,10 @@ export class OpenEpicSessionRegistry {
     );
     if (!noted) return null;
     const { promise, resolve } = Promise.withResolvers<void>();
-    const bound = this.environment.scheduler.schedule(
-      HELD_BODY_RESTORE_HOLD_MS,
-      () => {
-        this.heldBodyJournal?.distrustPlaces(userId, epicId);
-        resolve();
-      },
-    );
+    const bound = this.environment.scheduler.schedule(waitMs, () => {
+      this.heldBodyJournal?.distrustPlaces(userId, epicId);
+      resolve();
+    });
     void noted.finally(() => {
       bound.cancel();
       resolve();
@@ -1634,8 +1632,8 @@ export class OpenEpicSessionRegistry {
       unsubscribe: null,
     };
     this.bodyCutObservers.set(handle, observer);
-    handle.bindPlacingNotes?.((artifactId, docGuid) =>
-      this.notePlacing(handle, artifactId, docGuid),
+    handle.bindPlacingNotes?.((artifactId, docGuid, waitMs) =>
+      this.notePlacing(handle, artifactId, docGuid, waitMs),
     );
     handle.bindOwedBodyWork?.((artifactId, sources, target, binding) => {
       if (
@@ -1694,6 +1692,8 @@ export class OpenEpicSessionRegistry {
       if (state?.userId !== userId) return;
       for (const claim of state.pending) {
         if (claim.body.artifactId !== artifactId || !claim.deferred) continue;
+        // This session still asks which of the claim's edits arrived.
+        if (claim.handle === handle) continue;
         claim.deferred = false;
         claim.deadline =
           this.environment.clock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS;
@@ -1824,9 +1824,9 @@ export class OpenEpicSessionRegistry {
         Math.max(0, Math.round(claim.deadline - now)),
         () => {
           claim.stop();
-          claim.stop = () => undefined;
-          claim.handle = null;
           claim.deferred = true;
+          claim.deadline = null;
+          this.installClaimLate(state, claim, live);
         },
       );
       claim.stop = () => {
@@ -1857,6 +1857,31 @@ export class OpenEpicSessionRegistry {
     const pause = live.waitForBodyInput?.(artifactId, install);
     if (pause) claim.stop = pause;
     else install();
+  }
+
+  /**
+   * The body opened without the claim's edits because the server had not said
+   * which of them arrived. They are placed in it when it has.
+   */
+  private installClaimLate(
+    state: HeldBodyRestoreState,
+    claim: HeldBodyClaim,
+    live: OpenEpicStoreHandle,
+  ): void {
+    let active = true;
+    claim.stop = () => {
+      active = false;
+    };
+    const { artifactId, edits } = claim.body;
+    const asked =
+      live.readLateBodyRecords?.(artifactId, edits) ?? Promise.resolve(false);
+    void asked.then((ready) => {
+      if (!active) return;
+      claim.handle = null;
+      if (!ready || this.peek(live.epicId) !== live) return;
+      claim.deferred = false;
+      this.installClaim(state, claim, live);
+    });
   }
 
   private closeHeldBodies(epicId: string): void {

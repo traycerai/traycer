@@ -1490,11 +1490,13 @@ type ResolveBodyWork = (
 
 /**
  * Notes on the device that the body's kept edits are about to be placed in
- * `docGuid`. Null when there is nothing to wait for.
+ * `docGuid`, for no longer than `waitMs`. Null when there is nothing to wait
+ * for.
  */
 type NotePlacing = (
   artifactId: string,
   docGuid: string,
+  waitMs: number,
 ) => Promise<void> | null;
 
 export interface OpenEpicStoreHandle {
@@ -1560,6 +1562,15 @@ export interface OpenEpicStoreHandle {
     artifactId: string,
     edits: readonly RestoredRendererEdit[],
   ) => RestoredBodyEdits;
+  /**
+   * Goes on asking which of `edits` arrived after their body was opened without
+   * the answer, while the person types in it. True once they can be restored
+   * into it at once, and false when it was not the answer that was missing.
+   */
+  readonly readLateBodyRecords?: (
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ) => Promise<boolean>;
   /** If this document is composing, run the install at its next input pause. */
   readonly waitForBodyInput?: (
     artifactId: string,
@@ -4043,7 +4054,8 @@ export function createOpenEpicStore(
     artifactId: string,
     docGuid: string,
   ): Promise<void> {
-    if (isFresh()) await notePlacing?.(artifactId, docGuid);
+    if (isFresh())
+      await notePlacing?.(artifactId, docGuid, HELD_BODY_RESTORE_HOLD_MS);
   }
 
   function bodyProgressDestination(
@@ -5615,33 +5627,124 @@ export function createOpenEpicStore(
     };
   }
 
+  interface RecordsQuestion {
+    readonly artifactId: string;
+    readonly docGuid: string;
+    readonly sessions: Iterable<string>;
+  }
+
   /**
-   * What arrived of the held edits that are about to be placed in a document
-   * being opened. `changes` counts what others have changed in it meanwhile.
+   * What arrived of the held edits of `sessions`, asked until nobody changed the
+   * document before the answer, or `waitMs` are over. `note` runs before each
+   * answer is used.
    */
-  async function readOpeningRecords(
-    artifactId: string,
-    docGuid: string,
-    sessions: Iterable<string>,
-    changes: () => number,
+  async function readSettledRecords(
+    { artifactId, docGuid, sessions }: RecordsQuestion,
+    waitMs: number,
+    note: () => Promise<void> | null | undefined,
   ): Promise<SessionRecords> {
-    // The person types on in the document they see. Where there is none yet,
-    // the page does not stay closed for the answer.
-    const wait = beginRecordsWait(
-      artifactId,
-      namedBodies.displayed(artifactId) === null
-        ? HELD_BODY_RESTORE_HOLD_MS
-        : SESSION_RECORDS_WAIT_MS,
-    );
+    const wait = beginRecordsWait(artifactId, waitMs);
     try {
       for (;;) {
-        const counted = changes();
+        const counted = namedBodies.changes(artifactId);
         const records = await wait.ask(docGuid, sessions);
-        await notePlacing?.(artifactId, docGuid);
-        if (records.outdated === true || changes() === counted) return records;
+        await note();
+        if (
+          records.outdated === true ||
+          namedBodies.changes(artifactId) === counted
+        )
+          return records;
       }
     } finally {
       wait.cancel();
+    }
+  }
+
+  /** The last question asked for each document, and whether it has its answer. */
+  const openings = new Map<string, { answered: boolean }>();
+  /**
+   * Answers about a document that came after their question's edits were
+   * withdrawn again.
+   */
+  const lateRecords = new Map<
+    string,
+    { records: SessionRecords; changes: number }
+  >();
+
+  /** What arrived of the held edits a document is about to be installed with. */
+  async function readOpeningRecords(
+    question: RecordsQuestion,
+  ): Promise<SessionRecords> {
+    const { artifactId, docGuid } = question;
+    const opening = { answered: false };
+    openings.set(artifactId, opening);
+    const note = (waitMs: number) =>
+      notePlacing?.(artifactId, docGuid, Math.max(0, waitMs));
+    const late = lateRecords.get(docGuid);
+    if (late !== undefined) {
+      lateRecords.delete(docGuid);
+      opening.answered = true;
+      await note(HELD_BODY_RESTORE_HOLD_MS);
+      // The body takes no typing now, so it does not wait for another answer.
+      return namedBodies.changes(artifactId) === late.changes
+        ? late.records
+        : outdatedRecords(late.records);
+    }
+    // The person types on in a document they see. Where there is none yet, one
+    // limit covers the answer and the note.
+    const isShown = namedBodies.displayed(artifactId) !== null;
+    const end = bodyClock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS;
+    const records = await readSettledRecords(
+      question,
+      isShown ? SESSION_RECORDS_WAIT_MS : HELD_BODY_RESTORE_HOLD_MS,
+      () =>
+        note(
+          isShown ? HELD_BODY_RESTORE_HOLD_MS : end - bodyClock.monotonicNow(),
+        ),
+    );
+    opening.answered = records.outdated !== true;
+    return records;
+  }
+
+  /** The document the person can type in, once there is one. */
+  async function shownBody(artifactId: string): Promise<BodyTarget> {
+    for (;;) {
+      const target = namedBodies.target(artifactId);
+      if (target !== null) return target;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const stop = namedBodies.observeProgress(artifactId, resolve);
+      await promise;
+      stop();
+    }
+  }
+
+  async function readLateBodyRecords(
+    artifactId: string,
+    edits: readonly RestoredRendererEdit[],
+  ): Promise<boolean> {
+    if (openings.get(artifactId)?.answered !== false) return false;
+    const end =
+      bodyClock.monotonicNow() +
+      SESSION_RECORDS_WAIT_MS -
+      HELD_BODY_RESTORE_HOLD_MS;
+    const sessions = edits.flatMap(({ source, placedIn }) => [
+      source.docGuid,
+      ...(placedIn ?? []),
+    ]);
+    for (;;) {
+      const target = await shownBody(artifactId);
+      const { docGuid } = target;
+      const records = await readSettledRecords(
+        { artifactId, docGuid, sessions },
+        Math.max(0, end - bodyClock.monotonicNow()),
+        () => null,
+      );
+      // A lost connection cuts the answer off, so the document that is shown
+      // after it is asked about again.
+      if (namedBodies.target(artifactId) !== target) continue;
+      const changes = namedBodies.changes(artifactId);
+      lateRecords.set(docGuid, { records, changes });
+      return true;
     }
   }
 
@@ -5854,7 +5957,8 @@ export function createOpenEpicStore(
   });
 
   const bodyBudget = createHotBodyBudgetAdapter(options.accounting);
-  const bodyScheduler = createRendererRuntimeEnvironment().scheduler;
+  const { scheduler: bodyScheduler, clock: bodyClock } =
+    createRendererRuntimeEnvironment();
   /** Set while edits kept on the device are being restored; see `holdBodyInstallsUntil`. */
   let bodyRestoreGate: Promise<void> | null = null;
   let reopenHeldBody: ((artifactId: string) => void) | null = null;
@@ -5915,7 +6019,6 @@ export function createOpenEpicStore(
       sourceGuid: sourceDocGuid,
       completionIds,
       heldSessions,
-      changes,
     }) => {
       const request = {
         artifactId,
@@ -5934,12 +6037,11 @@ export function createOpenEpicStore(
         NO_TRANSFER,
       );
       if (body.docGuid === null || body.update === null) return body;
-      const records = await readOpeningRecords(
+      const records = await readOpeningRecords({
         artifactId,
-        body.docGuid,
-        heldSessions(body.sources ?? []),
-        changes,
-      );
+        docGuid: body.docGuid,
+        sessions: heldSessions(body.sources ?? []),
+      });
       return { ...body, records };
     },
     endGrant: async (docKey, binding, hold, displayed) => {
@@ -7367,6 +7469,7 @@ export function createOpenEpicStore(
       void restored.placed.then(release);
       return restored;
     },
+    readLateBodyRecords,
     waitForBodyInput: (artifactId, idle) => {
       let stops: (() => void)[] = [];
       const stop = () => {
