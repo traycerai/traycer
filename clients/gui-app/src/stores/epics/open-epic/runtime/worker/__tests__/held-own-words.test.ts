@@ -564,6 +564,37 @@ describe.each(paths)("held own words on the %s path", (path) => {
     ]);
   });
 
+  it.each<readonly [string, (word: Y.XmlText) => void, string]>([
+    ["adds a word", (word) => word.insert(5, " local"), " local"],
+    ["types on in the word", (word) => word.insert(5, "bet"), "alphabet"],
+    ["makes the word bold", (word) => word.format(0, 5, { bold: {} }), ""],
+  ])(
+    "keeps a word deleted beside a hard break when the writer %s",
+    (_name, change, kept) => {
+      const lines = (client: number, first: string, last: string): Y.Doc => {
+        const doc = replica(client, [P(first)]);
+        hardBreakAt(doc, [0]);
+        withParagraph(doc, [0], (paragraph) =>
+          paragraph.insert(paragraph.length, [new Y.XmlText(last)]),
+        );
+        return doc;
+      };
+      const writer = new Writer(lines(101, "alpha", "bravo"), 1);
+      writer.edit(() =>
+        withParagraph(writer.doc, [0], (paragraph) => {
+          const word = paragraph.get(0);
+          if (!(word instanceof Y.XmlText)) throw new Error("expected text");
+          change(word);
+        }),
+      );
+      const head = lines(201, "", "bravo peer");
+      const { after } = stage(path, head, writer.held, new OwedBodyWork());
+      expect(shape(after)).toEqual([
+        `<paragraph>${kept}<hardbreak></hardbreak>bravo peer</paragraph>`,
+      ]);
+    },
+  );
+
   it("completes the writer's word where someone else typed after its landed start", () => {
     const writer = writerOf([P(base)]);
     writer.type([0], typed);

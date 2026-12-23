@@ -4,7 +4,13 @@ import {
   isJsonValue,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import * as Y from "yjs";
-import { keepsWordsOf, textChanges, walk, type Range } from "./join-typed-text";
+import {
+  joinTypedText,
+  keepsWordsOf,
+  textChanges,
+  walk,
+  type Range,
+} from "./join-typed-text";
 import { isRecord } from "./prosemirror-json";
 
 type BodyChild = Y.XmlElement | Y.XmlText;
@@ -29,6 +35,12 @@ export type ChildPlacement =
       readonly coalesced?: BodyChild;
     }
   | { readonly kind: "insert"; readonly local: BodyChild }
+  | {
+      /** What the writer typed in text the seed has nothing left of. */
+      readonly kind: "typed-run";
+      readonly base: readonly Y.XmlText[];
+      readonly local: readonly Y.XmlText[];
+    }
   | {
       readonly kind: "text";
       readonly base: Y.XmlText;
@@ -733,8 +745,16 @@ function textOfKey(key: string): string {
     .join("");
 }
 
-function runText(leaves: readonly Y.XmlText[]): string {
-  return leaves.map((leaf) => JSON.stringify(leaf.toDelta())).join();
+function runCharacters(leaves: readonly Y.XmlText[]): string[] {
+  return leaves.flatMap((leaf) => {
+    const delta: unknown = leaf.toDelta();
+    if (!Array.isArray(delta)) return [];
+    return delta.flatMap((op: unknown) =>
+      isRecord(op) && typeof op.insert === "string"
+        ? Array.from(op.insert)
+        : [],
+    );
+  });
 }
 
 function textblock(block: Block) {
@@ -780,19 +800,15 @@ function joinTextblock(
     const element = theirs.elements.at(index);
     const after: ChildPlacement[] =
       element === undefined ? [] : [{ kind: "keep", seed: element }];
-    // Nothing is left of the seed's text here: only what the writer changed
-    // comes back.
-    if (leaves.length === 0)
-      return [
-        ...(runText(ours.runs[index]) === runText(before.runs[index])
-          ? []
-          : ours.runs[index]
-        ).map((local): ChildPlacement => ({
-          kind: "insert",
-          local,
-        })),
-        ...after,
-      ];
+    if (leaves.length === 0) {
+      const run = { base: before.runs[index], local: ours.runs[index] };
+      const typed = joinTypedText(
+        runCharacters(run.base),
+        runCharacters(run.local),
+        [],
+      ).some(({ kind }) => kind === "add");
+      return typed ? [{ kind: "typed-run", ...run }, ...after] : after;
+    }
     return [
       {
         kind: "joined-run",
@@ -946,6 +962,7 @@ function validContainerChildren(
 ) {
   let match = value.type.contentMatch;
   for (const part of parts) {
+    if (part.kind === "typed-run") return false;
     const child =
       part.kind === "insert"
         ? authored.values.get(part.local)

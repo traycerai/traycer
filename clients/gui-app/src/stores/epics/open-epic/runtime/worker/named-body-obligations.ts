@@ -1672,9 +1672,12 @@ export function createNamedBodyObligations(options: Options) {
           binding,
           uses: coverage.archives,
         });
-      const raised =
-        coverSavedEdits(coverage) ||
-        coverEarlierAcks(coverage.docKey, coverage.acknowledgement);
+      const savedCovered = coverSavedEdits(coverage);
+      const earlierCovered = coverEarlierAcks(
+        coverage.docKey,
+        coverage.acknowledgement,
+      );
+      const raised = savedCovered || earlierCovered;
       if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
       if (room === undefined) {

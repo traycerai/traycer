@@ -539,7 +539,7 @@ it("keeps the serving host's pending marker on a pool row and clears it after dr
   expect(queued.tasks[0]).not.toHaveProperty("isLocalHome");
 
   const drained = compose(
-    cached,
+    queued,
     {
       kind: "contributed",
       read: { ...read, syncPendingTaskIds: [] },

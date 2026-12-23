@@ -981,6 +981,7 @@ export function useCloudEpicTasksQueryForClient(
           request: effectiveRequest,
           ...local,
           userId,
+          replicaPage,
           cursorPage: false,
         }),
         ...(
@@ -1008,6 +1009,7 @@ export function useCloudEpicTasksQueryForClient(
       mutateNextPageAsync,
       queryClient,
       queryData,
+      replicaPage,
       userId,
     ],
   );
