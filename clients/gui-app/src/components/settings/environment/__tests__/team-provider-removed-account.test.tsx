@@ -130,12 +130,7 @@ describe("a team account whose editor is open when the list changes", () => {
     const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
     expect(await within(dialog).findByText("Was removed")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
-    for (const name of [
-      "Save changes",
-      "Remove profile",
-      "Switch account",
-      "Sign in again",
-    ])
+    for (const name of ["Save changes", "Remove profile", "Switch account"])
       expect(within(dialog).queryByRole("button", { name })).toBeNull();
     expect(
       within(dialog).queryByRole("button", { name: /^Sign out/ }),

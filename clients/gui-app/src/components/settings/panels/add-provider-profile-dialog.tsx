@@ -519,7 +519,7 @@ function ProviderProfileSignInDialog({
         />
 
         {targetTerminal === null ? (
-          <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 pb-5">
+          <div className="flex min-h-0 flex-col gap-5 overflow-y-auto p-5">
             <AddProfileSetupFields
               target={target}
               profiles={state.profiles.filter((profile) =>
