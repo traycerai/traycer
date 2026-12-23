@@ -26,6 +26,12 @@ import {
   PaneSurfaceActivityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
@@ -38,6 +44,7 @@ import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
 import {
   archived,
   EPIC_ID,
+  OWNER,
   bot,
   botRow,
   botRowIds,
@@ -169,6 +176,29 @@ function PaneActivity(props: { readonly children: ReactNode }): ReactNode {
       </PaneSurfaceActivityContext.Provider>
     </PaneFocusProbeContext.Provider>
   );
+}
+
+function approvalOf(chatId: string): HostNotificationEntryV23 {
+  return {
+    id: `approval-${chatId}`,
+    updatedAt: 10,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: `approval-${chatId}`,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId,
+    payload: {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId,
+      chatTitle: "Thread",
+      taskTitle: "Task",
+      approvalId: `approval-${chatId}`,
+    },
+  };
 }
 
 function settingsBots(): ChatProjection[] {
@@ -653,6 +683,52 @@ describe("virtual Bots rows", () => {
       drawn.mockRestore();
     }
   });
+
+  it.each(["mine", "all"] as const)(
+    "draws only the rows of the bot whose thread needs attention under the filter %s",
+    (filter) => {
+      const drawn = vi.spyOn(notificationIndicators, "useUnreadReply");
+      try {
+        const chats = [
+          bot("one", 100),
+          // Started by the bot, so "mine" lists it only while it needs the person.
+          thread("asking", "one", 90),
+          bot("two", 80),
+          thread("other-thread", "two", 70),
+        ];
+        botsListState.starters = {
+          asking: "one",
+          "other-thread": OWNER,
+        };
+        mountBotsList(chats);
+        act(() => {
+          useTaskPanelStore
+            .getState()
+            .setThreadFilter(botsListState.tabId, filter);
+        });
+        expect(screen.queryByText("Thread asking") === null).toBe(
+          filter === "mine",
+        );
+        drawn.mockClear();
+
+        act(() => {
+          useHostNotificationsStore.getState().applySnapshot({
+            attention: { entries: [], nextCursor: null },
+            recent: { entries: [approvalOf("asking")], nextCursor: null },
+            summary: { unreadCount: 1, attentionCount: 0 },
+          });
+        });
+
+        expect(screen.getByText("Thread asking")).toBeTruthy();
+        expect(
+          new Set(drawn.mock.calls.map(([entity]) => entity.chatId)),
+        ).toEqual(new Set(["one", "asking"]));
+      } finally {
+        drawn.mockRestore();
+        __resetHostNotificationsStoreForTests();
+      }
+    },
+  );
 
   it("subscribes the bot activity, but not its mounted thread rows, to the clock", () => {
     const clock = vi.spyOn(relativeTime, "useSampledNow");

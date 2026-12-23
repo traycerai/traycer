@@ -47,6 +47,24 @@ describe("keepHeldValues", () => {
     expect(keepHeldValues(undefined, next)).toBe(next);
   });
 
+  it("keeps what comes before and after the part that changed", () => {
+    const row = (title: string) => ({
+      first: { a: 1 },
+      list: [{ id: 1 }, { id: 2, title }, { id: 3 }],
+      title,
+      last: { b: 1 },
+    });
+    const held = deepFreeze(row("Old"));
+    const next = deepFreeze(row("New"));
+    const kept = keepHeldValues(held, next);
+
+    expect(kept).toEqual(next);
+    expect(kept.first).toBe(held.first);
+    expect(kept.last).toBe(held.last);
+    expect(kept.list[0]).toBe(held.list[0]);
+    expect(kept.list[2]).toBe(held.list[2]);
+  });
+
   it.each<readonly [string, unknown, unknown]>([
     ["a row added", table({ a: "A" }), table({ a: "A", b: "B" })],
     ["a row removed", table({ a: "A", b: "B" }), table({ b: "B" })],

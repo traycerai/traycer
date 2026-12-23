@@ -999,22 +999,33 @@ interface LiveBotInput extends RowPlace {
 function liveBotSection(
   input: LiveBotInput & { readonly bots: ReadonlyArray<TaskBotSummary> },
 ): LiveBotSection {
-  const { bots } = input;
+  const { bots, chats } = input;
   const inputs = [
     input.epicId,
     input.tabId,
     input.sessionHostId,
     input.viewerId,
-    input.chats,
     input.threadFilter,
     input.showArchived,
     input.levels,
   ];
-  return sharedSection(liveSections, bots, inputs, (): LiveBotSection => {
+  // Only "mine" reads the chats that need attention, and of those only a
+  // bot's own threads: another chat's leaves the bot's rows as they are.
+  const all = input.threadFilter === "all";
+  const attention = (bot: TaskBotSummary): string | null =>
+    all
+      ? null
+      : bot.threads
+          .flatMap(({ chat }) => (chats.has(chat.id) ? [chat.id] : []))
+          .join("\n");
+  const sectionInputs = [...inputs, all ? null : chats];
+  return sharedSection(liveSections, bots, sectionInputs, () => {
     const focusChats = new Map<string, TaskChatRow>();
     const restoreHosts = new Map<string, string>();
     const blocks = bots.map((bot) =>
-      sharedSection(liveBlocks, bot, inputs, () => liveBotBlock(bot, input)),
+      sharedSection(liveBlocks, bot, [...inputs, attention(bot)], () =>
+        liveBotBlock(bot, input),
+      ),
     );
     for (const block of blocks) {
       for (const [key, chat] of block.focusChats) focusChats.set(key, chat);

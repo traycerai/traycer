@@ -6,9 +6,9 @@ import { isPlainObject } from "@/lib/query/query-key-hash";
  * object already held, so `===` says what changed. A value equal throughout
  * is `held` itself.
  *
- * It copies only what holds a replaced part. `replaceEqualDeep` answers the
- * same but copies every container on the way, and a large task's tables have
- * thousands of rows of which one changed.
+ * It copies only a container that did change and holds a kept part.
+ * `replaceEqualDeep` answers the same but copies every container on the way,
+ * and a large task's tables have thousands of rows of which one changed.
  */
 export function keepHeldValues<T>(held: unknown, next: T): T;
 export function keepHeldValues(held: unknown, next: unknown): unknown {
@@ -27,7 +27,16 @@ function keepItems(
   let copy: unknown[] | null = null;
   for (let index = 0; index < next.length; index += 1) {
     const item = keepHeldValues(held[index], next[index]);
-    if (!Object.is(item, held[index])) same = false;
+    if (same) {
+      if (Object.is(item, held[index])) continue;
+      // The first part that differs: only now is a copy worth making.
+      same = false;
+      for (let before = 0; before < index; before += 1) {
+        if (Object.is(held[before], next[before])) continue;
+        copy ??= [...next];
+        copy[before] = held[before];
+      }
+    }
     if (Object.is(item, next[index])) continue;
     copy ??= [...next];
     copy[index] = item;
@@ -42,10 +51,19 @@ function keepFields(
   const keys = Object.keys(next);
   let same = Object.keys(held).length === keys.length;
   let copy: Record<string, unknown> | null = null;
-  for (const key of keys) {
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
     const had = Object.hasOwn(held, key);
     const item = had ? keepHeldValues(held[key], next[key]) : next[key];
-    if (!had || !Object.is(item, held[key])) same = false;
+    if (same) {
+      if (had && Object.is(item, held[key])) continue;
+      same = false;
+      for (const before of keys.slice(0, index)) {
+        if (Object.is(held[before], next[before])) continue;
+        copy ??= { ...next };
+        copy[before] = held[before];
+      }
+    }
     if (Object.is(item, next[key])) continue;
     copy ??= { ...next };
     copy[key] = item;
