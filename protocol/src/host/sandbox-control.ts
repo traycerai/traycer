@@ -721,8 +721,7 @@ export const sandboxAutomationOpenResponseSchema: z.ZodType<SandboxAutomationOpe
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` (`200` at rest,
  * `202` still moving): the row where the operation left it, which need not be
- * the verb's own state (a suspend whose purge found the guest unreachable
- * lands `stopped`).
+ * the verb's own state (a suspend that joined a stop lands `stopped`).
  */
 export interface SandboxLifecycleVerbResponse {
   readonly sandbox: SandboxSummary;
