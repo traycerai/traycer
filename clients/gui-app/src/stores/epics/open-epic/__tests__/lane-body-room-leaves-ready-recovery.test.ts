@@ -75,6 +75,7 @@ import type {
 import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV13,
+  artifactSubscribeServerFrameSchemaV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -192,6 +193,13 @@ interface RecoveryRig {
   reseedFresh(donor: Y.Doc): Promise<void>;
   /** The task was refused: the computer's own copy, read only, as a new document. */
   serveKeptCopy(donor: Y.Doc): Promise<void>;
+  /** From here on the host takes questions about the documents of held edits. */
+  takeRecordQuestions(): void;
+  recordQuestions(): readonly RecordQuestion[];
+  answerRecordQuestion(
+    question: RecordQuestion | undefined,
+    records: ReadonlyMap<string, Y.Snapshot>,
+  ): Promise<void>;
   /** Captured client body writes, including their document generation. */
   writes(): readonly BodyWrite[];
   captureBodyAcknowledger(): (authority: Y.Doc) => Promise<void>;
@@ -218,6 +226,12 @@ interface RecoveryRig {
   holdNextBodyUpdate(): Promise<HeldBodyUpdate>;
   bodyUpdateRequests(): readonly BodyUpdateRequest[];
   bodyMaterializeRequests(): readonly BodyMaterializeRequest[];
+}
+
+interface RecordQuestion {
+  readonly docGuid: string;
+  readonly requestId: string;
+  readonly sessions: readonly string[];
 }
 
 type BodyUpdateRequest = RuntimeWorkerCallRequest<"body/update">;
@@ -485,6 +499,8 @@ function createRecoveryRig(input: {
   let subscribes = 0;
   let closes = 0;
   const bodyWrites: BodyWrite[] = [];
+  let takesRecordQuestions = false;
+  const recordQuestions: RecordQuestion[] = [];
   const sentCommandIds: string[] = [];
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, cbs) => {
@@ -507,6 +523,11 @@ function createRecoveryRig(input: {
         bodyWrites.push(write);
       },
       awareness: () => undefined,
+      needSessionRecords: (docGuid, requestId, sessions) => {
+        if (takesRecordQuestions)
+          recordQuestions.push({ docGuid, requestId, sessions });
+        return takesRecordQuestions;
+      },
       // COUNTED: "the demand came off" is a claim about something NOT
       // happening on its own, and a close is the only event that could
       // falsify it.
@@ -923,6 +944,37 @@ function createRecoveryRig(input: {
       await settle();
     },
     writes: () => bodyWrites,
+    takeRecordQuestions() {
+      takesRecordQuestions = true;
+    },
+    recordQuestions: () => recordQuestions,
+    async answerRecordQuestion(question, records) {
+      if (question === undefined) throw new Error("nothing was asked");
+      const parsed = artifactSubscribeServerFrameSchemaV17.parse({
+        kind: "sessionRecords",
+        hasBinaryPayload: false,
+        authorityEpoch: EPOCH,
+        artifactId: ARTIFACT,
+        docGuid: question.docGuid,
+        requestId: question.requestId,
+        records: question.sessions.map((docGuid) => {
+          const record = records.get(docGuid);
+          return record === undefined
+            ? { result: "none", docGuid }
+            : {
+                result: "record",
+                docGuid,
+                snapshotBase64: btoa(
+                  String.fromCharCode(...Y.encodeSnapshot(record)),
+                ),
+              };
+        }),
+      });
+      if (parsed.kind !== "sessionRecords")
+        throw new Error(`expected session records, got ${parsed.kind}`);
+      liveBody().onSessionRecords(parsed);
+      await settle();
+    },
     captureBodyAcknowledger() {
       const callbacks = liveBody();
       return async (authority) => {
@@ -1069,6 +1121,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   }
 
   afterEach(() => {
+    vi.useRealTimers();
     useAuthStore.setState({ profile: null });
     const registry = __getOpenEpicRegistryForTests();
     for (const handle of opened.splice(0)) {
@@ -1565,9 +1618,13 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     });
   });
 
-  it.each([true, false])(
-    "goes on showing a refused task's document, read only, without opening the task again (last edit acknowledged: %s)",
-    async (acknowledged) => {
+  it.each([
+    { acknowledged: true, answered: true },
+    { acknowledged: false, answered: true },
+    { acknowledged: false, answered: false },
+  ])(
+    "goes on showing a refused task's document, read only, without opening the task again (last edit acknowledged: $acknowledged, host says it arrived: $answered)",
+    async ({ acknowledged, answered }) => {
       signIn();
       const rig = rigUnderTest();
       await rig.announceEpoch();
@@ -1577,16 +1634,27 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       if (acknowledged)
         await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
 
+      if (answered) rig.takeRecordQuestions();
       const kept = bodyDocument("hello unsent");
       await rig.serveKeptCopy(kept);
+      if (!acknowledged && answered) {
+        Y.applyUpdate(authority, rig.writes()[0].update);
+        await rig.answerRecordQuestion(
+          rig.recordQuestions().at(-1),
+          new Map([[DOC_GUID, Y.snapshot(authority)]]),
+        );
+      }
 
       const state = rig.handle.store.getState();
       expect(state.poolTaskStatus).not.toBe("replace");
       expect(state.accessLost).toBe(false);
       expect(state.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
       expect(state.displayedWriterByArtifactId[ARTIFACT]).not.toBe("writable");
+      // Where the host does not say that the last words arrived, they stand
+      // there once more: nobody can write here, and none of them may be missing.
+      const line = "<paragraph>hello unsent</paragraph>";
       expect(residentFragment(rig).toJSON()).toBe(
-        "<paragraph>hello unsent</paragraph>",
+        acknowledged || answered ? line : line + line,
       );
       expect(rig.writes()).toHaveLength(1);
       tile.release();
@@ -2171,6 +2239,130 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     tile.release();
   });
 
+  describe("while the app asks which held edits arrived", () => {
+    /** " one" is saved but not acknowledged, and the host rebuilds the body. */
+    async function askAfterMove(rig: RecoveryRig) {
+      rig.takeRecordQuestions();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const typedIn = await rig.seed("base");
+      await editBody(rig, " one");
+      Y.applyUpdate(typedIn, rig.writes()[0].update);
+      const rebuilt = bodyDocument("base one");
+      await rig.reseed(rebuilt, "guid-2", EPOCH);
+      return {
+        tile,
+        rebuilt,
+        records: new Map([[DOC_GUID, Y.snapshot(typedIn)]]),
+      };
+    }
+
+    const shown = (rig: RecoveryRig) => residentFragment(rig).toJSON();
+    const unsaved = (rig: RecoveryRig) => rig.handle.store.getState().isDirty;
+
+    it("shows what the person types at once and sends each word once, through two lost connections", async () => {
+      const rig = rigUnderTest();
+      const { tile, rebuilt, records } = await askAfterMove(rig);
+      expect(rig.recordQuestions()).toHaveLength(1);
+      expect(rig.recordQuestions()[0].sessions).toEqual([DOC_GUID]);
+
+      let text = "base one";
+      for (const word of [" two", " three"]) {
+        await rig.disconnect();
+        text += word;
+        await editBody(rig, word);
+        expect(shown(rig)).toBe(`<paragraph>${text}</paragraph>`);
+        expect(unsaved(rig)).toBe(true);
+        await rig.recoverRecords(EPOCH, "cold");
+        await rig.recoverBodyTransport();
+        await rig.reseed(rebuilt, "guid-2", EPOCH);
+        expect(shown(rig)).toBe(`<paragraph>${text}</paragraph>`);
+      }
+      text += " four";
+      await editBody(rig, " four");
+      expect(shown(rig)).toBe(`<paragraph>${text}</paragraph>`);
+      expect(
+        rig.writes().filter(({ docGuid }) => docGuid === "guid-2"),
+      ).toEqual([]);
+
+      await rig.answerRecordQuestion(rig.recordQuestions().at(-1), records);
+      expect(shown(rig)).toBe(`<paragraph>${text}</paragraph>`);
+      expect(unsaved(rig)).toBe(true);
+      for (const { docGuid, update } of rig.writes())
+        if (docGuid === "guid-2") Y.applyUpdate(rebuilt, update);
+      expect(
+        rebuilt.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).toBe(`<paragraph>${text}</paragraph>`);
+      await rig.applyAndAcknowledgeWrite(
+        writeIndexFor(rig, "guid-2"),
+        "guid-2",
+        rebuilt,
+        EPOCH,
+      );
+      expect(unsaved(rig)).toBe(false);
+      tile.release();
+    });
+
+    it("places the edits in the next document when the host moves on meanwhile", async () => {
+      const rig = rigUnderTest();
+      const { tile, records } = await askAfterMove(rig);
+      await rig.disconnect();
+      await editBody(rig, " two");
+      await rig.recoverRecords(EPOCH, "cold");
+      await rig.recoverBodyTransport();
+      const next = bodyDocument("base one");
+      await rig.reseed(next, "guid-3", EPOCH);
+      const question = rig.recordQuestions().at(-1);
+      expect(question?.docGuid).toBe("guid-3");
+      await rig.answerRecordQuestion(question, records);
+      expect(shown(rig)).toBe("<paragraph>base one two</paragraph>");
+      expect(rig.writes().some(({ docGuid }) => docGuid === "guid-2")).toBe(
+        false,
+      );
+      tile.release();
+    });
+
+    it("asks again when a held connection continues", async () => {
+      const rig = rigUnderTest();
+      const { tile, records } = await askAfterMove(rig);
+      await rig.holdBodyTransport();
+      await editBody(rig, " two");
+      expect(shown(rig)).toBe("<paragraph>base one two</paragraph>");
+      await rig.continueBodyTransport();
+      await rig.answerRecordQuestion(rig.recordQuestions().at(-1), records);
+      expect(shown(rig)).toBe("<paragraph>base one two</paragraph>");
+      tile.release();
+    });
+
+    it("waits for a host that takes 20 seconds to answer", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const rig = rigUnderTest();
+      const { tile, records } = await askAfterMove(rig);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await editBody(rig, " two");
+      expect(shown(rig)).toBe("<paragraph>base one two</paragraph>");
+      await rig.answerRecordQuestion(rig.recordQuestions().at(-1), records);
+      expect(shown(rig)).toBe("<paragraph>base one two</paragraph>");
+      tile.release();
+    });
+
+    it("does not wait for a host that does not know the question", async () => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      await rig.seed("base");
+      await rig.disconnect();
+      await editBody(rig, " one");
+      await rig.recoverRecords(EPOCH, "cold");
+      await rig.recoverBodyTransport();
+      await rig.reseed(bodyDocument("base"), "guid-2", EPOCH);
+      expect(rig.recordQuestions()).toEqual([]);
+      expect(shown(rig)).toBe("<paragraph>base one</paragraph>");
+      expect(rig.writes().at(-1)?.docGuid).toBe("guid-2");
+      tile.release();
+    });
+  });
+
   it("keeps a visible B cut owed while its host batch is unconfirmed", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
@@ -2246,10 +2438,11 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await rig.handle.flush();
     const bCompletionCall = await bCompletionReady;
     const bCompletion = completionOf(bCompletionCall.request);
-    expect(bCompletion.placement.kind).toBe("write");
+    // The document B was granted already has A's edit, so there is nothing to
+    // send again. It stays owed until the host confirms the batch it is in.
+    expect(bCompletion.placement.kind).toBe("equal");
     expect(bCompletion.target.docGuid).toBe(bGrant.docGuid);
     expect(bCompletion.rendererSequences).toContain(aRequest.localSequence);
-    expect(bCompletionCall.request.update).toEqual(aRequest.update);
     expectAdmission(await bCompletionCall.deliver(), "worker-owned");
     expect(rig.writes()).toHaveLength(1);
     expect(rig.handle.store.getState().isDirty).toBe(true);
