@@ -16,7 +16,7 @@ import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
-import { repositoryName } from "./skill-repository";
+import { repositoryNameWithFolder } from "./skill-repository";
 
 /** Asks what becomes of a followed repository's skills before it is no longer followed. */
 export function StopFollowingDialog(props: {
@@ -29,7 +29,7 @@ export function StopFollowingDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { repository, onClose } = props;
-  const name = repositoryName(repository);
+  const name = repositoryNameWithFolder(repository);
   const [skills, setSkills] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
     sourceId: repository.sourceId,
