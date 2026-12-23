@@ -3165,6 +3165,42 @@ async function holdFencedPoolCandidate(
   };
 }
 
+/** A closed tab's unanswered write stays, once, on its original session. */
+function expectClosedTabToKeepWrite(input: {
+  readonly registry: OpenEpicSessionRegistry;
+  readonly epicId: string;
+  readonly originalHandle: OpenEpicStoreHandle;
+  readonly commandId: string;
+}): void {
+  expect(input.registry.peek(input.epicId)).toBe(input.originalHandle);
+  expect(input.originalHandle.store.getState().writeCommands).toEqual([
+    expect.objectContaining({ commandId: input.commandId, state: "pending" }),
+  ]);
+}
+
+async function cancelPendingCandidate(
+  fixture: FencedPoolCandidateFixture,
+  cancellation: "close" | "viewer-change",
+): Promise<void> {
+  if (cancellation === "close") closeTestEpicTab(fixture.tabId);
+  else resetAuth("signed-in", "different-synthetic-viewer");
+
+  await waitFor(() => {
+    expect(fixture.candidate.statusClosed).toBe(true);
+    expect(fixture.candidate.stateClosed).toBe(true);
+  });
+  if (cancellation === "close") {
+    expectClosedTabToKeepWrite(fixture);
+    // The auth bridge ends the original writer on account change.
+    disposeAllOpenEpicSessions();
+  }
+  const outcome = await fixture.originalOutcome;
+  expect(outcome.kind).toBe("rejected");
+  if (outcome.kind === "rejected") {
+    expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
+  }
+}
+
 interface RealStackPoolWrite {
   readonly requester: HostClient<HostRpcRegistry>;
   readonly endpoint: FakePoolEndpoint;
@@ -7701,21 +7737,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         beforeFence: null,
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual([]);
     },
@@ -7768,21 +7790,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         },
       });
 
-      if (cancellation === "close") {
-        closeTestEpicTab(fixture.tabId);
-      } else {
-        resetAuth("signed-in", "different-synthetic-viewer");
-      }
-
-      const outcome = await fixture.originalOutcome;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind === "rejected") {
-        expect(outcome.cause).toBeInstanceOf(EpicSessionEndedError);
-      }
-      await waitFor(() => {
-        expect(fixture.candidate.statusClosed).toBe(true);
-        expect(fixture.candidate.stateClosed).toBe(true);
-      });
+      await cancelPendingCandidate(fixture, cancellation);
       expect(dispositionCalls).toBe(0);
       expect(fixture.unaryCalls).toEqual(["epic.updateTitle"]);
       expectOriginalCommandRequest(
@@ -8140,6 +8148,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       if (teardown === "close") {
         closeTestEpicTab(TAB_ID);
+        expectClosedTabToKeepWrite({
+          registry,
+          epicId: EPIC_ID,
+          originalHandle,
+          commandId,
+        });
+        // What the auth bridge does when the viewer changes.
+        disposeAllOpenEpicSessions();
       } else {
         resetAuth("signed-in", "different-synthetic-viewer");
       }

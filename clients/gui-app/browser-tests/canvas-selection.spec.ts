@@ -2,14 +2,14 @@ import { expect, test, type FrameLocator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Browser regression: Shift-click adds a sibling to the selection in the real
-// canvas.
+// Browser regression: a click, with Shift held or not, selects an element of a
+// board in the real canvas.
 //
-// A fixture that sets the selection store directly skips the code a Shift-click
+// A fixture that sets the selection store directly skips the code a click
 // depends on, so this one mounts the production canvas and clicks with trusted
 // input: the XYFlow wrapper (its Shift selection key), the board's edit overlay,
-// and the hit test in a real sandbox frame. Store rules and the toolbar's
-// behaviour for a set stay in Vitest (`components/canvas-artifact/__tests__/`).
+// and the hit test in a real sandbox frame. Store rules stay in Vitest
+// (`components/canvas-artifact/__tests__/`).
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
@@ -17,10 +17,7 @@ const BOARD_TITLE = "Home";
 
 interface SelectionProbe {
   readonly ready: boolean;
-  readonly editKinds: () => readonly string[];
   readonly selectedTid: () => string | null;
-  readonly additionalCount: () => number;
-  readonly selectionNote: () => string | null;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -118,8 +115,8 @@ async function shiftClick(page: Page, tid: string): Promise<void> {
   }
 }
 
-/** The inspector sits behind its flag, so the selection is read from the
- * store through the fixture's probe instead of a panel describing it. */
+/** No panel describes the selection, so it is read from the store through the
+ * fixture's probe. */
 function selectedTid(page: Page): Promise<string | null> {
   return page.evaluate(
     () => (window as ProbeWindow).__selectionProbe?.selectedTid() ?? null,
@@ -172,40 +169,13 @@ test("a plain click selects the element", async ({ page }) => {
   await selectFirst(page);
 });
 
-function additionalCount(page: Page): Promise<number> {
-  return page.evaluate(
-    () => (window as ProbeWindow).__selectionProbe?.additionalCount() ?? -1,
-  );
-}
-
-test("a Shift-click can add several siblings, one after the other", async ({
+test("a Shift-click selects the element clicked, as a plain click does", async ({
   page,
 }) => {
   await open(page);
   await selectFirst(page);
 
   await shiftClick(page, "second");
-  await expect.poll(() => additionalCount(page)).toBe(1);
-  await shiftClick(page, "third");
 
-  await expect.poll(() => additionalCount(page)).toBe(2);
-});
-
-test("a Shift-click on an element in another container says so and keeps the selection", async ({
-  page,
-}) => {
-  await open(page);
-  await selectFirst(page);
-
-  await shiftClick(page, "elsewhere");
-
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => (window as ProbeWindow).__selectionProbe?.selectionNote() ?? null,
-      ),
-    )
-    .toBe("Select elements in the same container.");
-  await expect.poll(() => selectedTid(page)).toBe("first");
-  await expect.poll(() => additionalCount(page)).toBe(0);
+  await expect.poll(() => selectedTid(page)).toBe("second");
 });

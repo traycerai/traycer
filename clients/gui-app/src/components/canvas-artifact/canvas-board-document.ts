@@ -92,14 +92,3 @@ export function canvasTextDraftTarget(
     return { text: textNodes[0].value, textNodeIndex: 0 };
   return null;
 }
-export function canvasSourceOuterHtml(
-  document: CanvasBoardDocument,
-  element: CanvasElement,
-): string | null {
-  const node = canvasSourceElement(document, element);
-  if (node?.startTag === null || node === null) return null;
-  const end = node.endTag?.end ?? (node.isVoid ? node.startTag.end : null);
-  if (end === null) return null;
-  const html = document.text.slice(node.startTag.start, end);
-  return new TextEncoder().encode(html).length <= 65_536 ? html : null;
-}

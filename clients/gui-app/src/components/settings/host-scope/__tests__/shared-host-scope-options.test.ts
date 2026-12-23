@@ -219,8 +219,9 @@ describe("sharedHostScopeOptions", () => {
     const laterMs = NOW_MS + 3 * HOUR_MS;
 
     const first = sharedHostScopeOptions(sources, NOW_MS);
-    const later = sharedHostScopeOptions(sources, laterMs);
     const sameWording = sharedHostScopeOptions(sources, NOW_MS + 60_000);
+    const later = sharedHostScopeOptions(sources, laterMs);
+    const laterWording = sharedHostScopeOptions(sources, laterMs + 60_000);
 
     expect(detailOf(first, AWAY.hostId)).toBe("Last seen 2h ago");
     expect(detailOf(later, AWAY.hostId)).toBe("Last seen 5h ago");
@@ -236,5 +237,6 @@ describe("sharedHostScopeOptions", () => {
         .filter((hostId) => hostId !== AWAY.hostId),
     );
     expect(sameWording).toBe(first);
+    expect(laterWording).toBe(later);
   });
 });

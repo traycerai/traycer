@@ -1,5 +1,7 @@
-import { shallow } from "zustand/shallow";
-import { offlineHostHealth } from "@/components/settings/host-scope/host-health";
+import {
+  offlineHostDetail,
+  offlineHostHealth,
+} from "@/components/settings/host-scope/host-health";
 import {
   buildHostScopeOptions,
   type BuildHostScopeOptionsInput,
@@ -38,15 +40,42 @@ export function sharedHostScopeOptions(
     });
     lastBuild = { sources, hosts };
   }
-  return hostsLastSeenAt(lastBuild.hosts, nowMs);
+  // Kept worded, so the readers of one moment share the rows of the first.
+  const hosts = hostsLastSeenAt(lastBuild.hosts, nowMs);
+  lastBuild = { sources: lastBuild.sources, hosts };
+  return hosts;
 }
 
+/** Field by field: every reader asks on every change, so it allocates nothing. */
 function sameSources(a: HostScopeSources, b: HostScopeSources): boolean {
-  const { localService: aService, ...aRest } = a;
-  const { localService: bService, ...bRest } = b;
-  // Each reader derives this machine's service for itself, so it is compared
-  // by its fields. Every other source is one object for all readers.
-  return shallow(aRest, bRest) && shallow(aService, bService);
+  return (
+    a.directory === b.directory &&
+    a.registry === b.registry &&
+    a.localHostId === b.localHostId &&
+    a.activeHostId === b.activeHostId &&
+    sameService(a.localService, b.localService) &&
+    a.localPlatform === b.localPlatform &&
+    a.liveHostIds === b.liveHostIds &&
+    a.leases === b.leases &&
+    a.authorityAttached === b.authorityAttached &&
+    a.localHostSettingUp === b.localHostSettingUp &&
+    a.localHostTerminalRunNote === b.localHostTerminalRunNote &&
+    a.sandboxes === b.sandboxes &&
+    a.sandboxListFailed === b.sandboxListFailed
+  );
+}
+
+/** By its fields: each reader derives this machine's service for itself. */
+function sameService(
+  a: HostScopeSources["localService"],
+  b: HostScopeSources["localService"],
+): boolean {
+  return (
+    a?.state === b?.state &&
+    a?.version === b?.version &&
+    a?.listenUrl === b?.listenUrl &&
+    a?.pid === b?.pid
+  );
 }
 
 /** The rows worded for `nowMs`; the same array when no wording differs. */
@@ -54,10 +83,13 @@ function hostsLastSeenAt(
   hosts: readonly HostScopeOption[],
   nowMs: number,
 ): readonly HostScopeOption[] {
-  const worded = hosts.map((host) => {
-    if (host.health.state !== "offline") return host;
-    const health = offlineHostHealth(host.item, nowMs);
-    return health.detail === host.health.detail ? host : { ...host, health };
-  });
-  return shallow(worded, hosts) ? hosts : worded;
+  const worded = (host: HostScopeOption): boolean =>
+    host.health.state !== "offline" ||
+    host.health.detail === offlineHostDetail(host.item, nowMs);
+  if (hosts.every(worded)) return hosts;
+  return hosts.map((host) =>
+    worded(host)
+      ? host
+      : { ...host, health: offlineHostHealth(host.item, nowMs) },
+  );
 }
