@@ -75,6 +75,8 @@ const SANDBOX_DISK_FULL_ROW: SandboxRefusalRow = {
   description: "Free up some space, then send again in a minute.",
   showsHostDetail: false,
 };
+/** The same refusal in one line, for a message that never reached the chat. */
+export const SANDBOX_DISK_FULL_LINE = `${SANDBOX_DISK_FULL_ROW.headline}. ${SANDBOX_DISK_FULL_ROW.description}`;
 
 export function isSandboxFrozenRefusal(
   code: string | null,
