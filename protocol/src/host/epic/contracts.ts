@@ -267,6 +267,10 @@ import {
   keptFilesRestoreResponseSchema,
 } from "@traycer/protocol/host/epic/kept-files";
 import {
+  refusedChangesDismissRequestSchema,
+  refusedChangesDismissResponseSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
+import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-attachment";
@@ -2153,6 +2157,13 @@ export const epicKeptFilesRemoveV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: keptFileRequestSchema,
   responseSchema: keptFilesRemoveResponseSchema,
+});
+
+export const epicRefusedChangesDismissV10 = defineRpcContract({
+  method: "epic.refusedChanges.dismiss",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: refusedChangesDismissRequestSchema,
+  responseSchema: refusedChangesDismissResponseSchema,
 });
 
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({

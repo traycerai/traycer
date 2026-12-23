@@ -882,6 +882,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.readThreadStarts": "target-host",
   "epic.recordViewed": "addressed-peer",
   "epic.removeRepo": "target-host",
+  // The computer that queued an offline change keeps its refusal.
+  "epic.refusedChanges.dismiss": "target-host",
   "epic.renameArtifact": "addressed-peer",
   "epic.renameChat": "target-host",
   "epic.reparentArtifact": "addressed-peer",

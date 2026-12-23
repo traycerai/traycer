@@ -1093,6 +1093,7 @@ import {
   epicKeptFilesReadV10,
   epicKeptFilesRemoveV10,
   epicKeptFilesRestoreV10,
+  epicRefusedChangesDismissV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
   epicArtifactVersionSettingsSetRetentionPolicyV10,
@@ -11176,6 +11177,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicKeptFilesRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.refusedChanges.dismiss": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicRefusedChangesDismissV10,
           upgradeFromPreviousVersion: null,
         },
       },

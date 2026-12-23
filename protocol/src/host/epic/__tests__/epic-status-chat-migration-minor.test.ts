@@ -229,8 +229,15 @@ describe("epic.status.subscribe@1.3", () => {
     },
   );
 
-  describe("liveUpdatesDelayed and outboundSyncBlocked", () => {
-    const FLAGS = { liveUpdatesDelayed: true, outboundSyncBlocked: true };
+  describe("the sync status fields of @1.3", () => {
+    const FLAGS = {
+      liveUpdatesDelayed: true,
+      outboundSyncBlocked: true,
+      refusedChanges: [
+        { id: "change-1", name: "Plan", commentText: "Please check this" },
+        { id: "change-2", name: null, commentText: null },
+      ],
+    };
     const CLOUD_SYNC_STATUS = {
       kind: "cloudSyncStatus",
       authorityEpoch: "epoch-1",
@@ -259,6 +266,7 @@ describe("epic.status.subscribe@1.3", () => {
       expect(projected).toMatchObject({ kind: frame.kind });
       expect(projected).not.toHaveProperty("liveUpdatesDelayed");
       expect(projected).not.toHaveProperty("outboundSyncBlocked");
+      expect(projected).not.toHaveProperty("refusedChanges");
     });
   });
 
