@@ -16,6 +16,7 @@ import { skillStoreMutationKeys } from "@/lib/query-keys";
 import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import {
   builtInIdOf,
+  keepsStoredText,
   skillListSchema,
   type ListedSkill,
   type SkillInUse,
@@ -145,7 +146,7 @@ export function useBuiltInFollowingAction(input: {
             const target = { skillId: skill.skillId, base };
             if (change.kind === "applies-to")
               return changeWrite(change, target, environmentName);
-            // A frozen copy's waiting changes can arrive without moving the
+            // The changes waiting on a copy that holds them can arrive without moving the
             // base that Delete checks.
             return readSkillStore(caller, "list", {}, skillListSchema).then(
               (list) => {
@@ -177,11 +178,11 @@ export function useBuiltInFollowingAction(input: {
         }
         const { mode } = action;
         // Adopt first only when creating a copy or snapshotting current app
-        // text before leaving `follows` / pinning as `frozen`.
+        // text before leaving `auto_update`.
         if (
           skill !== null &&
-          (mode === "follows" ||
-            skill.mode === "frozen" ||
+          (mode === "auto_update" ||
+            keepsStoredText(skill.mode) ||
             skill.waiting.length > 0 ||
             !input.canRead)
         )

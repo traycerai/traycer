@@ -64,9 +64,7 @@ function Harness(): ReactNode {
  * macrotask ever runs, so a `waitFor` wrapped around it would resolve on its
  * first synchronous check and could pass even if the deferred handler later
  * (wrongly) refocused the opener. Flushing first, then asserting
- * synchronously, is the only way to observe the settled state. Mirrors
- * `fallback-danger-zone.test.tsx`'s `await act(async () => { await new
- * Promise((resolve) => setTimeout(resolve, 0)); });` convention.
+ * synchronously, is the only way to observe the settled state.
  */
 async function closeViaNavigationAndFlush(opener: HTMLElement): Promise<void> {
   opener.focus();

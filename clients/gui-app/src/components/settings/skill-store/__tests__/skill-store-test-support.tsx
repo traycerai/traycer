@@ -126,7 +126,14 @@ export type WaitingChange = {
   readonly sourceCommitSha?: string | null;
 };
 
-export type SkillMode = "follows" | "self_evolving" | "frozen";
+export type SkillMode =
+  | "self_evolving"
+  | "supervised"
+  | "frozen"
+  | "auto_update";
+
+/** The modes an environment can start its new skills on. */
+export type NewSkillsMode = "self_evolving" | "supervised";
 
 export type SkillSourceRef = {
   readonly label: string;
@@ -148,9 +155,7 @@ export type SkillSource =
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
-  readonly frozen: boolean;
-  /** Three-value setting; omitted by older servers. */
-  readonly mode?: SkillMode;
+  readonly mode: SkillMode;
   readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
   readonly source?: SkillSource | null;
@@ -460,12 +465,9 @@ export function bySource(source: string): Author {
 export function listedSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
 ): ListedSkill {
-  const frozen =
-    fields.frozen ??
-    (fields.mode !== undefined ? fields.mode !== "self_evolving" : false);
   return {
     owner: { kind: "team", name: "Acme" },
-    frozen,
+    mode: "self_evolving",
     reviewer: true,
     shared: `${fields.skillId}-v1`,
     builtIn: null,
@@ -578,7 +580,7 @@ export class SkillStoreShell {
   /** A list for one environment; an environment with none answers `skills`. */
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
-  newSkillsFrozen = false;
+  newSkillsMode: NewSkillsMode = "self_evolving";
   /**
    * What the picker's search finds, in the order the server answers it. The
    * query and the filter narrow it and the page size cuts it into pages,
@@ -797,8 +799,9 @@ export class SkillStoreShell {
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
     if (route === "new-skills") {
-      this.newSkillsFrozen = body.frozen === true;
-      return answered({ frozen: this.newSkillsFrozen });
+      this.newSkillsMode =
+        body.mode === "supervised" ? "supervised" : "self_evolving";
+      return answered({ mode: this.newSkillsMode });
     }
     return this.personReadAnswer(route, body);
   }
@@ -814,7 +817,7 @@ export class SkillStoreShell {
             this.skillsIn.get(String(recordOf(body.caller).environmentId)) ??
             this.skills,
           reviewer: this.reviewer,
-          newSkillsFrozen: this.newSkillsFrozen,
+          newSkillsMode: this.newSkillsMode,
         });
       case "deleted":
         return answered({ skills: this.deleted });

@@ -3,7 +3,10 @@ import type {
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
+import type {
+  WorktreeBindingWorkspaceMode,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -59,6 +62,8 @@ export interface RecoverChatDraftOptions {
 interface FirstSend {
   settings: ChatRunSettings | null;
   workspaceMode: WorktreeBindingWorkspaceMode | null;
+  worktreeIntent?: WorktreeIntent | null;
+  deferWorktreeProvisioning?: boolean;
   content?: JsonContent;
   flushLocalDraft: (() => Promise<void> | void) | null;
   readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
@@ -140,7 +145,16 @@ function freeze(
       parentId: thread?.botChatId ?? null,
       ...opening,
       ...(thread === null
-        ? { workspaceMode: input.workspaceMode ?? undefined }
+        ? {
+            workspaceMode: input.workspaceMode ?? undefined,
+            ...(input.worktreeIntent === undefined ||
+            input.worktreeIntent === null
+              ? {}
+              : { worktreeIntent: input.worktreeIntent }),
+            ...(input.deferWorktreeProvisioning === true
+              ? { deferWorktreeProvisioning: true }
+              : {}),
+          }
         : { thread, overrideMask }),
       ...(draft.fork === null
         ? {}

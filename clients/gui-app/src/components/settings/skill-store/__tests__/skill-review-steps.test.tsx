@@ -60,12 +60,12 @@ afterEach(() => {
 
 const CHANGED = "This changed while you were looking.";
 
-/** A frozen skill, so the change waiting on it is all a review has to say. */
+/** A supervised skill, so the change waiting on it is all a review has to say. */
 function skillWaiting(
   skillId: string,
   waiting: readonly WaitingChange[],
 ): ListedSkill {
-  return listedSkill({ skillId, frozen: true, waiting });
+  return listedSkill({ skillId, mode: "supervised", waiting });
 }
 
 /** A change made at `at`; its reason is its version, which names the change a review shows. */
@@ -217,9 +217,8 @@ async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
 }
 
 /** Which setting a new skill's "Once accepted" dropdown currently shows. */
-function onceAccepted(review: HTMLElement): "frozen" | "self_evolving" {
-  const value = modeValue(labeledModeSelectOf(review, "Once accepted"));
-  return value === "Frozen" ? "frozen" : "self_evolving";
+function onceAccepted(review: HTMLElement): string {
+  return modeValue(labeledModeSelectOf(review, "Once accepted"));
 }
 
 function stepButton(
@@ -263,7 +262,7 @@ describe("a review that steps through the changes waiting", () => {
         replaced: ["beta-w"],
         result: { version: "beta-w" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     expect(noticeIsShown(CHANGED)).toBe(false);
@@ -340,7 +339,7 @@ describe("a review that steps through the changes waiting", () => {
         replaced: ["alpha-w1", "alpha-w2"],
         result: { version: "alpha-w2" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     expect(noticeIsShown(CHANGED)).toBe(false);
@@ -765,23 +764,24 @@ describe("the stepper in a review's header", () => {
 });
 
 describe("a review of a new skill", () => {
-  it("starts each new skill on Frozen, and Accept carries the choice made on that skill", async () => {
+  it("starts each new skill on how new skills start here, and Accept carries the choice made on that skill", async () => {
     const shell = shellOf(
       newSkillWaiting("new-a", 90),
       newSkillWaiting("new-b", 60),
     );
+    shell.newSkillsMode = "supervised";
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
-    expect(onceAccepted(review)).toBe("frozen");
+    expect(onceAccepted(review)).toBe("Supervised");
     await chooseMode(user, review, "Once accepted", "Self-evolving");
-    expect(onceAccepted(review)).toBe("self_evolving");
+    expect(onceAccepted(review)).toBe("Self-evolving");
 
     await decide(user, review, "Accept");
 
     review = await newSkillReviewShowing("new-b");
-    expect(onceAccepted(review)).toBe("frozen");
+    expect(onceAccepted(review)).toBe("Supervised");
     await decide(user, review, "Accept");
     await waitFor(() => {
       expect(shell.writes()).toHaveLength(2);
@@ -794,7 +794,6 @@ describe("a review of a new skill", () => {
         replaced: ["new-a-w"],
         result: { version: "new-a-w" },
         reason: "Accepted",
-        frozen: false,
         mode: "self_evolving",
       },
       {
@@ -804,31 +803,31 @@ describe("a review of a new skill", () => {
         replaced: ["new-b-w"],
         result: { version: "new-b-w" },
         reason: "Accepted",
-        frozen: true,
-        mode: "frozen",
+        mode: "supervised",
       },
     ]);
   });
 
-  it("starts a new skill on Frozen again when the arrows step away from it and back, without deciding", async () => {
+  it("starts a new skill on how new skills start here again when the arrows step away from it and back, without deciding", async () => {
     const shell = shellOf(
       newSkillWaiting("new-a", 90),
       newSkillWaiting("new-b", 60),
     );
+    shell.newSkillsMode = "supervised";
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
     await chooseMode(user, review, "Once accepted", "Self-evolving");
-    expect(onceAccepted(review)).toBe("self_evolving");
+    expect(onceAccepted(review)).toBe("Self-evolving");
 
     await user.click(stepButton(review, "Next change"));
     review = await newSkillReviewShowing("new-b");
-    expect(onceAccepted(review)).toBe("frozen");
+    expect(onceAccepted(review)).toBe("Supervised");
     await user.click(stepButton(review, "Previous change"));
 
     review = await newSkillReviewShowing("new-a");
-    expect(onceAccepted(review)).toBe("frozen");
+    expect(onceAccepted(review)).toBe("Supervised");
     expect(shell.writes()).toEqual([]);
   });
 

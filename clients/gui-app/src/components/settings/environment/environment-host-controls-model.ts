@@ -47,9 +47,9 @@ export const OS_LABEL: Readonly<Record<HostOs, string>> = {
   windows: "Windows",
 };
 
-/** Only Claude Code currently provides its own built-in command classifier. */
+/** Providers that supply their own built-in Auto mode command classifier. */
 export function providerHasNativeAutoJudge(providerId: ProviderId): boolean {
-  return providerId === "claude-code";
+  return providerId === "claude-code" || providerId === "antigravity";
 }
 
 export interface EnvironmentOverrideHost {

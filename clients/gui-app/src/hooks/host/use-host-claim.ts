@@ -174,7 +174,11 @@ async function readTeamForState(
     environmentId,
   );
   const exact = { queryKey: options.queryKey, exact: true };
-  const query = queryClient.getQueryCache().build(queryClient, options);
+  // The defaults carry the app's key hash. Without them this files a second
+  // entry that `fetchQuery` never fills.
+  const query = queryClient
+    .getQueryCache()
+    .build(queryClient, queryClient.defaultQueryOptions(options));
   if (queryClient.isFetching(exact) > 0)
     await untilNoReadInFlight(queryClient, options.queryKey);
   for (;;) {

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   mentionAttachmentFromAttrs,
   type MentionAttachment,
@@ -33,6 +32,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A SENT MESSAGE'S MENTION CHIPS, in real Chrome.
@@ -113,9 +113,7 @@ Object.assign(Analytics.getInstance(), {
   },
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const VIEWER_ID = "sent-mention-viewer";
 const SIGN_IN_TOKEN = "sent-mention-token";
 const baseUser = createAuthenticatedUserFixture(undefined);

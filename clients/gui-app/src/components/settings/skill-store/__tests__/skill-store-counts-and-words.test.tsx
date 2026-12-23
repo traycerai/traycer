@@ -158,7 +158,7 @@ describe("every word on the page", () => {
     shell.skills = [
       listedSkill({
         skillId: "notes",
-        frozen: true,
+        mode: "supervised",
         waiting: [
           waitingChange({ version: "w1", name: "notes", by: byBot("Scribe") }),
           waitingChange({ version: "w2", name: "notes" }),
@@ -167,7 +167,7 @@ describe("every word on the page", () => {
       {
         skillId: "fresh",
         owner: { kind: "team", name: "Acme" },
-        frozen: true,
+        mode: "supervised",
         reviewer: true,
         shared: null,
         inUse: null,

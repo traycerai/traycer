@@ -1,3 +1,6 @@
+import { ThreadMovePending } from "./inline-thread-move";
+import { useThreadDrop } from "./use-thread-drop";
+import { useMissingBotPicture } from "./use-missing-bot-picture";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
@@ -551,7 +554,14 @@ function TaskBotsList(
       };
     });
   }, [bots, isSetAside, props.bots]);
+  const threadDrop = useThreadDrop({
+    epicId,
+    tabId,
+    rows: live.focusChats,
+    isSetAside,
+  });
   const target = useBotOrderDropTarget({
+    threadDrop,
     epicId,
     tabId,
     listId,
@@ -602,6 +612,7 @@ function TaskBotsList(
       {filter === null && hidden.length > 0 && (
         <HiddenChatAttention hidden={hidden} />
       )}
+      {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
     </PendingRestoresContext>
@@ -1516,7 +1527,9 @@ function TaskBotRow(props: {
   const bindMenuRow = useCallback((element: HTMLDivElement | null) => {
     menuRow.current = element;
   }, []);
-  const privacy = useTaskBotRowPrivacy(epicId, bot.chat, setAside);
+  const mayManage = useMayManageBot(bot.chat, setAside);
+  useMissingBotPicture(epicId, bot.chat, mayManage);
+  const privacy = useTaskBotRowPrivacy(epicId, bot.chat, mayManage);
   const menuTarget: BotRowMenuTarget = {
     epicId,
     sessionHostId: props.sessionHostId,
@@ -1728,6 +1741,12 @@ function BotRowControl(props: {
   );
 }
 
+/** Whether the person may change the bot: its owner, on a task they can edit. */
+function useMayManageBot(bot: TaskChatRow, setAside: boolean): boolean {
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  return bot.ownedByViewer && canEditTask && !setAside;
+}
+
 /**
  * A bot row's Make private or Share with task, for its owner on a task they
  * can edit, and its confirm, which keeps the row in the list until focus is
@@ -1736,17 +1755,16 @@ function BotRowControl(props: {
 function useTaskBotRowPrivacy(
   epicId: string,
   bot: TaskChatRow,
-  setAside: boolean,
+  mayManage: boolean,
 ): BotPrivacy {
   const holdAnchor = use(OverlayAnchorHoldContext);
-  const canEditTask = isEditableRole(useEpicPermissionRole());
   const hold = useRef<(() => void) | null>(null);
   const privacy = useBotPrivacy({
     epicId,
     sharing: use(SidebarChatSharingContext),
     botId: bot.id,
     botTitle: bot.title,
-    mayManage: bot.ownedByViewer && canEditTask && !setAside,
+    mayManage,
     onConfirmPresent: () => {
       if (hold.current === null) hold.current = holdAnchor?.() ?? null;
     },

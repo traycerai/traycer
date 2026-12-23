@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   connectorMentionChoiceSchema,
   connectorMentionNameCheckResponseSchema,
@@ -6,6 +7,7 @@ import {
   connectorMentionNameResponseSchema,
   connectorMentionNameUpdateSchema,
   connectorMentionUpdateSchema,
+  connectorMentionsResponseSchema,
 } from "../connector-mentions";
 
 const NAME_VERSION = "01890a5d-ac96-774b-bcce-b302099a8057";
@@ -112,6 +114,64 @@ describe("connector mention choices", () => {
         scopeKeys: ["all", "team:team-1"],
       }).success,
     ).toBe(false);
+  });
+
+  it("lets only GitLab name a project beside all", () => {
+    const update = {
+      ...NAME_BOT,
+      provider: "gitlab",
+      scopeKeys: ["all", "project:42"],
+    };
+
+    expect(connectorMentionUpdateSchema.parse(update)).toEqual(update);
+    expect(
+      connectorMentionUpdateSchema.safeParse({
+        ...update,
+        provider: "github",
+        scopeKeys: ["all", "repo:42"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("gives the released app a list and a save answer it can read", () => {
+    // The response shapes in the released app, which refuses an unknown field
+    // on a choice and drops one beside the choices.
+    const releasedChoice = z.strictObject({
+      provider: z.enum(["github", "gitlab", "linear", "jira"]),
+      state: z.enum(["everywhere", "narrowed", "removed"]),
+      names: z.array(z.unknown()).optional(),
+      scopes: z.array(
+        z.strictObject({ installKey: z.string(), scopeKey: z.string() }),
+      ),
+    });
+    const mention = {
+      provider: "gitlab",
+      state: "everywhere",
+      scopes: [],
+      names: [
+        {
+          installKey: "install-1",
+          scopeKey: "project:42",
+          mentionName: "Reviewer",
+        },
+      ],
+    };
+    const listing = {
+      mentions: [mention],
+      gitlabProjects: [
+        { installKey: "install-1", scopeKey: "project:42", replies: "ready" },
+        { installKey: "install-1", scopeKey: "project:43", replies: "plan" },
+      ],
+    };
+
+    const sent = connectorMentionsResponseSchema.parse(listing);
+    expect(sent).toEqual(listing);
+    expect(
+      z.object({ mentions: z.array(releasedChoice).max(4) }).parse(sent),
+    ).toEqual({ mentions: [mention] });
+    expect(
+      releasedChoice.parse(connectorMentionChoiceSchema.parse(mention)),
+    ).toEqual(mention);
   });
 });
 

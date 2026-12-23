@@ -272,7 +272,7 @@ function changedNotice(
   };
 }
 
-/** Sets a skill's three-value mode. Offered to the skill's reviewer, also while a change waits. */
+/** Sets a skill's mode. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
@@ -305,7 +305,8 @@ export function setModeWrite(
       kind: "set_mode",
       skillId,
       mode,
-      reason: mode === "follows" ? `Switched to ${label}` : `Set to ${label}`,
+      reason:
+        mode === "auto_update" ? `Switched to ${label}` : `Set to ${label}`,
     },
     notice: (answer) => modeSetNotice(answer, mode, source),
   };
@@ -441,15 +442,14 @@ export function useSkillRestore(
 
 /**
  * The reviewer's choice on a waiting change. Accepting a new skill also sets
- * its lock, as its review's "Once accepted" says; null keeps the lock of any
- * other skill.
+ * its mode, as its review's "Once accepted" says; null keeps the one any other
+ * skill has.
  */
 export type SkillSettlement =
   | {
       readonly choice: "accept";
       readonly change: WaitingChange;
-      readonly frozen: boolean | null;
-      readonly mode?: SkillMode | null;
+      readonly mode: SkillMode | null;
     }
   | { readonly choice: "decline" };
 
@@ -474,15 +474,6 @@ export function useSkillSettle(
       prepare: (_caller, settlement: SkillSettlement) => {
         const accept = settlement.choice === "accept";
         const replaced = skill.waiting.map((waiting) => waiting.version);
-        const settledMode =
-          accept && settlement.mode !== undefined ? settlement.mode : null;
-        let settledFrozen: boolean | null = null;
-        if (accept) {
-          settledFrozen =
-            settledMode !== null
-              ? settledMode !== "self_evolving"
-              : settlement.frozen;
-        }
         return {
           settles: replaced,
           operation: {
@@ -492,8 +483,7 @@ export function useSkillSettle(
             replaced,
             result: settledResult(skill, settlement),
             reason: accept ? "Accepted" : "Declined",
-            frozen: settledFrozen,
-            ...(settledMode !== null ? { mode: settledMode } : {}),
+            mode: accept ? settlement.mode : null,
           },
           notice: (answer: SkillWritten) => {
             if (answer.outcome !== "live") return null;
@@ -534,6 +524,7 @@ export type SkillBulkSettleInput =
       readonly targets: readonly {
         readonly skill: ListedSkill;
         readonly change: WaitingChange;
+        readonly mode: SkillMode | null;
       }[];
     }
   | {
@@ -558,7 +549,7 @@ export interface SkillBulkSettleResult {
  * Bulk Accept or Decline across selected waiting skills. Runs reconciliations
  * sequentially so PostgreSQL's per-environment revision update never collides
  * under RepeatableRead, then clears settled waiting entries from cached lists
- * and re-reads. New skills accepted in bulk default to Frozen.
+ * and re-reads.
  */
 export function useSkillBulkSettle(
   environmentId: string,
@@ -593,13 +584,9 @@ export function useSkillBulkSettle(
             readonly settlement: SkillSettlement;
           }[] =
             input.choice === "accept"
-              ? input.targets.map(({ skill, change }) => ({
+              ? input.targets.map(({ skill, change, mode }) => ({
                   skill,
-                  settlement: {
-                    choice: "accept",
-                    change,
-                    frozen: isNewSkill(skill) ? true : null,
-                  },
+                  settlement: { choice: "accept", change, mode },
                 }))
               : input.skills.map((skill) => ({
                   skill,
@@ -623,7 +610,7 @@ export function useSkillBulkSettle(
               replaced,
               result: settledResult(skill, settlement),
               reason: accept ? "Accepted" : "Declined",
-              frozen: accept ? settlement.frozen : null,
+              mode: accept ? settlement.mode : null,
             };
             try {
               const answer = await sendOnPress(
@@ -861,10 +848,15 @@ export function useSkillAppliesTo(
   );
 }
 
-/** A skill read from what Add skill was given, and where it starts out applying. */
+/**
+ * A skill read from what Add skill was given, where it starts out applying,
+ * and the mode the reviewer starts it on; null for anyone else, whose skill
+ * starts as new skills here do.
+ */
 export interface SkillAdd {
   readonly skill: DroppedSkill;
   readonly appliesTo: AppliesTo;
+  readonly mode: SkillMode | null;
 }
 
 /**
@@ -883,7 +875,7 @@ export function useSkillAdd(
     skillStoreMutationKeys.write(adding, "add"),
     {
       failure: ({ skill }: SkillAdd) => `Couldn't add ${skill.name}.`,
-      prepare: (_caller, { skill, appliesTo }: SkillAdd) => ({
+      prepare: (_caller, { skill, appliesTo, mode }: SkillAdd) => ({
         operation: {
           kind: "create",
           places: createPlaces(appliesTo, environmentId),
@@ -892,6 +884,7 @@ export function useSkillAdd(
             content: encodeBase64(file.bytes),
           })),
           reason: "Added",
+          mode,
         },
         notice: liveOrSentNotice("Added"),
       }),

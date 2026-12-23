@@ -7,13 +7,14 @@ import {
   useMemo,
   useRef,
 } from "react";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { GuiHarnessId } from "@traycer/protocol/host/agent/shared";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { subagentCardPath } from "@/components/chat/segments/subagent-display";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { SubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { useEpicContinueSubagent } from "@/hooks/epic/use-epic-continue-subagent-mutation";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   openCreatedChatWhenProjected,
   type CancelFn,
@@ -101,6 +102,20 @@ interface UseSubagentContinueAsChatArgs {
   readonly isLiveSession: boolean;
 }
 
+function supportsSubagentHarness(
+  version: SchemaVersion | null,
+  harnessId: GuiHarnessId | null,
+): boolean {
+  if (version === null) return false;
+  if (harnessId === "codex" || harnessId === "claude") {
+    return version.major >= 1;
+  }
+  if (harnessId === "antigravity") {
+    return version.major > 1 || (version.major === 1 && version.minor >= 1);
+  }
+  return false;
+}
+
 /** Builds the tile's {@link SubagentContinueAsChat} for the open card. */
 export function useSubagentContinueAsChat(
   args: UseSubagentContinueAsChatArgs,
@@ -108,7 +123,10 @@ export function useSubagentContinueAsChat(
   const { chatId, drillIn, epicId, hostId, viewTabId } = args;
   const canAct = args.canAct && args.isLiveSession;
   const { close, openId } = drillIn;
-  const hostSupported = useHostSupportsMethod(hostId, "epic.continueSubagent");
+  const methodVersion = useHostMethodSchemaVersion(
+    hostId,
+    "epic.continueSubagent",
+  );
   const { isPending: requestPending, mutate } = useEpicContinueSubagent();
   const owner = useMemo(
     () => openSubagentCard(args.messages, openId),
@@ -133,8 +151,7 @@ export function useSubagentContinueAsChat(
     card !== null &&
     card.workflowMeta === null &&
     canAct &&
-    hostSupported &&
-    (harnessId === "codex" || harnessId === "claude");
+    supportsSubagentHarness(methodVersion, harnessId);
   // What is open when an answer ARRIVES, which need not be what was open
   // when it was asked for: the reader can step to another card, or back to
   // the chat, while the request is in flight. Synced in a LAYOUT effect: a

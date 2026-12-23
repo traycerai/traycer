@@ -491,7 +491,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
       skillId: "copy-new",
       builtIn: { name: "traycer-new", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [waitingChange({ version: "new-w1", name: "traycer-new" })],
     });
@@ -700,7 +700,7 @@ describe("a built-in that follows the app, with a change waiting on it", () => {
       skillId: "copy-new",
       builtIn: { name: "traycer-new", settled: "marker-v1" },
       shared: "marker-v1",
-      frozen: true,
+      mode: "auto_update",
       inUse: null,
       waiting: [waitingChange({ version: "new-w1", name: "traycer-new" })],
     });

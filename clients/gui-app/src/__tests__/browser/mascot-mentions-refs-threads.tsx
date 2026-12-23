@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -38,6 +37,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE MARKS ON MENTIONS, REFERENCES, BACKLINKS AND THREAD HEADINGS, in real
@@ -219,9 +219,7 @@ recordNegotiatedHostMethods(HOST_ID, [
   "agent.resolveMessagePeer",
 ]);
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",

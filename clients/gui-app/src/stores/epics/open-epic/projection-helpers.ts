@@ -393,6 +393,55 @@ export function arrayShallowEq<T>(a: readonly T[], b: readonly T[]): boolean {
   return true;
 }
 
+function pickStableIds(
+  next: readonly string[],
+  prev: readonly string[],
+): readonly string[] {
+  if (arrayShallowEq(next, prev)) return prev;
+  if (next.length === 0) return EMPTY_ARRAY;
+  return next;
+}
+
+/**
+ * Splice previously published row references into a freshly-computed
+ * `byId`/`allIds` slice. Returns the PREVIOUS slice by reference when every
+ * row and the id order survived, so a full projection that changed nothing in
+ * this slice is invisible to its subscribers.
+ */
+export function spliceIdSlice<T>(
+  next: {
+    readonly byId: Readonly<Record<string, T>>;
+    readonly allIds: readonly string[];
+  },
+  prev: {
+    readonly byId: Readonly<Record<string, T>>;
+    readonly allIds: readonly string[];
+  },
+  eq: (a: T, b: T) => boolean,
+): {
+  readonly byId: Readonly<Record<string, T>>;
+  readonly allIds: readonly string[];
+} {
+  const nextKeys = Object.keys(next.byId);
+  let identical = nextKeys.length === Object.keys(prev.byId).length;
+  let sameAsNext = true;
+  const byId: Record<string, T> = {};
+  for (const key of nextKeys) {
+    const row = next.byId[key];
+    if (Object.hasOwn(prev.byId, key) && eq(prev.byId[key], row)) {
+      byId[key] = prev.byId[key];
+      if (prev.byId[key] !== row) sameAsNext = false;
+    } else {
+      byId[key] = row;
+      identical = false;
+    }
+  }
+  const allIds = pickStableIds(next.allIds, prev.allIds);
+  if (identical && allIds === prev.allIds) return prev;
+  if (sameAsNext && allIds === next.allIds) return next;
+  return { byId, allIds };
+}
+
 // ─── Slice builders (full-doc sweep) ──────────────────────────────────────
 
 /**
@@ -621,7 +670,10 @@ export function chatRecordsSlice(
 export function chatSlicesEq(a: ChatsSlice, b: ChatsSlice): boolean {
   if (a === b) return true;
   if (!arrayShallowEq(a.allIds, b.allIds)) return false;
-  return a.allIds.every((id) => chatProjectionsEq(a.byId[id], b.byId[id]));
+  return a.allIds.every(
+    (id) =>
+      a.byId[id] === b.byId[id] || chatProjectionsEq(a.byId[id], b.byId[id]),
+  );
 }
 
 /**

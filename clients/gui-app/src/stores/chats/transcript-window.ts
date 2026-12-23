@@ -8155,6 +8155,196 @@ export function applyRangeResponse(
   });
 }
 
+/** What the store knows of an answer's rows that it cannot read off the answer. */
+export interface RangeAnswerDoubts {
+  /** Ordinals an index frame rewrote after the request went out. */
+  readonly rewritten: ReadonlySet<number>;
+  /** Whether this record's body may predate a write to it. */
+  readonly mayPredateWrite: (message: OpenMessage) => boolean;
+  readonly writingTurnId: string | null;
+  /** Whether the answer may seat only the rows it serves, never a whole turn. */
+  readonly servedRowsOnly: boolean;
+}
+
+/**
+ * The longest run of a range answer whose rows are all current.
+ *
+ * An answer is read once, but its rows are rewritten one turn at a time, so a
+ * rewrite of one turn says nothing about the rows of another. A row in doubt is
+ * still current when its body is the one the index now describes: the host can
+ * slice an answer after the rewrite whose frame overtook it.
+ *
+ * What is returned is a smaller answer of the same kind, as if the host had
+ * stopped there. The rows left out stay gaps and are asked for again. `null`
+ * when no row is current.
+ */
+export function currentRangePart(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  doubts: RangeAnswerDoubts,
+): OpenChatRangeResponse | null {
+  const doubted = doubtedRowOffsets(window, response, doubts);
+  if (doubted.size === 0) return response;
+  let best = { from: 0, to: 0 };
+  let from = 0;
+  for (let offset = 0; offset <= response.rowIds.length; offset += 1) {
+    if (offset < response.rowIds.length && !doubted.has(offset)) continue;
+    if (offset - from > best.to - best.from) best = { from, to: offset };
+    from = offset + 1;
+  }
+  return best.to === best.from
+    ? null
+    : rangeResponsePart(window, response, best);
+}
+
+function rangeResponsePart(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  part: { readonly from: number; readonly to: number },
+): OpenChatRangeResponse {
+  const fromOrdinal = response.fromOrdinal + part.from;
+  const rowIds = response.rowIds.slice(part.from, part.to);
+  const kept = new Set(rowIds);
+  const { messages, events } = recordsForRowIds(
+    response.messages,
+    response.events,
+    { fromOrdinal, rowIds },
+    setupEventsForServe(window, response, response.events, true),
+  );
+  return {
+    ...response,
+    fromOrdinal,
+    rowIds,
+    messages,
+    events,
+    incompleteRowIds: response.incompleteRowIds?.filter((id) => kept.has(id)),
+    rowContext: Object.fromEntries(
+      Object.entries(response.rowContext).filter(([id]) => kept.has(id)),
+    ),
+    reachedStart: response.reachedStart && part.from === 0,
+    reachedEnd: response.reachedEnd && part.to === response.rowIds.length,
+  };
+}
+
+function doubtedRowOffsets(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  doubts: RangeAnswerDoubts,
+): ReadonlySet<number> {
+  const projected = projectRangeRecordRows(response.messages, response.events);
+  const byRowId = new Map(projected.map((row) => [row.rowId, row]));
+  const stale = new Set(
+    response.messages
+      .filter(doubts.mayPredateWrite)
+      .map((message) => message.messageId),
+  );
+  const provenTurns = new Map<string, boolean>();
+  const doubted = new Set<number>();
+  for (const [offset, rowId] of response.rowIds.entries()) {
+    const source = byRowId.get(rowId)?.source;
+    // A row its records do not project cannot be told apart from their turn.
+    const inDoubt =
+      doubts.rewritten.has(response.fromOrdinal + offset) ||
+      (source === undefined
+        ? stale.size > 0
+        : rowRecordIds(source).messageIds.some((id) => stale.has(id)));
+    if (!inDoubt) continue;
+    if (source?.kind !== "assistant-slice" && source?.kind !== "steer") {
+      doubted.add(offset);
+      continue;
+    }
+    let proven = provenTurns.get(source.turnKey);
+    if (proven === undefined) {
+      proven =
+        source.turnKey !== doubts.writingTurnId &&
+        servedTurnMatchesIndex(window, response, {
+          turnRows: projected.filter(
+            (row) =>
+              (row.source.kind === "assistant-slice" ||
+                row.source.kind === "steer") &&
+              row.source.turnKey === source.turnKey,
+          ),
+          rowId,
+          ordinal: response.fromOrdinal + offset,
+          servedRowsOnly: doubts.servedRowsOnly,
+        });
+      provenTurns.set(source.turnKey, proven);
+    }
+    if (!proven) doubted.add(offset);
+  }
+  return doubted;
+}
+
+/**
+ * Whether the index now describes exactly the turn this answer carries.
+ *
+ * The whole turn, because its rows share records: one slice can match while
+ * the record behind it still holds a sibling's earlier body.
+ *
+ * A turn that asked a question is never proven this way. The answer to it can
+ * reach this client before the index does, and an index behind it would vouch
+ * for the question as still open.
+ */
+function servedTurnMatchesIndex(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  turn: {
+    readonly turnRows: readonly TranscriptRowDescriptor[];
+    /** One of the turn's rows, and where the answer served it. */
+    readonly rowId: string;
+    readonly ordinal: number;
+    readonly servedRowsOnly: boolean;
+  },
+): boolean {
+  if (!window.skeletonComplete) return false;
+  const { turnRows, rowId, ordinal, servedRowsOnly } = turn;
+  const recordIds = new Set(
+    turnRows.flatMap((row) => rowRecordIds(row.source).messageIds),
+  );
+  if (
+    response.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        recordIds.has(message.messageId) &&
+        message.blocks.some((block) => block.type === "interview"),
+    )
+  )
+    return false;
+  const fromOrdinal =
+    ordinal - turnRows.findIndex((row) => row.rowId === rowId);
+  const toOrdinal = fromOrdinal + turnRows.length;
+  // Seating part of a turn too large for one frame stops a later answer from
+  // seating all of it, and every row left out downloads the turn again.
+  if (
+    servedRowsOnly &&
+    (fromOrdinal < response.fromOrdinal ||
+      toOrdinal > response.fromOrdinal + response.rowIds.length)
+  )
+    return false;
+  const anchor = window.skeleton[ordinal]?.createdAt;
+  if (
+    [fromOrdinal - 1, toOrdinal].some((edge) => {
+      const entry = window.skeleton[edge];
+      return entry?.role !== "system" && entry?.createdAt === anchor;
+    })
+  )
+    return false;
+  const context = response.rowContext[rowId] ?? EMPTY_ROW_CONTEXT;
+  const digests = transcriptRowBodyDigests(
+    turnRows.map((row) => ({
+      ...row,
+      context: response.rowContext[row.rowId] ?? context,
+    })),
+    response,
+  );
+  return turnRows.every((row, index) => {
+    const entry = window.skeleton[fromOrdinal + index];
+    return (
+      entry?.rowId === row.rowId && entry.bodyDigest === digests.get(row.rowId)
+    );
+  });
+}
+
 interface InterviewFenceEvidence {
   readonly recordTurns: ReadonlyMap<string, string>;
   readonly authority: InterviewSeatAuthority | null;

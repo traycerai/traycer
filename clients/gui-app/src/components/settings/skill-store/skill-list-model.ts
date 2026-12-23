@@ -2,6 +2,7 @@ import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
   builtInIdOf,
+  keepsStoredText,
   skillIsCustomized,
   type Author,
   type DeletedSkill,
@@ -207,7 +208,7 @@ export function listRows(
     if (
       app === undefined &&
       skill.waiting.length === 0 &&
-      skill.mode !== "frozen"
+      !keepsStoredText(skill.mode)
     )
       continue;
     const { name } = skill.builtIn;
@@ -261,14 +262,14 @@ function givenAsAppFolder(places: readonly SkillPlace[]): boolean {
 /**
  * A following built-in opens its detail. Without a computer to read Traycer's
  * text from, a non-pinned detail cannot show, so a waiting change opens
- * instead; an uncustomized Frozen built-in renders its pinned stored version
- * directly so it still opens its detail offline.
+ * instead; an uncustomized built-in that keeps its stored text renders that
+ * directly, so it still opens its detail offline.
  */
 function followingOpens(skill: ListedSkill, name: string): OpenOverList {
   const waiting = skill.waiting.at(0);
   if (
     waiting === undefined ||
-    (skill.mode === "frozen" && skill.shared !== null)
+    (keepsStoredText(skill.mode) && skill.shared !== null)
   )
     return { kind: "built-in", name };
   return {
@@ -359,7 +360,7 @@ function asShipped(
     builtIn: { id, customized: false },
     source: { kind: "built_in" },
     customized: false,
-    mode: "follows",
+    mode: "auto_update",
     waiting: [],
     lastChange: null,
     notInUse: null,
@@ -535,7 +536,7 @@ function levelForAgent(
   const appFolder =
     row.skill === null ||
     (row.builtIn?.customized === false &&
-      row.mode !== "frozen" &&
+      !keepsStoredText(row.mode) &&
       givenAsAppFolder(row.places));
   if (appFolder) return APP_FOLDER_LEVEL;
   return Math.min(

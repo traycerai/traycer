@@ -572,17 +572,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("reads the audience by the bot's key and writes it with the read version", async () => {
-    const answer = { audience: "environment", updatedAt: STAMP };
+    const answer = {
+      audience: "environment",
+      whoCanMessage: "anyone",
+      updatedAt: STAMP,
+    };
     const read = transportAnswering(json(200, { ...answer, extra: 1 }));
     const readResult = await call(read.transport, {
       op: "audience.get",
       bot: BOT,
     });
-    const write = {
-      ...BOT,
-      audience: "environment",
-      updatedAt: null,
-    } as const;
+    const write = { ...BOT, audience: "anyone", updatedAt: null } as const;
     const put = transportAnswering(json(200, answer));
     const putResult = await call(put.transport, {
       op: "audience.update",
@@ -1284,7 +1284,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
 
     expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
       kind: "ok",
-      answer: { op: "mentions.list", mentions },
+      answer: { op: "mentions.list", mentions, gitlabProjects: null },
     });
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
@@ -1292,6 +1292,24 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("carries the connected GitLab projects beside the choices", async () => {
+    const gitlabProjects = [
+      {
+        installKey: "gitlab-install",
+        scopeKey: "project:43",
+        replies: "plan",
+      },
+    ];
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], gitlabProjects }),
+    );
+
+    expect(await call(transport, { op: "mentions.list", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: { op: "mentions.list", mentions: [], gitlabProjects },
+    });
   });
 
   it("reads a non-GitLab name without putting a null scope in the URL", async () => {

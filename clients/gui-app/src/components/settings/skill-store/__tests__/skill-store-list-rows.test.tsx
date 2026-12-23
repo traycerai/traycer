@@ -494,13 +494,17 @@ describe("a bot's sub-heading", () => {
 });
 
 describe("what marks a row", () => {
-  it("shows a lock on a frozen skill and a dot on one with a change waiting, each with its tooltip", async () => {
+  it("shows a lock on a Frozen skill alone, not a Supervised one, and a dot on one with a change waiting, each with its tooltip", async () => {
     const shipped = [{ name: "traycer-update", description: "Shipped text." }];
     mountSkillsPageForPick(
       shellWith([
         {
           ...skillOn(TEAM_OWNER, "frozen-one", [WHOLE_ENVIRONMENT]),
-          frozen: true,
+          mode: "frozen",
+        },
+        {
+          ...skillOn(TEAM_OWNER, "supervised-one", [WHOLE_ENVIRONMENT]),
+          mode: "supervised",
         },
         skillOn(TEAM_OWNER, "loose-one", [WHOLE_ENVIRONMENT]),
         {
@@ -518,13 +522,15 @@ describe("what marks a row", () => {
     );
 
     const frozen = await findListRow("frozen-one");
+    const supervised = await findListRow("supervised-one");
     const loose = await findListRow("loose-one");
     const changing = await findListRow("changing-one");
     const update = await findListRow("traycer-update");
 
     expect(await tooltipOf(within(frozen).getByLabelText("Frozen"))).toBe(
-      "Frozen. Nothing changes until an admin accepts it.",
+      "Frozen. Agents can't change it.",
     );
+    expect(within(supervised).queryByLabelText("Frozen")).toBeNull();
     expect(within(loose).queryByLabelText("Frozen")).toBeNull();
     expect(
       await tooltipOf(within(changing).getByText("A change is waiting.")),
@@ -535,22 +541,23 @@ describe("what marks a row", () => {
     expect(within(loose).queryByText("A change is waiting.")).toBeNull();
   });
 
-  it("uses Personal copy on a Personal frozen lock tooltip, shows no lock on an untouched built-in, and renders From <repo> chips", async () => {
+  it("shows no lock on an untouched built-in, renders From <repo> chips, and promises a changed one an update only where one can arrive", async () => {
     const shipped = [{ name: "traycer-review", description: "Shipped text." }];
     mountSkillsPageForPick(
       shellWith([
         {
-          ...skillOn(PERSONAL_OWNER, "personal-frozen", [WHOLE_ENVIRONMENT]),
-          mode: "frozen",
-        },
-        {
           ...skillOn(PERSONAL_OWNER, "repo-skill", [WHOLE_ENVIRONMENT]),
-          mode: "frozen",
+          mode: "supervised",
           source: { kind: "repo", label: "acme/skills", customized: true },
         },
         {
-          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+          ...skillOn(PERSONAL_OWNER, "frozen-repo", [WHOLE_ENVIRONMENT]),
           mode: "frozen",
+          source: { kind: "repo", label: "acme/frozen", customized: true },
+        },
+        {
+          ...skillOn(PERSONAL_OWNER, "untouched-repo", [WHOLE_ENVIRONMENT]),
+          mode: "supervised",
           source: { kind: "repo", label: "acme/untouched" },
         },
       ]),
@@ -559,14 +566,11 @@ describe("what marks a row", () => {
       shippedSkillsHandlers(shipped),
     );
 
-    const personalFrozen = await findListRow("personal-frozen");
     const repoRow = await findListRow("repo-skill");
+    const frozenRepoRow = await findListRow("frozen-repo");
     const untouchedRepoRow = await findListRow("untouched-repo");
     const untouched = await findListRow("traycer-review");
 
-    expect(
-      await tooltipOf(within(personalFrozen).getByLabelText("Frozen")),
-    ).toBe("Frozen. Nothing changes until you accept it.");
     expect(within(untouched).queryByLabelText("Frozen")).toBeNull();
     expect(within(untouched).getByText("Built-in")).toBeTruthy();
     expect(await tooltipOf(within(repoRow).getByText("From acme/skills"))).toBe(
@@ -574,6 +578,9 @@ describe("what marks a row", () => {
     );
     expect(await tooltipOf(within(repoRow).getByText("Customized"))).toBe(
       "Updates from acme/skills wait for approval.",
+    );
+    expect(await tooltipOf(within(frozenRepoRow).getByText("Customized"))).toBe(
+      "Edited here.",
     );
     expect(
       within(untouchedRepoRow).getByText("From acme/untouched"),

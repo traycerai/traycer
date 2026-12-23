@@ -162,7 +162,8 @@ export type ConnectorMentionChoice = z.infer<
 >;
 
 /** [] removes, ["all"] restores, otherwise replace the selected scopes.
- * Only GitHub has multiple live installations. */
+ * GitLab can name projects beside "all" to connect them; projects the bot
+ * already connected stay. Only GitHub has multiple live installations. */
 export const connectorMentionUpdateSchema = lazySchema(() =>
   z
     .strictObject({
@@ -187,7 +188,9 @@ export const connectorMentionUpdateSchema = lazySchema(() =>
           selections.length &&
         keys.length <= 128 &&
         new Set(keys).size === keys.length &&
-        (!keys.includes("all") || keys.length === 1)
+        (!keys.includes("all") ||
+          keys.length === 1 ||
+          update.provider === "gitlab")
       );
     }),
 );
@@ -195,6 +198,27 @@ export type ConnectorMentionUpdate = z.infer<
   typeof connectorMentionUpdateSchema
 >;
 
-export const connectorMentionsResponseSchema = lazySchema(() =>
-  z.object({ mentions: z.array(connectorMentionChoiceSchema).max(4) }),
+/** A GitLab project the bot's own mention choice keeps connected.
+ * `replies` is `plan` when the project's GitLab plan refuses a reply token. */
+export const connectorMentionProjectSchema = lazySchema(() =>
+  z.object({
+    installKey: identifier,
+    scopeKey: projectScope,
+    replies: z.enum(["ready", "unavailable", "plan"]),
+  }),
 );
+export type ConnectorMentionProject = z.infer<
+  typeof connectorMentionProjectSchema
+>;
+
+/** `gitlabProjects` sits beside the choices because released apps reject an
+ * unknown field on a choice. Its absence means the server cannot connect one. */
+export const connectorMentionsResponseSchema = lazySchema(() =>
+  z.object({
+    mentions: z.array(connectorMentionChoiceSchema).max(4),
+    gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
+  }),
+);
+export type ConnectorMentionsResponse = z.infer<
+  typeof connectorMentionsResponseSchema
+>;

@@ -594,6 +594,29 @@ describe("chat.subscribe external user message compatibility", () => {
     }
   });
 
+  it("keeps the sender's standing and the text's author on the current carrier and shows older readers nothing of them", () => {
+    const marked = {
+      ...externalPayload("Priya", false, true),
+      sender: { displayName: "Priya", provider: "Slack", standing: "member" },
+      textAuthor: { displayName: "Mallory", standing: "outside" },
+    };
+    const frame = messageAcceptedFrame(marked);
+
+    expect(projectChatServerFrameForVersion(frame, EXTERNAL_AWARE)).toEqual(
+      frame,
+    );
+    expect(
+      messageOfFrame(chatSubscribeV157.serverFrameSchema.parse(frame)),
+    ).toEqual(marked);
+    for (const { negotiated, contract } of DOWNGRADED_VERSIONS) {
+      const projected = projectChatServerFrameForVersion(frame, negotiated);
+      expect(messageOfFrame(projected)).toEqual(degraded("Priya"));
+      expect(contract.serverFrameSchema.safeParse(projected).success).toBe(
+        true,
+      );
+    }
+  });
+
   it("retains unavailable attachment nodes on current queue and transcript frames", () => {
     const payload = externalPayloadWithUnavailableAttachment();
     const frames = [

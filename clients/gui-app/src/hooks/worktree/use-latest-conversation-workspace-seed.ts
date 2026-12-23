@@ -51,14 +51,14 @@ export function useLatestConversationWorkspaceSeed(
   readonly pending: boolean;
 } {
   const projection = useActiveEpicProjection(epicId);
-  const latestOwner = useMemo(
-    () => latestCreatedConversationOwner(projection),
-    [projection],
-  );
   const activeHostId = useAddressableHostId();
   const activeClient = useHostClient();
   const seedHostId = pin === null ? activeHostId : pin.hostId;
   const client = pin === null ? activeClient : pin.hostClient;
+  const latestOwner = useMemo(
+    () => latestCreatedConversationOwnerForHost(projection, seedHostId),
+    [projection, seedHostId],
+  );
   const canReadBinding =
     epicId !== null &&
     latestOwner !== null &&
@@ -118,23 +118,37 @@ export function useLatestConversationWorkspaceSeed(
 export function latestCreatedConversationOwner(
   projection: Pick<OpenEpicState, "chats"> | null,
 ): ConversationWorkspaceOwner | null {
+  return latestCreatedConversationOwnerForHost(projection, null);
+}
+
+/**
+ * Latest created conversation in `projection` whose host matches `hostId` (or
+ * legacy chats with no host stamp). Passing `null` considers every host.
+ */
+export function latestCreatedConversationOwnerForHost(
+  projection: Pick<OpenEpicState, "chats"> | null,
+  hostId: string | null,
+): ConversationWorkspaceOwner | null {
   if (projection === null) return null;
-  const chatOwners = projection.chats.allIds.map((id) => {
+  let latest: ConversationWorkspaceOwner | null = null;
+  for (const id of projection.chats.allIds) {
     const chat = projection.chats.byId[id];
-    return {
+    if (hostId !== null && chat.hostId !== null && chat.hostId !== hostId) {
+      continue;
+    }
+    const owner: ConversationWorkspaceOwner = {
       id: chat.id,
-      ownerKind: "chat" as const,
+      ownerKind: "chat",
       createdAt: chat.createdAt,
       hostId: chat.hostId,
     };
-  });
-  return chatOwners.reduce<ConversationWorkspaceOwner | null>(
-    (latest, owner) => {
-      if (latest === null) return owner;
-      if (owner.createdAt > latest.createdAt) return owner;
-      if (owner.createdAt < latest.createdAt) return latest;
-      return owner.id > latest.id ? owner : latest;
-    },
-    null,
-  );
+    if (
+      latest === null ||
+      owner.createdAt > latest.createdAt ||
+      (owner.createdAt === latest.createdAt && owner.id > latest.id)
+    ) {
+      latest = owner;
+    }
+  }
+  return latest;
 }

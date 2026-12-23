@@ -84,13 +84,13 @@ function focusPanelRatherThanAppliesTo(event: Event): void {
 /**
  * The marks beside an opened skill's name. `source`: where updates come from
  * (built-in or imported repo), null for an ordinary or derived skill;
- * `customized`: whether the sourced skill has local text edits here.
+ * `customized`: that the sourced skill has local text edits here, null when not.
  * `derivedFrom`: the skill a copy started from, with what opens it, null
  * where it cannot be opened from here.
  */
 export type SkillMarks = {
   readonly source: SkillSource | ListedSkillSource | null;
-  readonly customized: boolean;
+  readonly customized: { readonly tooltip: string } | null;
   readonly derivedFrom: {
     readonly label: string;
     readonly open: (() => void) | null;
@@ -128,9 +128,9 @@ export function SkillDialog(props: {
   };
   const source = skillSourceOf(skill);
   const setMode = useSkillSetMode(props.environmentId, skill, (mode) => {
-    // Switching a Customized built-in back to Follows Traycer returns it to
+    // Switching a Customized built-in back to Traycer's updates returns it to
     // the built-in view rather than this customized copy.
-    if (mode === "follows" && skill.builtIn !== null) props.onClose();
+    if (mode === "auto_update" && skill.builtIn !== null) props.onClose();
   });
   const remove = useSkillRemove(
     props.environmentId,
@@ -208,7 +208,7 @@ export function SkillDialog(props: {
 /**
  * Whether removing a built-in its owner changed would only drop the change:
  * a change for some tasks and bots only overrides Traycer's text for those
- * agents alone, so switching to Follows Traycer handles reverting it and
+ * agents alone, so switching back to Traycer's updates reverts it and
  * Remove is not offered.
  */
 function removeOnlyDropsChange(skill: SkillWithCopy): boolean {
@@ -270,9 +270,12 @@ function copyMarks(
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
+  const displaySource = skillDisplaySourceOf(skill);
   return {
-    source: skillDisplaySourceOf(skill),
-    customized: skillIsCustomized(skill),
+    source: displaySource,
+    customized: skillIsCustomized(skill)
+      ? { tooltip: customizedTooltipFor(displaySource, skill.mode) }
+      : null,
     derivedFrom:
       source === null || label === null
         ? null
@@ -383,7 +386,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
     });
   const handleSelectMode = (next: SkillMode): void => {
     if (next === props.mode) return;
-    if (next === "follows" && canConfirmFollow) {
+    if (next === "auto_update" && canConfirmFollow) {
       setConfirmFollow(true);
       return;
     }
@@ -442,7 +445,7 @@ export function SkillDialogView(props: SkillDialogViewProps): ReactNode {
           onConfirmRemoval={remove}
           onCancelFollow={() => setConfirmFollow(false)}
           onConfirmFollow={() => {
-            props.onSetMode("follows", () => setConfirmFollow(false));
+            props.onSetMode("auto_update", () => setConfirmFollow(false));
           }}
         />
       }
@@ -477,7 +480,7 @@ export function RemovedSkillDialog(props: {
       description={null}
       marks={{
         source: skill.builtIn ? { kind: "built_in" } : null,
-        customized: false,
+        customized: null,
         derivedFrom: null,
       }}
       appliesTo={null}
@@ -612,12 +615,9 @@ function SkillMarksView(props: { readonly marks: SkillMarks }): ReactNode {
   return (
     <>
       {mark === null ? null : <SkillMark {...mark} />}
-      {customized ? (
-        <SkillMark
-          label={CUSTOMIZED_MARK.label}
-          tooltip={customizedTooltipFor(source)}
-        />
-      ) : null}
+      {customized === null ? null : (
+        <SkillMark label={CUSTOMIZED_MARK.label} tooltip={customized.tooltip} />
+      )}
       {derivedFrom === null ? null : (
         <TooltipWrapper
           label={DERIVED_FROM_TOOLTIP}

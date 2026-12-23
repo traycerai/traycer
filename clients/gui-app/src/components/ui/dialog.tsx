@@ -462,7 +462,7 @@ function DialogOverlay({
       className={cn(
         "fixed inset-0 isolate z-50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         scrim
-          ? "bg-black/40"
+          ? "bg-black/40 pointer-coarse:touch-chrome"
           : "bg-black/10 supports-backdrop-filter:backdrop-blur-xs",
         className,
       )}
@@ -591,7 +591,7 @@ function DialogContent({
           // The bands carry the padding, so the box carries none.
           layout === "banded" && "gap-0 p-0",
           touchMenu &&
-            "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
+            "pointer-coarse:touch-chrome max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
           className,
         )}
         onOpenAutoFocus={declineListSearchAutoFocus}

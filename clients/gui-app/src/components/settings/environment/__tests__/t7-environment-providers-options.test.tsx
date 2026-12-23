@@ -662,6 +662,22 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       value: { autoJudge: "provider" },
     });
 
+    await userEvent.click(railButton("Antigravity"));
+    await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
+    await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Antigravity's classifier" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put").at(-1),
+      ).toMatchObject({
+        kind: "provider_auto_judge",
+        key: "antigravity",
+        value: { autoJudge: "provider" },
+      });
+    });
+
     await userEvent.click(railButton("Codex"));
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-readonly")).toBeTruthy();

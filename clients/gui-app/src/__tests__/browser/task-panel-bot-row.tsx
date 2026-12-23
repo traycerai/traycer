@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   closeBotSettings,
@@ -66,6 +65,7 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -548,9 +548,7 @@ document.addEventListener(
   { capture: true },
 );
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
@@ -972,7 +970,10 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
-      return { kind: "ok", answer: { op: request.op, mentions } };
+      return {
+        kind: "ok",
+        answer: { op: request.op, mentions, gitlabProjects: null },
+      };
     }
     case "mentions.update":
       return {
@@ -1080,19 +1081,9 @@ function connectorAnswer(
           audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
         },
       };
+    // A server without the picture routes.
     case "picture.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          picture: {
-            pictureId: null,
-            pictureUrl: null,
-            source: null,
-            updatedAt: CONNECTOR_STAMP,
-          },
-        },
-      };
+      return { kind: "not_found" };
     case "webhook.get":
       return { kind: "ok", answer: { op: request.op, webhook: null } };
     case "descriptors.list":

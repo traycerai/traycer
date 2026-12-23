@@ -119,10 +119,10 @@ function SkillChangeCardAt(props: {
 /**
  * The card of a change whose wait has ended, as History says: declined when
  * the settling that ended it settled on something else, plain otherwise
- * (taken as it was, made live by an unfreeze, replaced by a later change from
- * the same environment, or taken into a merge). A delete that took effect,
- * accepted or made live, reads as removed, as an immediate one does. Until
- * History holds the change, which of these it is is unknown.
+ * (taken as it was, made live by a move to Self-evolving, replaced by a later
+ * change from the same environment, or taken into a merge). A delete that took
+ * effect, accepted or made live, reads as removed, as an immediate one does.
+ * Until History holds the change, which of these it is is unknown.
  */
 function DecidedSkillCard(props: {
   readonly change: ToolCallSkillChange;

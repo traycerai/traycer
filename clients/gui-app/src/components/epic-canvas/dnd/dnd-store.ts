@@ -783,7 +783,7 @@ export function useTaskBotRowDragActive(
 export function useTaskBotOrderLineEdge(
   listId: string,
   rowKey: string,
-): "top" | "bottom" | null {
+): "top" | "bottom" | "inside" | null {
   return useEpicDndStore((s) =>
     s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
     s.dropPreview.listId === listId &&

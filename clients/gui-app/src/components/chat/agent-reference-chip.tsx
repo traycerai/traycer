@@ -44,7 +44,9 @@ import {
 } from "@/lib/chats/address-open-notices";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
@@ -52,6 +54,7 @@ import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient } from "@/lib/host/runtime";
 import { REFERENCE_CHIP_BUTTON } from "@/components/ui/reference-chip-styles";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
+import { cn } from "@/lib/utils";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -325,9 +328,19 @@ function ListedChatReferenceButton(props: {
     },
     [handle, epicId, drawn, askedText, record.id, openDirectly, openByAddress],
   );
+  // A teammate's chat opens only once this computer has checked it.
+  const own =
+    drawn.projectionOwnerUserId !== undefined &&
+    drawn.projectionOwnerUserId === drawn.ownerUserId;
+  const drag = useTaskChatNameDrag({
+    chatId: own ? record.id : null,
+    hostId: record.hostId,
+    jump: null,
+  });
   return (
     <AgentReferenceButton
       agent={record}
+      drag={drag}
       ownerUserId={drawn.ownerUserId}
       harnessId={drawn.listedHarnessId}
       label={props.label}
@@ -349,9 +362,11 @@ function AgentReferenceButton(props: {
   readonly harnessId: GuiHarnessId | null;
   readonly label: string;
   readonly tooltip: string;
+  readonly drag: PointerDragSource;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { harnessId } = props;
+  const { setNodeRef, onPointerDown, isDragging, cursorClass } = props.drag;
   const fallbackIcon =
     harnessId === null ? (
       <Bot className="size-3 shrink-0" aria-hidden />
@@ -366,10 +381,16 @@ function AgentReferenceButton(props: {
       align={undefined}
     >
       <button
+        ref={setNodeRef}
+        onPointerDown={onPointerDown}
         type="button"
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
-        className={REFERENCE_CHIP_BUTTON}
+        className={cn(
+          REFERENCE_CHIP_BUTTON,
+          cursorClass,
+          isDragging && "opacity-60",
+        )}
         data-agent-reference={props.agent.id}
         // Excluded from quote selection: it's an interactive chip inside quotable
         // prose, so a drag across it must not append its label as quoted text.

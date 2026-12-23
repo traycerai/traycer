@@ -200,6 +200,7 @@ import {
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
+  currentRangePart,
   EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
@@ -297,6 +298,9 @@ import {
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { endedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { isChatMovingOrMovedAwayFromHost } from "@/lib/chats/chat-live-move-state";
+import { resolveCurrentChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import { queryClient } from "@/lib/query-client";
 import {
   liveChatCompletionAcknowledgementMatches,
   liveChatCompletionAcknowledgements,
@@ -10443,9 +10447,50 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /**
+     * The rows of a rejected answer that nothing rules out, or `null`.
+     *
+     * Read while the request is still tracked. A reindex, a lost request and a
+     * partial index leave no row to judge by, so those keep the whole verdict.
+     */
+    const currentPartOfRejected = (
+      response: OpenChatRangeResponse,
+      reason: string,
+    ): OpenChatRangeResponse | null => {
+      if (
+        reason !== "updated" &&
+        reason !== "indexed-record" &&
+        reason !== "finished-turn"
+      )
+        return null;
+      const { requestId } = response;
+      const rewritten = recovery.range(requestId)?.superseded;
+      const mark = hydrationRequestMarks.get(requestId);
+      if (
+        rewritten === undefined ||
+        rewritten === "all" ||
+        mark === undefined ||
+        mark.partialRewrites !== null
+      )
+        return null;
+      const writing = writingTurnId();
+      return currentRangePart(get().transcriptWindow, response, {
+        rewritten,
+        mayPredateWrite: (message) =>
+          recovery.rangeRecordBodiesAreStale(requestId, [message]) ||
+          (message.role === "assistant" &&
+            assistantTurnKey(message) !== writing &&
+            mark.writtenTurns?.has(assistantTurnKey(message)) === true),
+        writingTurnId: writing,
+        servedRowsOnly: mustLimitCoverage(mark),
+      });
+    };
+
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
       const reason = rangeRejection(response);
+      const current =
+        reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
         sentUnderMark?.sentAt ??
@@ -10453,7 +10498,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       retiredRangeTimes.delete(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, sentUnderMark, sendToAnswerMs };
+      return { reason, current, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -14413,7 +14458,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, sentUnderMark, sendToAnswerMs } =
+          const { reason, current, sentUnderMark, sendToAnswerMs } =
             retireRangeAnswerMark(frame.range);
           // This request is answered: it can neither be superseded nor seat
           // anything again, whichever way the staleness check just went.
@@ -14433,13 +14478,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (reason !== null) {
+          if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,
               sentUnderMark,
             );
+          }
+          if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
             appLogger.warn("[transcript] discarded a range answer as stale", {
@@ -14462,8 +14509,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
+          if (current !== frame.range) {
+            appLogger.info(
+              "[transcript] kept the current part of a range answer",
+              {
+                ...rangeAnswerLogFields(current),
+                served: frame.range.rowIds.length,
+                reason,
+                sendToAnswerMs,
+              },
+            );
+          }
           const seated = seatAroundJoinedRewrites(
-            frame.range,
+            current,
             sentUnderMark,
             (range) =>
               seatRangeAnswer(
@@ -14474,15 +14532,20 @@ export function createChatSessionStoreWithNotificationDependencies(
               ),
           );
           setObservedInterviewEpoch(seated.epoch);
-          settlePassiveFollowReply({
-            request: answered,
-            response: frame.range,
-            window: seated,
-            sentUnderMark: sentUnderMark?.body,
-            unconfirmedInterviewRows,
-          });
+          // A passive read vouches for the row it started from.
+          if (current.fromOrdinal === frame.range.fromOrdinal) {
+            settlePassiveFollowReply({
+              request: answered,
+              response: current,
+              window: seated,
+              sentUnderMark: sentUnderMark?.body,
+              unconfirmedInterviewRows,
+            });
+          } else {
+            reconsiderPassiveRead(answered);
+          }
           rememberSeatedInterviewProgress(
-            frame.range,
+            current,
             seated,
             beforeClock,
             undefined,
@@ -14499,7 +14562,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
-          waitingTriggers.observe(frame.range.messages, false);
+          waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
@@ -16262,6 +16325,24 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolSessionId !== null &&
         reason?.kind === "fatalError" &&
         ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code);
+      // A fenced old host closing a migrating or already-moved tab with
+      // `CHAT_NOT_VISIBLE` is an expected handoff: the tab follows the bot to
+      // its new host silently without raising a stream-failure toast or badge.
+      const movedAwayNotVisibleClose = (reason: StreamCloseReason): boolean =>
+        reason.kind === "fatalError" &&
+        reason.details.code === "CHAT_NOT_VISIBLE" &&
+        (isChatMovingOrMovedAwayFromHost(
+          options.epicId,
+          options.chatId,
+          options.hostId,
+        ) ||
+          resolveCurrentChatOwnerHostId({
+            queryClient,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            staleHostId: options.hostId,
+            ownerUserId: undefined,
+          }) !== null);
       // A sandbox a member destroyed ends its session as a revocation; the
       // chat says who destroyed it, and nothing needs attention. A refused
       // open by address closes its own tile with its own notice.
@@ -16269,6 +16350,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         poolIndexCloseCode(reason) !== null ||
         endedSandboxHost(options.hostId) !== null ||
         poolExpectationClose(reason) ||
+        movedAwayNotVisibleClose(reason) ||
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
@@ -22904,6 +22986,24 @@ function reduceContentBlockDelta(
     witnesses,
   );
   if (carryoverRouted !== null) return carryoverRouted;
+  // A background workflow can start its next agent after its own turn, when no
+  // turn runs or while an unrelated one does. That card belongs in the settled
+  // message that holds the workflow.
+  const detachedParentBlockId = detachedParentOfNewCard(
+    state,
+    assistantIndex,
+    effectiveTurnId,
+    event,
+  );
+  if (detachedParentBlockId !== null) {
+    const routed = applyEventToOwningMessage(
+      state,
+      event,
+      detachedParentBlockId,
+      witnesses,
+    );
+    if (routed !== null) return routed;
+  }
   if (assistantIndex >= 0) {
     const target = state.messages[assistantIndex];
     if (target.role !== "assistant") {
@@ -23011,6 +23111,26 @@ function reduceContentBlockDelta(
       timestamp: event.timestamp,
     },
   };
+}
+
+/**
+ * The parent block a new subagent or workflow card names, when the active turn
+ * holds neither the card nor that parent. Null for every other event.
+ */
+function detachedParentOfNewCard(
+  state: ChatSessionState,
+  assistantIndex: number,
+  effectiveTurnId: string | null,
+  event: OpenRuntimeEvent,
+): string | null {
+  if (!isSubagentCardOpeningEvent(event)) return null;
+  const parentBlockId = event.parentBlockId ?? null;
+  if (parentBlockId === null) return null;
+  const activeTurnOwnsCardOrParent = [event.blockId, parentBlockId].some(
+    (blockId) =>
+      activeTurnOwnsBlock(state, assistantIndex, blockId, effectiveTurnId),
+  );
+  return activeTurnOwnsCardOrParent ? null : parentBlockId;
 }
 
 function findAssistantMessageIndex(

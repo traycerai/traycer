@@ -238,7 +238,7 @@ function ViewportHandles({
             aria-valuemax={corner ? undefined : BROWSER_VIEWPORT_MAX_EDGE}
             tabIndex={0}
             className={cn(
-              "absolute z-30 flex size-6 touch-none items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "absolute z-30 flex size-6 touch-none pointer-coarse:touch-chrome items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               handle.className,
             )}
             onPointerDown={(event) => start(event, handle)}

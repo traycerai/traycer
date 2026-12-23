@@ -27,7 +27,7 @@
 # read is how a red merge gets forgotten: the cost of the other choice is one
 # full run.
 #
-# Needs `gh`, a `GH_TOKEN` with `actions: read`, and a checkout with history
+# Needs `gh`, `node`, a `GH_TOKEN` with `actions: read`, and a checkout with history
 # (`fetch-depth: 0`) to test ancestry.
 set -euo pipefail
 
@@ -53,7 +53,7 @@ if ! git rev-parse --verify --quiet "${before}^{commit}" >/dev/null; then
   exit 0
 fi
 
-candidates="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=${branch}&event=push&status=success&per_page=100" \
+candidates="$(node "$(dirname "${BASH_SOURCE[0]}")/with-gh-retry.cjs" gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=${branch}&event=push&status=success&per_page=100" \
   --jq '.workflow_runs[].head_sha')" \
   || no_base "could not read the successful push runs of ${workflow} on ${branch}"
 

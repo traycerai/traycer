@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
@@ -53,6 +54,7 @@ import {
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
 import { reportThreadCreateRefusal } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -105,9 +107,15 @@ import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-/** Draft receipts may point at an existing chat; never seed the proposal. */
-export function useEpicSendChatDraft(userId: string) {
-  const client = useTabHostClient();
+/**
+ * Draft receipts may point at an existing chat; never seed the proposal.
+ * Host-parametric because top-level bot drafts can switch target computers
+ * before first Send and dispatch on that chosen host's client.
+ */
+export function useEpicSendChatDraft(
+  client: HostClient<HostRpcRegistry> | null,
+  userId: string,
+) {
   const current = (request: CreateChatRequestV18) =>
     client?.getActiveHostId() === request.hostId &&
     sendsAsQueueOwner(client, userId);
@@ -929,7 +937,9 @@ export function useThreadPlacement() {
         hostId,
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
-      onSuccess: (_data, variables, ctx) => {
+      onSuccess: (result, variables, ctx) => {
+        if (!result.updated && variables.threadAction === "move")
+          toast.error("Couldn't move thread.");
         for (const host of new Set([
           ctx.hostId,
           ctx.viewerHostId,
@@ -962,6 +972,8 @@ export function useEpicRenameChat() {
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
       onSuccess: (_data, variables, ctx) => {
+        const { epicId, chatId, title } = variables;
+        useBotRenameStore.getState().note(epicId, chatId, title);
         void refreshConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.

@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -49,6 +49,7 @@ import {
 import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Settings and History as the modal draws them, with the real
@@ -115,9 +116,7 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
   pages: [

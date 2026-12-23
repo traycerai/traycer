@@ -14,6 +14,8 @@ import {
   listGuiAgentModelsRequestSchemaV11,
   listGuiAgentModelsRequestSchemaV12,
   listGuiAgentModelsResponseSchema,
+  listProviderModelsRequestSchema,
+  listProviderModelsResponseSchema,
   listGuiHarnessesRequestSchema,
   listGuiHarnessesResponseSchema,
   listGuiHarnessesResponseSchemaV10,
@@ -1460,6 +1462,13 @@ export const agentGuiListModelsUpgradeV11ToV12 = defineUpgradePath<
   to: { major: 1, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+export const agentGuiListProviderModelsV10 = defineRpcContract({
+  method: "agent.gui.listProviderModels",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listProviderModelsRequestSchema,
+  responseSchema: listProviderModelsResponseSchema,
 });
 
 export const agentGuiListCommandsV10 = defineRpcContract({

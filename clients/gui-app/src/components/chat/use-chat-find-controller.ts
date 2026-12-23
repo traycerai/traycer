@@ -21,6 +21,7 @@ import {
   type ChatFindIndexRead,
   type ChatFindTranscriptPlacement,
 } from "@/components/chat/chat-find-index";
+import type { DrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import {
   serializeChatCollapsibleKey,
   type ChatCollapsibleKey,
@@ -82,6 +83,8 @@ interface ChatFindControllerArgs {
    * would name rows the list never built.
    */
   readonly splitLongTurns: boolean;
+  /** How this transcript draws a reply's quote (`useDrawnReplyQuoteReader`). */
+  readonly drawnReplyQuote: DrawnReplyQuoteReader | null;
   /**
    * Caveat describing the rows `messagesRef` does NOT contain, read lazily
    * beside it.
@@ -182,6 +185,7 @@ export function useChatFindController(
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,
+    drawnReplyQuote,
     getFindCoverageMessage,
     getFindPlacement,
     requestIndexJump,
@@ -244,6 +248,12 @@ export function useChatFindController(
   useLayoutEffect(() => {
     queuePauseReasonSupportRef.current = queuePauseReasonSupport;
   }, [queuePauseReasonSupport]);
+
+  // How a reply's quote is drawn here, through a ref for the same reason.
+  const drawnReplyQuoteRef = useRef(drawnReplyQuote);
+  useLayoutEffect(() => {
+    drawnReplyQuoteRef.current = drawnReplyQuote;
+  }, [drawnReplyQuote]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -669,6 +679,7 @@ export function useChatFindController(
     chatFindAdapterRef.current?.notifyRowsChanged();
   }, [
     backgroundToolBlockIds,
+    drawnReplyQuote,
     messages,
     queuePauseReasonSupport,
     thinkingShown,
@@ -709,6 +720,7 @@ export function useChatFindController(
             queuePauseReasonProtocolSupported:
               queuePauseReasonSupportRef.current,
             splitLongTurns,
+            drawnReplyQuote: drawnReplyQuoteRef.current,
           },
         );
       },

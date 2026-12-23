@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -33,6 +32,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK'S ARTIFACT TREE, in real Chrome, with a task big enough to need its
@@ -195,9 +195,7 @@ function folderKeys(): ReadonlyArray<string> {
   return [...keys];
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "artifact-tree",

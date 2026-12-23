@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -22,6 +22,7 @@ import {
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const user = createAuthenticatedUserFixture(undefined);
 const token = "fixture-token";
@@ -89,9 +90,7 @@ const runnerHost = new FixtureRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger({
     registry,
