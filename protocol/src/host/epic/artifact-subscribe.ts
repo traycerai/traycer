@@ -705,3 +705,120 @@ export const artifactSubscribeV16 = defineStreamRpcContract({
   serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
 });
+
+// ─── `artifact.subscribe@1.7` - additive: records of earlier documents ────
+//
+// A client whose answers were lost may still hold edits made in a document
+// the server no longer serves. `@1.7` lets it name those documents and ask
+// how much of each a saved revision holds. The question is a frame of its
+// own, not part of the open request: a client may read held edits from disk,
+// or take them over from another window, while the subscription is open.
+//
+// Only a readable `record` proves anything. `none`, an entry that is missing
+// or unreadable, and no answer at all prove nothing, and the client then keeps
+// the edits: text that stands twice can be deleted, lost text cannot be
+// restored. The negotiated minor alone does not promise an answer.
+
+export const ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR = 7;
+
+/** How many documents one question may name. */
+export const MAX_ARTIFACT_SESSION_RECORDS = 16;
+
+const sessionRecordsRequestIdSchema = lazySchema(() =>
+  z.string().min(1).max(128),
+);
+
+const artifactHeldSessionSchema = lazySchema(() =>
+  z.object({
+    /** The document the held edits were made in, as its `doc` frame named it. */
+    docGuid: artifactSeedCoverageSchema.shape.docGuid,
+    /**
+     * The chain position the search may stop at, itself included. Absent when
+     * the client does not know one.
+     */
+    sinceSeq: publishedSeqSchema,
+  }),
+);
+export type ArtifactHeldSession = z.infer<typeof artifactHeldSessionSchema>;
+
+export const artifactSubscribeClientFrameSchemaV17 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeClientFrameSchemaV16.options,
+    /** Asks what saved revisions hold of the documents in `sessions`. */
+    z.object({
+      kind: z.literal("needSessionRecords"),
+      ...artifactSubscribeAddressFields,
+      /** The document the client holds now. */
+      docGuid: z.string().min(1),
+      /** The client's own name for this question, repeated in its answer. */
+      requestId: sessionRecordsRequestIdSchema,
+      sessions: z
+        .array(artifactHeldSessionSchema)
+        .min(1)
+        .max(MAX_ARTIFACT_SESSION_RECORDS),
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeClientFrameV17 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV17
+>;
+
+const artifactSessionRecordSchema = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    z.object({
+      result: z.literal("record"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+      /**
+       * The chain position of the revision whose body holds exactly the edits
+       * in `snapshotBase64`. It counts only for a served copy that derives from
+       * this position or a later one.
+       */
+      publishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      snapshotBase64: artifactSeedCoverageSchema.shape.snapshotBase64,
+    }),
+    /** Searched, and no usable record found. */
+    z.object({
+      result: z.literal("none"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+    }),
+  ]),
+);
+export type ArtifactSessionRecord = z.infer<typeof artifactSessionRecordSchema>;
+
+export const artifactSubscribeServerFrameSchemaV17 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeServerFrameSchemaV15.options,
+    /** The one answer to a `needSessionRecords`. */
+    z.object({
+      kind: z.literal("sessionRecords"),
+      ...epicLaneEpochFrameFields,
+      ...artifactSubscribeAddressFields,
+      /** Both from the question. */
+      docGuid: z.string().min(1),
+      requestId: sessionRecordsRequestIdSchema,
+      /**
+       * A document the search could not settle is missing here. An entry this
+       * reader cannot read is `null`, and leaves the others usable.
+       */
+      records: z
+        .array(artifactSessionRecordSchema.nullable().catch(null))
+        .max(MAX_ARTIFACT_SESSION_RECORDS),
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV17 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV17
+>;
+
+export const artifactSubscribeV17 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV17,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV17,
+});
