@@ -699,7 +699,7 @@ describe("<DiagnosticsSettingsPanel />", () => {
     expect(await screen.findByText("Host")).toBeTruthy();
     const entryRoot = screen.getByTestId("diagnostics-log-entry-host");
     expect(
-      within(entryRoot).queryByRole("button", { name: "Reveal" }),
+      within(entryRoot).queryByRole("button", { name: "Show in folder" }),
     ).toBeNull();
     expect(
       within(entryRoot).getByRole("button", { name: "Copy Host path" }),

@@ -747,7 +747,7 @@ describe("Triggers write answers", () => {
         return;
       }
 
-      await screen.findByText("Couldn't save Triggers. Save again to retry.");
+      await screen.findByText("Couldn't save triggers. Save again to retry.");
       expect(only(server, "bindings.update")).toMatchObject([
         { binding: { id: "b1" } },
         { binding: { id: "b2", updatedAt: STAMP } },
@@ -807,7 +807,7 @@ describe("Triggers write answers", () => {
       expect(namedInput("Note").value).toBe("theirs");
     });
     expect(
-      screen.getByText("Couldn't save Triggers. Save again to retry."),
+      screen.getByText("Couldn't save triggers. Save again to retry."),
     ).toBeTruthy();
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(single(only(server, "bindings.update")).binding).toMatchObject({
@@ -874,7 +874,7 @@ describe("Triggers write answers", () => {
     });
     expect(branchInput().value).toBe("release");
     expect(
-      screen.getByText("Couldn't save Triggers. Save again to retry."),
+      screen.getByText("Couldn't save triggers. Save again to retry."),
     ).toBeTruthy();
     expect(only(server, "bindings.list")).toHaveLength(1);
   });
@@ -889,7 +889,7 @@ describe("Triggers reads that fail", () => {
     const user = userEvent.setup();
     mount(server, BASE);
 
-    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't load triggers.")).toBeTruthy();
     expect(
       screen.getByRole("heading", { name: "Event triggers" }),
     ).toBeTruthy();
@@ -902,7 +902,7 @@ describe("Triggers reads that fail", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(await screen.findByText("Linear")).toBeTruthy();
-    expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+    expect(screen.queryByText("Couldn't load triggers.")).toBeNull();
   });
 
   it("keeps a branch edit through an outage and sends it after Retry", async () => {
@@ -918,7 +918,7 @@ describe("Triggers reads that fail", () => {
       });
     });
 
-    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't load triggers.")).toBeTruthy();
     expect(screen.queryByText("Linear")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 

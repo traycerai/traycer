@@ -92,7 +92,7 @@ async function waitForInstalledWebhook(
     expect(dialogState.queryClient.isFetching()).toBe(0);
     expect(dialogState.queryClient.isMutating()).toBe(0);
     expect(screen.queryByTestId("bot-webhook-loading")).toBeNull();
-    expect(screen.queryByText("Couldn't load Triggers.")).toBeNull();
+    expect(screen.queryByText("Couldn't load triggers.")).toBeNull();
   });
 }
 
@@ -389,7 +389,7 @@ it("retires the issued key when bindings are forbidden during a descriptor outag
       queryKey: ["bot-connector-settings"],
     });
   });
-  await screen.findByText("Couldn't load Triggers.");
+  await screen.findByText("Couldn't load triggers.");
   const retry = within(
     screen.getByRole("region", { name: "Triggers" }),
   ).getByRole("button", { name: "Retry" });

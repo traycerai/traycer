@@ -291,7 +291,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(within(manager).getByText("0 of 2 sites")).not.toBeNull();
     expect(within(manager).getByText("No sites match")).not.toBeNull();
     expect(
-      within(manager).queryByRole("button", { name: "Choose source…" }),
+      within(manager).queryByRole("button", { name: "Import…" }),
     ).toBeNull();
 
     fireEvent.click(
@@ -484,15 +484,13 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       ).not.toBeNull();
     });
     expect(
-      within(manager).getByRole("button", { name: "Choose source…" }),
+      within(manager).getByRole("button", { name: "Import…" }),
     ).not.toBeNull();
     expect(
       within(manager).getByRole("button", { name: "Done" }),
     ).not.toBeNull();
 
-    fireEvent.click(
-      within(manager).getByRole("button", { name: "Choose source…" }),
-    );
+    fireEvent.click(within(manager).getByRole("button", { name: "Import…" }));
     await waitFor(() => {
       expect(screen.getByTestId("import-logins-dialog")).not.toBeNull();
     });
@@ -513,7 +511,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
         "Saving is paused on this computer. Existing sessions stay available to manage.",
       ),
     ).not.toBeNull();
-    const importButton = screen.getByRole("button", { name: "Choose source…" });
+    const importButton = screen.getByRole("button", { name: "Import…" });
     expect(importButton.hasAttribute("disabled")).toBe(true);
     expect(
       screen.getByText("Turn on Save website sessions first."),
@@ -524,14 +522,14 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     browserViewState.current = new FakeBrowserViewBridge({});
     renderSection(controller({ enabled: true }), null);
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose source…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import…" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("import-logins-dialog")).not.toBeNull();
     });
     expect(
       screen.getByRole("heading", {
-        name: "Import logins from another browser",
+        name: "Import website sessions",
       }),
     ).not.toBeNull();
   });

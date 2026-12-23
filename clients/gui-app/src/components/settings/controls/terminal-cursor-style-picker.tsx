@@ -1,3 +1,4 @@
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
 import { cn } from "@/lib/utils";
 import type { TerminalCursorStyle } from "@/stores/settings/settings-store";
 
@@ -31,8 +32,9 @@ export function TerminalCursorStylePicker(
   const { value, onChange } = props;
   return (
     <div
+      role="group"
       aria-label="Terminal cursor style"
-      className="inline-flex items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5"
+      className={cn("inline-flex", SEGMENT_TRACK_CLASS)}
     >
       {STYLES.map((style) => {
         const active = style.id === value;
@@ -51,14 +53,9 @@ export function TerminalCursorStylePicker(
               onClick={() => {
                 onChange(style.id);
               }}
-              className={cn(
-                "grid h-8 w-11 place-items-center rounded-sm transition-colors",
-                active
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+              className={segmentClass(active)}
             >
-              <span className="relative block h-5 w-[0.55rem] text-current">
+              <span className="relative block h-4.5 w-[0.55rem] text-current">
                 <span
                   aria-hidden="true"
                   className={cn(

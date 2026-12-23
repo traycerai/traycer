@@ -238,12 +238,12 @@ export class DesktopSupportService {
       logs: [
         {
           target: "desktop",
-          label: "Desktop Log",
+          label: "Desktop log",
           path: resolveDesktopLogPath(),
         },
         {
           target: "host",
-          label: "Host Log",
+          label: "Host log",
           path: this.hostLayout.logFile,
         },
         ...browserLogs,
@@ -1046,7 +1046,7 @@ async function existingBrowserLogDescriptors(
       ? [
           {
             target: "browserTelemetry" as const,
-            label: "Browser Telemetry Log",
+            label: "Browser telemetry log",
             path: hostLayout.browserTelemetryFile,
           },
         ]
@@ -1055,7 +1055,7 @@ async function existingBrowserLogDescriptors(
       ? [
           {
             target: "browserTrace" as const,
-            label: "Browser Trace Log",
+            label: "Browser trace log",
             path: hostLayout.browserTraceFile,
           },
         ]

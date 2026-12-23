@@ -67,6 +67,7 @@ import {
   useEnvironmentItemsByIdQuery,
 } from "@/hooks/environment/use-provider-environment-items";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -1064,6 +1065,7 @@ function HostProviderUnavailable(props: {
   readonly message: string;
   readonly onSelect: (providerId: ProviderId) => void;
 }): ReactNode {
+  const mobile = useIsMobileViewport();
   const status = (
     <p role="status" className="text-ui-sm text-muted-foreground">
       {props.message}
@@ -1091,7 +1093,9 @@ function HostProviderUnavailable(props: {
         >
           <div className="flex min-w-0 flex-1 flex-col gap-4 md:min-h-0">
             <SettingsDetailHeader
-              title={PROVIDER_DISPLAY_NAMES[props.targetProvider]}
+              title={
+                mobile ? PROVIDER_DISPLAY_NAMES[props.targetProvider] : null
+              }
               description={PROVIDER_DESCRIPTIONS[props.targetProvider]}
               badge={null}
               action={null}
@@ -1191,7 +1195,7 @@ function HostProviderSections(props: {
     >
       {inListLayout ? (
         <SettingsDetailHeader
-          title={PROVIDER_DISPLAY_NAMES[providerId]}
+          title={mobile ? PROVIDER_DISPLAY_NAMES[providerId] : null}
           description={PROVIDER_DESCRIPTIONS[providerId]}
           badge={null}
           action={null}

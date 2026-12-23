@@ -26,6 +26,7 @@ import {
   handlers,
   openProfileEditor,
 } from "./team-providers-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 /** The team Providers page, with a computer that answers a hand-over. */
 async function openTeamProviders(provider: ProviderCliState) {
@@ -187,9 +188,8 @@ describe("team provider record writes are handed to the computer", () => {
       const harness = await openTeamProviders(
         cursorProviderWithTeamRecordKey(),
       );
-      await userEvent.click(
-        await screen.findByRole("button", { name: /^Cursor/ }),
-      );
+      await screen.findByTestId("provider-switcher");
+      pickProvider("Cursor");
       const input = await screen.findByLabelText("API key");
       await screen.findByText(before);
       if (action === "set")

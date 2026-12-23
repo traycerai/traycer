@@ -52,6 +52,10 @@ import {
   NO_NOTICES,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
+import {
+  closeProviderSwitcher,
+  openProviderSwitcher,
+} from "./provider-switcher-test-support";
 
 const HOST_ID = "provider-inventory-host";
 const HOST_NAME = "dev-box";
@@ -513,7 +517,6 @@ interface RenderedProfileInventoryRow {
 
 interface SettingsProviderRailEntry {
   readonly enabled: boolean;
-  readonly button: HTMLElement;
 }
 
 function requiredAttribute(element: Element, name: string): string {
@@ -552,17 +555,15 @@ function renderedProfileInventoryRow(
   };
 }
 
-function settingsProviderRail(
-  settings: HTMLElement,
-): Map<string, SettingsProviderRailEntry> {
+function settingsProviderRail(): Map<string, SettingsProviderRailEntry> {
   const providers = new Map<string, SettingsProviderRailEntry>();
-  for (const button of htmlElements(
-    settings,
-    "button[data-settings-provider-id]",
+  for (const row of htmlElements(
+    openProviderSwitcher(),
+    "[data-settings-provider-id]",
   )) {
-    const providerId = requiredAttribute(button, "data-settings-provider-id");
+    const providerId = requiredAttribute(row, "data-settings-provider-id");
     const enabledValue = requiredAttribute(
-      button,
+      row,
       "data-settings-provider-enabled",
     );
     if (enabledValue !== "true" && enabledValue !== "false") {
@@ -576,9 +577,23 @@ function settingsProviderRail(
       expect(previous.enabled).toBe(enabled);
       continue;
     }
-    providers.set(providerId, { enabled, button });
+    providers.set(providerId, { enabled });
   }
+  closeProviderSwitcher();
   return providers;
+}
+
+async function pickSettingsProvider(
+  providerId: string,
+  user: UserEvent,
+): Promise<void> {
+  const row = openProviderSwitcher().querySelector(
+    `[data-settings-provider-id="${providerId}"]`,
+  );
+  if (row === null) {
+    throw new Error(`Settings has no provider row for ${providerId}.`);
+  }
+  await user.click(row);
 }
 
 function selectedSettingsProfileSection(
@@ -661,7 +676,7 @@ async function collectSettingsProfileInventory(
   readonly providers: Map<string, SettingsProviderRailEntry>;
   readonly profiles: Map<string, ReadonlyArray<RenderedProfileInventoryRow>>;
 }> {
-  const providers = settingsProviderRail(settings);
+  const providers = settingsProviderRail();
   const profilesByProvider = new Map<
     string,
     ReadonlyArray<RenderedProfileInventoryRow>
@@ -682,10 +697,8 @@ async function collectSettingsProfileInventory(
   );
   profilesByProvider.set(initialProviderId, [initialRow]);
   assertManagedProfileLabelIsVisible(settings, initialProviderId, initialRow);
-  for (const [providerId, entry] of providers) {
-    if (entry.button.getAttribute("aria-current") !== "true") {
-      await user.click(entry.button);
-    }
+  for (const providerId of providers.keys()) {
+    await pickSettingsProvider(providerId, user);
     const rows = [...(profilesByProvider.get(providerId) ?? [])];
     const currentRow = selectedSettingsProfile(settings, providerId);
     if (!rows.some((row) => row.id === currentRow.id)) rows.push(currentRow);
@@ -971,10 +984,12 @@ async function mountInventoryConsumers(
   const settings = screen.getByTestId("providers-settings-panel");
   await waitFor(() => {
     expect(
-      settings.querySelectorAll("button[data-settings-provider-id]").length,
+      openProviderSwitcher().querySelectorAll("[data-settings-provider-id]")
+        .length,
     ).toBeGreaterThan(0);
     expect(harness.providersListCalls.value).toBe(1);
   });
+  closeProviderSwitcher();
   return { harness, popover, settings };
 }
 
@@ -1003,11 +1018,7 @@ describe("provider inventory shared by Usage and Settings", () => {
       legacyAntigravityResponse(),
     );
     const user = userEvent.setup();
-    const antigravity = settingsProviderRail(settings).get("antigravity");
-    if (antigravity === undefined) {
-      throw new Error("Settings did not render the Antigravity provider.");
-    }
-    await user.click(antigravity.button);
+    await pickSettingsProvider("antigravity", user);
 
     const profilesTab = await screen.findByRole("tab", { name: "Profiles" });
     await user.click(profilesTab);

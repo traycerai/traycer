@@ -45,7 +45,7 @@ import {
   TEAM_TEST_VIEWER,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
-import { railButton } from "./team-providers-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 function packPutValues(harness: TeamPageHarness): Array<{
   readonly pinnedVersion: string | null;
@@ -591,7 +591,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       within(sessionGroup).getByRole("button", { name: "Save for Acme" }),
     );
 
-    // Toggle Same for all providers OFF -> pick 120 s -> toggle back ON.
+    // Toggle Use one timeout for all providers OFF -> pick 120 s -> toggle back ON.
     const sameForAll = screen.getByTestId(
       "cloud-provider-timeout-same-for-all",
     );
@@ -670,7 +670,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       value: { autoJudge: "provider" },
     });
 
-    await userEvent.click(railButton("Antigravity"));
+    pickProvider("Antigravity");
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     await userEvent.click(screen.getByTestId("provider-auto-judge-select"));
     await userEvent.click(
@@ -688,7 +688,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       });
     });
 
-    await userEvent.click(railButton("Codex"));
+    pickProvider("Codex");
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-readonly")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Choose host" })).toBeTruthy();

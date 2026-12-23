@@ -338,7 +338,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     await user.click(saveButton());
 
     await screen.findByText(
-      "Couldn't save Code and issues. Save again to retry.",
+      "Couldn't save code and issues. Save again to retry.",
     );
     const reopened = await openGitlab();
     expect(

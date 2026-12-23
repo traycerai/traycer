@@ -78,17 +78,25 @@ the set.
 
 ## Page shapes
 
-A settings page takes one of two shapes, and which one is decided by its
+A settings page takes one of three shapes, and which one is decided by its
 content, not by taste.
 
 - **Stacked groups** (`settings-group.tsx`) is the default: named groups of
   rows down one scroll, everything on the page visible at once. General,
   Browser, Alerts, Opening behavior and most others.
-- **The rail** (`settings-master-detail.tsx`) is for a page that is a
-  collection of like things (Providers, Model routing) or too long to scan in one scroll
-  (Layout, Appearance). It shows one area at a time, so it costs a click per
-  area and a third column beside the settings sidebar. On a short page that is
-  all cost: General on a rail would be a rail entry per row.
+- **Area tabs** (`settings-area-tabs.tsx`) is for a page too long to scan in
+  one scroll (Layout, Appearance). A row of tabs under the page title shows one
+  area at a time in the full width; it becomes one menu on a phone, or where
+  the tabs do not fit on a line. It costs a click per area, so a short page
+  stays stacked.
+- **One of many** is for a page about a collection of like things. Providers
+  picks one with the switcher over its settings (`panels/provider-switcher.tsx`):
+  the provider's name is a button that opens a searchable list. Model routing's
+  tiers and Environments keep a list beside the picked one
+  (`settings-master-detail.tsx`), because comparing the rows is part of the job.
+
+A page never adds a second navigation column beside the settings sidebar just
+to divide itself.
 
 Two rules for a stacked page:
 
@@ -99,7 +107,7 @@ Two rules for a stacked page:
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
 
-One rule for a rail page, and it has two callers. **Whatever points at a
+One rule for a page of areas, and it has two callers. **Whatever points at a
 control has to pick that control's area first**, because only the picked area
 is on screen (`settings-master-detail-area.ts`):
 
@@ -239,6 +247,10 @@ predicates; it never imports the assembled index or the search consumer.
   raw-input invariant — every member has exactly one placement — is the check
   that covers every shape. Row targets are allowed — the per-kind Link rows fold into **Open links**, the
   per-category Tile rows into **Open new tiles**.
+- A result's second line is its page and group ("Appearance › Terminal"), the
+  words that matched marked. Where only the description matched, the line shows
+  that phrase instead, and a page's own result shows what the page holds
+  (`matchedDescriptionPhrase`).
 - A group's `breadcrumb` is the group segment of its result's breadcrumb —
   `null` for a rendered card, `"Providers"` for that page's region groups.
 - **Availability composes for containment only.** A row's effective
@@ -306,7 +318,7 @@ exact-target invariant does not apply to it; `launch-placement.test.ts` asserts
 instead that each one names an existing region. (There is deliberately no third
 placement form on `defineSettingsSection`: nothing hand-writes a launch
 member - the registry is already the one list.) The result row wears a
-"Layout" badge.
+"Customize" badge.
 
 Selecting one does not navigate: it calls `openLayoutEditor` with that region
 as `target`, so the editor opens on that section (L-07, 5.3). The door owns
@@ -626,7 +638,7 @@ to join.
   Both halves READ the flag; neither hard-codes the build, so the next
   `desktopOnly` action gets the same treatment for free.
 - **The Keybindings SECTION** - chord capture is `window` `keydown` only
-  (`chord-capture-core.tsx`): a tap arms the chip to "Press chord…" and nothing
+  (`chord-capture-core.tsx`): a tap arms the chip to "Press keys · Esc to cancel" and nothing
   can commit it, and a binding clears only with Backspace.
 - **The Link mobile app SECTION** - the one entry here that is a PRODUCT call
   rather than a capability limit, and the distinction is worth keeping. The
@@ -932,8 +944,9 @@ First edits of an absent model-routing item start from the selected
 environment's default draft. Resetting a saved policy deletes the item.
 Host-source panels preserve their existing behavior.
 
-Providers uses one searchable rail, provider header and section bar for
-Local, Personal and teams. A filter only changes which rows the rail shows.
+Providers uses one searchable switcher, provider header and section bar for
+Local, Personal and teams. A filter only changes which rows the switcher's list
+shows.
 The selected computer supplies enablement and supported sections, plus the
 header's global refresh (`All providers · Checked …` + Refresh). An unknown
 enablement state appears under All only. Environment profiles, keys, variables
@@ -961,7 +974,7 @@ skips hosts that have an OS-specific row. Host changes that match the
 environment or default value remove that override, except variables: a host
 variable saved equal to the environment's value stays the host's own. **Use default** previews
 the host's current value and the environment value before confirming.
-The rail reads **off** when the provider is off on the selected computer, and
+The switcher reads **off** when the provider is off on the selected computer, and
 that computer's own sections (CLI and arguments, Permissions, Plugins, Skills, Model
 Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
@@ -1015,18 +1028,21 @@ Account; the rest is the app itself.
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**, with "Browser,
   desktop, CLI, extension, and host access for this account." A row's heading
-  is **This session** or **Session**. The client kind is an outline badge
-  (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host**, or
-  **Unknown client**), and a revoked row adds **Signed out**. The next line
-  joins the display label, platform, **App** version and location with slashes,
-  or reads **Session details unavailable** when none of those are present. The
-  timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
-  {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list.
+  is the display label, or **Unnamed session** with the last four characters of
+  its id when it has none. Badges follow it: **This session** on the current
+  one, the client kind (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile
+  app**, **Host**, or **Unknown client**), and **Signed out** on a revoked row.
+  The next line joins the platform, **App** version and location with `·`, and
+  is absent when none of those are present. The timeline is **Created** {date
+  and time} · **Last seen** {relative}, **Signed out** {relative}, or **Signing
+  out**. The icon is decorative. **Sign out** is on
+  each active row. **Sign out everywhere** follows them, and past sessions are
+  folded under **Signed out · {count}** below it.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
-  Personal, teams and Local computers. It keeps the current section when
+  Personal, teams and Local computers. It stays at the sidebar's bottom edge
+  while the pages above it scroll. It keeps the current section when
   available and uses the same fallback as **Open settings** otherwise.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
@@ -1673,7 +1689,7 @@ buttons, "Start a sandbox" and "Connect a computer"
 - a Personal card that needs a computer (`TeamContentNeedsHost`) shows them
   in place of its line when nothing listed can be reached and no sandbox is
   listed;
-- the tour's "Choose your agents" shows them in place of its status line.
+- the tour's "Choose your providers" shows them in place of its status line.
 
 Here "Start a sandbox" starts a Personal sandbox and opens its Details
 drawer when ready. In a message box, a Personal or team sandbox is placed
@@ -1824,11 +1840,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       gated by `isHostLifecycleRowAvailable`: the desktop's
       `runnerHost.hostLifecycle` bridge and not the mobile app): the host
       lifecycle mode for THIS machine - Background (default), Ask, Stop if
-      idle, Linked, No local host - as ONE row with a dropdown. It was a card
-      of five radios with a sentence each, the tallest block on the page for
-      one choice. The closed trigger shows the mode's short name (the one the
-      "Set to X" line uses), each option in the list carries its full label
-      and sentence, and the row's description is the chosen mode's own
+      idle, Linked, No local host - as ONE row with a dropdown. The closed
+      trigger and the "Set to “X”" line both show the mode's one label ("Keep
+      running in the background", "Stop with the app"), each option in the
+      list carries that label
+      and its sentence, and the row's description is the chosen mode's own
       sentence, so what quitting will do is readable without opening anything.
       The copy is the host lifecycle UX artifact's, with the machine noun
       platform-substituted (Mac / PC / computer; never "device"). It is here,
@@ -1838,9 +1854,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       before any host is installed, and in a launch with no local host, where
       it is the only way back. A CLI `traycer host lifecycle set` arrives
       through `onChange` and is reflected, never replayed. Under the
-      description, while desired and applied differ: "Set to X · restart the
+      description, while desired and applied differ: "Set to “X” · restart the
       host to apply" (an older supervisor is running; carries a Restart host
-      button that opens `LocalHostRestartFlow`) or "Set to X · takes effect at
+      button that opens `LocalHostRestartFlow`) or "Set to “X” · takes effect at
       next launch" (entering or leaving No local host). No local host is
       disabled in the list, with the reason after its sentence, while signed
       out (remote hosts are reached through the account), and choosing it
@@ -1982,7 +1998,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       `persist:` jar on disk untouched - that is what Remove all is for - so a
       confirm stands in front of it and turning it back on returns to the same
       logins. Nothing is copied in either direction.
-    - **Bring in existing sessions** (`import-logins-dialog.tsx`) is the row
+    - **Import website sessions** (`import-logins-dialog.tsx`) is the row
       after the saved-session preview. It opens a three-step dialog
       over four desktop bridge calls: `listLoginImportSources` (Pick: the
       browsers and profiles found on this machine, plus "Import from a
@@ -2156,21 +2172,21 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Browser. `settings-enum-select.tsx` supplies the shared accessible select.
   Existing store keys and their legacy migrations remain unchanged.
 - `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
-  master-detail card Providers and Layout use (`settings-master-detail.tsx`):
+  tab row Layout uses too (`settings-area-tabs.tsx`):
   **Themes**, **Start page**, **Interface**, **Fonts and text**,
   **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
   titled groups; at thirty rows it is the long page of the Application group,
-  which is what the rail is for (see "Page shapes").
-  - **The rail.** A vertical Radix tab list beside the picked area from `md`
-    up, a select above it below `md`. Each area has a pinned header (its
-    group's label and one line) over a body that owns the scroll. Every area
+  which is what area tabs are for (see "Page shapes").
+  - **The tabs.** A horizontal Radix tab list from `md` up (left and right
+    arrows, Home and End), a select below `md` or where the row does not fit.
+    The picked area's body owns the scroll. Every area
     stays mounted, hidden while another is picked, so a search result that
     picks an area finds its row in the same commit. The pick and the
     scroll-to-top on a new area are the hooks Layout uses
     (`settings-master-detail-area.ts`).
   - **An area is a group of the definitions**, so its label and anchor come
     from there and a search result finds its area by the group its row sits
-    in (`appearanceAreaForAnchor`). The area header names the group, so no
+    in (`appearanceAreaForAnchor`). The tab names the group, so no
     group card draws its own `<h2>` (`showTitle={false}`).
   - **Interface** holds zoom, the pointer cursor, panel animations, animation
     duration and contrast. Motion and readability was a group of its own;
@@ -2202,7 +2218,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     sandbox setup status exceed the available height. Rows: Wallpaper (56x34 thumbnail + "Choose
     image..." + Remove; secondary text is the stored file name, "Custom image"
     when the image has no stored name, or "None" when no image is loaded),
-    Traycer team curated wallpapers (the tile gallery, below), Wallpaper
+    Curated wallpapers (the tile gallery, below), Wallpaper
     effect (segmented Photo / Dot pattern / Film grain, only once
     a wallpaper is set), Effect strength (0..100 range input with Subtle /
     Strong endpoints, for every effect: it sets the neutral veil behind the
@@ -2339,12 +2355,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     re-derives the persisted value against that registry and falls back to
     Auto. A tile with its own `officeView` ignores this row.
   - **Artifact icons** (group). One row, `Artifact icon colors`
-    (`EpicNodeIconColorPicker`, `controls/node-icon-color-picker.tsx`) - a "Use
-    type colors" `Switch` (`artifactIconColorMode`, `"byType" | "none"`,
+    (`EpicNodeIconColorPicker`, `controls/node-icon-color-picker.tsx`) - a
+    `Switch` as the row's control (`artifactIconColorMode`, `"byType" | "none"`,
     **default `"byType"`** - the palette is visible out of the box, this is an
-    opt-out toggle, not an opt-in-from-collapsed one) that reveals a 2-column
-    swatch grid (one native color input per `EpicNodeKind`) plus a Reset only
-    while enabled. Turning type colors off hides the grid but keeps
+    opt-out toggle, not an opt-in-from-collapsed one) that reveals a swatch
+    grid across the row (one native color input per `EpicNodeKind`), with a
+    Reset once a color differs. Turning type colors off hides the grid but keeps
     `artifactIconColors` in the store untouched, so turning it back on restores
     the same custom colors instead of resetting them.
   - **Installed-font enumeration.** Desktop-only, following the same chain as
@@ -2370,21 +2386,18 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     the guide's final coachmark target (L-50). Everywhere else the entries are
     the palette's "Customize layout", the five chrome context menus and a
     Settings-search launch result.
-  - **Master-detail, the Providers pattern (H2).** The page draws its areas -
-    Presets, then one per SURFACE - in the same `SettingsMasterDetail` card
-    Providers uses (`settings-master-detail.tsx`): a rail of areas beside the
-    picked one from `md` up, a select above it below `md`. The rail is a
-    vertical Radix tab list, so the arrow keys walk it. Each area has a pinned
-    header (title and one line) over a body that owns the scroll, and a changed
-    area (`regions/surface-diff.ts`) carries the same blue dot a changed row
-    does. Every
+  - **Area tabs (H2).** The page draws its areas - Presets, then one per
+    SURFACE - in the tab row Appearance uses (`settings-area-tabs.tsx`), a
+    select below `md`. An area's one line of description starts its body, which
+    owns the scroll, and a changed area (`regions/surface-diff.ts`) carries the
+    same blue dot on its tab that a changed row does. Every
     area stays mounted, hidden while another is picked, so a search result or
     a region landing that picks an area finds its row in the same commit.
   - **One form, two hosts, two levels (L-03; L-06/08/09 partly overturned).**
     Both hosts draw All settings - the Presets block and the areas - and one
     area's form, `SurfaceSection`, whose rows disclose their details in place.
-    There is no third level. This page draws the areas as its rail and the
-    picked one beside it; the editor inspector draws them as a list
+    There is no third level. This page draws the areas as its tabs and the
+    picked one under them; the editor inspector draws them as a list
     (`inspector/layout-form.tsx`, `LayoutAllSettings`) and opens one with an
     "All settings" back row (`LayoutAreaLevel`). The editor store's `area`,
     `openRows` and `openArea(area, row)` are that level; a canvas selection
@@ -2394,7 +2407,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   - **A region is a ROW** (L-95) with ONE state control (L-121,
     `RegionDisplayControl`): `Auto · Shown · Hidden` on Pull requests and
     Comments only, `Full row · Chip · Hidden` where the region has a size, and
-    `Shown · Hidden` everywhere else. Location, Side, Style and the detail rows
+    a switch everywhere else (on a phone a rail panel names its two places,
+    `Shown · In More`). Location, Side, Style and the detail rows
     open behind the row's own disclosure, disabled but readable while the
     region is Hidden, under a hint ("Show <region> to change these
     settings.") that every greyed row points `aria-describedby` at; the
@@ -3280,9 +3294,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       would be destroying state the reader cannot see.
 
 - `Providers` Per-provider CLI binary selection (Codex / Claude Code / OpenCode
-  / Traycer / Cursor). Left rail picks the provider (brand icons via
-  `HarnessIcon`); the
-  right pane shows an enable/disable `Switch` and a radio table of CLI
+  / Traycer / Cursor). The switcher above the settings picks the provider
+  (`panels/provider-switcher.tsx`, brand icons via `HarnessIcon`); under it the
+  page shows an enable/disable `Switch` and a radio table of CLI
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
@@ -3300,7 +3314,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.31`
   paths stored under `antigravityCli` without affecting `agy_acp_server`), and
   retry targets only `antigravity-cli`; on older hosts or team computers that
-  button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
+  button stays HELD (disabled, the reason as its tooltip). The page fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
   config pane - not the outer overlay - owns the scroll, and the height follows
@@ -3339,7 +3353,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     document unusable) and `providers.settingsFile.reset`.
     - Offered in exactly two places: beside Retry on the read-fault card
       ("Provider settings could not be read on this host."), and as a warning
-      banner above the rail when the list answered but the status says
+      banner above the switcher when the list answered but the status says
       `unreadable` - a document that does not parse is answered with every
       provider at its default, which the list alone cannot tell apart from a
       user who switched them off. One malformed provider row is never
@@ -3368,7 +3382,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     works. `providers.settingsFile.status` 1.1 names those rows
     (`unreadableProviderIds`), and `providers.settingsFile.resetProvider`
     (optional, `degrade: unsupported`) resets one.
-    - Offered as one warning banner per named provider above the rail
+    - Offered as one warning banner per named provider above the switcher
       (`providerRowUnreadableCopy`), only while the whole document is usable;
       an id this build has no provider for is not shown.
     - The consent (`providerRowResetConsent`) says a copy of the whole file is
@@ -3589,7 +3603,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     next message: the deny list and settings are part of the options
     signature, so the next turn restarts the kept-alive query.
   - **Agents started by another agent** (Claude Code only). The memory switch defaults off and applies when provider memories are on.
-    Use a shorter skill list defaults on and shows fewer skill descriptions
+    Use fewer skills defaults on and shows fewer skill descriptions
     and turns off Slack and document skills. Both apply when the session
     next starts. The controls are available on hosts that support them.
   - **Session name** (`claude-session-name-group.tsx`), Claude Code only: one
@@ -3625,7 +3639,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     no other copy. **Timeout** ("How long to wait for the model list.") is a
     `SettingsSegmentedControl` of 60 / 90 / 120 / 180 s filtered to the
     `bounds` the host returns, plus the shown value as its own segment when a
-    hand-edited file holds another. **Same for all providers** is a switch.
+    hand-edited file holds another. **Use one timeout for all providers** is a switch.
     On (the default: no `overrides[harnessId]`), the picker shows and edits the
     SHARED value (`scope: "all"`), which every provider whose switch is on
     follows; it never touches another provider's own value. Off, the provider
@@ -4119,10 +4133,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         later reconnected comes back with its switch off.
       - **One filter beside the search box**
         (`model-provider-filter.ts` + `model-provider-list-controls.tsx`):
-        **All / Browser sign-in**, in the same `ListFilter` menu shape the
-        provider rail uses (`provider-rail-controls.tsx`), down to the dot that
-        marks an active filter and the trigger's accessible name carrying the
-        current value. Per-row method badges were the other option and would
+        **All / Browser sign-in**, in the `ListFilter` menu shape: a dot marks
+        an active filter and the trigger's accessible name carries the current
+        value. Per-row method badges were the other option and would
         have lit "API key" on ~170 of ~180 rows to say nothing — the failure the
         removed per-tab content dots had. The interesting answer is the rare
         one, so it lives one click away instead.
@@ -5502,7 +5515,8 @@ use-team-chat-auto-archive.ts`). The same controls as the account
     fixture. The "When" rows share that
     one entry, whose page shows them all, and their keywords keep "idle",
     "archived" and "snapshots" apart.
-- `Keybindings` Keyboard shortcut customization.
+- `Keybindings` Keyboard shortcut customization: one card per group, and a
+  search that answers a shortcut's name or its keys (`shortcutMatches`).
 - `Shell` Shell binary + args used for every terminal PTY
   (`TerminalSessionManager` reads the effective config per spawn, file-watched,
   so new terminals pick up changes immediately) and for provider-CLI PATH
@@ -7348,7 +7362,7 @@ level`, `Host log level` and the host's log tails described the selected host.
     remaining panel height; only then does it become the page's primary scroll
     region. An expanded entry's tail text gets its own small bounded/internal
     scroll instead of growing the list. Per entry: expand/collapse, **Copy**
-    (only once expanded), and one path action. That action is **Reveal** for a
+    (only once expanded), and one path action. That action is **Show in folder** for a
     bridge-owned file and **Copy path** for a host-owned one:
     `shell.showItemInFolder` opens a path on THIS machine, so it is meaningless
     for a remote host - and even locally it would resolve the path itself rather

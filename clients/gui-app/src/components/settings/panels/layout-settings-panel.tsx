@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Tabs as TabsPrimitive } from "radix-ui";
 import { focusSortableRowGrab } from "@/components/layout-editor/inspector/first-row-focus";
 import {
   LAYOUT_AREAS,
@@ -26,17 +25,8 @@ import { layoutRegionRowSelector } from "@/components/layout-editor/layout-searc
 import { SURFACE_GROUPS } from "@/components/layout-editor/regions/region-grammar";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import { SettingsGroup } from "@/components/settings/settings-group";
-import {
-  SettingsDetailHeader,
-  SettingsMasterDetail,
-  SettingsMasterSelect,
-} from "@/components/settings/settings-master-detail";
-import {
-  SETTINGS_AREA_BODY_PROPS,
-  useSettingsAnchorArea,
-  useSettingsAreaStartsAtTop,
-} from "@/components/settings/settings-master-detail-area";
-import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
+import { SettingsAreaTabs } from "@/components/settings/settings-area-tabs";
+import { useSettingsAnchorArea } from "@/components/settings/settings-master-detail-area";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { scrollPaneToCenter } from "@/components/settings/use-settings-anchor-reveal";
@@ -48,6 +38,7 @@ import { useLayoutEditorFitsWindow } from "@/lib/layout/editor-width";
 import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { useLayoutEditorDoor } from "@/lib/layout/use-layout-editor-door";
 import { activateTabIntent } from "@/lib/tab-navigation";
+import { resetWouldChange } from "@/lib/layout/layout-diff";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import {
   readPendingLayoutLanding,
@@ -57,23 +48,16 @@ import {
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 
 /**
- * The full-width host for the layout form (L-03): one area at a time, in
- * Settings ▸ Providers' master-detail layout (H2).
+ * The full-width host for the layout form (L-03): one area at a time, picked
+ * from the page's tabs.
  *
  * Not a second form: the areas, the Presets block and each area's rows are the
  * ones the editor inspector draws (`inspector/layout-form.tsx`). What differs
- * is the navigation around them: this page lists the areas in a rail and draws
- * the one picked beside it, where the inspector opens an area from its All
- * settings level with a back row.
+ * is the navigation around them: this page draws the areas as tabs, where the
+ * inspector opens an area from its All settings level with a back row.
  *
- * The areas are a vertical tab list, so the arrow keys walk them. Every area
- * stays mounted, hidden while another is picked (`forceMount` makes Radix drop
- * its own `hidden`, so it is passed here): Radix mounts a picked area's
- * children a commit AFTER the pick (Presence flips in a layout effect), so a
- * region landing or a search reveal that switches area would look for its row
- * in an empty pane and have nothing to re-run it. Settings search lands on
- * every row here, and picks its area first (`useSettingsAnchorArea`,
- * `useLayoutRegionLanding`).
+ * Settings search lands on every row here, and picks its area first
+ * (`useSettingsAnchorArea`, `useLayoutRegionLanding`).
  */
 export function LayoutSettingsPanel(): ReactNode {
   const isMobile = useIsMobileViewport();
@@ -98,21 +82,17 @@ export function LayoutSettingsPanel(): ReactNode {
     openRows,
     setOpenRows,
   });
-  useSettingsAreaStartsAtTop(rootRef, area);
-
-  const changed = (id: LayoutAreaId): boolean =>
-    layoutAreaChanged(id, snapshot);
 
   return (
     <SettingsPanelShell
       title="Layout"
-      // Desktop only, as on Providers: on a phone the description's own width
-      // wraps the action onto a row of its own (see the Providers panel).
+      // Desktop only: on a phone the description's own width wraps the action
+      // onto a row of its own (see the Providers panel).
       description={isMobile ? undefined : LAYOUT.page.description}
       headerAction={<OpenEditorAction area={area} />}
-      // Desktop only, as on Providers: the card fills the settings pane and the
-      // picked area's body owns the scroll. A phone has one scroll container
-      // already, so there the card is sized by its contents.
+      // Desktop only: the page fills the settings pane and the picked area's
+      // body owns the scroll. A phone has one scroll container already, so
+      // there the card is sized by its contents.
       fillHeight={!isMobile}
     >
       {/* Every row below reads its density and its "where does a deeper level
@@ -120,98 +100,31 @@ export function LayoutSettingsPanel(): ReactNode {
         list (L-89). */}
       <LayoutUsageProvider>
         <LayoutFormHostContext value="page">
-          <TabsPrimitive.Root
-            ref={rootRef}
-            value={area}
-            onValueChange={(value) => {
-              const next = LAYOUT_AREAS.find((entry) => entry.id === value);
-              if (next !== undefined) setArea(next.id);
-            }}
-            orientation="vertical"
-            className="flex flex-col md:h-full md:min-h-0"
-          >
-            <SettingsMasterDetail
-              phoneDetailHidden={false}
-              railLabel="Layout areas"
-              mobileSelect={
-                <SettingsMasterSelect
-                  label="Layout area"
-                  value={area}
-                  options={LAYOUT_AREAS.map((entry) => ({
-                    value: entry.id,
-                    label: entry.label,
-                    icon: <entry.icon className="size-4 shrink-0" />,
-                    trailing: changed(entry.id) ? <ChangedDot /> : null,
-                  }))}
-                  onSelect={setArea}
-                />
-              }
-              rail={
-                <TabsPrimitive.List
-                  aria-label="Layout areas"
-                  // Shrinks and scrolls in a short pane, as Providers' list does,
-                  // so the last areas are never clipped by the card.
-                  className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2"
-                >
-                  {LAYOUT_AREAS.map((entry) => (
-                    <TabsPrimitive.Trigger
-                      key={entry.id}
-                      value={entry.id}
-                      className={settingsRailRowClassName(area === entry.id)}
-                    >
-                      <entry.icon className="size-4 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">
-                        {entry.label}
-                      </span>
-                      {changed(entry.id) ? <ChangedDot /> : null}
-                    </TabsPrimitive.Trigger>
-                  ))}
-                </TabsPrimitive.List>
-              }
-            >
-              {LAYOUT_AREAS.map((entry) => (
-                <TabsPrimitive.Content
-                  key={entry.id}
-                  value={entry.id}
-                  forceMount
-                  hidden={area !== entry.id}
-                  // Named by its area rather than by the rail's trigger, which a
-                  // phone does not draw.
-                  aria-labelledby={undefined}
-                  aria-label={entry.label}
-                  className="flex flex-1 flex-col outline-none md:min-h-0"
-                >
-                  <div className="border-b border-border/60 pb-4">
-                    <SettingsDetailHeader
-                      title={entry.label}
-                      badge={null}
-                      description={entry.description}
-                      footer={null}
-                      action={null}
-                    />
-                  </div>
-                  {/* From `md` up the scroll owner, so the rail and the area's
-                  header stay put: nothing passes UNDER them, so neither needs
-                  an opaque fill over the card's translucent surface. */}
-                  <div
-                    data-layout-area-body
-                    {...SETTINGS_AREA_BODY_PROPS}
-                    className="-mx-5 flex flex-col gap-4 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto"
-                  >
-                    <LayoutAreaBody
-                      area={entry.id}
-                      snapshot={snapshot}
-                      openRows={openRows}
-                      onToggleRow={toggleRow}
-                      onShowPresets={() => {
-                        setArea("presets");
-                      }}
-                    />
-                  </div>
-                </TabsPrimitive.Content>
-              ))}
-            </SettingsMasterDetail>
-          </TabsPrimitive.Root>
+          <SettingsAreaTabs
+            rootRef={rootRef}
+            label="Layout areas"
+            menuLabel="Layout area"
+            areas={LAYOUT_AREAS.map((entry) => ({
+              id: entry.id,
+              label: entry.label,
+              icon: entry.icon,
+              description: entry.description,
+              changed: layoutAreaChanged(entry.id, snapshot),
+            }))}
+            area={area}
+            onAreaChange={setArea}
+            renderArea={(id) => (
+              <LayoutAreaBody
+                area={id}
+                snapshot={snapshot}
+                openRows={openRows}
+                onToggleRow={toggleRow}
+                onShowPresets={() => {
+                  setArea("presets");
+                }}
+              />
+            )}
+          />
         </LayoutFormHostContext>
       </LayoutUsageProvider>
     </SettingsPanelShell>
@@ -228,6 +141,7 @@ function LayoutAreaBody(props: {
 }): ReactNode {
   const { area, snapshot } = props;
   if (area === "presets") {
+    const resettable = resetWouldChange(snapshot);
     return (
       <>
         <SettingsGroup
@@ -242,13 +156,18 @@ function LayoutAreaBody(props: {
         <SettingsGroup
           group={LAYOUT.definitions.resetLayout}
           showTitle={false}
-          tone="danger"
+          tone={resettable ? "danger" : "default"}
           dataTestId="layout-reset-group"
           fill={false}
         >
           <SettingsRow
             row={LAYOUT.definitions.resetLayoutAction}
-            control={<ResetLayoutButton />}
+            status={
+              resettable
+                ? undefined
+                : "Your layout matches how the app shipped."
+            }
+            control={resettable ? <ResetLayoutButton /> : null}
           />
         </SettingsGroup>
       </>
@@ -293,20 +212,6 @@ function layoutAreaForAnchor(anchor: string): LayoutAreaId | null {
   const groupKey =
     definition.kind === "row" ? definition.group : definition.key;
   return groupKey === null ? null : (AREA_FOR_GROUP[groupKey] ?? null);
-}
-
-/** The same dot a changed row draws, said in words for a screen reader. */
-function ChangedDot(): ReactNode {
-  return (
-    <>
-      <span
-        aria-hidden
-        data-testid="area-changed-dot"
-        className="size-1.5 shrink-0 rounded-full bg-info"
-      />
-      <span className="sr-only">, changed</span>
-    </>
-  );
 }
 
 /**

@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
 import {
   Tooltip,
   TooltipContent,
@@ -754,32 +755,41 @@ function RemoteAuthFields(props: {
   return (
     <>
       {props.remoteTransports.length > 0 ? (
-        <SegmentChipGroup label="Transport protocol">
-          <SegmentChip
-            label="HTTP"
-            active={props.remoteTransportType === "http"}
-            disabledReason={
-              props.remoteTransports.includes("http")
-                ? null
-                : "Streamable HTTP isn’t supported by this provider."
-            }
-            onClick={() => {
-              props.onRemoteTransportTypeChange("http");
-            }}
-          />
-          <SegmentChip
-            label="SSE"
-            active={props.remoteTransportType === "sse"}
-            disabledReason={
-              props.remoteTransports.includes("sse")
-                ? null
-                : "SSE isn’t supported by this provider."
-            }
-            onClick={() => {
-              props.onRemoteTransportTypeChange("sse");
-            }}
-          />
-        </SegmentChipGroup>
+        <div className="flex flex-col gap-1.5">
+          <Label>Transport protocol</Label>
+          <SegmentChipGroup label="Transport protocol">
+            <SegmentChip
+              label="HTTP"
+              active={props.remoteTransportType === "http"}
+              disabledReason={
+                props.remoteTransports.includes("http")
+                  ? null
+                  : HTTP_UNSUPPORTED
+              }
+              onClick={() => {
+                props.onRemoteTransportTypeChange("http");
+              }}
+            />
+            <SegmentChip
+              label="SSE"
+              active={props.remoteTransportType === "sse"}
+              disabledReason={
+                props.remoteTransports.includes("sse") ? null : SSE_UNSUPPORTED
+              }
+              onClick={() => {
+                props.onRemoteTransportTypeChange("sse");
+              }}
+            />
+          </SegmentChipGroup>
+          {/* Said on the page too: a tooltip never reaches a touch screen. */}
+          {props.remoteTransports.length > 1 ? null : (
+            <p className="text-ui-xs text-muted-foreground">
+              {props.remoteTransports.includes("http")
+                ? SSE_UNSUPPORTED
+                : HTTP_UNSUPPORTED}
+            </p>
+          )}
+        </div>
       ) : null}
 
       {props.authOptions.length > 1 ? (
@@ -869,6 +879,9 @@ function RemoteAuthFields(props: {
   );
 }
 
+const HTTP_UNSUPPORTED = "Streamable HTTP isn’t supported by this provider.";
+const SSE_UNSUPPORTED = "SSE isn’t supported by this provider.";
+
 function SegmentChipGroup(props: {
   readonly label: string;
   readonly children: ReactNode;
@@ -877,7 +890,7 @@ function SegmentChipGroup(props: {
     <div
       role="group"
       aria-label={props.label}
-      className="inline-flex w-fit items-center gap-0.5 rounded-md border border-border bg-foreground/3 p-0.5"
+      className={cn("inline-flex w-fit", SEGMENT_TRACK_CLASS)}
     >
       {props.children}
     </div>
@@ -890,11 +903,6 @@ function SegmentChip(props: {
   readonly disabledReason: string | null;
   readonly onClick: () => void;
 }): ReactNode {
-  let stateClass = "text-muted-foreground hover:text-foreground";
-  if (props.active) stateClass = "bg-background text-foreground shadow-sm";
-  if (props.disabledReason !== null) {
-    stateClass = "cursor-not-allowed text-muted-foreground/50";
-  }
   const button = (
     <button
       type="button"
@@ -902,8 +910,8 @@ function SegmentChip(props: {
       aria-pressed={props.active}
       aria-disabled={props.disabledReason === null ? undefined : true}
       className={cn(
-        "rounded px-2.5 py-1 text-ui-xs transition-colors",
-        stateClass,
+        segmentClass(props.active),
+        props.disabledReason !== null && "cursor-not-allowed",
       )}
     >
       {props.label}

@@ -31,35 +31,11 @@
 /* ---------------------------------------------------------- act 2: grid */
 
 .onboarding-provider-scroller {
-  /* 4px so a card's focus ring is inside the scroll box, never clipped by it. */
-  padding: 0.25rem;
   scroll-padding-block: 0.25rem;
-  /* The fades are painted only where a card is actually cut off; the data
-     attributes come from the grid's own scroll-edge observer. */
-  --fade-top: black 0;
-  --fade-bottom: black 100%;
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    var(--fade-top),
-    var(--fade-bottom),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    var(--fade-top),
-    var(--fade-bottom),
-    transparent 100%
-  );
-}
-.onboarding-provider-scroller[data-fade-top="true"] {
-  --fade-top: black 1.75rem;
-}
-.onboarding-provider-scroller[data-fade-bottom="true"] {
-  --fade-bottom: black calc(100% - 1.75rem);
 }
 .onboarding-provider-cards {
+  /* 4px so a card's focus ring is inside the scroll box, never clipped by it. */
+  padding: 0.25rem;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr));
   align-content: start;
@@ -144,9 +120,16 @@
   display: none;
 }
 
+/* An empty ring on a card that is off: the card can be switched on, and that is
+   where the tick will be. */
 .onboarding-provider-check {
-  background: var(--primary);
   color: var(--primary-foreground);
+  box-shadow: inset 0 0 0 1.5px var(--control-border);
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.onboarding-provider-check > svg {
   opacity: 0;
   transform: scale(0.4);
   transition:
@@ -154,6 +137,12 @@
     transform 200ms var(--onboarding-ease);
 }
 .onboarding-provider-card[data-enabled="true"] .onboarding-provider-check {
+  background: var(--primary);
+  box-shadow: none;
+}
+.onboarding-provider-card[data-enabled="true"]
+  .onboarding-provider-check
+  > svg {
   opacity: 1;
   transform: scale(1);
 }

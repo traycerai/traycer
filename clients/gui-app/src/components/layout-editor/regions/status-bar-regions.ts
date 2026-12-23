@@ -106,7 +106,7 @@ export const USAGE_LIMITS_REGION: LayoutRegion<"usageLimits"> = {
       key: "readingStyle",
       label: "Reading style",
       description:
-        "In the status bar, what a calm profile shows. A profile running low or at its limit always shows its name and percent.",
+        "What a profile shows in the status bar while it has plenty left. One that is running low or at its limit always shows its name and percent.",
       labelPlacement: "above",
       examples: READING_STYLE_EXAMPLES,
       depends: READING_STYLE,

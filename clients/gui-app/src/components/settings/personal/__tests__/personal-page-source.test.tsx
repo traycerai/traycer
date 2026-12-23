@@ -751,10 +751,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
       await screen.findByRole("tab", { name: "When to switch" }),
     );
     await userEvent.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Reset model routing…" }),
     );
     await userEvent.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Turn off and reset" }),
     );
 
     await waitFor(() => {

@@ -628,7 +628,7 @@ function ModelProvidersSearchFilterToolbar(props: {
           type="text"
           value={props.query}
           onChange={(event) => props.onQueryChange(event.target.value)}
-          placeholder="Search"
+          placeholder="Search model providers"
           aria-label="Search model providers"
           autoComplete="off"
           spellCheck={false}

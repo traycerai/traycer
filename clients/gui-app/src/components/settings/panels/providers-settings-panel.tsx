@@ -32,6 +32,7 @@ import type {
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
   lostWithHost,
@@ -254,7 +255,7 @@ const VIEW_COPY: Readonly<
  * its subtitle names it.
  */
 function localProvidersDescription(hostName: string): string {
-  return `Sign-ins, keys and tools for each coding agent on ${hostName}.`;
+  return `Sign-ins, keys and tools for each coding agent on ${shortMachineName(hostName)}.`;
 }
 
 /**

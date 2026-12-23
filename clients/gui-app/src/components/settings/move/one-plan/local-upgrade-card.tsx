@@ -1,10 +1,13 @@
 /* oxlint-disable react/only-export-components -- Seam 6 exports LocalUpgradeCard and useLocalUpgradeCardShown from one module. */
 import type { ReactNode } from "react";
 import { ArrowRight, Cloud, Laptop, Server } from "lucide-react";
+import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useLocalUpgradeCardShown } from "@/components/settings/move/one-plan/use-local-upgrade-card-shown";
 import { Badge } from "@/components/ui/badge";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Button } from "@/components/ui/button";
+import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   openMoveDialog,
   useOnePlanMoveStore,
@@ -20,7 +23,7 @@ export interface LocalUpgradeCardProps {
 const PREVIEW_HOST_LIMIT = 3;
 
 /**
- * The "Move to Personal… / Keep <host> local" card of the prototype's upgrade
+ * The "Move to Personal… / Keep local settings" card of the prototype's upgrade
  * board. Renders null once dismissed.
  */
 export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
@@ -34,11 +37,24 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
   const inPersonal = hostsKnown ? personal.hosts : [];
   const preview = inPersonal.slice(0, PREVIEW_HOST_LIMIT);
   const extraCount = Math.max(0, inPersonal.length - preview.length);
-  const names = preview.map((host) => host.name).join(", ");
+  // Two computers can have one name: then each says its short id as well.
+  const shortIds = buildShortHostIds([
+    { hostId, name: hostName },
+    ...inPersonal.filter((host) => host.hostId !== hostId),
+  ]);
+  const nameOf = (host: { hostId: string; name: string }): string => {
+    const short = shortMachineName(host.name);
+    const known = shortIds.get(host.hostId);
+    return known?.isDuplicateName === true
+      ? `${short} (${known.shortId})`
+      : short;
+  };
+  const ownName = nameOf({ hostId, name: hostName });
+  const names = preview.map(nameOf).join(", ");
   let description = "Personal shares one set between the computers you move.";
   if (inPersonal.length > 0) {
     const verb = inPersonal.length === 1 ? "shares" : "share";
-    description = `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already ${verb} Personal. ${hostName} keeps its own settings until you move it.`;
+    description = `${names}${extraCount > 0 ? ` and ${String(extraCount)} more` : ""} already ${verb} Personal. ${ownName} keeps its own settings until you move it.`;
   } else if (hostsKnown) {
     description = `Each computer keeps its own settings today. ${description}`;
   }
@@ -61,7 +77,9 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
               className="size-4 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
-            <span className="min-w-0 truncate font-medium">{hostName}</span>
+            <FullHostName name={hostName}>
+              <span className="min-w-0 truncate font-medium">{ownName}</span>
+            </FullHostName>
             <Badge variant="info" size="xs">
               Local
             </Badge>
@@ -98,7 +116,9 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
                       aria-hidden="true"
                     />
                   )}
-                  <span className="min-w-0 truncate">{host.name}</span>
+                  <FullHostName name={host.name}>
+                    <span className="min-w-0 truncate">{nameOf(host)}</span>
+                  </FullHostName>
                 </div>
               ))}
               {extraCount > 0 ? (
@@ -137,12 +157,29 @@ export function LocalUpgradeCard(props: LocalUpgradeCardProps): ReactNode {
           data-testid="local-upgrade-keep-local"
           onClick={() => keepLocal(hostId)}
         >
-          {`Keep ${hostName} local`}
+          Keep local settings
         </Button>
         <span className="ml-auto text-ui-xs text-muted-foreground">
           Nothing moves until you confirm.
         </span>
       </div>
     </section>
+  );
+}
+
+/** The card says the short name; this says the whole one. */
+function FullHostName(props: {
+  readonly name: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.name}
+      side="bottom"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {props.children}
+    </TooltipWrapper>
   );
 }

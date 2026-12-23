@@ -8,7 +8,13 @@ import {
 } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { FolderSearch, History, Search, SlidersHorizontal } from "lucide-react";
+import {
+  EyeOff,
+  FolderSearch,
+  History,
+  Search,
+  SlidersHorizontal,
+} from "lucide-react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { SessionImportStatusResponse } from "@traycer/protocol/host/session-import/contracts";
 import type {
@@ -1030,6 +1036,7 @@ function SessionImportFooter(props: {
     <div
       className={cn(
         "flex shrink-0 items-center gap-2",
+        props.phone && "flex-col items-stretch",
         onboarding
           ? "onboarding-import-footer justify-between"
           : "justify-end px-4 py-3",
@@ -1052,6 +1059,7 @@ function SessionImportFooter(props: {
             : ""}
         </p>
       ) : null}
+      <HiddenSelectionNote view={view} tone={tone} phone={props.phone} />
       {secondaryAction !== null ? (
         <Button
           type="button"
@@ -1077,7 +1085,8 @@ function SessionImportFooter(props: {
               variant={undefined}
             />
           ) : null}
-          Import {view.selectedCount} {importedCountNoun(view.selectedCount)}
+          Import {view.selectedCount.toLocaleString()}{" "}
+          {importedCountNoun(view.selectedCount)}
         </button>
       ) : (
         <Button
@@ -1095,10 +1104,42 @@ function SessionImportFooter(props: {
               variant={undefined}
             />
           ) : null}
-          Import {view.selectedCount} {importedCountNoun(view.selectedCount)}
+          Import {view.selectedCount.toLocaleString()}{" "}
+          {importedCountNoun(view.selectedCount)}
         </Button>
       )}
     </div>
+  );
+}
+
+/**
+ * Says beside the Import button that it also brings sessions the list is not
+ * showing: a search or a provider switched off hides rows and leaves them
+ * chosen.
+ */
+function HiddenSelectionNote(props: {
+  readonly view: SessionImportWizardView;
+  readonly tone: SessionImportTone;
+  readonly phone: boolean;
+}) {
+  const { view, tone, phone } = props;
+  const hidden = view.selectedCount - view.visibleSelectedCount;
+  if (hidden <= 0) return null;
+  return (
+    <p
+      role="status"
+      data-testid="session-import-hidden-selection"
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-ui-xs tabular-nums",
+        tone.warningSurface,
+        phone ? "justify-center" : "mr-auto",
+      )}
+    >
+      <EyeOff aria-hidden className="size-3.5 shrink-0" />
+      {hidden === view.selectedCount
+        ? `None of the ${hidden.toLocaleString()} selected are in this list`
+        : `Includes ${hidden.toLocaleString()} not in this list`}
+    </p>
   );
 }
 

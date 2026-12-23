@@ -268,7 +268,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.needsYou": {
     id: "attention.needsYou",
-    label: "Go to next that needs me",
+    label: "Go to next that needs you",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",
@@ -304,7 +304,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "epic.close": {
     id: "epic.close",
-    label: "Close active tab",
+    label: "Close task tab",
     description:
       "Close the active strip tab regardless of kind - task, draft, history, or settings.",
     category: "epics",
@@ -968,7 +968,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "soundtrack.toggle": {
     id: "soundtrack.toggle",
-    label: "Soundtrack",
+    label: "Play or stop music",
     description: "Play or stop the soundtrack.",
     category: "app",
     kind: "chord",
@@ -983,7 +983,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "composer.drafts": {
     id: "composer.drafts",
-    label: "Drafts",
+    label: "Open drafts",
     description: "Open the start-page drafts list.",
     category: "app",
     kind: "chord",

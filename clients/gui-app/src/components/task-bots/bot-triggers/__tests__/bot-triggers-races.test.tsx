@@ -141,7 +141,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
     });
-    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't load triggers.")).toBeTruthy();
     expect(saveGateText()).toBe("blocked");
 
     server.state.bindingsFailure = null;
@@ -554,7 +554,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
     expect(branchInput().value).toBe("release");
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
   });
 
@@ -650,7 +650,7 @@ describe("Triggers page, save, and conflict races", () => {
 
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
     listHeld.resolve();
     server.state.listHold = null;
@@ -839,7 +839,7 @@ describe("Triggers page, save, and conflict races", () => {
       expect(branchInput().value).toBe("main");
     });
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
     expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
     expect(saveButton().disabled).toBe(true);
@@ -883,7 +883,7 @@ describe("Triggers page, save, and conflict races", () => {
       { kind: "push", parameters: { branch: "old" } },
     ]);
     expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+      screen.queryByText("Couldn't save triggers. Save again to retry."),
     ).toBeNull();
 
     await user.click(saveButton());

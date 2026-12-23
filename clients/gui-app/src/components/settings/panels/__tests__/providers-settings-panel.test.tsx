@@ -1,6 +1,6 @@
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type { ReactNode } from "react";
+import type { ReactNode, ComponentProps } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -1288,6 +1288,11 @@ vi.mock(
 // floor here does (the "Off" item disables itself rather than vanishing).
 vi.mock("@/components/ui/select", async () => {
   const { createContext, useContext } = await import("react");
+  // The provider switcher wears the select's trigger but opens a popover, so it
+  // needs the real one.
+  const actual = await vi.importActual<typeof import("@/components/ui/select")>(
+    "@/components/ui/select",
+  );
   const ValueChangeContext = createContext<(value: string) => void>(() => {});
   // The currently-selected value, threaded down to `SelectItem` so it can
   // report `data-state` the way real Radix does. Absent from the mock until
@@ -1320,22 +1325,21 @@ vi.mock("@/components/ui/select", async () => {
     // `getByRole("combobox", { name: ... })` query this file already had
     // before this mock existed - the mobile provider/section pickers - would
     // find a plain unnamed `role="button"` element instead.
-    SelectTrigger: (props: {
-      readonly children: ReactNode;
-      readonly id?: string;
-      readonly "aria-label"?: string;
-    }) => (
-      <button
-        type="button"
-        role="combobox"
-        id={props.id}
-        aria-label={props["aria-label"]}
-        aria-expanded={false}
-        aria-controls="select-mock-content"
-      >
-        {props.children}
-      </button>
-    ),
+    SelectTrigger: (props: ComponentProps<typeof actual.SelectTrigger>) =>
+      props.popup === "dialog" ? (
+        <actual.SelectTrigger {...props} />
+      ) : (
+        <button
+          type="button"
+          role="combobox"
+          id={props.id}
+          aria-label={props["aria-label"]}
+          aria-expanded={false}
+          aria-controls="select-mock-content"
+        >
+          {props.children}
+        </button>
+      ),
     SelectValue: () => null,
     SelectContent: (props: { readonly children: ReactNode }) => (
       <div>{props.children}</div>
@@ -1591,6 +1595,13 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  listedProviderNames,
+  openProviderName,
+  openProviderSwitcher,
+  pickProvider,
+  providerOption,
+} from "./provider-switcher-test-support";
 
 const OPENCODE_CANDIDATES: readonly ProviderCliCandidate[] = [
   {
@@ -2289,32 +2300,7 @@ function expectPinnedRailLayout(): void {
       scrollers.push(node.className);
     }
   }
-  // The provider rail `<nav>` is a sibling, never an ancestor, so it is not in
-  // this chain.
   expect(scrollers).toEqual([]);
-}
-
-/**
- * Both the desktop rail and the phone list are mounted, and both are named
- * "Providers". jsdom does not apply the `md:` classes that hide
- * one of them. The desktop nav is the one that holds the search control.
- */
-function desktopProviderNav(hidden: boolean): HTMLElement {
-  const navs = screen.getAllByRole("navigation", {
-    name: "Providers",
-    hidden,
-  });
-  const desktop = navs.find(
-    (nav) =>
-      within(nav).queryByRole("textbox", {
-        name: "Search providers",
-        hidden,
-      }) !== null,
-  );
-  if (desktop === undefined) {
-    throw new Error("desktop provider nav not found");
-  }
-  return desktop;
 }
 
 /**
@@ -2338,7 +2324,6 @@ function phoneProviderLabelsAfterNarrowing(): readonly string[] {
         "[data-settings-provider-id]",
       ),
     )
-      .filter((button) => button.closest('[class*="md:hidden"]') !== null)
       .map((button) => {
         const title = button.querySelector(":scope > span > span");
         return title instanceof HTMLElement ? visibleButtonText(title) : "";
@@ -2350,13 +2335,6 @@ function phoneProviderLabelsAfterNarrowing(): readonly string[] {
       value: previousWidth,
     });
   }
-}
-
-function isRailChrome(button: HTMLElement): boolean {
-  const label = button.getAttribute("aria-label") ?? "";
-  if (label.startsWith("Filter providers")) return true;
-  if (label === "Clear provider search") return true;
-  return false;
 }
 
 /**
@@ -2382,32 +2360,6 @@ function visibleButtonText(button: HTMLElement): string {
   };
   walk(button);
   return parts.join(" ");
-}
-
-/**
- * Provider rows currently in the desktop rail, in rendered order. The nav
- * also holds search, filter and clear; those are not rows.
- * Returns `[]` when the filtered rail has no provider buttons.
- */
-function railProviderNames(): readonly string[] {
-  const buttons = within(desktopProviderNav(false)).queryAllByRole("button");
-  return buttons
-    .filter((button) => !isRailChrome(button))
-    .map((button) => visibleButtonText(button));
-}
-
-/**
- * The desktop rail row for a provider. Below `md` the phone list renders the
- * same names (jsdom applies no CSS, so `md:hidden` never hides it), so an
- * unscoped `getByRole("button", { name })` collides. `hidden` is threaded
- * through explicitly: the caller behind a dialog's `hideOthers` needs it
- * true and every other caller needs it false.
- */
-function railProviderRow(name: string | RegExp, hidden: boolean): HTMLElement {
-  return within(desktopProviderNav(hidden)).getByRole("button", {
-    name,
-    hidden,
-  });
 }
 
 vi.mock(
@@ -4147,9 +4099,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId: "host-a",
       hostName: "host-a",
     });
-    expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
-      "true",
-    );
+    expect(openProviderName()).toBe("Cursor");
     expect(environmentPage.drawn).toBe(false);
   });
 
@@ -4406,7 +4356,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
     await screen.findByRole("tab", { name: "Profiles & limits" });
     openProfilesTab();
-    expect(railProviderRow(/^Claude Code/, false)).toBeDefined();
+    expect(providerOption(/^Claude Code/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Add a profile" }));
     await screen.findByRole("dialog", { name: "Add a profile" });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
@@ -4488,7 +4438,7 @@ describe("<ProvidersSettingsPanel />", () => {
           exact: true,
         })?.state.context,
       ).toEqual({ hostId: "host-await-list-retention" });
-      expect(railProviderRow(/^Claude Code/, true)).toBeDefined();
+      expect(providerOption(/^Claude Code/)).toBeDefined();
       expect(
         screen.getByRole("dialog", { name: "Add a profile" }),
       ).toBeDefined();
@@ -4781,7 +4731,7 @@ describe("<ProvidersSettingsPanel />", () => {
           name: PROVIDER_SETTINGS_RESET_LABEL,
         }),
       ).toBeDefined();
-      const providers = desktopProviderNav(false);
+      const providers = screen.getByTestId("provider-switcher");
       expect(
         alert.compareDocumentPosition(providers) &
           Node.DOCUMENT_POSITION_FOLLOWING,
@@ -4957,7 +4907,7 @@ describe("<ProvidersSettingsPanel />", () => {
         expect(
           screen.queryByRole("button", { name: PROVIDER_SETTINGS_RESET_LABEL }),
         ).toBeNull();
-        const providers = desktopProviderNav(false);
+        const providers = screen.getByTestId("provider-switcher");
         expect(
           alert.compareDocumentPosition(providers) &
             Node.DOCUMENT_POSITION_FOLLOWING,
@@ -5068,7 +5018,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // OpenCode, ranked first, is selected: its row says nothing of the kind.
     expect(screen.queryByText(/this computer only/)).toBeNull();
 
-    fireEvent.click(railProviderRow(/Traycer/i, false));
+    fireEvent.click(providerOption(/Traycer/i));
 
     expect(
       screen.getByText(
@@ -5084,7 +5034,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    fireEvent.click(railProviderRow(/Traycer/i, false));
+    fireEvent.click(providerOption(/Traycer/i));
     // CLI candidates live on CLI & Args; Profiles & Limits leads the tab order.
     selectTab("CLI and arguments");
 
@@ -5429,7 +5379,7 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     expect(screen.queryByRole("list", { name: "Providers" })).toBeNull();
-    expect(railProviderNames()).toEqual([
+    expect(listedProviderNames()).toEqual([
       "Codex local sign-in",
       "Claude Code local sign-in",
       "OpenRouter local sign-in",
@@ -5451,24 +5401,25 @@ describe("<ProvidersSettingsPanel />", () => {
     ]);
   });
 
-  it("narrows only the desktop rail to providers matching the search", () => {
+  it("narrows only the switcher list to providers matching the search", () => {
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
       </TooltipProvider>,
     );
 
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Search providers" }),
-      { target: { value: "open" } },
-    );
+    openProviderSwitcher();
 
-    expect(railProviderNames()).toEqual([
+    fireEvent.change(screen.getByTestId("provider-rail-search-input"), {
+      target: { value: "open" },
+    });
+
+    expect(listedProviderNames()).toEqual([
       "OpenCode local sign-in",
       "OpenRouter local sign-in",
     ]);
     expect(
-      within(desktopProviderNav(false)).queryByRole("button", {
+      within(openProviderSwitcher()).queryByRole("button", {
         name: "Add provider",
       }),
     ).toBeNull();
@@ -5534,10 +5485,10 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.getByText("Configured, not verified")).toBeDefined();
 
-    fireEvent.click(railProviderRow(/^Cursor/, false));
+    fireEvent.click(providerOption(/^Cursor/));
     expect(screen.getByText("Could not check account status")).toBeDefined();
 
-    fireEvent.click(railProviderRow(/^Qwen Code/, false));
+    fireEvent.click(providerOption(/^Qwen Code/));
     expect(screen.getByText("Checking account")).toBeDefined();
   });
 
@@ -5583,7 +5534,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(screen.queryByText(/Disabled by/)).toBeNull();
 
-    fireEvent.click(railProviderRow(/Traycer/i, false));
+    fireEvent.click(providerOption(/Traycer/i));
 
     expect(screen.queryByText(/Disabled by/)).toBeNull();
   });
@@ -6150,7 +6101,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expectPinnedRailLayout();
 
-    fireEvent.click(railProviderRow(/^Cursor/, false));
+    fireEvent.click(providerOption(/^Cursor/));
 
     expect(screen.queryByRole("tab", { name: "CLI and arguments" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Profiles & limits" })).toBeNull();
@@ -6326,13 +6277,10 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    const codex = railProviderRow(/^Codex/, false);
+    const codex = providerOption(/^Codex/);
     expect(within(codex).getByText("2 profiles")).toBeDefined();
-    expect(codex.className).toContain("whitespace-normal");
-    expect(codex.className).toContain("break-words");
-    expect(codex.className).not.toContain("truncate");
     expect(codex.querySelector("[aria-hidden='true']")).not.toBeNull();
-    const claude = railProviderRow(/^Claude Code/, false);
+    const claude = providerOption(/^Claude Code/);
     expect(within(claude).getByText("local sign-in")).toBeDefined();
     expect(within(claude).queryByText("key")).toBeNull();
     expect(visibleButtonText(claude)).toBe("Claude Code local sign-in");
@@ -6451,7 +6399,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(railProviderNames()).toEqual([
+    expect(listedProviderNames()).toEqual([
       "Codex off",
       "Claude Code local sign-in",
       "Traycer",
@@ -6461,26 +6409,25 @@ describe("<ProvidersSettingsPanel />", () => {
       "Qwen Code not checked",
     ]);
     expect(
-      within(railProviderRow(/^OpenRouter/, false)).getByText("key"),
+      within(providerOption(/^OpenRouter/)).getByText("key"),
     ).toBeDefined();
     expect(
-      within(railProviderRow(/^Claude Code/, false)).getByText("local sign-in"),
+      within(providerOption(/^Claude Code/)).getByText("local sign-in"),
     ).toBeDefined();
-    expect(visibleButtonText(railProviderRow(/^Qwen Code/, false))).toBe(
+    expect(visibleButtonText(providerOption(/^Qwen Code/))).toBe(
       "Qwen Code not checked",
     );
-    expect(railProviderRow(/^Traycer/, false)).toBeDefined();
+    expect(providerOption(/^Traycer/)).toBeDefined();
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeDefined();
 
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Search providers" }),
-      {
-        target: { value: "qwen" },
-      },
-    );
-    expect(railProviderNames()).toEqual(["Qwen Code not checked"]);
+    openProviderSwitcher();
+
+    fireEvent.change(screen.getByTestId("provider-rail-search-input"), {
+      target: { value: "qwen" },
+    });
+    expect(listedProviderNames()).toEqual(["Qwen Code not checked"]);
     expect(screen.getByText("OpenAI's Codex CLI.")).toBeDefined();
-    // Search narrows only the desktop rail: a phone still lists every provider.
+    // Search narrows only the switcher list: a phone still lists every provider.
     expect(phoneProviderLabelsAfterNarrowing()).toEqual([
       "Codex",
       "Claude Code",
@@ -6546,7 +6493,7 @@ describe("<ProvidersSettingsPanel />", () => {
     selectTab("Variables");
     expect(screen.getByDisplayValue("A")).toBeDefined();
 
-    fireEvent.click(railProviderRow(/^Cursor/, false));
+    fireEvent.click(providerOption(/^Cursor/));
     expect(screen.getByDisplayValue("B")).toBeDefined();
     expect(
       screen.getByRole("tab", { name: "Variables" }).getAttribute("data-state"),
@@ -6592,7 +6539,7 @@ describe("<ProvidersSettingsPanel />", () => {
     selectTab("Account");
     expect(field().value).toBe("sk-live-secret");
 
-    fireEvent.click(railProviderRow(/^Devin/, false));
+    fireEvent.click(providerOption(/^Devin/));
     selectTab("Account");
     expect(field().value).toBe("");
   });
@@ -6837,7 +6784,7 @@ describe("<ProvidersSettingsPanel />", () => {
       screen.getByRole("button", { name: /^Plugins location/ }),
     ).toBeDefined();
 
-    fireEvent.click(railProviderRow(/^Amp/, false));
+    fireEvent.click(providerOption(/^Amp/));
     expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
     expect(screen.getByRole("tab", { name: "Variables" })).toBeDefined();
     expect(
@@ -7470,7 +7417,7 @@ describe("<ProvidersSettingsPanel />", () => {
       );
       try {
         await screen.findByRole("tab", { name: "Profiles & limits" });
-        fireEvent.click(railProviderRow(/^Codex/, false));
+        fireEvent.click(providerOption(/^Codex/));
         openProfilesTab();
         await input.run({
           messenger,
@@ -7943,7 +7890,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ).toBe("signed-out");
       });
       await screen.findByRole("tab", { name: "Profiles & limits" });
-      fireEvent.click(railProviderRow(/^Codex/, false));
+      fireEvent.click(providerOption(/^Codex/));
       openProfilesTab();
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
@@ -8264,7 +8211,7 @@ describe("<ProvidersSettingsPanel />", () => {
     const view = rtlRender(page(true, false));
     try {
       await screen.findByRole("tab", { name: "Profiles & limits" });
-      fireEvent.click(railProviderRow(/^Codex/, false));
+      fireEvent.click(providerOption(/^Codex/));
       openProfilesTab();
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
@@ -10826,9 +10773,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // API-key Account tab, so startSignIn opens the dialog immediately. That
     // dialog aria-hides the tab rail; openProfilesTab is unnecessary and would
     // fail getByRole("tab") without { hidden: true }.
-    expect(
-      railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
-    ).toBe("true");
+    expect(openProviderName()).toBe("Claude Code");
     expect(
       screen
         .getByRole("menuitem", {
@@ -10939,9 +10884,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(
-      railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
-    ).toBe("true");
+    expect(openProviderName()).toBe("Claude Code");
     expect(
       screen
         .getByRole("menuitem", { name: /^Work/, hidden: true })
@@ -11030,9 +10973,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(
-      railProviderRow(/^Claude Code/, true).getAttribute("aria-current"),
-    ).toBe("true");
+    expect(openProviderName()).toBe("Claude Code");
     expect(
       screen.getByRole("dialog", { name: "Sign in on Unnamed computer" }),
     ).toBeDefined();
@@ -11104,9 +11045,7 @@ describe("<ProvidersSettingsPanel />", () => {
       </TooltipProvider>,
     );
 
-    expect(
-      railProviderRow(/^Claude Code/, false).getAttribute("aria-current"),
-    ).toBe("true");
+    expect(openProviderName()).toBe("Claude Code");
     expect(
       screen
         .getByRole("menuitem", {
@@ -12786,7 +12725,7 @@ describe("<ProvidersSettingsPanel />", () => {
       };
     });
 
-    it("draws the MCP servers page with only the providers that have MCP, on the MCP tab alone", () => {
+    it("draws the MCP servers page with only the providers that have MCP, and the MCP section alone", () => {
       render(
         <TooltipProvider>
           <McpServersSettingsPanel />
@@ -12801,20 +12740,18 @@ describe("<ProvidersSettingsPanel />", () => {
           "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
         ),
       ).toBeDefined();
-      const names = railProviderNames();
+      const names = listedProviderNames();
       expect(names.some((name) => /OpenCode/.test(name))).toBe(true);
       expect(names.some((name) => /Cursor/.test(name))).toBe(true);
       // Amp has no MCP tab, so it has nothing on this page.
       expect(names.some((name) => /Amp/.test(name))).toBe(false);
-      // Only the MCP tab: its body, and none of the Providers tabs.
-      expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
+      // Only the MCP section, which the page's title names: no row of one tab.
       expect(
-        screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
-      ).toBe("active");
-      expect(screen.getAllByRole("tab")).toHaveLength(1);
-      expect(screen.queryByRole("tab", { name: "Variables" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "Plugins" })).toBeNull();
-      expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+        within(screen.getByRole("tabpanel", { name: "MCP" })).getByTestId(
+          "provider-mcp-tab",
+        ),
+      ).toBeDefined();
+      expect(screen.queryAllByRole("tab")).toEqual([]);
     });
 
     it("leaves a provider focus link armed outside the Providers view", () => {
@@ -12828,9 +12765,6 @@ describe("<ProvidersSettingsPanel />", () => {
       );
 
       expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
-      expect(
-        screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
-      ).toBe("active");
       expect(useProvidersFocusStore.getState().focusHarnessId).toBe("cursor");
       expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
     });
@@ -12869,7 +12803,7 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(screen.getByRole("heading", { name: "Providers" })).toBeDefined();
       // Amp is on the Providers rail (it has Env), though it is not on the MCP
       // or Skills pages.
-      expect(railProviderNames().some((name) => /Amp/.test(name))).toBe(true);
+      expect(listedProviderNames().some((name) => /Amp/.test(name))).toBe(true);
     });
   });
 });
@@ -12894,12 +12828,10 @@ function openSectionPicker(): void {
 }
 
 function phoneProviderButton(providerId: string): HTMLButtonElement {
-  const button = Array.from(
-    document.querySelectorAll<HTMLButtonElement>(
-      `[data-settings-provider-id="${providerId}"]`,
-    ),
-  ).find((candidate) => candidate.closest('[class*="md:hidden"]') !== null);
-  if (button === undefined) {
+  const button = document.querySelector<HTMLButtonElement>(
+    `button[data-settings-provider-id="${providerId}"]`,
+  );
+  if (button === null) {
     throw new Error(`Provider ${providerId} is missing from the phone list`);
   }
   return button;
@@ -12908,7 +12840,7 @@ function phoneProviderButton(providerId: string): HTMLButtonElement {
 /**
  * The section picker's own rendered items, scoped to ITS `Select` root - not
  * `screen`, which also holds the always-mounted `ProvidersMobileSelect` one
- * row above it (same collision `railProviderRow` exists for). The mock
+ * row above it . The mock
  * renders a `Select`'s trigger and content as siblings under one wrapping
  * element (see the `@/components/ui/select` mock), and the trigger is
  * `role="combobox"` rather than `"button"`, so scoping to that sibling group
@@ -13069,6 +13001,10 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
   });
 
   it("reopens the selected provider on desktop without changing its tab or draft", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1024,
+    });
     const onSelect = vi.fn();
     const onReopen = vi.fn();
     render(
@@ -13086,7 +13022,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       </ProvidersLayout>,
     );
 
-    fireEvent.click(railProviderRow(/^Claude Code/, false));
+    pickProvider(/^Claude Code/);
     expect(onSelect).not.toHaveBeenCalled();
     expect(onReopen).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Provider detail draft")).toHaveProperty(
@@ -13135,10 +13071,8 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
         .getAttribute("data-state"),
     ).toBe("checked");
     expect(
-      within(screen.getByRole("navigation", { name: "Providers" }))
-        .getByRole("button", { name: /Codex/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
+      screen.getByTestId("providers-phone-back").parentElement?.textContent,
+    ).toContain("Codex");
   });
 
   it("returns the Local phone page to its provider list on a plain Providers open", async () => {

@@ -179,7 +179,7 @@ function makeSession(
 
 /** Per-row sign-out (not "Sign out everywhere"). */
 function sessionSignOutButton(): HTMLElement {
-  return screen.getByRole("button", { name: /^Sign out$/ });
+  return screen.getByRole("button", { name: /^Sign out (?!everywhere)/ });
 }
 
 /** The shell's sign-in URL; the platform origin is taken from it. */
@@ -304,13 +304,11 @@ describe("<DevicesSessionsPanel />", () => {
     expect(
       screen.getByText("Created 25 Oct 2025 · Last seen 25 Aug 08:35"),
     ).toBeTruthy();
-    expect(
-      screen.getByText("MacBook Pro / macOS / App 1.2.3 / San Francisco"),
-    ).toBeTruthy();
+    expect(screen.getByText("macOS · App 1.2.3 · San Francisco")).toBeTruthy();
     expect(screen.getByText("Desktop").getAttribute("data-variant")).toBe(
       "outline",
     );
-    expect(screen.getByText("Session")).toBeTruthy();
+    expect(screen.getByText("MacBook Pro")).toBeTruthy();
   });
 
   it("restores the client-list sentence under Signed-in sessions", () => {
@@ -331,22 +329,24 @@ describe("<DevicesSessionsPanel />", () => {
     ).toBeDefined();
   });
 
-  it("titles the current row This session and leaves that phrase off the timeline", () => {
+  it("titles the current row by its computer, marks it This session and leaves that phrase off the timeline", () => {
     sessionsState.sessions = [
       makeSession({ familyId: "family-current", current: true }),
     ];
 
     render(<DevicesSessionsPanel />);
 
-    expect(screen.getByText("This session")).toBeDefined();
+    expect(screen.getByText("MacBook Pro")).toBeDefined();
+    expect(screen.getByText("This session").getAttribute("data-slot")).toBe(
+      "badge",
+    );
     const timeline = screen.getByText(/^Created /);
     expect(timeline.textContent).toMatch(/^Created .* · Last seen /);
     expect(timeline.textContent).not.toContain("This session");
     expect(screen.queryByText("This device")).toBeNull();
-    expect(screen.queryByText("Session")).toBeNull();
   });
 
-  it("badges a revoked row Signed out without prefixing the timeline", () => {
+  it("folds signed-out sessions away, badged and with nothing to press", () => {
     sessionsState.sessions = [
       makeSession({
         familyId: "family-revoked",
@@ -358,7 +358,12 @@ describe("<DevicesSessionsPanel />", () => {
 
     render(<DevicesSessionsPanel />);
 
-    expect(screen.getByText("Session")).toBeDefined();
+    expect(screen.queryByText("MacBook Pro")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Signed out · 1" }));
+    expect(
+      screen.queryByRole("button", { name: "Sign out MacBook Pro" }),
+    ).toBeNull();
+    expect(screen.getByText("MacBook Pro")).toBeDefined();
     const kind = screen.getByText("Desktop");
     expect(kind.getAttribute("data-slot")).toBe("badge");
     expect(kind.getAttribute("data-variant")).toBe("outline");
@@ -393,13 +398,10 @@ describe("<DevicesSessionsPanel />", () => {
     render(<DevicesSessionsPanel />);
 
     expect(screen.getByText("This session")).toBeDefined();
-    expect(screen.getByText("Session")).toBeDefined();
-    const currentFacts = screen.getByText(
-      "Office laptop / macOS / App 2.0.0 / Berlin",
-    );
-    const olderFacts = screen.getByText(
-      "Home desktop / Windows / App 1.4.0 / Austin",
-    );
+    expect(screen.getByText("Office laptop")).toBeDefined();
+    expect(screen.getByText("Home desktop")).toBeDefined();
+    const currentFacts = screen.getByText("macOS · App 2.0.0 · Berlin");
+    const olderFacts = screen.getByText("Windows · App 1.4.0 · Austin");
     expect(currentFacts.closest("details")).toBeNull();
     expect(olderFacts.closest("details")).toBeNull();
     const timelines = screen.getAllByText(/^Created /);
@@ -440,8 +442,10 @@ describe("<DevicesSessionsPanel />", () => {
     ];
     render(<DevicesSessionsPanel />);
 
-    expect(screen.getByText("CLI session / linux")).toBeDefined();
-    expect(screen.getByText("Web session / Windows")).toBeDefined();
+    expect(screen.getByText("CLI session")).toBeDefined();
+    expect(screen.getByText("linux")).toBeDefined();
+    expect(screen.getByText("Web session")).toBeDefined();
+    expect(screen.getByText("Windows")).toBeDefined();
     expect(screen.getByText("CLI").getAttribute("data-variant")).toBe(
       "outline",
     );
@@ -449,8 +453,7 @@ describe("<DevicesSessionsPanel />", () => {
       "outline",
     );
     expect(screen.queryByRole("img")).toBeNull();
-    expect(screen.queryByText(/ \/ $/)).toBeNull();
-    expect(screen.queryByText(/\/\s*\//)).toBeNull();
+    expect(screen.queryByText(/ · $/)).toBeNull();
     expect(screen.queryByText(/ · · /)).toBeNull();
     expect(screen.queryByText(/App /)).toBeNull();
     expect(screen.getAllByText(/^Created /)).toHaveLength(2);
@@ -482,10 +485,7 @@ describe("<DevicesSessionsPanel />", () => {
       ["Phone", "Mobile app"],
       ["Build host", "Host"],
     ] as const) {
-      const line = screen.getByText(
-        `${label} / macOS / App 1.2.3 / San Francisco`,
-      );
-      expect(line.closest("details")).toBeNull();
+      expect(screen.getByText(label)).toBeDefined();
       const badge = screen.getByText(client);
       expect(badge.getAttribute("data-slot")).toBe("badge");
       expect(badge.getAttribute("data-variant")).toBe("outline");
@@ -493,21 +493,24 @@ describe("<DevicesSessionsPanel />", () => {
     expect(screen.getAllByText(/^Created /)).toHaveLength(3);
   });
 
-  it("says session details are unavailable when name, platform, and location are empty", () => {
-    sessionsState.sessions = [
+  it("tells sessions with no name apart, and signs out the one that is named", () => {
+    sessionsState.sessions = ["family-aa11", "family-bb22"].map((familyId) =>
       makeSession({
-        familyId: "family-empty",
+        familyId,
         displayLabel: "   ",
         platform: null,
         location: "",
         appVersion: null,
       }),
-    ];
+    );
     render(<DevicesSessionsPanel />);
 
-    expect(screen.getByText("Session details unavailable")).toBeDefined();
-    expect(screen.getByText("Desktop")).toBeDefined();
-    expect(screen.getByText(/^Created /)).toBeDefined();
+    for (const name of ["Unnamed session aa11", "Unnamed session bb22"]) {
+      expect(screen.getByText(name)).toBeDefined();
+      expect(
+        screen.getByRole("button", { name: `Sign out ${name}` }),
+      ).toBeDefined();
+    }
     expect(screen.queryByText("macOS")).toBeNull();
     expect(screen.queryByText("San Francisco")).toBeNull();
     expect(screen.queryByText(/App /)).toBeNull();
@@ -531,7 +534,7 @@ describe("<DevicesSessionsPanel />", () => {
       expect(badge.getAttribute("data-variant")).toBe("outline");
     }
     expect(
-      screen.getAllByText("MacBook Pro / macOS / App 1.2.3 / San Francisco"),
+      screen.getAllByText("macOS · App 1.2.3 · San Francisco"),
     ).toHaveLength(2);
     expect(container.querySelector("[role='img']")).toBeNull();
     expect(container.querySelector("[aria-label='Unknown client']")).toBeNull();

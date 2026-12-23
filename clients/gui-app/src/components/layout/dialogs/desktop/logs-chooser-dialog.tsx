@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp, FolderOpen } from "lucide-react";
+import { ChevronRight, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 import type {
   DesktopSupportBridge,
   DesktopSupportLogDescriptor,
@@ -91,7 +92,7 @@ function LogsChooserDialogContent(
       () => {
         dispatchReveal({
           type: "error",
-          message: "Could not reveal the selected log.",
+          message: "Couldn’t show the log in its folder.",
         });
       },
     );
@@ -155,7 +156,7 @@ function LogsChooserDialogContent(
           <span>{revealState.error}</span>
           <ReportIssueAction
             context={createReportIssueContext({
-              title: "Couldn't reveal the log file",
+              title: "Couldn't show the log in its folder",
               message: null,
               code: null,
               source: "Logs",
@@ -220,7 +221,7 @@ function useSupportSnapshot(
   }, [open, support]);
 
   if (!open) {
-    return { status: "loading", message: "Loading details..." };
+    return { status: "loading", message: "Loading details…" };
   }
   if (support === null) {
     return {
@@ -232,7 +233,7 @@ function useSupportSnapshot(
   if (resource?.support === support) {
     return resource.snapshot;
   }
-  return { status: "loading", message: "Loading details..." };
+  return { status: "loading", message: "Loading details…" };
 }
 
 type LogTailState =
@@ -252,7 +253,6 @@ interface LogEntryPanelProps {
 function LogEntryPanel(props: LogEntryPanelProps): ReactNode {
   const [open, setOpen] = useState(false);
   const tail = useLogTail(open, props.support, props.entry.target);
-  const Icon = open ? ChevronUp : ChevronDown;
 
   return (
     <div className="grid gap-2 rounded-lg border border-border/70 p-3">
@@ -264,7 +264,13 @@ function LogEntryPanel(props: LogEntryPanelProps): ReactNode {
           className="grid min-w-0 flex-1 gap-1 text-left"
         >
           <span className="inline-flex min-w-0 items-center gap-2 text-ui-sm font-medium">
-            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                open && "rotate-90",
+              )}
+            />
             <span className="truncate">{props.entry.label}</span>
           </span>
           <StartTruncatedText className="block min-w-0 font-mono text-code-xs text-muted-foreground">
@@ -280,7 +286,7 @@ function LogEntryPanel(props: LogEntryPanelProps): ReactNode {
           className="shrink-0"
         >
           <FolderOpen />
-          {props.revealPending ? "Opening..." : "Reveal"}
+          {props.revealPending ? "Opening…" : "Show in folder"}
         </Button>
       </div>
       {open ? <LogTailView state={tail} /> : null}
@@ -310,7 +316,7 @@ function useLogTail(
   if (isError)
     return { status: "error", message: "Could not load log output." };
   if (isFetching) {
-    return { status: "loading", message: "Loading log output..." };
+    return { status: "loading", message: "Loading log output…" };
   }
   return { status: "idle", message: "Expand to load log output." };
 }

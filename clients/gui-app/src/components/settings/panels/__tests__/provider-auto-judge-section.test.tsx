@@ -84,7 +84,7 @@ vi.mock("@/hooks/providers/use-providers-set-auto-judge-mutation", () => ({
   useProvidersSetAutoJudge: () => setAutoJudgeMock,
 }));
 
-// The card's "All permission settings" link opens Settings; the call is the
+// The card's "Open judge settings" link opens Settings; the call is the
 // contract, so the opener is a typed stand-in.
 const openSettingsMock = vi.hoisted(() =>
   vi.fn<
@@ -201,7 +201,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     expect(within(headingParagraph()).getByText("Experimental")).toBeTruthy();
   });
 
-  it("opens Permissions on its Judge tab from 'All permission settings'", () => {
+  it("opens Permissions on its Judge tab from 'Open judge settings'", () => {
     guiHarnessesQueryMock.data = {
       harnesses: [harnessRow({ nativeAutoJudge: true })],
     };
@@ -231,9 +231,7 @@ describe("<ProviderAutoJudgeSection />", () => {
     // that answers it is chosen. No switch with one option.
     expect(headingParagraph()).toBeTruthy();
     const readonly = screen.getByTestId("provider-auto-judge-readonly");
-    expect(readonly.textContent).toBe(
-      "Reviewed by Traycer's judge. Change it under Permissions.",
-    );
+    expect(readonly.textContent).toBe("Reviewed by Traycer's judge.");
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 

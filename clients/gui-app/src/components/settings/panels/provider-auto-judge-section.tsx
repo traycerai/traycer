@@ -50,7 +50,7 @@ export function ProviderAutoJudgeSection({
           })
         }
       >
-        All permission settings
+        Open judge settings
       </Button>
     </div>
   );

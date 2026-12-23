@@ -4,7 +4,13 @@ import {
   onboardingGuideCount,
 } from "@/stores/onboarding/onboarding-store";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
-import { Fragment, useEffect, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence } from "motion/react";
@@ -42,6 +48,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
+import { scrollPaneToCenter } from "@/components/settings/use-settings-anchor-reveal";
 
 export type SettingsSidebarMode =
   | { readonly kind: "route" }
@@ -89,7 +96,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     <aside
       data-settings-sidebar
       className={cn(
-        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4",
+        "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4 [scrollbar-gutter:stable]",
         props.variant === "rail"
           ? "w-[clamp(13rem,20vw,17rem)] border-r border-border/60"
           : "w-full",
@@ -146,6 +153,35 @@ function isSectionPathname(
   return pathname === base || pathname.startsWith(`${base}/`);
 }
 
+/**
+ * Brings the open section's row into the sidebar's view: a link, a search
+ * result or a shortcut can open a page whose row is far down the list. Moves
+ * the sidebar alone, and only when the row is not already in view.
+ */
+function useActiveRowInView(
+  rowRef: RefObject<HTMLElement | null>,
+  active: boolean,
+): void {
+  useEffect(() => {
+    const row = rowRef.current;
+    if (!active || row === null) return;
+    const pane = row.closest("[data-settings-sidebar]");
+    if (pane === null) return;
+    const rowBox = row.getBoundingClientRect();
+    const paneBox = pane.getBoundingClientRect();
+    // The switcher held at the bottom edge covers the rows it is drawn over.
+    const switcher = pane.querySelector("[data-settings-environment-switcher]");
+    const covered =
+      switcher !== null &&
+      row.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const bottom = covered
+      ? switcher.getBoundingClientRect().top
+      : paneBox.bottom;
+    if (rowBox.top >= paneBox.top && rowBox.bottom <= bottom) return;
+    scrollPaneToCenter(row, "auto");
+  }, [rowRef, active]);
+}
+
 function SettingsSidebarGroupRule(): ReactNode {
   return <div aria-hidden className="-mx-4 my-3 border-t border-border/60" />;
 }
@@ -191,6 +227,9 @@ interface SettingsSidebarItemProps {
 function SettingsSidebarItem(props: SettingsSidebarItemProps) {
   const { section, environmentPick, index, mode, variant } = props;
   const badgeModifier = useSettingsLeaderModifierForIndex(index);
+  const rowRef = useRef<HTMLButtonElement | null>(null);
+  const active = mode.kind === "modal" && mode.activeSection === section.id;
+  useActiveRowInView(rowRef, active);
   const Icon = section.icon;
   const digit = singleDigitLeaderDigitFor(index);
   const displayLabel =
@@ -224,16 +263,25 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
   );
   const label = (
     <>
-      <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          // In a narrow window the side note shortens before the page's name.
+          section.id === "host" && "min-w-fit",
+        )}
+      >
+        {displayLabel}
+      </span>
       {section.id === "host" ? <HostsSidebarMeta /> : null}
       {section.id === "skills" ? <SkillsSidebarCount /> : null}
     </>
   );
   if (mode.kind === "modal") {
-    const active = mode.activeSection === section.id;
     return (
       <button
+        ref={rowRef}
         type="button"
+        aria-current={active ? "page" : undefined}
         data-testid={`settings-sidebar-item-${section.id}`}
         onClick={() => {
           Analytics.getInstance().track(AnalyticsEvent.SettingsOpened, {
@@ -282,8 +330,11 @@ function SettingsSidebarRouteItem(props: {
   const Icon = section.icon;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const active = isSectionPathname(pathname, section.id);
+  const rowRef = useRef<HTMLAnchorElement | null>(null);
+  useActiveRowInView(rowRef, active);
   return (
     <Link
+      ref={rowRef}
       to={`/settings/${section.id}`}
       replace={variant !== "mobile-list"}
       data-testid={`settings-sidebar-item-${section.id}`}

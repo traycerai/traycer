@@ -4,6 +4,7 @@ import type { ConnectorProviderId } from "@traycer/protocol/environment/connecto
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
+import { ConnectorLoadFailed } from "@/components/task-bots/connector-load-failed";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -48,7 +49,8 @@ export function BotTriggersSection(props: {
       />
       {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
       {controller.loadFailed ? (
-        <LoadFailed
+        <ConnectorLoadFailed
+          message="Couldn't load triggers."
           fetching={controller.loadFetching}
           onRetry={controller.retryLoad}
         />
@@ -61,6 +63,9 @@ export function BotTriggersSection(props: {
           tone="muted"
         />
       ) : null}
+      {props.sandboxRemoved === true ? null : (
+        <NothingToTrigger controller={controller} />
+      )}
       <UnavailableEdits controller={controller} />
       {adding === "choose" && controller.canEdit ? (
         <TriggerServiceList
@@ -100,7 +105,7 @@ export function BotTriggersSection(props: {
         : null}
       {showSave && controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
+          Couldn't save triggers. Save again to retry.
         </p>
       ) : null}
       {showSave ? (
@@ -132,6 +137,24 @@ function cardKey({ provider, installKey }: PickedTriggerService): string {
   return serviceDraftKey(provider, installKey ?? provider);
 }
 
+/** Why the tab holds no trigger, so an empty one does not read as loading. */
+function NothingToTrigger(props: {
+  readonly controller: BotTriggersController;
+}) {
+  const { controller } = props;
+  if (controller.loadFailed || controller.phase === "loading") return null;
+  if (controller.phase === "ready" && controller.bindings.length > 0)
+    return null;
+  const offered = controller.services.length > 0;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {offered
+        ? "Start this bot when something happens in a service you connect."
+        : "There is no service this bot can use for triggers yet."}
+    </p>
+  );
+}
+
 function UnavailableEdits(props: {
   readonly controller: BotTriggersController;
 }) {
@@ -150,35 +173,6 @@ function UnavailableEdits(props: {
         onClick={controller.discardUnavailableEdits}
       >
         Discard unavailable edits
-      </Button>
-    </div>
-  );
-}
-
-function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-ui-xs text-destructive">
-        Couldn't load Triggers.
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
-      >
-        Retry
-        {props.fetching ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
       </Button>
     </div>
   );

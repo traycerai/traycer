@@ -199,7 +199,7 @@ export const CONTEXT_USAGE_REGION: LayoutRegion<"contextUsage"> = {
       key: "style",
       label: "Chip style",
       description: null,
-      labelPlacement: "end",
+      labelPlacement: "beside",
       examples: CONTEXT_USAGE_EXAMPLES,
       depends: {
         under: "pinBreakdown",

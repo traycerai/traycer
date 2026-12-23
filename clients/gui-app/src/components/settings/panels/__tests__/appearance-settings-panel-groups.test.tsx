@@ -92,7 +92,7 @@ describe("<AppearanceSettingsPanel /> groups", () => {
   it("sizes the Worker office default view selector as a fluid width with a tokenized cap (Finding 16)", async () => {
     // A fixed `w-[min(40vw,8rem)]` caps a new layout surface at an arbitrary
     // rem, which the GUI fluid-sizing rule forbids - `w-[40vw]` (fluid)
-    // plus a tokenized `max-w-32` ceiling replaces it. Scoped to the
+    // plus a tokenized `max-w-48` ceiling replaces it. Scoped to the
     // Worker office default view trigger only: "Display zoom" carries the same
     // `w-[min(40vw,8rem)]` shape and is deliberately out of scope here.
     renderPanel(queryClient);
@@ -102,7 +102,7 @@ describe("<AppearanceSettingsPanel /> groups", () => {
       name: "Worker office default view",
     });
     expect(select.className).toContain("w-[40vw]");
-    expect(select.className).toContain("max-w-32");
+    expect(select.className).toContain("max-w-48");
     expect(select.className).not.toContain("w-[min(40vw,8rem)]");
   });
 

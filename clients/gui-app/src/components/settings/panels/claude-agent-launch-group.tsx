@@ -108,7 +108,7 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
                 <Switch
                   checked={preferences.leanSkills}
                   disabled={settling || !canEdit}
-                  aria-label="Use a shorter skill list"
+                  aria-label="Use fewer skills"
                   onCheckedChange={(value) => {
                     if (!canEdit) return;
                     save.mutate({ preference: "leanSkills", value });

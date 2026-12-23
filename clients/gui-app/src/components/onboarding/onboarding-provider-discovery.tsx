@@ -327,7 +327,8 @@ function DiscoveryRetryNotice(props: {
 }
 
 /**
- * "24 skills · 1 plugin enabled", or "" when neither list has answered.
+ * "24 skills · 1 plugin enabled", or "" when neither list has answered. No
+ * plugins is nothing to report, so it is left out.
  *
  * `compact` drops the word "enabled" for the phone row, which has one line for
  * the whole provider and where the plugin count is the only number that could
@@ -347,7 +348,7 @@ function discoverySummary(input: {
     skills === undefined
       ? null
       : `${skills.length} ${skills.length === 1 ? "skill" : "skills"}`,
-    plugins === undefined
+    plugins === undefined || plugins.length === 0
       ? null
       : `${plugins.length} ${plugins.length === 1 ? "plugin" : "plugins"}${compact ? "" : " enabled"}`,
   ]

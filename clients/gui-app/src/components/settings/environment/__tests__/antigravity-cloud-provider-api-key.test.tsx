@@ -30,6 +30,7 @@ import {
   cursorProviderListRow,
   handlers,
 } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const PERSONAL_ENVIRONMENT = "env-personal-agy";
 const AUTHN_BASE = "https://authn.example.invalid";
@@ -219,9 +220,8 @@ describe("Antigravity cloud API key helpers and CloudProviderApiKeySection", () 
     admitCurrentUserToTeamWindow();
 
     render(<EnvironmentProviderSource />, { wrapper: boundary.Wrapper });
-    await userEvent.click(
-      await screen.findByRole("button", { name: /^Antigravity/ }),
-    );
+    await screen.findByTestId("provider-switcher");
+    pickProvider("Antigravity");
     await userEvent.click(await screen.findByRole("tab", { name: "Account" }));
     await screen.findByPlaceholderText("Paste your Gemini API key");
     expect(

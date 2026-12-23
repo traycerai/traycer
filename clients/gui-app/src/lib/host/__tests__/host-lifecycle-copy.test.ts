@@ -68,21 +68,8 @@ describe("HOST_LIFECYCLE_MODE_ORDER", () => {
   });
 });
 
-describe("hostLifecycleModeName", () => {
-  it("names every mode", async () => {
-    const { hostLifecycleModeName } =
-      await import("@/lib/host/host-lifecycle-copy");
-
-    expect(hostLifecycleModeName("background")).toBe("Background");
-    expect(hostLifecycleModeName("ask")).toBe("Ask");
-    expect(hostLifecycleModeName("stop-if-idle")).toBe("Stop if idle");
-    expect(hostLifecycleModeName("linked")).toBe("Linked");
-    expect(hostLifecycleModeName("none")).toBe("No local host");
-  });
-});
-
 describe("hostLifecycleOptionCopy", () => {
-  it("returns five entries with the right mode/label and machine noun in description", async () => {
+  it("returns five entries with the right mode/label and machine noun", async () => {
     const { hostLifecycleOptionCopy } =
       await import("@/lib/host/host-lifecycle-copy");
 
@@ -97,35 +84,33 @@ describe("hostLifecycleOptionCopy", () => {
     ]);
 
     const background = entries.find((entry) => entry.mode === "background");
-    expect(background?.label).toBe("Keep the host running in the background");
-    expect(background?.description).toContain("Mac");
+    expect(background?.label).toBe("Keep running in the background");
+    expect(background?.note).toContain("Mac");
 
     const ask = entries.find((entry) => entry.mode === "ask");
     expect(ask?.label).toBe("Ask me each time");
-    expect(ask?.description).not.toContain("Mac");
+    expect(ask?.note).not.toContain("Mac");
 
     const stopIfIdle = entries.find((entry) => entry.mode === "stop-if-idle");
-    expect(stopIfIdle?.label).toBe(
-      "Stop the host if nothing is running, otherwise ask",
-    );
+    expect(stopIfIdle?.label).toBe("Stop if idle, otherwise ask");
 
     const linked = entries.find((entry) => entry.mode === "linked");
-    expect(linked?.label).toBe("Stop the host with the app");
+    expect(linked?.label).toBe("Stop with the app");
 
     const none = entries.find((entry) => entry.mode === "none");
     expect(none?.label).toBe("Don't run a host on this Mac");
-    expect(none?.description).toContain(
-      "Traycer connects only to remote hosts",
+    expect(none?.description).toBe(
+      "Agents and terminals run only on remote hosts.",
     );
   });
 
-  it("threads a different machine noun through the background and none descriptions", async () => {
+  it("threads a different machine noun through the background note and the none label", async () => {
     const { hostLifecycleOptionCopy } =
       await import("@/lib/host/host-lifecycle-copy");
 
     const entries = hostLifecycleOptionCopy("PC");
     const background = entries.find((entry) => entry.mode === "background");
-    expect(background?.description).toContain("PC");
+    expect(background?.note).toContain("PC");
     const none = entries.find((entry) => entry.mode === "none");
     expect(none?.label).toBe("Don't run a host on this PC");
   });

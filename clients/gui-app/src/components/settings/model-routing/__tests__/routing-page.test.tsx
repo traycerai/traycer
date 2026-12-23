@@ -796,11 +796,11 @@ describe("saving", () => {
     await user.click(screen.getByRole("tab", { name: "When to switch" }));
 
     await user.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Reset model routing…" }),
     );
     expect(writes).toHaveLength(0);
     await user.click(
-      screen.getByRole("button", { name: "Reset model routing" }),
+      screen.getByRole("button", { name: "Turn off and reset" }),
     );
 
     expect(writes.map((write) => write.policy)).toEqual([

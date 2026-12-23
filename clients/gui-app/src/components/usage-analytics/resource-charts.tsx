@@ -361,15 +361,7 @@ function ChartFrame(
   const metric = frame.metric;
   let content: ReactNode;
   if (props.loading) content = "Loading…";
-  else if (props.unavailable)
-    content = (
-      <>
-        Unavailable
-        <Button variant="outline" size="sm" onClick={props.retry}>
-          Retry
-        </Button>
-      </>
-    );
+  else if (props.unavailable) content = "Unavailable";
   else if (data === null || metric === null || isEmpty(metric, data))
     content = "No resource data yet";
   else
@@ -457,17 +449,27 @@ export function ResourceCharts(props: ResourceChartsProps): ReactNode {
           />
         ))}
       </div>
-      <div className="flex flex-wrap gap-3 text-ui-xs text-muted-foreground">
-        {labels.map((label) => (
-          <span key={label} className="flex items-center gap-1.5">
-            <span
-              aria-hidden
-              className={cn("inline-block w-4", legendClass(label))}
-            />
-            {label}
-          </span>
-        ))}
-      </div>
+      {props.unavailable ? (
+        // One read fills every frame, so one Retry stands for all of them.
+        <div className="flex flex-wrap items-center gap-2 text-ui-sm text-muted-foreground">
+          Couldn't load resource usage.
+          <Button variant="outline" size="sm" onClick={props.retry}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-3 text-ui-xs text-muted-foreground">
+          {labels.map((label) => (
+            <span key={label} className="flex items-center gap-1.5">
+              <span
+                aria-hidden
+                className={cn("inline-block w-4", legendClass(label))}
+              />
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

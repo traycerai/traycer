@@ -627,7 +627,7 @@ async function openOtherComputerLogs(): Promise<void> {
   const label = await screen.findByText("Recent logs from other computers");
   const row = label.parentElement;
   if (row === null) throw new Error("Other computers row is missing");
-  fireEvent.click(within(row).getByRole("button", { name: "view" }));
+  fireEvent.click(within(row).getByRole("button", { name: "View" }));
 }
 
 function sendReportButton(): HTMLElement {

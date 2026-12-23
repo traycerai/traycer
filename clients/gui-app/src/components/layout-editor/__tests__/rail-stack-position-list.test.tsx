@@ -283,7 +283,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
     const stack = within(files).getByRole("button", {
       name: "Stack file tree with the panel below",
     });
-    const control = within(files).getByRole("radiogroup");
+    const control = within(files).getByRole("switch");
     // Before the control, not after it: the two rail-only verbs (Stack,
     // Remove) sit on either side of the row's one state control.
     expect(

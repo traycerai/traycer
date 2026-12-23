@@ -190,7 +190,7 @@ function PickStep(props: {
   return (
     <>
       <Frame.Header>
-        <Frame.Title>Import logins from another browser</Frame.Title>
+        <Frame.Title>Import website sessions</Frame.Title>
         <Frame.Description>
           Choose a browser profile. Traycer reads which sites it has logins for;
           nothing is imported until you confirm.

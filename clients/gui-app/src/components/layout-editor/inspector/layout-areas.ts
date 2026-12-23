@@ -53,7 +53,7 @@ const AREA_ICONS: Readonly<Record<SurfaceGroupId, LucideIcon>> = {
 
 const AREA_DESCRIPTIONS: Readonly<Record<SurfaceGroupId, string>> = {
   topBar: "Tabs for tasks and app pages. Tabs inside a task are not affected.",
-  sidebar: "Which side the sidebar takes, and the panels on its rail.",
+  sidebar: "Which side the sidebar is on, and which panels it has.",
   chat: "How a conversation reads, and what sits beside it.",
   composer: "What sits above the message box, and on its toolbar.",
   statusBar:

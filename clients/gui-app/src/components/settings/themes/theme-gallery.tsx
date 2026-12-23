@@ -2,12 +2,12 @@ import type { CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useId, useRef, useState } from "react";
 import {
-  ChevronsUpDown,
   Copy,
   Download,
   Ellipsis,
   Monitor,
   Moon,
+  Palette,
   Pencil,
   Plus,
   Search,
@@ -19,7 +19,7 @@ import { APPEARANCE } from "@/components/settings/panels/appearance-settings.def
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
-import { NoMatchState } from "@/components/ui/empty-state";
+import { EmptyState, NoMatchState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -30,11 +30,9 @@ import {
   CommandList,
   CommandNoMatch,
 } from "@/components/ui/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverContent } from "@/components/ui/popover";
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
+import { SelectTrigger } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -127,7 +125,7 @@ export function ThemeGallery() {
             <div
               role="group"
               aria-label="Theme mode"
-              className="inline-flex rounded-md bg-foreground/5 p-0.5"
+              className={cn("inline-flex", SEGMENT_TRACK_CLASS)}
             >
               {modes.map(({ value, label, icon: Icon }) => (
                 <button
@@ -135,12 +133,7 @@ export function ThemeGallery() {
                   type="button"
                   aria-pressed={mode === value}
                   onClick={() => setMode(value)}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded px-3 py-1.5 text-ui-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                    mode === value
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  className={segmentClass(mode === value)}
                 >
                   <Icon className="size-3.5" aria-hidden />
                   {label}
@@ -158,7 +151,11 @@ export function ThemeGallery() {
             variant="ghost"
             size="sm"
             onClick={beginCreate}
-            disabled={library.draft !== null}
+            disabledReason={
+              library.draft === null
+                ? null
+                : "Save or cancel the theme you are editing first."
+            }
           >
             <Plus />
             Create theme
@@ -261,7 +258,7 @@ function ThemeSlot({
         // has stacked, so the theme's name reads instead of being squeezed
         // into the third of the row the label leaves. Both arms are scoped, so
         // which width applies never depends on utility source order.
-        <div className="flex min-w-0 items-center gap-1 max-md:w-full md:w-[min(40cqw,24rem)] md:min-w-60">
+        <div className="flex min-w-0 items-center gap-1 max-md:w-full md:w-60">
           <ThemePicker
             appearance={appearance}
             id={id}
@@ -327,14 +324,15 @@ function ThemePicker({
         setOpen(next);
       }}
     >
-      <PopoverTrigger asChild>
-        <button
-          ref={trigger}
-          type="button"
-          aria-describedby={`${pickerId}-value`}
-          aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
-          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
-        >
+      <SelectTrigger
+        ref={trigger}
+        popup="dialog"
+        size="sm"
+        aria-describedby={`${pickerId}-value`}
+        aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
+        className="min-w-0 flex-1"
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2">
           <PaletteSwatch colors={colors} />
           {/* One line, ellipsed - a name is user input and can be a single
               unbroken word, which wrapping would split letter by letter. What
@@ -347,12 +345,8 @@ function ThemePicker({
           >
             {name}
           </span>
-          <ChevronsUpDown
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-        </button>
-      </PopoverTrigger>
+        </span>
+      </SelectTrigger>
       <PopoverContent
         layout="bare"
         ref={contentRef}
@@ -495,20 +489,22 @@ function ThemeManager({
             Your saved themes and imported packs.
           </DialogDescription>
         </DialogHeader>
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute start-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <Input
-            ref={searchInput}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            aria-label="Filter saved themes"
-            placeholder="Filter saved themes…"
-            className="ps-9"
-          />
-        </div>
+        {themes.length === 0 ? null : (
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute start-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              ref={searchInput}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              aria-label="Filter saved themes"
+              placeholder="Filter saved themes…"
+              className="ps-9"
+            />
+          </div>
+        )}
         <div className="min-h-0 space-y-4 overflow-y-auto">
           {[...groups.entries()].map(([key, group]) => (
             <SavedThemeGroup
@@ -530,9 +526,13 @@ function ThemeManager({
             />
           ) : null}
           {themes.length === 0 ? (
-            <p className="py-6 text-center text-ui-sm text-muted-foreground">
-              Create or import a theme to add it here.
-            </p>
+            <EmptyState
+              icon={Palette}
+              title="No saved themes yet"
+              description="Create or import a theme to add it here."
+              action={null}
+              testId={undefined}
+            />
           ) : null}
         </div>
         {error ? (

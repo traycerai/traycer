@@ -1458,7 +1458,7 @@ describe("resource charts", () => {
       />,
     );
     expect(screen.getAllByText("Unavailable")).toHaveLength(4);
-    expect(screen.getAllByText("Retry")).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
   it("uses the caller's sandbox payer when the panel owner is none", () => {
     render(

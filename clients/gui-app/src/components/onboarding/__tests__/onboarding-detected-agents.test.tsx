@@ -1897,7 +1897,7 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
   afterEach(resetFixtures);
 
   const TERMINAL_SETUP_SUBTEXT =
-    "Turn it on now. The first time you pick it, the model picker will walk you through its terminal setup.";
+    "Set up in a terminal the first time you pick it.";
 
   // The base fixture with `terminalLogin` declared. Every OTHER input the
   // three guards read is held where the base fixture has it - not `traycer`,

@@ -36,7 +36,6 @@ import {
   openProfileMenu,
   profileRowSwitch,
   profileTriggerName,
-  railButton,
 } from "./team-providers-test-support";
 import {
   ACCOUNT_01_ID,
@@ -56,6 +55,7 @@ import {
   storedProfileRow,
   UNLINKED_GROK_ID,
 } from "./team-one-account-record-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const SOLO_ID = "9e2b6c14-3f8a-4d75-a0e3-7c1d5b9f2a68";
 const PICKED_COLOR = "#3b82f6";
@@ -192,8 +192,7 @@ async function openPersonalPicker(
   const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
   await screen.findByRole("button", { name: /^Claude Code profile: / });
-  if (providerName !== "Claude Code")
-    await userEvent.click(railButton(providerName));
+  if (providerName !== "Claude Code") pickProvider(providerName);
   await userEvent.click(
     await screen.findByRole("button", {
       name: new RegExp(`^${providerName} profile: `),
@@ -636,7 +635,7 @@ describe("EnvironmentProviderSource with one account record", () => {
     const harness = mountPersonalProvidersThroughBoundary(handlers(() => []));
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", { name: /^Claude Code profile: / });
-    await userEvent.click(railButton("Grok"));
+    pickProvider("Grok");
     await screen.findByRole("button", { name: "Grok profile: Grok account" });
 
     const adoptedConfirm = await openRemoveConfirmation("Grok account");

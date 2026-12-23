@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,10 @@ function returnValue(value: string): FallbackPolicy["returnToPreferred"] {
 const ROW =
   "flex min-h-13 flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5";
 
+function focusOnMount(node: HTMLButtonElement | null): void {
+  node?.focus();
+}
+
 /** The "When to switch" tab: one order of steps for every problem. */
 export function RoutingStepsTab(props: {
   readonly draft: RoutingDraft;
@@ -41,6 +45,7 @@ export function RoutingStepsTab(props: {
 }): ReactNode {
   const { draft, readOnly, onEdit } = props;
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const resetQuestionId = useId();
   // Only a step that is on has a place of its own to move.
   const on = draft.steps.filter((step) => step.on).map((step) => step.kind);
   return (
@@ -161,20 +166,25 @@ export function RoutingStepsTab(props: {
         <div className="flex min-h-9 flex-wrap items-center gap-2">
           {confirmingReset ? (
             <>
-              <span className="flex-[1_1_16rem] text-muted-foreground">
-                This turns model routing off and puts the original tiers and
-                steps back.
+              <span id={resetQuestionId} className="flex-[1_1_16rem]">
+                Reset model routing? It turns off, and the original tiers and
+                steps come back.
               </span>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                // The link that was pressed is gone, so the safe answer takes
+                // the focus.
+                ref={focusOnMount}
+                aria-describedby={resetQuestionId}
                 onClick={() => setConfirmingReset(false)}
               >
                 Cancel
               </Button>
               <Button
                 type="button"
+                variant="destructive"
                 size="sm"
                 onClick={() => {
                   setConfirmingReset(false);
@@ -186,7 +196,7 @@ export function RoutingStepsTab(props: {
                   );
                 }}
               >
-                Reset model routing
+                Turn off and reset
               </Button>
             </>
           ) : (
@@ -196,7 +206,7 @@ export function RoutingStepsTab(props: {
               size="inline"
               onClick={() => setConfirmingReset(true)}
             >
-              Reset model routing
+              Reset model routing…
             </Button>
           )}
         </div>

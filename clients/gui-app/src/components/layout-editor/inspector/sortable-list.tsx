@@ -358,6 +358,11 @@ export function SortableList<Id extends string>(
     });
   }
 
+  // A page list nobody can reorder has no columns of its own: its rows start at
+  // the card's edge, like the setting rows around them.
+  const columns = ordered || !page;
+  const chevrons = items.some((item) => item.detail !== null);
+
   return (
     <>
       {/* Said before it is needed, not after: the instructions used to reach a
@@ -384,6 +389,8 @@ export function SortableList<Id extends string>(
             item={item}
             instructionsId={ordered ? instructionsId : null}
             page={page}
+            columns={columns}
+            chevrons={chevrons}
             gutter={gutter}
             selected={item.id === selectedId}
             grabbed={grab?.id === item.id}
@@ -427,6 +434,10 @@ function SortableRow<Id extends string>(props: {
   readonly item: SortableListItem<Id>;
   readonly instructionsId: string | null;
   readonly page: boolean;
+  /** Whether the list keeps a grip and an icon column before its names. */
+  readonly columns: boolean;
+  /** Whether any row of the list opens, so every row keeps the chevron's slot. */
+  readonly chevrons: boolean;
   readonly gutter: SortableRowPadding;
   readonly selected: boolean;
   readonly grabbed: boolean;
@@ -437,6 +448,8 @@ function SortableRow<Id extends string>(props: {
     item,
     instructionsId,
     page,
+    columns,
+    chevrons,
     gutter,
     selected,
     grabbed,
@@ -455,6 +468,7 @@ function SortableRow<Id extends string>(props: {
         hint={item.hint}
         open={open}
         page={page}
+        columns={columns}
         padding={gutter.row}
       />
     );
@@ -480,6 +494,8 @@ function SortableRow<Id extends string>(props: {
         // so both take the hairline's half-height row (LV2-12).
         padding={item.divider || !item.movable ? gutter.divider : gutter.row}
         page={page}
+        columns={columns}
+        chevrons={chevrons}
         // A press that selects rather than discloses is a toggle, so it says
         // whether it is on.
         pressed={
@@ -516,10 +532,11 @@ function SortableRowHint(props: {
   readonly hint: string;
   readonly open: boolean;
   readonly page: boolean;
+  readonly columns: boolean;
   /** The row's own gutter, so the line starts in the rows' column. */
   readonly padding: string;
 }): ReactNode {
-  const { id, hint, open, page, padding } = props;
+  const { id, hint, open, page, columns, padding } = props;
   if (!open) {
     return (
       <p id={id} className="sr-only">
@@ -534,7 +551,8 @@ function SortableRowHint(props: {
       <p
         id={id}
         className={cn(
-          "ml-11 max-w-[72ch] text-pretty text-muted-foreground",
+          "max-w-[72ch] text-pretty text-muted-foreground",
+          columns && "ml-11",
           page ? "text-ui-sm" : "text-ui-xs",
         )}
       >
@@ -580,6 +598,8 @@ function SortableRowLine<Id extends string>(props: {
   readonly padding: string;
   /** The page host, whose rows alone wrap, and only below `md`. */
   readonly page: boolean;
+  readonly columns: boolean;
+  readonly chevrons: boolean;
   /** `aria-pressed` for a row whose press selects it, else `undefined`. */
   readonly pressed: boolean | undefined;
   readonly onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -590,6 +610,8 @@ function SortableRowLine<Id extends string>(props: {
     hintId,
     padding,
     page,
+    columns,
+    chevrons,
     pressed,
     onPointerDown,
   } = props;
@@ -635,24 +657,11 @@ function SortableRowLine<Id extends string>(props: {
             item.divider && "flex-1",
           )}
         >
-          {/* The grip's column is kept on rows that cannot move, so every
-            row's icon and name start on one line. */}
-          {instructionsId === null ? (
-            <span aria-hidden className="size-3.5 shrink-0" />
-          ) : (
-            // The one place a finger picks the row up, so the one place that
-            // is `touch-none`. The same 14px slot as every row's spacer; the
-            // padding the margin cancels widens its hit area to a fingertip
-            // without moving anything.
-            <span
-              aria-hidden
-              data-row-grip
-              className="-m-2 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2"
-            >
-              <GripVertical className="size-3.5 text-muted-foreground" />
-            </span>
-          )}
-          <SortableRowGlyph item={item} />
+          <SortableRowGrip
+            movable={instructionsId !== null}
+            columns={columns}
+          />
+          {columns ? <SortableRowGlyph item={item} /> : null}
           {/* A divider IS a line, so its row draws one where a panel's name
             would keep going: the list reads the way the rail does. */}
           {item.divider ? (
@@ -681,7 +690,7 @@ function SortableRowLine<Id extends string>(props: {
         <RowAvailabilityLine
           id={availabilityId}
           availability={item.availability}
-          layoutClassName="basis-full pl-11"
+          layoutClassName={cn("basis-full", columns && "pl-11")}
         />
       </div>
       <SortableRowControls
@@ -689,20 +698,56 @@ function SortableRowLine<Id extends string>(props: {
         page={page}
         availabilityId={availabilityShown ? availabilityId : null}
       />
-      {/* The chevron's slot is reserved on every row, so controls share one
-        right edge from row to row. */}
-      {item.detail === null ? (
-        <span aria-hidden className="size-3.5 shrink-0" />
-      ) : (
-        <ChevronRight
-          aria-hidden
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform",
-            item.open && "rotate-90",
-          )}
-        />
-      )}
+      <SortableRowChevron item={item} chevrons={chevrons} />
     </div>
+  );
+}
+
+/** The grip's column, kept on rows that cannot move so every name lines up. */
+function SortableRowGrip(props: {
+  readonly movable: boolean;
+  readonly columns: boolean;
+}): ReactNode {
+  if (props.movable) {
+    return (
+      // The one place a finger picks the row up, so the one place that is
+      // `touch-none`. The same 14px slot as every row's spacer; the padding the
+      // margin cancels widens its hit area to a fingertip without moving
+      // anything.
+      <span
+        aria-hidden
+        data-row-grip
+        className="-m-2 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2"
+      >
+        <GripVertical className="size-3.5 text-muted-foreground" />
+      </span>
+    );
+  }
+  return props.columns ? (
+    <span aria-hidden className="size-3.5 shrink-0" />
+  ) : null;
+}
+
+/**
+ * Where any row opens, every row keeps the chevron's slot, so controls share
+ * one right edge from row to row.
+ */
+function SortableRowChevron<Id extends string>(props: {
+  readonly item: SortableListItem<Id>;
+  readonly chevrons: boolean;
+}): ReactNode {
+  const { item, chevrons } = props;
+  if (item.detail === null) {
+    return chevrons ? <span aria-hidden className="size-3.5 shrink-0" /> : null;
+  }
+  return (
+    <ChevronRight
+      aria-hidden
+      className={cn(
+        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+        item.open && "rotate-90",
+      )}
+    />
   );
 }
 

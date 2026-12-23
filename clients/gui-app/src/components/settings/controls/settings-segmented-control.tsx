@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SEGMENT_TRACK_CLASS, segmentClass } from "@/components/ui/segment";
 import { cn } from "@/lib/utils";
 
 export interface SettingsSegmentedOption<Value extends string> {
@@ -46,7 +47,7 @@ export function SettingsSegmentedControl<Value extends string>(
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
       className={cn(
-        "items-center gap-1 rounded-md border border-border bg-foreground/3 p-0.5",
+        SEGMENT_TRACK_CLASS,
         fill === true ? "flex w-full" : "inline-flex",
         disabled && "opacity-50",
       )}
@@ -63,14 +64,7 @@ export function SettingsSegmentedControl<Value extends string>(
               if (active) return;
               onChange(option.value);
             }}
-            className={cn(
-              "inline-flex items-center rounded-sm py-1 text-ui-sm transition-colors",
-              fill === true ? "flex-1 justify-center px-2" : "px-3",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              active
-                ? "bg-card text-foreground shadow-sm"
-                : "text-muted-foreground enabled:hover:text-foreground",
-            )}
+            className={cn(segmentClass(active), fill === true && "flex-1")}
           >
             {option.label}
           </button>

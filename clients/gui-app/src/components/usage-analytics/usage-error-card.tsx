@@ -30,7 +30,7 @@ export function UsageErrorCard(props: UsageErrorCardProps): ReactNode {
         <p className="font-medium text-destructive">
           {errorHeadline(props.error)}
         </p>
-        <p className="text-muted-foreground">{props.error.message}</p>
+        <p className="text-muted-foreground">{errorCause(props.error)}</p>
       </div>
       <Button
         type="button"
@@ -65,4 +65,12 @@ function errorHeadline(error: Error): string {
     }
   }
   return USAGE_ERROR_HEADLINE;
+}
+
+/** The host's own sentence, without the request name it may lead with. */
+function errorCause(error: Error): string {
+  const cause = error.message.replace(/^host(\.\w+)+: /, "");
+  return cause === error.message
+    ? cause
+    : `${cause.charAt(0).toUpperCase()}${cause.slice(1).replace(/\.$/, "")}.`;
 }

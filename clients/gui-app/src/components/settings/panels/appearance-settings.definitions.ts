@@ -93,7 +93,7 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     kind: "row",
     group: "startPage",
     search: { anchor: "appearance-start-page-curated" },
-    label: "Traycer team curated wallpapers",
+    label: "Curated wallpapers",
     description: "Downloads when you apply one.",
     availableWhen: alwaysAvailable,
     keywords: ["gallery", "preset", "built in", "download", "art"],

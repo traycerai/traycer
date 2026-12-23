@@ -40,7 +40,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 setupDialogChannelsHooks();
 
 describe("the picture a Save of a changed look sends", () => {
-  const MASCOT_FAILED = "Couldn't save Mascot. Save again to retry.";
+  const MASCOT_FAILED = "Couldn't save mascot. Save again to retry.";
   const NEVER = new Promise<void>(() => undefined);
   const TELEGRAM: BotChannel = {
     provider: "telegram",

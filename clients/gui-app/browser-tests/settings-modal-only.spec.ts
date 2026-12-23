@@ -165,7 +165,7 @@ test.describe("desktop window", () => {
       .getByRole("button", { name: "Save" })
       .boundingBox();
     if (!keyBox || !saveBox) throw new Error("Missing API key editor");
-    expect(keyBox.y + keyBox.height).toBeLessThanOrEqual(saveBox.y);
+    expect(keyBox.x + keyBox.width).toBeLessThanOrEqual(saveBox.x);
     const sectionBox = await section.boundingBox();
     const panelBox = await account.boundingBox();
     if (!sectionBox || !panelBox)

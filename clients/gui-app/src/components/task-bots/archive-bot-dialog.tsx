@@ -29,7 +29,7 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
- * How long Stop & archive waits for what it stopped to go idle before it
+ * How long Stop and archive bot waits for what it stopped to go idle before it
  * archives: the host refuses to archive a chat it still reports as working.
  */
 const STOPPED_IDLE_WAIT_MS = 10_000;
@@ -222,7 +222,8 @@ export function ArchiveBotDialog(props: {
       title={`Archive ${botName}?`}
       description={groupSentence(busy, threads.length + agents.length)}
       cascadeSummary={null}
-      actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
+      actionLabel={busy.length > 0 ? "Stop and archive bot" : "Archive bot"}
+      tone={busy.length > 0 ? "danger" : "neutral"}
       isPending={archive.isPending}
       blockedReason={null}
       onConfirm={() => {

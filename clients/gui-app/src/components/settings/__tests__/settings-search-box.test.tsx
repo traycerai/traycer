@@ -93,7 +93,7 @@ describe("<SettingsSearch /> keyboard exposure", () => {
       name: "Settings search results",
     });
     expect(combobox().getAttribute("aria-controls")).toBe(listbox.id);
-    expect(listbox.textContent).toContain("Nothing in settings matches");
+    expect(listbox.textContent).toContain("No settings match");
   });
 });
 

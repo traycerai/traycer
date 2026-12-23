@@ -3138,15 +3138,11 @@ function WorktreeSelectionControl(props: {
       }
       data-testid="worktree-row-select"
       className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
-        worktreeSelectionCheckboxVisibility({
-          isSelected: props.selected,
-          canSelect: props.canSelect,
-        }),
-        props.canSelect ? "cursor-pointer" : "cursor-not-allowed",
+        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        props.canSelect ? "cursor-pointer" : "cursor-not-allowed opacity-50",
         props.selected && props.canSelect
           ? "border-foreground/70 bg-foreground text-background"
-          : "border-border bg-background text-transparent hover:border-foreground",
+          : "border-control-border bg-background text-transparent hover:border-foreground",
       )}
       onClick={(event) => {
         event.stopPropagation();
@@ -3943,19 +3939,6 @@ function removeSelectedWorktrees(
     next.delete(target.worktreePath);
   }
   return next ?? selectedPaths;
-}
-
-// Checkboxes are ALWAYS rendered (no selection mode) - subtle by default, full
-// once the row is hovered/focused or the box is checked. Standard list pattern.
-function worktreeSelectionCheckboxVisibility(args: {
-  readonly isSelected: boolean;
-  readonly canSelect: boolean;
-}): string {
-  if (args.isSelected && args.canSelect) return "opacity-100";
-  if (args.canSelect) {
-    return "opacity-40 group-hover/worktree-row:opacity-100 focus-visible:opacity-100";
-  }
-  return "opacity-40 group-hover/worktree-row:opacity-70 focus-visible:opacity-70";
 }
 
 function branchLabel(entry: WorktreeHostEntry): string {

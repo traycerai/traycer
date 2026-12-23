@@ -210,7 +210,7 @@ describe("RoutingModelPicker", () => {
     // Unchanged, so there is nothing to save.
     expect(
       screen
-        .getByRole("button", { name: "Use this pattern" })
+        .getByRole("button", { name: "Current pattern" })
         .hasAttribute("disabled"),
     ).toBe(true);
 

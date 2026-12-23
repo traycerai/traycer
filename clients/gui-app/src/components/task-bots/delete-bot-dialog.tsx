@@ -84,7 +84,7 @@ export function DeleteBotDialog(props: {
       title={`Delete ${botName}?`}
       description={`${goesWithIt(offer.threads, offer.workers)} This can't be undone.`}
       cascadeSummary={null}
-      actionLabel="Delete"
+      actionLabel="Delete bot"
       isPending={deletion.mutation.isPending}
       blockedReason={offer.refusal ?? blockedReason}
       onConfirm={confirm}
@@ -141,8 +141,8 @@ function goesWithIt(threads: number, workers: number): string {
     ...(workers > 0 ? [countOf(workers, "worker")] : []),
   ];
   return parts.length === 0
-    ? "It is deleted for good. It has no threads or workers."
-    : `It is deleted for good, with its ${parts.join(" and ")}.`;
+    ? "The bot and its messages are deleted."
+    : `The bot, its ${parts.join(" and ")} and all their messages are deleted.`;
 }
 
 function countOf(n: number, noun: string): string {

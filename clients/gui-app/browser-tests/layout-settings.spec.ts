@@ -27,7 +27,7 @@ test.describe.configure({ mode: "default" });
 //  - every setting does something ("every setting changes the app column"):
 //    `layout-settings-effect-sweep.test.tsx` writes each value through its real
 //    setter and renders the production app column;
-//  - which area a pick shows, the rail's arrow keys, the changed dots and the
+//  - which area a pick shows, the tabs' arrow keys, the changed dots and the
 //    changed area's ", changed" words on the select, a revert's focus, the
 //    landing's flash mark: `layout-settings-panel.test.tsx`;
 //  - every chevron opens content: `surface-section-disclosure.test.tsx`;
@@ -45,7 +45,7 @@ test.describe.configure({ mode: "default" });
 
 const PANE = "[data-fixture-settings-pane]";
 const ACTIVE_PANEL = `${PANE} [role="tabpanel"]:not([hidden])`;
-const RAIL = `${PANE} [role="tablist"][aria-label="Layout areas"]`;
+const TABS = `${PANE} [role="tablist"][aria-label="Layout areas"]`;
 
 const AREAS = [
   "Presets",
@@ -63,7 +63,7 @@ const PHONE = { width: 600, height: 760 } as const;
 
 // ── Finding things ──────────────────────────────────────────────────────────
 
-/** An area's tab in the rail; its name carries ", changed" for a changed area. */
+/** An area's tab; its name carries ", changed" for a changed area. */
 function areaTab(page: Page, label: AreaLabel): Locator {
   return page.locator(PANE).getByRole("tab", { name: new RegExp(`^${label}`) });
 }
@@ -78,8 +78,8 @@ function activePanel(page: Page): Locator {
 
 /**
  * Back to the fixture's own layout, the pane at its own height, nothing
- * focused and no list open, with `label` picked in the rail. It takes the
- * desktop window first: a phone width draws no rail to pick from.
+ * focused and no list open, with `label` picked in the tab row. It takes the
+ * desktop window first: a phone width draws no tabs to pick from.
  */
 async function prepareSettings(
   canvas: {
@@ -134,13 +134,13 @@ interface FitReport {
   readonly header: ReadonlyArray<string>;
   readonly card: ReadonlyArray<string>;
   readonly ellipsized: ReadonlyArray<string>;
-  readonly rail: boolean;
+  readonly tabs: boolean;
   readonly select: boolean;
 }
 
 /**
  * The header's and the card's overflow, each ellipsized text and which of the
- * rail and the select the width draws. A preset's miniature is a picture of the
+ * tab row and the select the width draws. A preset's miniature is a picture of the
  * app, scaled down: its text is drawn as texture, not read, so it is exempt.
  */
 async function readPanelFit(page: Page): Promise<FitReport> {
@@ -148,19 +148,21 @@ async function readPanelFit(page: Page): Promise<FitReport> {
     const shell = document.querySelector("[data-settings-panel-shell]");
     const header = shell?.querySelector("header");
     const card = shell?.querySelector("[data-settings-panel-body]");
-    const railNav = shell?.querySelector('nav[aria-label="Layout areas"]');
-    if (!shell || !header || !card || !railNav) {
-      throw new Error(
-        "the settings panel's shell, header, card or rail is missing",
-      );
+    if (!shell || !header || !card) {
+      throw new Error("the settings panel's shell, header or card is missing");
     }
     const visible = (node: Element): boolean =>
       node.getClientRects().length > 0 &&
       getComputedStyle(node).visibility !== "hidden";
     const named = (node: Element): string =>
       (node.getAttribute("aria-label") ?? node.textContent).trim().slice(0, 50);
-    const wide = (root: Element, limit: DOMRect): string[] =>
+    const wide = (
+      root: Element,
+      limit: DOMRect,
+      exempt: string | null,
+    ): string[] =>
       [root, ...root.querySelectorAll("*")]
+        .filter((node) => exempt === null || !node.matches(exempt))
         .filter(visible)
         .filter((node) => {
           const box = node.getBoundingClientRect();
@@ -180,10 +182,18 @@ async function readPanelFit(page: Page): Promise<FitReport> {
     return {
       pageOverflow:
         scrolling !== null && scrolling.scrollWidth > window.innerWidth,
-      header: wide(header, header.getBoundingClientRect()),
-      card: wide(card, card.getBoundingClientRect()),
+      header: wide(header, header.getBoundingClientRect(), null),
+      // An area's scroll box reaches through the page's margin, so its scrollbar
+      // sits at the pane's edge: what it holds is measured, not the box.
+      card: wide(
+        card,
+        card.getBoundingClientRect(),
+        "[data-settings-area-body]",
+      ),
       ellipsized,
-      rail: visible(railNav),
+      tabs: [...shell.querySelectorAll('[aria-label="Layout areas"]')].some(
+        visible,
+      ),
       select: [...shell.querySelectorAll('[aria-label="Layout area"]')].some(
         visible,
       ),
@@ -220,7 +230,7 @@ test.describe("the page alone at a desktop width and a phone width", () => {
       expect(fit.card, `${label}: overflows the card`).toEqual([]);
       expect(fit.ellipsized, `${label}: ellipsized text`).toEqual([]);
       const desktop = size === DESKTOP;
-      expect(fit.rail, `${label}: the rail is drawn`).toBe(desktop);
+      expect(fit.tabs, `${label}: the tab row is drawn`).toBe(desktop);
       expect(fit.select, `${label}: the select is drawn`).toBe(!desktop);
     });
   }
@@ -228,10 +238,9 @@ test.describe("the page alone at a desktop width and a phone width", () => {
 
 // ── A short desktop pane ────────────────────────────────────────────────────
 
-// The desktop Settings modal in a wide, short window (H2 #2): the rail is
-// taller than the card leaves it, so it scrolls, and every area can be wheeled
-// or scrolled into view and picked with the pointer. Its rows keep their height
-// rather than squeezing to fit.
+// The desktop Settings modal in a wide, short window (H2 #2): the page above
+// the areas takes much of the height, and every area can still be picked with
+// the pointer.
 const SHORT_WINDOW = { width: 1440, height: 450 } as const;
 
 async function prepareShortPane(
@@ -248,94 +257,49 @@ async function prepareShortPane(
   await nextFrames(canvas.page, 2);
 }
 
-/** Whether a tab is inside both the card and the rail, and is what a click on its centre hits. */
+/** Whether a tab is inside the pane, and is what a click on its centre hits. */
 async function tabIsReachable(tab: Locator): Promise<boolean> {
   return tab.evaluate((node) => {
-    const card = document.querySelector("[data-settings-panel-body]");
-    const rail = node.closest('[role="tablist"]');
-    if (card === null || rail === null) return false;
-    const within = (box: DOMRect): boolean => {
-      const own = node.getBoundingClientRect();
-      return own.top >= box.top - 0.5 && own.bottom <= box.bottom + 0.5;
-    };
+    const pane = node.closest("[data-fixture-settings-pane]");
+    if (pane === null) return false;
+    const box = pane.getBoundingClientRect();
     const own = node.getBoundingClientRect();
     const hit = document
       .elementFromPoint(own.left + own.width / 2, own.top + own.height / 2)
       ?.closest('[role="tab"]');
     return (
-      within(card.getBoundingClientRect()) &&
-      within(rail.getBoundingClientRect()) &&
+      own.top >= box.top - 0.5 &&
+      own.bottom <= box.bottom + 0.5 &&
+      own.right <= box.right + 0.5 &&
       hit === node
     );
   });
 }
 
 test.describe("a short desktop pane (1440x450)", () => {
-  test("keeps every area row its height rather than squeezing it", async ({
-    settingsPage,
-  }) => {
+  test("keeps the areas on one line", async ({ settingsPage }) => {
     const { page } = settingsPage;
     await prepareShortPane(settingsPage);
 
-    const shape = await page.locator(RAIL).evaluate((rail) => ({
-      room: rail.parentElement?.clientHeight ?? 0,
-      content: rail.scrollHeight,
-      heights: [...rail.querySelectorAll('[role="tab"]')].map((tab) =>
-        Math.round(tab.getBoundingClientRect().height),
-      ),
-    }));
+    const tops = await page
+      .locator(`${TABS} [role="tab"]`)
+      .evaluateAll((tabs) =>
+        tabs.map((tab) => Math.round(tab.getBoundingClientRect().top)),
+      );
 
-    expect(
-      new Set(shape.heights).size,
-      `the rows differ in height: ${JSON.stringify(shape.heights)}`,
-    ).toBe(1);
-    expect(
-      shape.heights[0],
-      `the rows are squeezed: ${JSON.stringify(shape.heights)}`,
-    ).toBeGreaterThanOrEqual(28);
-    // Without this the rows would pass by fitting, and prove nothing.
-    expect(
-      shape.content,
-      `the rail fits (${shape.content} in ${shape.room}), so this case proves nothing`,
-    ).toBeGreaterThan(shape.room);
-  });
-
-  test("a wheel over the rail brings the last area into view", async ({
-    settingsPage,
-  }) => {
-    const { page } = settingsPage;
-    await prepareShortPane(settingsPage);
-    const last = page.locator(`${RAIL} [role="tab"]`).last();
-    expect(
-      await tabIsReachable(last),
-      "the last area is already reachable, so the wheel proves nothing",
-    ).toBe(false);
-    const box = await page.locator(RAIL).boundingBox();
-    if (box === null) throw new Error("the rail has no box");
-
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.wheel(0, 600);
-
-    await expect
-      .poll(async () => tabIsReachable(last), {
-        message: "a wheel over the rail does not bring Status bar into view",
-      })
-      .toBe(true);
+    expect(tops).toHaveLength(AREAS.length);
+    expect(new Set(tops).size, `the tabs wrap: ${tops.join(", ")}`).toBe(1);
   });
 
   for (const label of AREAS) {
-    test(`${label} can be scrolled into view and picked with the pointer`, async ({
+    test(`${label} can be picked with the pointer`, async ({
       settingsPage,
     }) => {
       const { page } = settingsPage;
       await prepareShortPane(settingsPage);
       const tab = areaTab(page, label);
 
-      await tab.scrollIntoViewIfNeeded();
-      expect(
-        await tabIsReachable(tab),
-        `${label} cannot be scrolled into view`,
-      ).toBe(true);
+      expect(await tabIsReachable(tab), `${label} is out of reach`).toBe(true);
       await tab.click();
 
       await expect(activePanel(page)).toHaveAttribute("aria-label", label);
@@ -343,7 +307,7 @@ test.describe("a short desktop pane (1440x450)", () => {
   }
 });
 
-// ── Below `md` the rail is a select ─────────────────────────────────────────
+// ── Below `md` the tab row is a select ─────────────────────────────────────────
 
 // Operated as a person would: opened with the pointer, an item picked (H2
 // #4). What the trigger and the open list SAY about changed areas is the
@@ -396,8 +360,8 @@ test.describe("below md, the area select", () => {
 const PROVIDERS_PAGE_QUERY =
   "settings=1&pane=full&panel=providers&account=1&hosts=1&readings=both";
 
-test.describe("the Providers page's rail", () => {
-  test("shows the provider list, then its detail, across phone and desktop widths", async ({
+test.describe("the Providers page's switcher", () => {
+  test("keeps the picked provider and its unsaved edit across phone and desktop widths", async ({
     browser,
     baseURL,
   }) => {
@@ -416,9 +380,8 @@ test.describe("the Providers page's rail", () => {
         `${fixture("layout-editor-canvas")}?${PROVIDERS_PAGE_QUERY}`,
       );
       await page.waitForFunction("window.__layoutCanvasProbe?.ready === true");
-      const rail = page.locator(`${PANE} nav[aria-label="Providers"]`);
-      await expect(rail).toHaveCount(1);
-      await expect(rail).toBeHidden();
+      const switcher = page.getByTestId("provider-switcher");
+      await expect(switcher).toHaveCount(0);
       await expect(
         page.getByRole("combobox", { name: "Provider" }),
       ).toHaveCount(0);
@@ -445,11 +408,16 @@ test.describe("the Providers page's rail", () => {
       await page.setViewportSize(DESKTOP);
       await expect(page.getByTestId("providers-phone-back")).toBeHidden();
       await expect(apiKey).toHaveValue("unsaved phone edit");
+      await expect(switcher).toContainText("Claude Code");
+      await switcher.click();
+      const list = page.getByRole("listbox", { name: "Providers" });
       await expect(
-        rail.getByRole("textbox", { name: "Search providers" }),
-      ).toBeVisible();
-      const selected = rail.getByRole("button", { name: /^Claude Code/ });
-      await expect(selected).toHaveAttribute("aria-current", "true");
+        list.getByRole("option", { name: /^Claude Code/ }),
+      ).toHaveAttribute("aria-current", "true");
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(switcher).toBeFocused();
+      await expect(apiKey).toHaveValue("unsaved phone edit");
       await page.setViewportSize(PHONE);
       await expect(page.getByTestId("providers-phone-back")).toBeVisible();
       await expect(apiKey).toHaveValue("unsaved phone edit");
@@ -469,25 +437,25 @@ interface AreaGeometry {
   readonly pane: number;
   readonly body: number;
   readonly overflows: boolean;
-  readonly railTop: number;
+  readonly tabsTop: number;
   readonly headerTop: number;
 }
 
-/** An area's scroll box and its place against the rail and its own header. */
+/** An area's scroll box and its place against the tab row and its own top. */
 async function readAreaGeometry(page: Page): Promise<AreaGeometry> {
   return page.evaluate(() => {
     const pane = document.querySelector("[data-fixture-settings-pane]");
     const panel = pane?.querySelector('[role="tabpanel"]:not([hidden])');
-    const body = panel?.querySelector("[data-layout-area-body]");
-    const rail = pane?.querySelector('[aria-label="Layout areas"]');
-    if (!pane || !panel || !body || !rail) {
-      throw new Error("the settings pane, its area or its rail is missing");
+    const body = panel?.querySelector("[data-settings-area-body]");
+    const tabs = pane?.querySelector('[aria-label="Layout areas"]');
+    if (!pane || !panel || !body || !tabs) {
+      throw new Error("the settings pane, its area or its tabs are missing");
     }
     return {
       pane: pane.scrollTop,
       body: body.scrollTop,
       overflows: body.scrollHeight > body.clientHeight + 1,
-      railTop: rail.getBoundingClientRect().top,
+      tabsTop: tabs.getBoundingClientRect().top,
       headerTop: panel.getBoundingClientRect().top,
     };
   });
@@ -506,7 +474,7 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
   ).toBe(true);
 
   await activePanel(page)
-    .locator("[data-layout-area-body]")
+    .locator("[data-settings-area-body]")
     .evaluate((body) => {
       body.scrollTop = body.scrollHeight;
     });
@@ -516,8 +484,8 @@ test("the longest area scrolled to its end moves its body and nothing else", asy
   expect(scrolled.body, "the area's body did not scroll").toBeGreaterThan(0);
   expect(scrolled.pane, "the settings pane itself scrolled").toBe(0);
   expect(
-    Math.abs(scrolled.railTop - rest.railTop),
-    "the rail moved with the body",
+    Math.abs(scrolled.tabsTop - rest.tabsTop),
+    "the tabs moved with the body",
   ).toBeLessThanOrEqual(1);
   expect(
     Math.abs(scrolled.headerTop - rest.headerTop),
@@ -580,7 +548,7 @@ async function readLanding(page: Page, rowSelector: string): Promise<Landing> {
       '[data-fixture-settings-pane] [role="tabpanel"]:not([hidden])',
     );
     const row = panel?.querySelector(selector);
-    const body = panel?.querySelector("[data-layout-area-body]");
+    const body = panel?.querySelector("[data-settings-area-body]");
     const area = panel?.getAttribute("aria-label") ?? null;
     if (!row || !body) {
       return { area, found: false, inView: false, scrollTop: 0 };
@@ -604,7 +572,7 @@ test.describe("a landing puts its row in view in the area it picked", () => {
       await setWindow(LANDING_WINDOW.width, LANDING_WINDOW.height, 1);
       await openAllDisclosures(page);
       await activePanel(page)
-        .locator("[data-layout-area-body]")
+        .locator("[data-settings-area-body]")
         .evaluate((body) => {
           body.scrollTop = 0;
         });

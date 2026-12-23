@@ -1,6 +1,5 @@
 import "./team-provider-profiles-test-support";
 import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
@@ -14,6 +13,10 @@ import {
 } from "./team-configuration-test-support";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
 import { cursorProviderListRow, handlers } from "./team-providers-test-support";
+import {
+  pickProvider,
+  providerOption,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 const CUSTODY_WITH_SANDBOXES =
   "Stored encrypted in Traycer's cloud. Computers running Acme receive the value, readable by their tools and agents; sandboxes use it without seeing it.";
@@ -61,11 +64,8 @@ async function renderKeyFieldFor(
   });
   admitCurrentUserToTeamWindow();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-  await userEvent.click(
-    await screen.findByRole("button", {
-      name: new RegExp(`^${providerName}`),
-    }),
-  );
+  await waitFor(() => providerOption(providerName));
+  pickProvider(providerName);
   await screen.findByLabelText("API key");
   return harness;
 }

@@ -44,8 +44,15 @@ export function hostMachineNoun(): string {
 export interface HostLifecycleOptionCopy {
   readonly mode: HostLifecycleMode;
   readonly label: string;
+  /** One line, so five choices read as a list. */
   readonly description: string;
+  /** What else the choice does, for where one choice has the room. */
+  readonly note: string;
 }
+
+/** The three modes that tie the host to the app share what they do besides. */
+const HOST_STARTS_WITH_APP_NOTE =
+  "The host starts when you open Traycer. A host you started in a terminal keeps running.";
 
 export function hostLifecycleOptionCopy(
   machine: string,
@@ -53,32 +60,33 @@ export function hostLifecycleOptionCopy(
   return [
     {
       mode: "background",
-      label: "Keep the host running in the background",
-      description: `Agents keep working after you quit Traycer. You can still connect to this ${machine} from your other devices. The host starts when you log in.`,
+      label: "Keep running in the background",
+      description: "Agents keep working after you quit Traycer.",
+      note: `You can still connect to this ${machine} from your other devices. The host starts when you log in.`,
     },
     {
       mode: "ask",
       label: "Ask me each time",
-      description:
-        "The host starts when you open Traycer. When you quit, choose whether to keep work running or stop it. A host you started in a terminal keeps running.",
+      description: "When you quit, you choose to keep work running or stop it.",
+      note: HOST_STARTS_WITH_APP_NOTE,
     },
     {
       mode: "stop-if-idle",
-      label: "Stop the host if nothing is running, otherwise ask",
-      description:
-        "The host starts when you open Traycer. When you quit, it stops if nothing is running; otherwise, you choose whether to keep work running or stop it. A host you started in a terminal keeps running.",
+      label: "Stop if idle, otherwise ask",
+      description: "Stops when nothing is running. Otherwise, you choose.",
+      note: HOST_STARTS_WITH_APP_NOTE,
     },
     {
       mode: "linked",
-      label: "Stop the host with the app",
-      description:
-        "The host starts when you open Traycer and stops when you quit, ending work running on it. A host you started in a terminal keeps running.",
+      label: "Stop with the app",
+      description: "Quitting stops the host and ends work running on it.",
+      note: HOST_STARTS_WITH_APP_NOTE,
     },
     {
       mode: "none",
       label: `Don't run a host on this ${machine}`,
-      description:
-        "Traycer connects only to remote hosts, where your agents and terminals run. No host starts when you open Traycer on this computer.",
+      description: "Agents and terminals run only on remote hosts.",
+      note: "No host starts when you open Traycer on this computer.",
     },
   ];
 }
@@ -100,22 +108,6 @@ export const HOST_LIFECYCLE_NONE_SIGNED_OUT_REASON =
  */
 export const HOST_LIFECYCLE_TASK_NOT_OWNED_REASON =
   "Unavailable while the Traycer Host task on this PC isn't confirmed as yours.";
-
-/** Short name of a mode, for the "Set to X" desired/applied line. */
-export function hostLifecycleModeName(mode: HostLifecycleMode): string {
-  switch (mode) {
-    case "background":
-      return "Background";
-    case "ask":
-      return "Ask";
-    case "stop-if-idle":
-      return "Stop if idle";
-    case "linked":
-      return "Linked";
-    case "none":
-      return "No local host";
-  }
-}
 
 export const HOST_LIFECYCLE_PENDING_RESTART_HOST = "restart the host to apply";
 export const HOST_LIFECYCLE_PENDING_RESTART_APP = "takes effect at next launch";
@@ -324,7 +316,7 @@ export const HOST_NONE_CONFIRM_STOP_LABEL = "Stop host";
  * refuses the stop (`not-service-run`), so this form offers no Stop and says
  * the terminal host is left alone.
  */
-export const HOST_NONE_CONFIRM_TITLE_FOREGROUND = "Switch to No local host?";
+export const HOST_NONE_CONFIRM_TITLE_FOREGROUND = "Run without a local host?";
 export const HOST_NONE_CONFIRM_DESCRIPTION_FOREGROUND =
   "A host started in a terminal is running. Traycer won't stop it: it keeps running until you stop it there. From the next launch, Traycer connects only to remote hosts.";
 export const HOST_NONE_CONFIRM_SWITCH_LABEL = "Switch";

@@ -192,7 +192,17 @@ function EnvironmentGroup(
     </EnvironmentDirectoryAction>
   );
   return (
-    <>
+    <div
+      data-settings-environment-switcher
+      className={cn(
+        "flex flex-col gap-1",
+        // Held at the sidebar's bottom edge while its own place is further
+        // down the list: which environment the pages are about is never out of
+        // reach.
+        !mobile &&
+          "sticky bottom-0 z-10 -mx-4 bg-background px-4 pb-1 shadow-[0_-0.75rem_0.75rem_-0.25rem_var(--background)]",
+      )}
+    >
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-x-1 px-3">
         <h2 className="font-medium text-ui-xs text-muted-foreground">
           {props.label}
@@ -241,7 +251,7 @@ function EnvironmentGroup(
       {status.moved === null ? null : (
         <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
       )}
-    </>
+    </div>
   );
 }
 

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { HostSettingsDisclosure } from "./host-settings-disclosure";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -82,16 +83,37 @@ function presentText(value: string | null): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function sessionDisplayLine(session: UserSessionListItem): string {
+/** What is known of a session besides its name, or `null` for nothing. */
+function sessionDisplayLine(session: UserSessionListItem): string | null {
   const version = presentText(session.appVersion);
   const parts = [
-    presentText(session.displayLabel),
     presentText(session.platform),
     version === null ? null : `App ${version}`,
     // Coarse place is the strongest "is this me?" signal on the row.
     presentText(session.location),
   ].filter((part): part is string => part !== null);
-  return parts.length === 0 ? "Session details unavailable" : parts.join(" / ");
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** Enough of a session's own id to tell two unnamed ones apart. */
+function sessionReference(session: UserSessionListItem): string {
+  return session.familyId.replace(/[^a-z0-9]/gi, "").slice(-4);
+}
+
+/** The computer or browser it is on; its reference where neither is known. */
+function sessionTitle(session: UserSessionListItem): string {
+  return (
+    presentText(session.displayLabel) ??
+    `Unnamed session ${sessionReference(session)}`
+  );
+}
+
+/** The day alone names many sessions, so the time is said with it. */
+function createdAtText(value: string): string {
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp)
+    ? "Created at an unknown time"
+    : `Created ${formatSettingsDate(timestamp, true)}`;
 }
 
 function formatRelativeTime(value: string): string {
@@ -131,7 +153,7 @@ function sessionTimelineLine(
   session: UserSessionListItem,
   pending: boolean,
 ): string {
-  const created = `Created ${formatRelativeTime(session.createdAt)}`;
+  const created = createdAtText(session.createdAt);
   const status = pending ? "Signing out" : sessionStatusLine(session);
   return `${created} · ${status}`;
 }
@@ -194,6 +216,7 @@ export function DevicesSessionsPanel() {
     () => sortSessions(query.data?.sessions ?? []),
     [query.data?.sessions],
   );
+  const signedOutSessions = sessions.filter((session) => session.revoked);
   const loading = query.isPending && query.fetchStatus !== "idle";
   const actionBusy =
     activeSessionFamilyId !== null ||
@@ -322,17 +345,31 @@ export function DevicesSessionsPanel() {
         description="Review where your account is signed in and remove access you no longer recognize."
       >
         <div className="flex flex-col">
-          <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <h2 className="text-ui font-medium">Signed-in sessions</h2>
-              <p className="wrap-anywhere text-ui-xs text-muted-foreground">
-                Browser, desktop, CLI, extension, and host access for this
-                account.
-              </p>
-            </div>
+          <div className="min-w-0 space-y-1 border-b border-border/60 px-5 py-4">
+            <h2 className="text-ui font-medium">Signed-in sessions</h2>
+            <p className="wrap-anywhere text-ui-xs text-muted-foreground">
+              Browser, desktop, CLI, extension, and host access for this
+              account.
+            </p>
+          </div>
+
+          <DevicesSessionsBody
+            signedIn={signedIn}
+            loading={loading}
+            isError={query.isError}
+            sessions={sessions.filter((session) => !session.revoked)}
+            actionBusy={actionBusy}
+            activeSessionFamilyId={activeSessionFamilyId}
+            actionError={actionError}
+            onRevokeSession={handleRevokeSession}
+          />
+          <div className="flex flex-col gap-3 border-t border-border/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="min-w-0 text-ui-xs text-muted-foreground">
+              Signs out every session on this account, this one included.
+            </p>
             <Button
               type="button"
-              variant="outline"
+              variant="destructive"
               size="sm"
               disabled={!signedIn || actionBusy}
               onClick={() => void handleRevokeAll()}
@@ -348,17 +385,26 @@ export function DevicesSessionsPanel() {
               ) : null}
             </Button>
           </div>
-
-          <DevicesSessionsBody
-            signedIn={signedIn}
-            loading={loading}
-            isError={query.isError}
-            sessions={sessions}
-            actionBusy={actionBusy}
-            activeSessionFamilyId={activeSessionFamilyId}
-            actionError={actionError}
-            onRevokeSession={handleRevokeSession}
-          />
+          {signedIn && signedOutSessions.length > 0 ? (
+            <div className="border-t border-border/60">
+              <HostSettingsDisclosure
+                label={`Signed out · ${signedOutSessions.length}`}
+                defaultOpen={false}
+              >
+                <ul className="-mx-5 -my-4 divide-y divide-border/60">
+                  {signedOutSessions.map((session) => (
+                    <SessionRow
+                      key={session.familyId}
+                      session={session}
+                      actionBusy={actionBusy}
+                      activeSessionFamilyId={activeSessionFamilyId}
+                      onRevokeSession={handleRevokeSession}
+                    />
+                  ))}
+                </ul>
+              </HostSettingsDisclosure>
+            </div>
+          ) : null}
         </div>
       </SettingsPanelShell>
       <StepUpChallengeDialog
@@ -399,7 +445,7 @@ function DevicesSessionsBody(props: {
     return (
       <div className="flex items-start gap-3 px-5 py-6 text-ui-sm text-destructive">
         <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-        <span>Couldn&apos;t load your sessions. Retrying...</span>
+        <span>Couldn&apos;t load your sessions. Retrying…</span>
       </div>
     );
   }
@@ -458,7 +504,8 @@ function SessionRow(props: {
   const mutation = useAuthRevokeUserSession(session.familyId);
   const pending =
     mutation.isPending || props.activeSessionFamilyId === session.familyId;
-  const disabled = session.revoked || (props.actionBusy && !pending);
+  const details = sessionDisplayLine(session);
+  const disabled = props.actionBusy && !pending;
   return (
     <li
       className={cn(
@@ -473,38 +520,46 @@ function SessionRow(props: {
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-ui-sm font-medium text-foreground">
-              {session.current ? "This session" : "Session"}
+              {sessionTitle(session)}
             </span>
+            {session.current ? (
+              <Badge variant="info">This session</Badge>
+            ) : null}
             <Badge variant="outline">{sessionClientLabel(session)}</Badge>
             {session.revoked ? <Badge variant="muted">Signed out</Badge> : null}
           </div>
-          <p className="wrap-anywhere text-ui-sm text-muted-foreground">
-            {sessionDisplayLine(session)}
-          </p>
+          {details === null ? null : (
+            <p className="wrap-anywhere text-ui-sm text-muted-foreground">
+              {details}
+            </p>
+          )}
           <p className="min-w-0 wrap-anywhere text-ui-xs text-muted-foreground">
             <Clock className="mr-1.5 inline size-3.5 align-text-bottom" />
             {sessionTimelineLine(session, pending)}
           </p>
         </div>
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="max-w-full"
-        disabled={disabled}
-        onClick={() => void props.onRevokeSession(session, mutation)}
-      >
-        <LogOut className="size-3.5" />
-        Sign out
-        {pending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="orbit"
-          />
-        ) : null}
-      </Button>
+      {session.revoked ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-w-full"
+          disabled={disabled}
+          aria-label={`Sign out ${sessionTitle(session)}`}
+          onClick={() => void props.onRevokeSession(session, mutation)}
+        >
+          <LogOut className="size-3.5" />
+          Sign out
+          {pending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant="orbit"
+            />
+          ) : null}
+        </Button>
+      )}
     </li>
   );
 }

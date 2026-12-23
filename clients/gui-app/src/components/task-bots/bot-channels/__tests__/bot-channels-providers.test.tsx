@@ -68,7 +68,7 @@ describe("Channels section visibility", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
 
-    await screen.findByText("Couldn't load Channels.");
+    await screen.findByText("Couldn't load channels.");
     expect(opsOf(server, "channels.list")).toHaveLength(3);
     server.state.channelsFailure = null;
     await user.click(buttonNamed("Retry"));
@@ -77,7 +77,7 @@ describe("Channels section visibility", () => {
     expect(
       within(region).getByRole("button", { name: "Connect Slack" }),
     ).not.toBeNull();
-    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    expect(screen.queryByText("Couldn't load channels.")).toBeNull();
   });
 
   it("asks to connect Slack from a bot whose environment has none, and reads no rules or options", async () => {
@@ -558,7 +558,7 @@ describe("multiple channel providers", () => {
     const region = await sectionLoaded();
     await user.click(within(region).getByRole("button", { name: "Teams" }));
     await screen.findByRole("checkbox", { name: "general" });
-    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
+    expect(screen.getByText("Couldn't load channels.")).not.toBeNull();
     await user.click(screen.getByRole("checkbox", { name: "general" }));
     await user.click(buttonNamed("Close Teams"));
     await user.click(buttonNamed("Save"));
@@ -605,7 +605,7 @@ describe("multiple channel providers", () => {
     const region = await sectionLoaded();
     await user.click(within(region).getByRole("button", { name: "Teams" }));
     await screen.findByRole("checkbox", { name: "general" });
-    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
+    expect(screen.getByText("Couldn't load channels.")).not.toBeNull();
     server.state.optionsFailureByCursor = null;
     await user.click(buttonNamed("Retry"));
     await screen.findByRole("checkbox", { name: "announcements" });

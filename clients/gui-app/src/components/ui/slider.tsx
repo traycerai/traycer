@@ -109,7 +109,7 @@ function SliderThumb({
       data-slot="slider-thumb"
       data-size={size}
       className={cn(
-        "relative block size-4 shrink-0 rounded-full border border-primary/60 bg-background shadow-sm outline-none transition-colors after:absolute after:-inset-x-1 after:-inset-y-2 after:content-[''] hover:border-primary focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:pointer-events-none data-[size=pill]:size-7 data-[size=pill]:border-2 data-[size=pill]:border-popover data-[size=pill]:bg-foreground data-[size=pill]:shadow-md data-[size=pill]:after:inset-0 data-[size=pill]:hover:border-popover",
+        "relative block size-4 shrink-0 rounded-full border border-primary/60 bg-background shadow-sm transition-colors after:absolute after:-inset-x-1 after:-inset-y-2 after:content-[''] hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[disabled]:pointer-events-none data-[size=pill]:size-7 data-[size=pill]:border-2 data-[size=pill]:border-popover data-[size=pill]:bg-foreground data-[size=pill]:shadow-md data-[size=pill]:after:inset-0 data-[size=pill]:hover:border-popover",
         className,
       )}
       {...props}

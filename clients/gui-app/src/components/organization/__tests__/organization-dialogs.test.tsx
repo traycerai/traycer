@@ -293,7 +293,9 @@ describe("organization dialogs", () => {
     serveFromCloudWithOfflineComputer();
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
     expect(
-      screen.getByText("You can inspect labels and copy them to your catalog."),
+      screen.getByText(
+        "You can see this task's labels and copy them to your own.",
+      ),
     ).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
@@ -750,9 +752,7 @@ describe("organization dialogs", () => {
 
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
 
-    expect(
-      screen.getByRole("heading", { name: "Task organization" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Task labels" })).toBeTruthy();
     expect(screen.queryByLabelText("Group")).toBeNull();
     const labelsSection = screen.getByLabelText("Labels");
     expect(labelsSection.textContent).toContain("Alice Long Collaborator Name");

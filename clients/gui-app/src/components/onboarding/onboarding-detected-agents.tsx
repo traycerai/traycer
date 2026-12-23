@@ -101,7 +101,7 @@ interface AccountLine {
 }
 
 const TERMINAL_LOGIN_DISABLED_SUBTEXT =
-  "Turn it on now. The first time you pick it, the model picker will walk you through its terminal setup.";
+  "Set up in a terminal the first time you pick it.";
 
 /**
  * Every word a PHONE row's second line can carry, in one table.
@@ -267,9 +267,12 @@ function installLabelFor(
   traycerProvider: boolean,
   hostUnavailable: boolean,
   installState: InstallState,
+  enabled: boolean,
 ): string {
   if (traycerProvider) return "Built in";
   if (hostUnavailable) return "Unavailable";
+  // The card is ticked, so "Not installed" alone would read as a mistake.
+  if (installState === "missing" && enabled) return "Turned on, not installed";
   return INSTALL_LABELS[installState];
 }
 
@@ -322,17 +325,17 @@ function providerStatusLine(
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="flex min-w-0 items-start gap-2">
         <span
           aria-hidden="true"
           className={cn(
-            "size-1.5 shrink-0 rounded-full",
+            "mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full",
             tone === "good" ? "bg-success" : "bg-foreground/30",
           )}
         />
         <span
           className={cn(
-            "min-w-0 truncate",
+            "line-clamp-2 min-w-0 text-pretty",
             tone === "good" ? "text-foreground/85" : "text-muted-foreground",
           )}
         >
@@ -342,7 +345,7 @@ function providerStatusLine(
           <>
             <Info
               aria-hidden="true"
-              className="size-3.5 shrink-0 text-muted-foreground"
+              className="mt-[calc((1lh-0.875rem)/2)] size-3.5 shrink-0 text-muted-foreground"
             />
             {/* The sentence itself stays in the accessible name - a tooltip is
                 a pointer affordance, and this is the card's whole explanation. */}
@@ -1426,6 +1429,7 @@ export function OnboardingDetectedAgents() {
       traycerProvider,
       hostUnavailable,
       installState,
+      enabled,
     );
     const installDetected =
       traycerProvider || (!hostUnavailable && installState === "detected");

@@ -157,7 +157,7 @@ export type GrammarRow<K extends RegionId> =
        * Where each example's name sits: `end` beside a small picture, `above`
        * over one wide enough to want the card's whole width.
        */
-      readonly labelPlacement: "end" | "above";
+      readonly labelPlacement: "beside" | "above";
       readonly examples: ReadonlyArray<StyleExample<K>>;
       readonly depends: RowDependency;
     }

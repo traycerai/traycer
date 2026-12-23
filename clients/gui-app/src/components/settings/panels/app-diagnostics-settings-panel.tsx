@@ -258,11 +258,14 @@ function MemoryDiagnosticsGroup(): ReactNode {
       {bridge === null ? null : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-            <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-              Captures a heap snapshot of this window for a memory report. The
-              app stops responding while the snapshot is written, and the file
-              can be several gigabytes.
-            </span>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-ui-sm text-foreground">Heap snapshot</p>
+              <p className="text-ui-xs text-muted-foreground">
+                A file of what this window holds in memory, for a memory report.
+                The app stops responding while it is written, and it can be
+                several gigabytes.
+              </p>
+            </div>
             <Button
               type="button"
               variant="outline"
@@ -393,13 +396,14 @@ function JsHeapReadout(): ReactNode {
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 px-4 py-2.5">
-        <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          Lists every JS heap in this window: the page and each worker it runs.
-          A heap snapshot covers the page only, so this is what accounts for the
-          rest. Embedder and backing sit outside the JS heap — Blink&apos;s own
-          objects, and ArrayBuffer/WebAssembly stores such as a highlighter
-          worker&apos;s regex engine.
-        </span>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <p className="text-ui-sm text-foreground">JS heaps</p>
+          <p className="text-ui-xs text-muted-foreground">
+            The memory of this page and of each worker it runs. A heap snapshot
+            covers the page only. Embedder and backing are memory outside the JS
+            heap.
+          </p>
+        </div>
         <Button
           type="button"
           variant="outline"

@@ -474,7 +474,7 @@ describe("<HostLifecycleSettingsSection /> - desired/applied status line", () =>
     renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
 
     const line = await screen.findByTestId("host-lifecycle-applied-line");
-    expect(line.textContent).toContain("Set to Linked");
+    expect(line.textContent).toContain("Set to “Stop with the app”");
     expect(line.textContent).toContain(HOST_LIFECYCLE_PENDING_RESTART_HOST);
     expect(screen.getByTestId("host-lifecycle-restart-host")).not.toBeNull();
   });
@@ -490,7 +490,7 @@ describe("<HostLifecycleSettingsSection /> - desired/applied status line", () =>
     renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
 
     const line = await screen.findByTestId("host-lifecycle-applied-line");
-    expect(line.textContent).toContain("Set to No local host");
+    expect(line.textContent).toContain(`Set to “${OPTION_COPY[4].label}”`);
     expect(line.textContent).toContain(HOST_LIFECYCLE_PENDING_RESTART_APP);
     expect(screen.queryByTestId("host-lifecycle-restart-host")).toBeNull();
   });
@@ -1245,7 +1245,7 @@ describe("<HostLifecycleSettingsSection /> - the none confirm during a foregroun
     fireEvent.click(screen.getByRole("radio", { name: OPTION_COPY[4].label }));
     const dialog = await screen.findByTestId("host-quit-dialog");
 
-    expect(dialog.textContent).toContain("Switch to No local host?");
+    expect(dialog.textContent).toContain("Run without a local host?");
     expect(dialog.textContent).toContain(
       "A host started in a terminal is running. Traycer won't stop it: it keeps running until you stop it there. From the next launch, Traycer connects only to remote hosts.",
     );
@@ -1451,7 +1451,7 @@ describe("<HostLifecycleSettingsSection /> - another Windows user's task", () =>
     // The line still says what is pending, but no restart is offered: it would
     // be refused before touching anything.
     const line = screen.getByTestId("host-lifecycle-applied-line");
-    expect(line.textContent).toContain("Set to Linked");
+    expect(line.textContent).toContain("Set to “Stop with the app”");
     expect(screen.queryByTestId("host-lifecycle-restart-host")).toBeNull();
     expect(document.body.textContent).not.toMatch(/S-1-\d/);
   });

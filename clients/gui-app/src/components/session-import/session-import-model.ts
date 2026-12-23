@@ -104,9 +104,9 @@ export const SESSION_IMPORT_SCAN_WINDOW_OPTIONS: ReadonlyArray<{
 }> = [
   { window: 1, label: "Last 24 hours" },
   { window: 7, label: "Last 7 days" },
-  { window: 14, label: "Last 2 weeks" },
+  { window: 14, label: "Last 14 days" },
   { window: 30, label: "Last 30 days" },
-  { window: null, label: "All work" },
+  { window: null, label: "All time" },
 ];
 
 export function sessionImportScanWindowLabel(
@@ -115,7 +115,7 @@ export function sessionImportScanWindowLabel(
   const option = SESSION_IMPORT_SCAN_WINDOW_OPTIONS.find(
     (candidate) => candidate.window === window,
   );
-  return option === undefined ? "All work" : option.label;
+  return option === undefined ? "All time" : option.label;
 }
 
 export interface SessionImportWizardState {

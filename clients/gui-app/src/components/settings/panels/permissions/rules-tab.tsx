@@ -806,7 +806,9 @@ function RulesSection({
           value={props.value}
           onChange={(event) => props.onChange(event.target.value)}
           disabled={props.disabled}
-          placeholder={copy.placeholder}
+          placeholder={
+            copy.placeholder === "" ? "" : `For example:\n${copy.placeholder}`
+          }
           spellCheck={false}
           font="mono"
           // The code scale: a long-form mono document that follows
@@ -989,7 +991,7 @@ function RulesFooter(props: {
  * What the footer says about the stored RECORD, not the edit.
  *
  * `readState` is consulted BEFORE `body`: on an unreadable read `body: null` is
- * evidence of nothing, and "Not set" would assert a policy does not exist
+ * evidence of nothing, and "No rules saved" would assert a policy does not exist
  * because the host could not look. A STALE read with no body cannot say "Not
  * set" either - it is the absence the host cached, not the account's state
  * now. `updatedAt: null` with a body is a cached copy, so it says "Set" and
@@ -1011,7 +1013,7 @@ function AutoPolicySummary(props: {
     return readState === "stale" ? (
       <span className={warn}>Couldn&apos;t check your rules</span>
     ) : (
-      <span className={quiet}>Not set</span>
+      <span className={quiet}>No rules saved</span>
     );
   }
   // Parsed here, so the component below only ever mounts with a real instant.

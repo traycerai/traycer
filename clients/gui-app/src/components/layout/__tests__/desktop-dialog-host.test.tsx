@@ -930,7 +930,9 @@ describe("<DesktopDialogHost />", () => {
       expect(screen.getByText(/host ready/)).not.toBeNull();
     });
 
-    const revealButtons = screen.getAllByRole("button", { name: /Reveal/i });
+    const revealButtons = screen.getAllByRole("button", {
+      name: "Show in folder",
+    });
     fireEvent.click(revealButtons[1]);
 
     await waitFor(() => {

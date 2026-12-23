@@ -337,7 +337,7 @@ function ImportLoginsRow(props: {
           onClick={onOpen}
           data-testid="settings-import-logins-trigger"
         >
-          Choose source…
+          Import…
         </Button>
       }
     />
@@ -717,7 +717,7 @@ function SavedWebsiteSessionsManager(props: {
                       requestAnimationFrame(props.onImport);
                     }}
                   >
-                    Choose source…
+                    Import…
                   </Button>
                 </div>
               </div>

@@ -230,7 +230,7 @@ export function locationDescription(
   const otherName =
     other === "usageLimits" ? "Usage limits" : "Resource monitor";
   const here = barPlacement(arrangement, region);
-  if (here.host !== "header") return "Pick where this reading is drawn.";
+  if (here.host !== "header") return "Where it shows in the window.";
   const spot =
     arrangement.tabStripPlacement === "top"
       ? "before History"

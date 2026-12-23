@@ -335,7 +335,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     await user.click(archive);
     const archiveDialog = await screen.findByRole("dialog");
     const archiveConfirm = within(archiveDialog).getByRole("button", {
-      name: "Archive",
+      name: "Archive bot",
     });
     expect(archiveConfirm.hasAttribute("disabled")).toBe(false);
     await user.click(
@@ -346,7 +346,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     await user.click(await screen.findByTestId("task-panel-bot-delete-a"));
     const deleteDialog = await screen.findByRole("dialog");
     const deleteConfirm = within(deleteDialog).getByRole("button", {
-      name: "Delete",
+      name: "Delete bot",
     });
     expect(deleteConfirm.hasAttribute("disabled")).toBe(false);
   });

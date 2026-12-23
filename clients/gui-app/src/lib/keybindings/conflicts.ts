@@ -1,5 +1,9 @@
 import { browserScopedChordLabel } from "@/lib/browser-view/reserved-chords-registration";
-import { isActionAvailable, type ActionId } from "@/lib/keybindings/actions";
+import {
+  ACTION_META,
+  isActionAvailable,
+  type ActionId,
+} from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 
 export type ConflictSeverity = "duplicate" | "os-clash";
@@ -56,7 +60,7 @@ export function findConflict(
       return {
         severity: "duplicate",
         conflictingActionId: id,
-        message: `Already bound to "${id}". Pick a different chord.`,
+        message: `Already used by “${ACTION_META[id].label}”. Press different keys.`,
       };
     }
   }
@@ -65,7 +69,7 @@ export function findConflict(
       return {
         severity: "duplicate",
         conflictingActionId: null,
-        message: `Already used by ${reserved.label}. Pick a different chord.`,
+        message: `Already used by ${reserved.label}. Press different keys.`,
       };
     }
   }

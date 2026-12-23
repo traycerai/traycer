@@ -14,6 +14,7 @@ import {
   selectComputerScope,
   settle,
 } from "./settings-cloud-sweep-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
@@ -122,8 +123,7 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     const view = await renderSection("providers");
     assertCleanCloud(view.container, true);
 
-    const rail = screen.getByRole("navigation", { name: "Providers" });
-    await user.click(within(rail).getByRole("button", { name: /Codex/i }));
+    pickProvider(/Codex/i);
     await settle();
     assertCleanCloud(view.container, true);
 

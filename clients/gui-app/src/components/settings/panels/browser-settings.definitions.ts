@@ -125,7 +125,7 @@ export const BROWSER = defineSettingsSection("browser", {
     kind: "row",
     group: "websiteSessions",
     search: { contributesTo: "page" },
-    label: "Bring in existing sessions",
+    label: "Import website sessions",
     description:
       "Choose a browser or cookie file, then review the sites before importing.",
     availableWhen: alwaysAvailable,

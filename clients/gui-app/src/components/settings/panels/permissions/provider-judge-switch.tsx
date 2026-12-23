@@ -124,7 +124,7 @@ export function ProviderJudgeSwitch(props: {
   if (!hasNativeJudge) {
     return (
       <p className={LINE_CLASSNAME} data-testid="provider-auto-judge-readonly">
-        Reviewed by Traycer&apos;s judge. Change it under Permissions.
+        Reviewed by Traycer&apos;s judge.
       </p>
     );
   }

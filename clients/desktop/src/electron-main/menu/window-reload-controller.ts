@@ -107,7 +107,7 @@ async function showNativeConfirmation(
       type: "warning",
       message: "You have unsynced changes.",
       detail: "They'll be discarded if you reload this window now.",
-      buttons: ["Discard changes and reload", "Keep open"],
+      buttons: ["Discard changes and reload", "Cancel"],
       defaultId: 1,
       cancelId: 1,
       noLink: true,

@@ -68,6 +68,12 @@ import {
   handlers as providerHandlers,
   teamProviderProfile,
 } from "@/components/settings/environment/__tests__/team-providers-test-support";
+import {
+  openProviderSwitcher,
+  providerOption,
+  pickProvider,
+  openProviderName,
+} from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 interface CapturedSaveAndNextProps {
   readonly hasField: () => boolean;
@@ -348,28 +354,25 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         "codex:connectors",
       );
     });
-    const rail = await screen.findByRole("navigation", { name: "Providers" });
+    await screen.findByTestId("provider-switcher");
+    const rail = openProviderSwitcher();
+    expect(providerOption("Codex").getAttribute("aria-current")).toBe("true");
+    expect(providerOption("OpenCode")).toBeTruthy();
     expect(
-      within(rail)
-        .getByRole("button", { name: "Codex" })
-        .getAttribute("aria-current"),
-    ).toBe("true");
-    expect(within(rail).getByRole("button", { name: "OpenCode" })).toBeTruthy();
-    expect(
-      within(rail).queryByRole("button", { name: "Claude Code" }),
+      within(rail).queryByRole("option", { name: "Claude Code" }),
     ).toBeNull();
     expect(rail.querySelector("[data-host-override-count-badge]")).toBeNull();
     expect(screen.queryByTestId("host-provider-menu-trigger")).toBeNull();
     const detail = screen.getByTestId("host-providers-tab");
-    expect(within(detail).getByText("Codex")).toBeTruthy();
+    expect(openProviderName()).toBe("Codex");
     expect(within(detail).getByText(PROVIDER_DESCRIPTIONS.codex)).toBeTruthy();
     expect(
       within(detail)
         .getByTestId("host-provider-segments")
         .getAttribute("data-variant"),
     ).toBe("line");
-    await user.click(within(rail).getByRole("button", { name: "OpenCode" }));
-    expect(within(detail).getByText("OpenCode")).toBeTruthy();
+    pickProvider("OpenCode");
+    expect(openProviderName()).toBe("OpenCode");
     expect(
       within(detail).getByText(PROVIDER_DESCRIPTIONS.opencode),
     ).toBeTruthy();
@@ -384,11 +387,11 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     ).toBeTruthy();
     const offDetail = screen.getByTestId("host-providers-tab");
     expect(offDetail.className).toContain("md:h-full");
-    expect(within(offDetail).getByText("Claude Code")).toBeTruthy();
+    expect(openProviderName()).toBe("Claude Code");
     expect(
       within(offDetail).getByText(PROVIDER_DESCRIPTIONS["claude-code"]),
     ).toBeTruthy();
-    expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
+    expect(openProviderSwitcher()).toBeTruthy();
   });
 
   it("never dials or wakes offline computers or suspended sandboxes across all 7 segments and HostVariablesTab", async () => {
@@ -4418,7 +4421,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     ).toContain("Use memories in agents started by another agent");
     expect(
       within(launchDialog).getByTestId("use-default-current").textContent,
-    ).toContain("Use a shorter skill list");
+    ).toContain("Use fewer skills");
     await user.click(
       within(launchDialog).getByRole("button", {
         name: "Use Acme’s settings on Offline Mac",

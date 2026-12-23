@@ -68,7 +68,7 @@ export function SettingsRow(props: SettingsRowProps) {
     <div
       data-settings-anchor={row.anchor ?? undefined}
       className={cn(
-        "flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-b border-border/40 last:border-b-0",
+        "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border/40 last:border-b-0",
         SETTINGS_ROW_STACK.container,
         compact ? "px-4 py-2.5" : "px-5 py-4",
       )}

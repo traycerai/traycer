@@ -33,7 +33,7 @@ export function ProviderListSearch(props: {
           type="text"
           value={props.query}
           onChange={(event) => props.onQueryChange(event.target.value)}
-          placeholder="Search"
+          placeholder={inputLabel}
           aria-label={inputLabel}
           autoComplete="off"
           spellCheck={false}

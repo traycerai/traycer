@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
-import { searchSettings } from "@/lib/settings-search/settings-search";
+import {
+  matchedDescriptionPhrase,
+  searchSettings,
+} from "@/lib/settings-search/settings-search";
 
 const soundtrackOfferedMock = vi.hoisted(() => ({ value: true }));
 
@@ -254,56 +257,44 @@ describe("settings search", () => {
     expect(labelsFor("opening behavior", DESKTOP)[0]).toBe("Opening behavior");
   });
 
-  it("distinguishes the two pages that share a name by their scope", () => {
-    // Host Diagnostics retired into the host's Diagnostics tab, so a section
-    // result for "diagnostics" is only the Application page. The host tab is
-    // a group on Hosts, not a second page.
-    const scopes = searchSettings("diagnostics", DESKTOP)
-      .filter((result) => result.entry.kind === "section")
-      .map((result) => result.scopeLabel);
-    expect(scopes).toEqual(["Application"]);
+  it("offers one page for diagnostics: the host's is a tab, not a second page", () => {
+    const pages = searchSettings("diagnostics", DESKTOP).filter(
+      (result) => result.entry.kind === "section",
+    );
+    expect(pages).toHaveLength(1);
   });
 
-  it("labels each regrouped page with the scope the sidebar files it under", () => {
-    // The scope label is read off the section's group, so a page that moves
-    // group has to move its label with it. A page result is the section-kind
-    // entry whose label is the page's own name.
-    const pageScopeFor = (
-      query: string,
-      section: string,
-      label: string,
-    ): string | undefined =>
-      searchSettings(query, DESKTOP).find(
-        (result) =>
-          result.entry.kind === "section" &&
-          result.entry.section === section &&
-          result.entry.label === label,
-      )?.scopeLabel;
+  it("shows the words of the description that matched, and nothing where the name already says it", () => {
+    const [named] = searchSettings("terminal cursor", DESKTOP);
+    expect(matchedDescriptionPhrase(named, "terminal")).toBeNull();
+    const described = {
+      ...named,
+      entry: {
+        ...named.entry,
+        label: "Session name",
+        group: null,
+        description:
+          "The name Traycer gives a session it starts in a terminal.",
+      },
+    };
+    expect(matchedDescriptionPhrase(described, "terminal")).toBe(
+      "…session it starts in a terminal.",
+    );
+  });
 
-    for (const [query, section, label] of [
-      ["Model routing", "fallback", "Model routing"],
-      ["Variables & shells", "shell", "Variables & shells"],
-      ["Agents", "agents", "Agents"],
-      ["Secrets", "secrets", "Secrets"],
-      ["Connectors", "mcp-servers", "Connectors"],
-      ["Providers", "providers", "Providers"],
-      ["Permissions", "permissions", "Permissions"],
-      ["Message review", "message-review", "Message review"],
-      ["Sandboxes", "sandboxes", "Sandboxes"],
-      ["Members", "members", "Members"],
-    ] as const) {
-      expect(pageScopeFor(query, section, label), query).toBe("Environment");
-    }
-    expect(pageScopeFor("Credits", "credits", "Credits")).toBe("Account");
-    // Worktrees retired into the host's Worktrees tab. It is not a page, so
-    // it has no section scope; the word still lands on that tab.
-    expect(pageScopeFor("Worktrees", "worktrees", "Worktrees")).toBeUndefined();
+  it("lands Worktrees, which is no page of its own, on the host's tab", () => {
+    expect(
+      searchSettings("Worktrees", DESKTOP).some(
+        (result) =>
+          result.entry.kind === "section" && result.entry.label === "Worktrees",
+      ),
+    ).toBe(false);
     expect(landingsFor("Worktrees", DESKTOP)).toContain(
       "host#host-overview-tab-worktrees",
     );
   });
 
-  it("leads a search for skills to the Skills page under Environment", () => {
+  it("leads a search for skills to the Skills page", () => {
     const page = searchSettings("skills", DESKTOP).find(
       (result) =>
         result.entry.kind === "section" &&
@@ -311,7 +302,7 @@ describe("settings search", () => {
         result.entry.label === "Skills",
     );
 
-    expect(page?.scopeLabel).toBe("Environment");
+    expect(page).toBeDefined();
   });
 
   it("finds the Members page when searching for the viewer role", () => {
@@ -703,7 +694,7 @@ describe("settings search", () => {
       for (const label of [
         "Website sessions",
         "Save website sessions on this computer",
-        "Bring in existing sessions",
+        "Import website sessions",
         "Saved website sessions",
         "In-app notifications",
         "Notification hooks",

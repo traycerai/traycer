@@ -221,7 +221,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
     held.resolve();
     server.state.removeGate = null;
     await within(dialog).findByText(
-      "Couldn't save Triggers. Save again to retry.",
+      "Couldn't save triggers. Save again to retry.",
     );
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
@@ -325,7 +325,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       held.resolve();
 
       await within(dialog).findByText(
-        "Couldn't save Triggers. Save again to retry.",
+        "Couldn't save triggers. Save again to retry.",
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       expect(saveButton().disabled).toBe(true);
@@ -396,7 +396,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       server.state.bindingsFailure = { kind: "unavailable" };
       await refreshBindings();
       const triggers = within(dialog).getByRole("region", { name: "Triggers" });
-      await within(triggers).findByText("Couldn't load Triggers.");
+      await within(triggers).findByText("Couldn't load triggers.");
       expect(triggers.getAttribute("aria-busy")).toBe("true");
       const reads = opsOf(server, "bindings.list").length;
       held.resolve();
@@ -500,7 +500,7 @@ describe("bot settings dialog stored trigger edits and removals", () => {
       if (read === "unavailable") {
         server.state.bindingsFailure = { kind: "unavailable" };
         await refreshBindings();
-        await within(triggers).findByText("Couldn't load Triggers.");
+        await within(triggers).findByText("Couldn't load triggers.");
       } else {
         await act(async () => {
           await dialogState.queryClient.invalidateQueries({

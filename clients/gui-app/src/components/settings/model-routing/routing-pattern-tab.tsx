@@ -62,10 +62,9 @@ export function RoutingPatternTab({
     chosen: patternDraft.effort,
     stored,
   });
+  const unchanged = stored !== null && stored.reasoningEffort === effort;
   const disabled =
-    pattern === "" ||
-    (listComplete && found.length === 0) ||
-    (stored !== null && stored.reasoningEffort === effort);
+    pattern === "" || (listComplete && found.length === 0) || unchanged;
   const efforts = effortUnion(found);
   const noMatch = listComplete && pattern !== "";
   const save = (): void => {
@@ -145,11 +144,17 @@ export function RoutingPatternTab({
       />
       <div className="flex shrink-0 justify-end border-t p-2">
         <Button type="button" size="sm" disabled={disabled} onClick={save}>
-          {current === null ? "Add this pattern" : "Use this pattern"}
+          {patternActionLabel(current !== null, unchanged)}
         </Button>
       </div>
     </div>
   );
+}
+
+/** A disabled button says why: the pattern shown is the one in use. */
+function patternActionLabel(replaces: boolean, unchanged: boolean): string {
+  if (unchanged) return "Current pattern";
+  return replaces ? "Use this pattern" : "Add this pattern";
 }
 
 function PatternNote(props: {

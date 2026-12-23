@@ -58,11 +58,11 @@ function renderLocalHostSidebarMeta(
   const meta = localHost.isLocalMachine ? "This computer" : null;
   if (meta === null && !canUpdate) return null;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 items-center gap-1.5">
       {meta === null ? null : (
         <span
           data-testid="settings-hosts-sidebar-meta"
-          className="text-ui-xs font-medium text-muted-foreground"
+          className="truncate text-ui-xs font-medium text-muted-foreground"
         >
           {meta}
         </span>

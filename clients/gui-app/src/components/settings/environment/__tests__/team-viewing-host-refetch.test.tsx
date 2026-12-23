@@ -1,7 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useContext } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -33,6 +32,7 @@ import {
   registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
+import { pickProvider } from "@/components/settings/panels/__tests__/provider-switcher-test-support";
 
 // A team page reads through the team's viewing host. The host list names who
 // may be viewed and polls slowly; a read the viewing host could not answer for
@@ -166,9 +166,8 @@ async function mountPage(
       </harness.Wrapper>
     ),
   });
-  await userEvent.click(
-    await screen.findByRole("button", { name: /^Claude Code/ }),
-  );
+  await screen.findByTestId("provider-switcher");
+  pickProvider("Claude Code");
   return {
     harness,
     secondAnswer,

@@ -240,8 +240,8 @@ describe("Reset layout… tracks resetWouldChange, not just the visible dot (ite
     expect(
       screen
         .getByRole("button", { name: "Reset layout…" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
 
     act(() => {
       useLayoutStore.getState().setArrangement({
@@ -254,8 +254,8 @@ describe("Reset layout… tracks resetWouldChange, not just the visible dot (ite
     expect(
       screen
         .getByRole("button", { name: "Reset layout…" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
   });
 });
 

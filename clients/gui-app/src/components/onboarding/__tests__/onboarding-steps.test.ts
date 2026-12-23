@@ -16,7 +16,7 @@ describe("onboardingStepsFor", () => {
     expect(onboardingStepsFor({ ...ALL, phone: false })).toBe(ONBOARDING_STEPS);
     expect(ONBOARDING_STEPS.map((step) => step.title)).toEqual([
       "A home for all your work.",
-      "Choose your agents.",
+      "Choose your providers.",
       "Pick up where you left off.",
     ]);
     expect(ONBOARDING_STEPS.map((step) => step.subtitle)).toEqual([

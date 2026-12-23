@@ -530,10 +530,9 @@ describe("the Profiles list", () => {
     render(<StatusBarSurface />);
 
     expect(screen.getByText("Profiles")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Hide Codex" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Hide Claude Code" }),
-    ).toBeTruthy();
+    for (const name of ["Show Codex", "Show Claude Code"]) {
+      expect(screen.getByRole("switch", { name }).ariaChecked).toBe("true");
+    }
     expect(profileRow("personal-profile")).toBeTruthy();
     expect(profileRow("work-profile")).toBeTruthy();
     // One profile is nothing to choose between.
@@ -542,13 +541,13 @@ describe("the Profiles list", () => {
     ).toBeNull();
   });
 
-  it("hides and shows a provider through its eye, writing hiddenProviders", () => {
+  it("hides and shows a provider through its switch, writing hiddenProviders", () => {
     render(<StatusBarSurface />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide Codex" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show Codex" }));
     expect(current().hiddenProviders).toEqual(["codex"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Show Codex" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show Codex" }));
     expect(current().hiddenProviders).toEqual([]);
   });
 
@@ -556,21 +555,21 @@ describe("the Profiles list", () => {
     render(<StatusBarSurface />);
 
     // Nothing checked draws one account (the first), and it cannot be hidden:
-    // its eye is disabled, and the reason beside the profile describes it.
-    const lastEye = screen.getByRole("button", { name: "Hide Terminal" });
-    expect(lastEye.hasAttribute("disabled")).toBe(true);
+    // its switch is disabled, and the reason beside the profile describes it.
+    const lastShown = screen.getByRole("switch", { name: "Show Terminal" });
+    expect(lastShown.hasAttribute("disabled")).toBe(true);
     const reason = screen.getByText(
       "One profile stays shown. Hide the provider instead.",
     );
     expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-    expect(lastEye.getAttribute("aria-describedby")).toBe(reason.id);
+    expect(lastShown.getAttribute("aria-describedby")).toBe(reason.id);
 
-    fireEvent.click(screen.getByRole("button", { name: "Show personal" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show personal" }));
     expect(current().shownProfiles).toEqual({
       [HOST_ID]: { codex: [null, "personal-profile"] },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide personal" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show personal" }));
     expect(current().shownProfiles).toEqual({ [HOST_ID]: { codex: [null] } });
   });
 

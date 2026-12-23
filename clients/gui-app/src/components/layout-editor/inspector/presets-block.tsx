@@ -69,7 +69,7 @@ import {
 
 const PRESET_CAPTIONS: Readonly<Record<LayoutPresetId, string>> = {
   default: "Full rows, standard readings.",
-  compact: "Chips, fewer readings.",
+  compact: "Smaller controls and fewer usage readings.",
   detailed: "Every reading shown.",
 };
 
@@ -140,41 +140,42 @@ export function PresetsBlock(props: {
           />
         ))}
       </div>
-      <div
-        className={cn(
-          "flex items-center justify-between gap-3 border-t border-border/40",
-          page ? "px-4 py-2.5" : "px-3.5 py-2",
-        )}
-      >
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
-            {modified ? (
-              <span
-                aria-hidden
-                data-testid="changed-dot"
-                className="size-1.5 shrink-0 rounded-full bg-info"
-              />
-            ) : null}
-            <span data-testid="preset-status-line" className="truncate">
-              {PRESET_LABELS[snapshot.basePreset]}
-              {modified ? " · Modified" : ""}
+      {/* The applied card says which preset is on; this line is what moved. */}
+      {changed ? (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-3 border-t border-border/40",
+            page ? "px-4 py-2.5" : "px-3.5 py-2",
+          )}
+        >
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
+              {modified ? (
+                <span
+                  aria-hidden
+                  data-testid="changed-dot"
+                  className="size-1.5 shrink-0 rounded-full bg-info"
+                />
+              ) : null}
+              <span data-testid="preset-status-line" className="truncate">
+                {PRESET_LABELS[snapshot.basePreset]}
+                {modified ? " · Modified" : ""}
+              </span>
             </span>
-          </span>
-          {kept > 0 ? (
-            <span
-              id={keptId}
-              data-testid="preset-kept-note"
-              className="text-pretty text-ui-xs text-muted-foreground"
-            >
-              {/* Named for what it counts: every line under Arrangement in
+            {kept > 0 ? (
+              <span
+                id={keptId}
+                data-testid="preset-kept-note"
+                className="text-pretty text-ui-xs text-muted-foreground"
+              >
+                {/* Named for what it counts: every line under Arrangement in
                   View changes - placement, order, widths, the phone footer,
                   provider choices and panels shown - none of which a preset
                   touches. */}
-              {`Presets keep your arrangement: ${String(kept)} ${kept === 1 ? "change" : "changes"} under Arrangement.`}
-            </span>
-          ) : null}
-        </span>
-        {changed ? (
+                {`Presets keep your arrangement: ${String(kept)} ${kept === 1 ? "change" : "changes"} under Arrangement.`}
+              </span>
+            ) : null}
+          </span>
           <Button
             type="button"
             variant="outline"
@@ -192,8 +193,8 @@ export function PresetsBlock(props: {
               className={cn("transition-transform", open && "rotate-90")}
             />
           </Button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       {open ? <ChangeList id={listId} snapshot={snapshot} /> : null}
       <p
         className={cn(
@@ -799,7 +800,11 @@ export function ResetLayoutButton(): ReactNode {
         type="button"
         variant="destructive"
         size="sm"
-        disabled={!resetWouldChange(snapshot)}
+        disabledReason={
+          resetWouldChange(snapshot)
+            ? undefined
+            : "Your layout matches how the app shipped"
+        }
         onClick={() => {
           setConfirming(true);
         }}

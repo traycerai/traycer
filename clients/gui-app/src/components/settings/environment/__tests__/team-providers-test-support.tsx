@@ -241,27 +241,6 @@ export function publishSettingsApi(
   });
 }
 
-export function railButton(name: string): HTMLElement {
-  const rail = screen.getByRole("navigation", { name: "Providers" });
-  return within(rail).getByRole("button", { name: new RegExp(`^${name}`) });
-}
-
-/** Name and subtitle are sibling spans, so `textContent` has no space between them. */
-export function railPieces(name: string): {
-  title: string;
-  subtitle: string | null;
-} {
-  const spans = [
-    ...railButton(name).querySelectorAll<HTMLElement>(":scope > span"),
-  ];
-  const title = accessibleName(spans[0]);
-  const subtitle =
-    spans.length < 2
-      ? null
-      : (spans[1]?.textContent ?? "").replace(/\s+/g, " ").trim();
-  return { title, subtitle };
-}
-
 /**
  * The name a role query uses. An `aria-hidden` icon's SVG title is in
  * `textContent` and is not part of the name.

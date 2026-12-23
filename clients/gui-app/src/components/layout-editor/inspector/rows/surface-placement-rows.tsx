@@ -532,7 +532,7 @@ function ToolbarStyleRow(
       label={TOOLBAR_STYLE_ROW.label}
       description={TOOLBAR_STYLE_ROW.description}
       styleKey="toolbarStyle"
-      labelPlacement="end"
+      labelPlacement="beside"
       examples={TOOLBAR_STYLE_EXAMPLES}
       regionId="model"
       values={context.values}

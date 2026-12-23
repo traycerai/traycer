@@ -1,7 +1,18 @@
 import { useId, useState } from "react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import { Search } from "lucide-react";
+import { MatchedText } from "@/components/matched-text";
+import { KEYBINDINGS } from "@/components/settings/panels/keybindings-settings.definitions";
+import { SettingsGroup } from "@/components/settings/settings-group";
+import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { NoMatchState } from "@/components/ui/empty-state";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { Switch } from "@/components/ui/switch";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ChordCaptureInput } from "@/components/settings/controls/chord-capture-input";
@@ -15,6 +26,7 @@ import {
 import { formatModifierChordForDisplay } from "@/lib/keybindings/chord";
 import { findConflict } from "@/lib/keybindings/conflicts";
 import { browserKeepsChord } from "@/lib/keybindings/shortcut-hints";
+import { shortcutMatches } from "@/lib/keybindings/shortcut-search";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -32,12 +44,49 @@ import type {
   GlobalShortcutStatus,
 } from "@/lib/windows/types";
 
-const SUB_LEADER_ACTION_IDS: ReadonlyArray<ActionId> = [
-  "epic.switch.byDigit",
-  "app.settings.section.byDigit",
+const GROUPS = KEYBINDINGS.definitions;
+
+/** The cards of in-app shortcuts, in reading order. */
+const SHORTCUT_CARDS = [
+  "tasks",
+  "tabs",
+  "splits",
+  "find",
+  "panels",
+  "open",
+  "composer",
+  "app",
+] as const;
+
+type ShortcutCard = (typeof SHORTCUT_CARDS)[number];
+
+const PANEL_ACTION_PREFIXES = [
+  "app.sidebar.",
+  "app.status-bar.",
+  "app.tabs.vertical.",
+  "app.terminal.",
+  "app.browser.",
 ];
 
-const SUB_LEADER_ACTION_SET = new Set<ActionId>(SUB_LEADER_ACTION_IDS);
+/** The card an action sits in, from the family its id names. */
+function shortcutCard(id: ActionId): ShortcutCard {
+  const inFamily = (prefix: string): boolean => id.startsWith(prefix);
+  if (inFamily("epic.") || inFamily("attention.")) return "tasks";
+  if (inFamily("tab.split.") || inFamily("group.")) return "splits";
+  if (inFamily("tab.")) return "tabs";
+  if (inFamily("tile.find.") || id === "app.chat-search.open") return "find";
+  if (PANEL_ACTION_PREFIXES.some(inFamily)) return "panels";
+  if (inFamily("app.zoom.") || id === "soundtrack.toggle") return "app";
+  if (id === "composer.drafts") return "open";
+  if (inFamily("composer.") || inFamily("model.")) return "composer";
+  return "open";
+}
+
+const SUMMON_LABEL = "Summon Traycer";
+
+/** One height for every row, whether its keys are set, unset or recording. */
+const SHORTCUT_ROW_CLASS =
+  "group/shortcut flex min-h-11 items-center justify-between gap-6 px-5 py-1.5";
 
 type SummonHotkeyMutation = UseMutationResult<
   GlobalShortcutStatus,
@@ -47,6 +96,7 @@ type SummonHotkeyMutation = UseMutationResult<
 
 export function KeybindingsSettingsPanel() {
   const [resetOpen, setResetOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const bindings = useKeybindingStore((s) => s.bindings);
   const setBinding = useKeybindingStore((s) => s.setBinding);
   const clearBinding = useKeybindingStore((s) => s.clearBinding);
@@ -63,12 +113,12 @@ export function KeybindingsSettingsPanel() {
   // window has no strip whose collapse can do anything.
   // An action this app cannot run (a desktop-only one on the mobile app) has
   // no row either.
-  const primaryActionIds = ACTION_IDS.filter(
+  const actionIds = ACTION_IDS.filter(
     (id) =>
-      !SUB_LEADER_ACTION_SET.has(id) &&
       (homeTabEnabled || id !== "app.home.open") &&
       (stripCollapsible || id !== "app.tabs.vertical.collapse") &&
-      isActionAvailable(id),
+      isActionAvailable(id) &&
+      shortcutMatches(query, ACTION_META[id].label, bindings[id]),
   );
 
   // Lifted (rather than owned by `SummonHotkeyRow`) so the "Reset all to
@@ -93,168 +143,176 @@ export function KeybindingsSettingsPanel() {
       toastFromRunnerError(error, "Couldn't update the summon shortcut."),
   });
 
+  const globalShown =
+    summonBridge !== null &&
+    shortcutMatches(
+      query,
+      SUMMON_LABEL,
+      summonStatus === null ? null : summonStatus.effectiveChord,
+    );
+
   const compact = useSettingsDensity() === "compact";
   return (
-    <section
-      className={cn(
-        "mx-auto w-full max-w-5xl",
-        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
-      )}
+    <SettingsPanelShell
+      title={KEYBINDINGS.page.label}
+      description={KEYBINDINGS.page.description}
+      bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      <h1
-        className={cn(
-          "font-semibold text-foreground",
-          compact ? "mb-4 text-title-md" : "mb-8 text-title-lg",
-        )}
-      >
-        Keybindings
-      </h1>
-      <KeybindingList
-        actionIds={primaryActionIds}
-        bindings={bindings}
-        setBinding={setBinding}
-        clearBinding={clearBinding}
-      />
-      <SubLeaderSection
-        actionIds={SUB_LEADER_ACTION_IDS}
-        bindings={bindings}
-        setBinding={setBinding}
-        clearBinding={clearBinding}
-      />
-      {summonBridge === null ? null : (
-        <GlobalShortcutsSection
-          status={summonStatus}
-          mutation={summonMutation}
-        />
-      )}
-      <div className="mt-6 flex items-center justify-end">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={summonMutation.isPending}
-          onClick={() => setResetOpen(true)}
-        >
-          Reset all to defaults…
-          {summonMutation.isPending ? (
-            <AgentSpinningDots
-              className="size-3"
-              testId="reset-keybindings-pending-indicator"
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      </div>
-      <ConfirmDestructiveDialog
-        open={resetOpen}
-        onOpenChange={setResetOpen}
-        title="Reset all shortcuts?"
-        description={
-          summonBridge === null
-            ? "Your custom shortcuts will be lost."
-            : "Your custom shortcuts will be lost. Traycer will try to turn on Summon Traycer with its default shortcut."
-        }
-        cascadeSummary={null}
-        actionLabel="Reset shortcuts"
-        isPending={false}
-        blockedReason={null}
-        onConfirm={() => {
-          resetAll();
-          if (summonBridge !== null) {
-            summonMutation.mutate({ enabled: true, chord: null });
+      <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>
+        <ShortcutSearch query={query} onQueryChange={setQuery} />
+        {SHORTCUT_CARDS.map((card) => {
+          const ids = actionIds.filter((id) => shortcutCard(id) === card);
+          return ids.length === 0 ? null : (
+            <SettingsGroup
+              key={card}
+              group={GROUPS[card]}
+              showTitle
+              tone="default"
+              dataTestId={`shortcut-card-${card}`}
+              fill={false}
+            >
+              <KeybindingList
+                actionIds={ids}
+                query={query}
+                bindings={bindings}
+                setBinding={setBinding}
+                clearBinding={clearBinding}
+              />
+            </SettingsGroup>
+          );
+        })}
+        {globalShown ? (
+          <GlobalShortcutsSection
+            status={summonStatus}
+            mutation={summonMutation}
+          />
+        ) : null}
+        {actionIds.length === 0 && !globalShown ? (
+          <NoMatchState
+            things="shortcuts"
+            query={query}
+            note={null}
+            onClear={() => setQuery("")}
+            size="panel"
+            testId="shortcuts-no-match"
+          />
+        ) : null}
+        <div className="flex items-center justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={summonMutation.isPending}
+            onClick={() => setResetOpen(true)}
+          >
+            Reset all to defaults…
+            {summonMutation.isPending ? (
+              <AgentSpinningDots
+                className="size-3"
+                testId="reset-keybindings-pending-indicator"
+                variant={undefined}
+              />
+            ) : null}
+          </Button>
+        </div>
+        <ConfirmDestructiveDialog
+          open={resetOpen}
+          onOpenChange={setResetOpen}
+          title="Reset all shortcuts?"
+          description={
+            summonBridge === null
+              ? "Your custom shortcuts will be lost."
+              : "Your custom shortcuts will be lost. Traycer will try to turn on Summon Traycer with its default shortcut."
           }
-          setResetOpen(false);
-        }}
+          cascadeSummary={null}
+          actionLabel="Reset shortcuts"
+          isPending={false}
+          blockedReason={null}
+          onConfirm={() => {
+            resetAll();
+            if (summonBridge !== null) {
+              summonMutation.mutate({ enabled: true, chord: null });
+            }
+            setResetOpen(false);
+          }}
+        />
+      </div>
+    </SettingsPanelShell>
+  );
+}
+
+function ShortcutSearch(props: {
+  readonly query: string;
+  readonly onQueryChange: (query: string) => void;
+}) {
+  return (
+    <InputGroup className="h-8 w-full">
+      <InputGroupAddon align="inline-start">
+        <Search className="size-3.5" aria-hidden />
+      </InputGroupAddon>
+      <InputGroupInput
+        type="search"
+        value={props.query}
+        onChange={(event) => props.onQueryChange(event.target.value)}
+        placeholder="Search by name or keys, such as ctrl k"
+        aria-label="Search shortcuts"
+        autoComplete="off"
+        spellCheck={false}
       />
-    </section>
+    </InputGroup>
   );
 }
 
 interface KeybindingListProps {
   readonly actionIds: ReadonlyArray<ActionId>;
+  /** The search, marked where it occurs in a name. */
+  readonly query: string;
   readonly bindings: Readonly<Record<ActionId, string | null>>;
   readonly setBinding: (id: ActionId, chord: string) => void;
   readonly clearBinding: (id: ActionId) => void;
 }
 
 function KeybindingList(props: KeybindingListProps) {
-  const { actionIds, bindings, setBinding, clearBinding } = props;
+  const { actionIds, query, bindings, setBinding, clearBinding } = props;
   const listId = useId();
   return (
-    <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40">
-      <ul className="divide-y divide-border/40">
-        {actionIds.map((id) => {
-          const meta = ACTION_META[id];
-          const chord = bindings[id];
-          // The row keeps the chord, since this is where it is changed, but
-          // says why no other surface shows it in a browser tab.
-          const keptByBrowser =
-            meta.kind === "chord" && chord !== null && browserKeepsChord(chord);
-          const noteId = keptByBrowser ? `${listId}-${id}-browser-note` : null;
-          return (
-            <li
-              key={id}
-              className="flex items-center justify-between gap-6 px-5 py-3"
-            >
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-ui-sm text-foreground">
-                  {meta.label}
-                </span>
-                {noteId === null ? null : (
-                  <span
-                    id={noteId}
-                    className="text-ui-xs text-muted-foreground"
-                  >
-                    The browser uses this key in a tab; choose another to use it
-                    here.
-                  </span>
-                )}
+    <ul className="divide-y divide-border/40">
+      {actionIds.map((id) => {
+        const meta = ACTION_META[id];
+        const chord = bindings[id];
+        // The row keeps the chord, since this is where it is changed, but
+        // says why no other surface shows it in a browser tab.
+        const keptByBrowser =
+          meta.kind === "chord" && chord !== null && browserKeepsChord(chord);
+        const noteId = keptByBrowser ? `${listId}-${id}-browser-note` : null;
+        return (
+          <li key={id} className={SHORTCUT_ROW_CLASS}>
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate text-ui-sm text-foreground">
+                <MatchedText text={meta.label} query={query} part={null} />
               </span>
-              {meta.kind === "digit" ? (
-                <DigitBindingDisplay actionId={id} chord={chord} />
-              ) : (
-                <ChordCaptureInput
-                  actionId={id}
-                  value={chord}
-                  onChange={(next) => setBinding(id, next)}
-                  onClear={() => clearBinding(id)}
-                  describedBy={noteId}
-                />
+              {noteId === null ? null : (
+                <span id={noteId} className="text-ui-xs text-muted-foreground">
+                  The browser uses this key in a tab; choose another to use it
+                  here.
+                </span>
               )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-interface SubLeaderSectionProps {
-  readonly actionIds: ReadonlyArray<ActionId>;
-  readonly bindings: Readonly<Record<ActionId, string | null>>;
-  readonly setBinding: (id: ActionId, chord: string) => void;
-  readonly clearBinding: (id: ActionId) => void;
-}
-
-function SubLeaderSection(props: SubLeaderSectionProps) {
-  return (
-    <div className="mt-8">
-      <header className="mb-3">
-        <h2 className="text-title-sm font-semibold text-foreground">
-          Sub-leader
-        </h2>
-        <p className="mt-1 text-ui-xs text-muted-foreground">
-          The primary leader switches tabs within the active task. Configure
-          shortcuts for header tabs and Settings sections below.
-        </p>
-      </header>
-      <KeybindingList
-        actionIds={props.actionIds}
-        bindings={props.bindings}
-        setBinding={props.setBinding}
-        clearBinding={props.clearBinding}
-      />
-    </div>
+            </span>
+            {meta.kind === "digit" ? (
+              <DigitBindingDisplay actionId={id} chord={chord} />
+            ) : (
+              <ChordCaptureInput
+                actionId={id}
+                value={chord}
+                onChange={(next) => setBinding(id, next)}
+                onClear={() => clearBinding(id)}
+                describedBy={noteId}
+              />
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -266,7 +324,7 @@ interface DigitBindingDisplayProps {
 function DigitBindingDisplay(props: DigitBindingDisplayProps) {
   const { actionId, chord } = props;
   if (chord === null) {
-    return <span className="text-ui-xs text-muted-foreground">Unbound</span>;
+    return <span className="text-ui-xs text-muted-foreground">None</span>;
   }
   const first = formatModifierChordForDisplay(chord, "1");
   const last = formatModifierChordForDisplay(chord, "9");
@@ -316,22 +374,17 @@ interface GlobalShortcutsSectionProps {
  */
 function GlobalShortcutsSection(props: GlobalShortcutsSectionProps) {
   return (
-    <div className="mt-8">
-      <header className="mb-3">
-        <h2 className="text-title-sm font-semibold text-foreground">
-          Global shortcuts
-        </h2>
-        <p className="mt-1 text-ui-xs text-muted-foreground">
-          Registered system-wide - fires from anywhere, even when Traycer isn't
-          focused.
-        </p>
-      </header>
-      <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40">
-        <ul className="divide-y divide-border/40">
-          <SummonHotkeyRow status={props.status} mutation={props.mutation} />
-        </ul>
-      </div>
-    </div>
+    <SettingsGroup
+      group={GROUPS.global}
+      showTitle
+      tone="default"
+      dataTestId="shortcut-card-global"
+      fill={false}
+    >
+      <ul>
+        <SummonHotkeyRow status={props.status} mutation={props.mutation} />
+      </ul>
+    </SettingsGroup>
   );
 }
 
@@ -353,9 +406,9 @@ function SummonHotkeyRow(props: SummonHotkeyRowProps) {
 
   if (status === null) {
     return (
-      <li className="flex items-center justify-between gap-6 px-5 py-3">
+      <li className={SHORTCUT_ROW_CLASS}>
         <span className="truncate text-ui-sm text-foreground">
-          Summon Traycer
+          {SUMMON_LABEL}
         </span>
       </li>
     );
@@ -372,13 +425,13 @@ function SummonHotkeyRow(props: SummonHotkeyRowProps) {
     (rejected ? "In use by another application." : null);
 
   return (
-    <li className="flex items-center justify-between gap-6 px-5 py-3">
+    <li className={SHORTCUT_ROW_CLASS}>
       <div className="flex flex-col gap-0.5">
         <span className="truncate text-ui-sm text-foreground">
-          Summon Traycer
+          {SUMMON_LABEL}
         </span>
         <span className="text-ui-xs text-muted-foreground">
-          Shows and focuses Traycer from anywhere.
+          Brings Traycer to the front from any app.
         </span>
       </div>
       <div className="flex flex-col items-end gap-1">

@@ -7,11 +7,14 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { MatchedText } from "@/components/matched-text";
+import { NoMatchState } from "@/components/ui/empty-state";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   isSettingsSearchActive,
+  matchedDescriptionPhrase,
   searchSettings,
   settingsSearchResultKey,
   type SettingsSearchResult,
@@ -122,6 +125,12 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
     navigateToSettingsSection(entry.section);
   };
 
+  const clear = (): void => {
+    onQueryChange("");
+    setHighlighted(0);
+    inputRef.current?.focus();
+  };
+
   const moveHighlight = (delta: number): void => {
     if (results.length === 0) return;
     const next =
@@ -215,7 +224,7 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
           spellCheck={false}
         />
         {query.length > 0 ? (
-          <InputGroupAddon align="inline-end">
+          <InputGroupAddon align="inline-end" className="-my-1.5">
             <InputGroupButton
               type="button"
               size="icon-xs"
@@ -227,11 +236,7 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
               // (Tab, then Enter or Space), which already has it — so the
               // click hands focus back to the input explicitly as well.
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                onQueryChange("");
-                setHighlighted(0);
-                inputRef.current?.focus();
-              }}
+              onClick={clear}
             >
               <X className="size-3.5" aria-hidden />
             </InputGroupButton>
@@ -244,6 +249,7 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
           query={query}
           results={results}
           activeIndex={activeIndex}
+          onClear={clear}
           onHighlight={setHighlighted}
           onSelect={select}
         />
@@ -260,6 +266,7 @@ function SettingsSearchResults(props: {
   readonly query: string;
   readonly results: ReadonlyArray<SettingsSearchResult>;
   readonly activeIndex: number;
+  readonly onClear: () => void;
   readonly onHighlight: (index: number) => void;
   readonly onSelect: (
     result: SettingsSearchResult,
@@ -274,9 +281,15 @@ function SettingsSearchResults(props: {
         id={props.listboxId}
         role="listbox"
         aria-label="Settings search results"
-        className="px-3 py-6 text-center text-ui-xs text-muted-foreground"
       >
-        Nothing in settings matches “{props.query.trim()}”.
+        <NoMatchState
+          things="settings"
+          query={props.query}
+          note={null}
+          onClear={props.onClear}
+          size="inline"
+          testId={undefined}
+        />
       </div>
     );
   }
@@ -293,6 +306,7 @@ function SettingsSearchResults(props: {
           key={settingsSearchResultKey(result.entry)}
           optionId={settingsSearchOptionId(props.listboxId, index)}
           result={result}
+          query={props.query}
           index={index}
           active={index === props.activeIndex}
           onHighlight={props.onHighlight}
@@ -306,6 +320,7 @@ function SettingsSearchResults(props: {
 function SettingsSearchResultRow(props: {
   readonly optionId: string;
   readonly result: SettingsSearchResult;
+  readonly query: string;
   readonly index: number;
   readonly active: boolean;
   readonly onHighlight: (index: number) => void;
@@ -314,7 +329,8 @@ function SettingsSearchResultRow(props: {
     entryMethod: LayoutEditorEntryMethod,
   ) => void;
 }): ReactNode {
-  const { result, index, active } = props;
+  const { result, query, index, active } = props;
+  const phrase = matchedDescriptionPhrase(result, query);
   return (
     <button
       id={props.optionId}
@@ -337,47 +353,58 @@ function SettingsSearchResultRow(props: {
       )}
     >
       <span className="flex w-full min-w-0 items-center gap-2 text-ui-sm">
-        <span className="min-w-0 truncate">{result.entry.label}</span>
+        <span className="min-w-0 truncate">
+          <MatchedText text={result.entry.label} query={query} part={null} />
+        </span>
         {result.entry.launch === null ? null : (
-          // Says the result is a REGION of the layout rather than a row of a
+          // Says the result opens the layout editor rather than a row of a
           // settings page, so the click that follows is not a surprise.
           <Badge variant="muted" size="xs">
-            Layout
+            Customize
           </Badge>
         )}
       </span>
       <span className="flex w-full min-w-0 items-center gap-1 text-ui-xs text-muted-foreground">
-        <Breadcrumb result={result} />
+        {phrase === null ? (
+          <Breadcrumb result={result} query={query} />
+        ) : (
+          <span className="truncate">
+            <MatchedText text={phrase} query={query} part={null} />
+          </span>
+        )}
       </span>
     </button>
   );
 }
 
 /**
- * "Application › Appearance › Typography" — the scope, the page, and the group
- * inside it.
- *
- * The scope is not decoration: two pages are both called "Diagnostics" and two
- * are both called "Notifications", and the ONLY thing that distinguishes them
- * is which of Application and Host they belong to — exactly as the rail's
- * group headings do it. Dropping the scope would leave a user choosing between
- * two identical rows.
+ * "Appearance › Typography" — the page, and the group inside it. The group is
+ * the more exact of the two, so the page gives way when the line is too short.
  */
 function Breadcrumb(props: {
   readonly result: SettingsSearchResult;
+  readonly query: string;
 }): ReactNode {
-  const { scopeLabel, sectionLabel, entry } = props.result;
-  const parts = [scopeLabel, sectionLabel, entry.group].filter(
+  const { sectionLabel, entry } = props.result;
+  const parts = [sectionLabel, entry.group].filter(
     (part): part is string => part !== null && part.length > 0,
   );
   return (
     <>
       {parts.map((part, index) => (
-        <span key={part} className="flex min-w-0 items-center gap-1">
+        <span
+          key={part}
+          className={cn(
+            "flex max-w-full min-w-0 items-center gap-1",
+            index === parts.length - 1 && "shrink-0",
+          )}
+        >
           {index === 0 ? null : (
             <ChevronRight className="size-3 shrink-0 opacity-60" aria-hidden />
           )}
-          <span className="truncate">{part}</span>
+          <span className="truncate">
+            <MatchedText text={part} query={props.query} part={null} />
+          </span>
         </span>
       ))}
     </>

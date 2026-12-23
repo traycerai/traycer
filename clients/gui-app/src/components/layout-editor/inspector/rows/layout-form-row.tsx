@@ -54,6 +54,10 @@ export function LayoutFormRow(props: {
   const { anchor, label, description, control, onRevert, stacked } = props;
   const { availability, depth } = props;
   const page = useLayoutFormHost() === "page";
+  // On the page an area's own setting starts at the card's edge, like a row of
+  // any other Settings page. The columns are the lists', which a row a list
+  // discloses (no icon) keeps, to line up under the row that opened it.
+  const icon = page && props.icon !== null ? "no-column" : props.icon;
   const gutter = useSortableRowPadding();
   const labelId = useId();
   const lineId = useId();
@@ -83,7 +87,7 @@ export function LayoutFormRow(props: {
           depth === 1 && "pl-5",
         )}
       >
-        <RowIconColumns icon={props.icon} />
+        <RowIconColumns icon={icon} />
         <RowLabelColumn
           labelId={labelId}
           lineId={lineId}
@@ -101,13 +105,15 @@ export function LayoutFormRow(props: {
         lineId={described ? lineId : null}
         className={
           stacked
-            ? cn("basis-full", controlInsetClass(props.icon, depth))
+            ? cn("basis-full", controlInsetClass(icon, depth))
             : cn("flex shrink-0 items-center", page && "max-md:ml-auto")
         }
       >
         {control}
       </RowControlGroup>
-      {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
+      {stacked || icon === "no-column" ? null : (
+        <span aria-hidden className="size-3.5 shrink-0" />
+      )}
     </div>
   );
 }

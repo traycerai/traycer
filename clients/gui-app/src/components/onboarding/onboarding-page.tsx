@@ -497,6 +497,9 @@ function OnboardingTour(props: {
       return;
     if (event.key === "ArrowRight" || event.key === "Enter") {
       event.preventDefault();
+      // The main button is the wizard's Import here. A key pressed at nothing
+      // must not leave the tour past it.
+      if (isLastStep && skipImport) return;
       advance();
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
@@ -791,7 +794,10 @@ function TourHeader(props: {
           activeIndex={activeIndex}
           showLabel={!phone}
         />
-        {phone ? null : <TourSkip label="Skip intro" onSkip={onSkip} />}
+        {/* The last act's own footer has the way out. */}
+        {phone || activeIndex === steps.length - 1 ? null : (
+          <TourSkip label="Skip intro" onSkip={onSkip} />
+        )}
       </div>
       {phone ? (
         <div className="onboarding-header-aside onboarding-header-slot--trail flex items-center">
@@ -1015,18 +1021,21 @@ function OnboardingAdvanceButton(props: {
       )}
     >
       {props.label}
+      {/* No key on the quiet button: Enter belongs to the main one. */}
       {/* The cap rides the button's own foreground: these are plain
           `.onboarding-button` elements, so `Kbd`'s in-Button rules - the ones
           that keep a cap readable on a filled primary - never fire here. */}
-      <ShortcutHint>
-        <Kbd
-          aria-hidden="true"
-          variant="inherit"
-          className="hidden md:inline-flex"
-        >
-          ↵
-        </Kbd>
-      </ShortcutHint>
+      {props.quiet ? null : (
+        <ShortcutHint>
+          <Kbd
+            aria-hidden="true"
+            variant="inherit"
+            className="hidden md:inline-flex"
+          >
+            ↵
+          </Kbd>
+        </ShortcutHint>
+      )}
     </button>
   );
 }

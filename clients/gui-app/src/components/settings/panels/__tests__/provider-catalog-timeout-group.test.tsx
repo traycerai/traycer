@@ -250,7 +250,9 @@ function pressedLabels(): ReadonlyArray<string> {
 }
 
 function sameForAllSwitch(): HTMLElement {
-  return screen.getByRole("switch", { name: "Same for all providers" });
+  return screen.getByRole("switch", {
+    name: "Use one timeout for all providers",
+  });
 }
 
 async function settled(): Promise<void> {
@@ -317,7 +319,7 @@ describe("ProviderCatalogTimeoutGroup rows", () => {
     expect(
       screen.getByText("How long to wait for the model list."),
     ).toBeTruthy();
-    expect(screen.getByText("Same for all providers")).toBeTruthy();
+    expect(screen.getByText("Use one timeout for all providers")).toBeTruthy();
     await waitFor(() => {
       expect(pressedLabels()).toEqual(["60 s"]);
     });
