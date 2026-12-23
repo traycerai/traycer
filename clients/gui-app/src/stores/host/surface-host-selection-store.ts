@@ -22,6 +22,14 @@ import {
   type PreferencePinChange,
 } from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import {
+  isWindowComposerSurfaceKey,
+  SURFACE_KEY_SEP,
+  surfaceHostKey,
+  type SurfaceKind,
+} from "@/stores/host/surface-host-key";
+
+export { isWindowComposerSurfaceKey, surfaceHostKey, type SurfaceKind };
 
 /**
  * Per-surface host pin. `null` follows the surface's derived default, falling
@@ -29,37 +37,12 @@ import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
  */
 export type SurfaceHostSelection = string | null;
 
-/**
- * Multi-instance surfaces key by instance; singletons would use a type-level
- * instance id. Sidebar panels (git-diff, file-tree, new-terminal) all use
- * the view tab id — tab ids are uuid-unique app-wide, so a tab that moves
- * windows keeps its pins. `composer` is the landing composer's placement pin,
- * keyed per WINDOW. `new-conversation` is the in-Epic
- * new-conversation modal's placement pin, keyed per EPIC: it is that Epic's
- * "last created chat's host" memory (recorded on every create, and by its
- * picker), the host analogue of the per-Epic model memory the modal already
- * keeps - see `useEpicConversationPlacement`.
- */
-export type SurfaceKind =
-  | "git-diff"
-  | "file-tree"
-  | "new-terminal"
-  | "browsers"
-  | "composer"
-  | "new-conversation";
-
-const SURFACE_KEY_SEP = "\u001f";
-
 export const BROWSER_SURFACE_WINDOW_ID = "browser";
 
 export function resolveSurfaceWindowId(windowId: string | null): string {
   return windowId !== null && windowId.length > 0
     ? windowId
     : BROWSER_SURFACE_WINDOW_ID;
-}
-
-export function surfaceHostKey(kind: SurfaceKind, instanceId: string): string {
-  return `${kind}${SURFACE_KEY_SEP}${instanceId}`;
 }
 
 /** Sidebar panel instance: the view tab id. */
@@ -96,14 +79,6 @@ export function gitDiffPanelSurfaceKey(tileRef: string): string {
 /** The landing composer's window-keyed placement pin. Accepts null so the contract matches `resolveSurfaceWindowId`. */
 export function composerSurfaceKey(windowId: string | null): string {
   return surfaceHostKey("composer", resolveSurfaceWindowId(windowId));
-}
-
-/** Whether this is the shared window stage, rather than a named draft's. */
-export function isWindowComposerSurfaceKey(surfaceKey: string): boolean {
-  return (
-    surfaceKey.startsWith(surfaceHostKey("composer", "")) &&
-    !surfaceKey.startsWith(surfaceHostKey("composer", "draft:"))
-  );
 }
 
 /**
@@ -277,7 +252,9 @@ interface SurfaceHostSelectionStoreState {
    * naming it is a pointer to nothing.
    *
    * Every surface pinned to `hostId` is cleared, not just the caller's - the
-   * host left the account for all of them at once.
+   * host left the account for all of them at once. A window's composer keeps
+   * its pin: new work must not move to another computer by itself, so its
+   * chip says the picked one is unavailable until the person picks again.
    *
    * The CALLER owns the "is it really gone" question
    * ({@link surfacePinFleetMissing}); this is the write.
@@ -501,7 +478,10 @@ export const useSurfaceHostSelectionStore =
           let removed = false;
           for (const [surfaceKey, pinnedHostId] of Object.entries(current)) {
             if (pinnedHostId === undefined) continue;
-            if (pinnedHostId === hostId) {
+            if (
+              pinnedHostId === hostId &&
+              !isWindowComposerSurfaceKey(surfaceKey)
+            ) {
               removed = true;
               continue;
             }
