@@ -16,6 +16,7 @@ import {
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { startEpicRuntimeWorkerHost } from "../epic-runtime-worker-host";
 import { createLateBoundProjectionTarget } from "../late-bound-projection-target";
+import { changedRows, noteChangedRows } from "../../changed-rows";
 import {
   createProjectionTableDecoder,
   createProjectionTableEncoder,
@@ -147,7 +148,7 @@ function projectionsIn(messages: readonly unknown[]): object[] {
 /** Encoder to decoder through the clone the worker boundary makes. */
 function createWire() {
   const { encode } = createProjectionTableEncoder();
-  const decode = createProjectionTableDecoder();
+  const decode = createProjectionTableDecoder(noteChangedRows);
   return (value: object) => {
     const encoded = encode(value);
     return { encoded, decoded: record(decode(structuredClone(encoded))) };
@@ -398,6 +399,38 @@ describe("projection table wire", () => {
         },
       },
     });
+  });
+
+  it("tells which rows it replaced while no row comes, goes or moves", () => {
+    const cross = createWire();
+    const first = publicationOf(tableOf(MANY), CHILDREN);
+    const chatsOf = (value: Publication) =>
+      record(record(cross(value).decoded.chats).byId);
+    const held = chatsOf(first);
+
+    const renamed = retitled(first.chats, "chat-7", "renamed");
+    const one = chatsOf(publicationOf(renamed, CHILDREN));
+    expect(changedRows(held, one)).toEqual(["chat-7"]);
+
+    // A row that arrives equal to the one held did not change.
+    const copied = {
+      ...renamed,
+      byId: {
+        ...renamed.byId,
+        "chat-8": structuredClone(renamed.byId["chat-8"]),
+      },
+    };
+    expect(chatsOf(publicationOf(copied, CHILDREN))).toBe(one);
+
+    const two = chatsOf(
+      publicationOf(retitled(copied, "chat-9", "renamed"), CHILDREN),
+    );
+    expect(changedRows(one, two)).toEqual(["chat-9"]);
+    // Two changes on: nothing says what differs.
+    expect(changedRows(held, two)).toBeNull();
+
+    const fewer = chatsOf(publicationOf(tableOf(MANY.slice(1)), CHILDREN));
+    expect(changedRows(two, fewer)).toBeNull();
   });
 
   it("keeps two keys on one table while they share it, and right when they stop or start", () => {

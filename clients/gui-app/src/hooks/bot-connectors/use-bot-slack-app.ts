@@ -9,16 +9,23 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type Mutation,
   type QueryClient,
   type QueryFilters,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { z } from "zod";
 import type {
   BotChannel,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import {
+  slackAppRefusalSchema,
+  type SlackAppRefusal,
+  type SlackAppState,
+} from "@traycer/protocol/environment/connector-slack-app";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   BotConnectorSettingsError,
@@ -36,6 +43,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
@@ -296,7 +304,11 @@ async function runSlackAppWrite(input: {
     }
     const queryKey = botConnectorQueryKeys.slackApp(scope, pressed.bot);
     await pressed.queryClient.cancelQueries({ queryKey, exact: true });
-    pressed.queryClient.setQueryData<SlackAppState>(queryKey, slackApp);
+    // A refusal stays with the press alone (`useConnectRefusal`), which a rename
+    // ends; the stored read would keep showing it.
+    const stored: SlackAppState =
+      slackApp.state === "none" ? { state: "none", refusal: null } : slackApp;
+    pressed.queryClient.setQueryData<SlackAppState>(queryKey, stored);
     await refreshBotConnectorReads(
       pressed.queryClient,
       otherBotReads(scope, pressed.bot),
@@ -319,6 +331,7 @@ async function runSlackAppWrite(input: {
 type SlackAppWrite =
   | {
       readonly op: "connect";
+      readonly botName: string;
       readonly connectPicture: () => Promise<void>;
       readonly stands: () => boolean;
     }
@@ -379,6 +392,47 @@ function useBotSlackAppMutation(
   });
 }
 
+const refusedConnectSchema = lazySchema(() =>
+  z.object({
+    variables: z.object({ botName: z.string() }),
+    data: z.object({
+      slackApp: z.object({
+        state: z.literal("none"),
+        refusal: slackAppRefusalSchema,
+      }),
+    }),
+  }),
+);
+
+interface RefusedConnect {
+  readonly botName: string;
+  readonly refusal: SlackAppRefusal;
+}
+
+function selectRefusedConnect(mutation: Mutation): RefusedConnect | null {
+  const parsed = refusedConnectSchema.safeParse(mutation.state);
+  if (!parsed.success) return null;
+  const { variables, data } = parsed.data;
+  return { botName: variables.botName, refusal: data.slackApp.refusal };
+}
+
+/**
+ * Why the last press made no app, while the bot keeps the name it was pressed
+ * under. The server tells most reasons only in Connect's answer, so they are
+ * taken from there and not from the reads that follow.
+ */
+function useConnectRefusal(
+  bot: ConnectorBotKey,
+  botName: string,
+): SlackAppRefusal | null {
+  const viewer = useBotConnectorViewer();
+  const lastPress = useMutationStateOf(
+    { mutationKey: botConnectorMutationKeys.writeSlackApp(viewer, bot) },
+    selectRefusedConnect,
+  ).at(-1);
+  return lastPress?.botName === botName ? lastPress.refusal : null;
+}
+
 /** A Connect answered, with no app and nothing that says why. */
 function endedWithoutReason(slackApp: SlackAppState): boolean {
   return (
@@ -402,6 +456,8 @@ export interface BotSlackApp {
   readonly own: boolean;
   readonly query: UseQueryResult<SlackAppState>;
   readonly holder: SlackAppHold | null;
+  /** Why the bot has no app, where the server said so. */
+  readonly refusal: SlackAppRefusal | null;
   /** The last press that failed, until the next one or until the app changes. */
   readonly failed: SlackAppWrite["op"] | null;
   readonly connect: (press: SlackAppConnectPress) => void;
@@ -411,6 +467,7 @@ export interface BotSlackApp {
 
 export function useBotSlackApp(args: {
   readonly bot: ConnectorBotKey;
+  readonly botName: string;
   readonly stamp: string;
   readonly canEdit: boolean;
   /** The channels read. The app is asked for beside it, unless it has no Slack. */
@@ -418,7 +475,7 @@ export function useBotSlackApp(args: {
   /** Stores the bot's picture, which the new app starts with. Never fails. */
   readonly connectPicture: () => Promise<void>;
 }): BotSlackApp {
-  const { bot, stamp, canEdit, channels, connectPicture } = args;
+  const { bot, botName, stamp, canEdit, channels, connectPicture } = args;
   const offered = Boolean(
     channels?.some((entry) => entry.provider === "slack"),
   );
@@ -430,6 +487,7 @@ export function useBotSlackApp(args: {
   );
   const mayWrite = useLiveFlag(canEdit && offered);
   const { mutateAsync } = useBotSlackAppMutation(bot, mayWrite);
+  const connectRefusal = useConnectRefusal(bot, botName);
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const [failed, setFailed] = useState<FailedSlackAppWrite | null>(null);
@@ -455,6 +513,7 @@ export function useBotSlackApp(args: {
     setFailed(null);
     const answer = await mutateAsync({
       op: "connect",
+      botName,
       connectPicture,
       stands: hold.stands,
     }).catch(() => null);
@@ -485,6 +544,10 @@ export function useBotSlackApp(args: {
     own: offered && state !== "unavailable",
     query,
     holder: slot.holder,
+    refusal:
+      query.data?.state === "none"
+        ? (query.data.refusal ?? connectRefusal)
+        : null,
     failed: failed !== null && failed.left === query.data ? failed.op : null,
     connect: (press) => {
       if (state === "sign_in") openSignIn(press);

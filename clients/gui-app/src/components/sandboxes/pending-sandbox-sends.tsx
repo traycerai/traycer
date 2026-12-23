@@ -1928,7 +1928,6 @@ function issuingCreateRow(
     setup.needsSetup(row) &&
     send?.dispatch?.status === "sending" &&
     send.request.kind !== "message" &&
-    !Object.hasOwn(send, "landingSource") &&
     pendingDispatchInFlight(send.id)
     ? row
     : null;
@@ -2074,8 +2073,11 @@ const claimSettingsReady = (
   (settings.data === undefined &&
     claimedStartCurrent(sendId, settings.episode, dispatch, row));
 
-/** Live issue-boundary settings check: live answer wins; only an unanswered read falls back to this page's claim. */
-function liveClaimSettingsReady(
+/**
+ * Live issue-boundary settings check: live answer wins; only an unanswered
+ * read falls back to this page's claim. Names what refuses, `null` when ready.
+ */
+function liveClaimSettingsStop(
   sendId: string,
   settings: {
     readonly statusNow: () => SandboxSettingsStatusNow;
@@ -2083,14 +2085,14 @@ function liveClaimSettingsReady(
   },
   dispatch: PendingSandboxSendDispatch,
   row: SandboxSummary | null,
-): boolean {
-  if (row?.guestConfigured === false) return false;
+): string | null {
+  if (row?.guestConfigured === false) return "guest-not-configured";
   const status = settings.statusNow();
-  if (status === "ready") return true;
-  return (
-    status === "pending" &&
-    claimedStartCurrent(sendId, settings.episodeNow(), dispatch, row)
-  );
+  if (status === "ready") return null;
+  if (status === "unready") return "settings-unready";
+  return claimedStartCurrent(sendId, settings.episodeNow(), dispatch, row)
+    ? null
+    : "settings-unanswered";
 }
 
 function admittedSettingsProof(
@@ -2959,7 +2961,7 @@ function PendingDispatchDriver(props: {
         dispatch={dispatch}
         client={client}
         environment={policy.environment}
-        settingsReadyNow={policy.settingsReadyNow}
+        settingsStopNow={policy.settingsStopNow}
       />
     ) : null;
   return send.request.kind === "message" ? (
@@ -3214,11 +3216,12 @@ function MarkedPendingDispatchDriver(props: {
   readonly dispatch: PendingSandboxSendDispatch;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly environment: PendingSendFacts;
-  readonly settingsReadyNow: () => boolean;
+  readonly settingsStopNow: () => string | null;
 }): ReactNode {
-  const { send, dispatch, client, environment, settingsReadyNow } = props;
+  const { send, dispatch, client, environment, settingsStopNow } = props;
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
+  const loggedStop = useRef<string | null>(null);
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   // The committed client for this host and account. A client replaced while a
   // create waits, or during its attachment upload, must not carry its frame.
@@ -3362,10 +3365,23 @@ function MarkedPendingDispatchDriver(props: {
         const reservation = capturePendingSandboxSendReservation(send.id);
         if (reservation === null) return;
         const clientCurrent = (): boolean => liveClient.current === captured;
+        const operationStop = (): string | null => {
+          if (!reservation()) return "reservation";
+          return clientCurrent() ? settingsStopNow() : "client";
+        };
         return runMarkedPendingDispatch(send, dispatch, {
           environment,
-          operationCurrent: () =>
-            reservation() && clientCurrent() && settingsReadyNow(),
+          operationCurrent: () => {
+            const stop = operationStop();
+            // One line per change of reason: the check is asked again and again.
+            if (stop !== null && stop !== loggedStop.current)
+              logLandingSendStop("dispatch-not-current", {
+                pendingId: send.id,
+                check: stop,
+              });
+            loggedStop.current = stop;
+            return stop === null;
+          },
           recordCurrent: reservation,
           create: (issueCurrent) =>
             createSandboxChat(
@@ -3405,7 +3421,7 @@ function MarkedPendingDispatchDriver(props: {
     navigateNestedFocus,
     scheduled,
     send,
-    settingsReadyNow,
+    settingsStopNow,
   ]);
   return null;
 }
@@ -3750,6 +3766,8 @@ interface PendingDispatchPolicy {
   readonly dispatchAllowed: boolean;
   readonly environment: PendingSendFacts;
   readonly settingsReadyNow: () => boolean;
+  /** What `settingsReadyNow` refuses on, for a log line; `null` when ready. */
+  readonly settingsStopNow: () => string | null;
 }
 
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
@@ -3772,30 +3790,40 @@ function usePendingDispatchLifecycle(
   const settings = useSandboxSettingsStatus(settingsRow);
   // A queued frame belongs to the episode which admitted it. A new ready
   // answer on a different registration or start cannot authorize that frame.
-  const liveSettingsReady = useRef<
+  const liveSettingsStop = useRef<
     | ((
         episode: string,
         captured: HostClient<HostRpcRegistry> | null,
-      ) => boolean)
+      ) => string | null)
     | null
   >(null);
   useLayoutEffect(() => {
-    liveSettingsReady.current = (episode, captured) =>
-      client !== null &&
-      captured === client &&
-      settingsRow !== null &&
-      (row.row !== null || pendingDispatchInFlight(send.id)) &&
-      setup.needsSetup(settingsRow) &&
-      setup.admitted(settingsRow) &&
-      settings.episode === episode &&
-      liveClaimSettingsReady(send.id, settings, dispatch, settingsRow);
+    liveSettingsStop.current = (episode, captured) => {
+      if (client === null || captured !== client) return "client-changed";
+      if (
+        settingsRow === null ||
+        (row.row === null && !pendingDispatchInFlight(send.id))
+      )
+        return "no-row";
+      if (!setup.needsSetup(settingsRow)) return "not-awake";
+      if (!setup.admitted(settingsRow)) return "not-admitted";
+      if (settings.episode !== episode) return "episode-changed";
+      return liveClaimSettingsStop(send.id, settings, dispatch, settingsRow);
+    };
     return () => {
-      liveSettingsReady.current = null;
+      liveSettingsStop.current = null;
     };
   }, [client, dispatch, row.row, send.id, settings, settingsRow]);
-  const settingsReadyNow = useCallback(
-    () => liveSettingsReady.current?.(settings.episode, client) === true,
+  const settingsStopNow = useCallback(
+    (): string | null =>
+      liveSettingsStop.current === null
+        ? "not-mounted"
+        : liveSettingsStop.current(settings.episode, client),
     [settings.episode, client],
+  );
+  const settingsReadyNow = useCallback(
+    () => settingsStopNow() === null,
+    [settingsStopNow],
   );
   useEffect(() => {
     let disposed = false;
@@ -3922,6 +3950,7 @@ function usePendingDispatchLifecycle(
     dispatchAllowed: owned && plan.effects.includes("dispatch"),
     environment,
     settingsReadyNow,
+    settingsStopNow,
   };
 }
 

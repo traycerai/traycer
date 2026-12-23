@@ -342,33 +342,121 @@ function paragraphCharacters(block: Block): string[] | undefined {
   return text === undefined ? undefined : Array.from(text);
 }
 
+/** Lists and tables have about this many letters in common by chance. */
+const CHANCE_LETTERS = 3;
+
+/** A block's kind, and the text of each paragraph or the like in it. */
+interface BlockTexts {
+  readonly kind: string;
+  readonly texts: readonly string[];
+}
+
+function blockTexts(block: Block): BlockTexts | undefined {
+  const value = block.body.values.get(block.child);
+  if (!value || !("type" in value)) return undefined;
+  if (value.isTextblock)
+    return { kind: value.type.name, texts: [value.textContent] };
+  const texts: string[] = [];
+  value.descendants((node) => {
+    if (node.isTextblock) texts.push(node.textContent);
+    return !node.isTextblock;
+  });
+  return { kind: value.type.name, texts };
+}
+
+/** How many characters of `texts` the other block still has: whole texts
+ * anywhere in it, each counted once, and the edges of a text that was changed
+ * in its place. */
+function sharedText(texts: readonly string[], other: readonly string[]) {
+  const whole = new Map<string, number>();
+  for (const text of other) whole.set(text, (whole.get(text) ?? 0) + 1);
+  return texts.reduce((total, text, index) => {
+    const characters = Array.from(text);
+    const left = whole.get(text) ?? 0;
+    if (left > 0) whole.set(text, left - 1);
+    const shared =
+      left > 0
+        ? characters.length
+        : sharedEdges(characters, Array.from(other[index] ?? ""));
+    return total + shared;
+  }, 0);
+}
+
+/** The seed as the peer side: which base blocks it lost, what this edit made
+ * of each base block, and which seed blocks hold what the writer made of one. */
+interface SeedSide {
+  readonly missing: ReadonlySet<Block>;
+  readonly edited: ReadonlyMap<Block, Block>;
+  readonly later: HeldLaterState | undefined;
+}
+
+/** How much a block is like the `peer` block, which is `near` its place or not. */
+function likeness(
+  block: BlockTexts | undefined,
+  peer: BlockTexts | undefined,
+  near: boolean,
+): number {
+  if (block === undefined || block.kind !== peer?.kind) return 0;
+  const shared = 1 + sharedText(block.texts, peer.texts);
+  // One equal item is no reason for a list or table to leave its place.
+  return near || block.texts.length === 1
+    ? shared
+    : Math.max(0, shared - CHANCE_LETTERS);
+}
+
 function gapMatches(
   base: readonly Block[],
   side: readonly Block[],
-  missing: ReadonlySet<Block> | undefined,
+  seed: SeedSide | undefined,
 ): Match[] {
   const positions = base.flatMap((block, i) =>
-    missing?.has(block) ? [] : [i],
+    seed?.missing.has(block) ? [] : [i],
   );
-  if (missing === undefined || positions.length === side.length)
+  if (seed === undefined || positions.length === side.length)
     return positions.slice(0, side.length).map((i, j) => [i, j]);
-  const basis = positions.map((i) => paragraphCharacters(base[i]));
-  if (basis.every((text) => text === undefined))
-    return positions.slice(0, side.length).map((i, j) => [i, j]);
-  const peer = side.map(paragraphCharacters);
-  // A nonexact edge score cannot exceed its base paragraph's length.
-  // One exact pair must outweigh every possible nonexact edge-score gain.
-  const exactWeight = basis.reduce(
-    (total, text) => total + (text?.length ?? 0),
+  const peer = side.map(blockTexts);
+  const basis = positions.map((i) => blockTexts(base[i]));
+  // Where the edit changed the block's kind, the seed can have either one.
+  const edited = positions.map((i) => seed.edited.get(base[i]));
+  const result = edited.map((block, i) => {
+    const after = block && blockTexts(block);
+    return after?.kind === basis[i]?.kind ? undefined : after;
+  });
+  const letters = (block: BlockTexts | undefined) =>
+    block?.texts.join("").length ?? 0;
+  // A nonexact score cannot exceed its block's length plus one.
+  // One exact pair must outweigh every possible nonexact gain.
+  const arrivedWeight = positions.reduce(
+    (total, _, i) =>
+      total + Math.max(letters(basis[i]), letters(result[i])) + 1,
     1,
   );
+  // Where the seed still has the block as it was, this edit has not arrived,
+  // even if another block reads like the one it made.
+  const exactWeight = arrivedWeight * (positions.length + 1);
+  // But a block in its place that has the writer's words is theirs, and one
+  // elsewhere that reads as it was is a copy of it.
+  const ownWeight = exactWeight * (positions.length + 1);
+  const holdsOwnWords = (index: number): boolean => {
+    const after = edited[index];
+    return (
+      after !== undefined &&
+      basis[index]?.kind !== "paragraph" &&
+      letters(peer[index]) > 0 &&
+      seed.later?.(after.id, side[index]) === true
+    );
+  };
   return orderedGapMatches(positions.length, side.length, (i, j) => {
-    const left = basis[i];
-    const right = peer[j];
-    if (left === undefined || right === undefined) return 0;
-    return equalContent(base[positions[i]], side[j])
-      ? exactWeight
-      : sharedEdges(left, right);
+    if (i === j && holdsOwnWords(i)) return ownWeight;
+    if (equalContent(base[positions[i]], side[j])) return exactWeight;
+    const after = edited[i];
+    // A block this edit left empty is equal to any other empty one.
+    if (after && letters(result[i]) > 0 && equalContent(after, side[j]))
+      return arrivedWeight;
+    return Math.max(
+      likeness(basis[i], peer[j], i === j),
+      likeness(result[i], peer[j], i === j),
+    );
   }).map(([i, j]) => [positions[i], j]);
 }
 
@@ -378,7 +466,7 @@ function project(
   base: readonly Block[],
   side: readonly Block[],
   matches: Match[],
-  missing: ReadonlySet<Block> | undefined,
+  seed: SeedSide | undefined,
 ) {
   const slots = new Map<number, Block>();
   const inserts = new Map<number, readonly Block[]>();
@@ -389,7 +477,7 @@ function project(
     for (const [baseOffset, peerOffset] of gapMatches(
       base.slice(i, end),
       side.slice(start, otherEnd),
-      missing,
+      seed,
     )) {
       const selected = start + peerOffset;
       const slot = i + baseOffset;
@@ -1197,7 +1285,14 @@ function mergeBlocks(
   const common = alignRegions(base, seed, boundaries, (before, after) =>
     commonMatches(before, after, eligible, missing),
   );
-  const peer = project(base, seed, common, missing);
+  const edits = new Map(
+    [...authored.slots].map(([index, block]) => [base[index], block]),
+  );
+  const peer = project(base, seed, common, {
+    missing,
+    edited: edits,
+    later: placing.later,
+  });
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];

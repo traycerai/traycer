@@ -8,12 +8,14 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
   SegmentTodoItem,
+  ToolSegment,
 } from "@/stores/composer/chat-store";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import {
   isTaskTodoToolName,
   parseTaskTodoToolPayloads,
+  type ParsedTaskTodo,
 } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 // Mirror the host accumulator: raw input is not persisted, so a tool segment
@@ -59,14 +61,79 @@ describe("buildPinnedTodoRenderState", () => {
       expect(state.todo?.items.map((item) => item.text)).toEqual(["new"]);
     });
 
-    it("ignores empty todo segments", () => {
+    it.each([
+      {
+        held: "the same list",
+        segment: todoSegment("todo-1", [todoItem("held", "pending")]),
+      },
+      {
+        held: "a list under another id",
+        segment: todoSegment("todo-other", [todoItem("held", "pending")]),
+      },
+      {
+        held: "a task list",
+        segment: toolSegment("task-create-1", "TaskCreate", {
+          subject: "held",
+        }),
+      },
+    ])("clears $held on an empty todo segment", ({ segment }) => {
       const state = buildPinnedTodoRenderState(
-        [makeAssistantMessage("turn-1", [todoSegment("todo-empty", [])], null)],
+        [
+          makeAssistantMessage("turn-1", [segment], null),
+          makeAssistantMessage("turn-2", [todoSegment("todo-1", [])], null),
+        ],
         { kind: "derive" },
       );
 
       expect(state.todo).toBeNull();
     });
+
+    it.each([
+      {
+        order: "a list, then a clear",
+        segments: [
+          todoSegment("todo-new", [todoItem("new", "pending")]),
+          todoSegment("todo-1", []),
+        ],
+        left: null,
+      },
+      {
+        order: "a clear, then a list",
+        segments: [
+          todoSegment("todo-1", []),
+          todoSegment("todo-new", [todoItem("new", "pending")]),
+        ],
+        left: ["new"],
+      },
+      {
+        order: "a clear, then a task step",
+        segments: [
+          todoSegment("todo-1", []),
+          toolSegment("task-create-1", "TaskCreate", { subject: "a task" }),
+        ],
+        left: ["a task"],
+      },
+      {
+        order: "a task step, then a clear",
+        segments: [
+          toolSegment("task-create-1", "TaskCreate", { subject: "a task" }),
+          todoSegment("todo-1", []),
+        ],
+        left: null,
+      },
+    ])(
+      "applies a message's segments in order: $order",
+      ({ segments, left }) => {
+        const state = buildPinnedTodoRenderState(
+          [makeAssistantMessage("turn-1", segments, null)],
+          { kind: "derive" },
+        );
+
+        expect(state.todo?.items.map((item) => item.text) ?? null).toEqual(
+          left,
+        );
+      },
+    );
 
     it("builds a fallback pinned todo list from task tool calls", () => {
       const state = buildPinnedTodoRenderState(
@@ -230,6 +297,115 @@ describe("buildPinnedTodoRenderState", () => {
     });
   });
 
+  describe.each<{
+    readonly shape: string;
+    readonly items: ToolSegment["taskTodoItems"];
+  }>([
+    { shape: "null", items: null },
+    { shape: "no items", items: [] },
+    {
+      shape: "an item with every field empty",
+      items: [namelessItem(null)],
+    },
+    {
+      shape: "an unknown id without a text",
+      items: [namelessItem("unknown")],
+    },
+  ])("a task step that holds $shape", ({ items }) => {
+    const step = {
+      ...toolSegment("step-1", "TaskUpdate", {}),
+      taskTodoItems: items,
+    };
+
+    it.each([
+      { after: "a clear", newer: [], left: [] },
+      {
+        after: "a newer list from another agent",
+        newer: [todoItem("newer", "pending")],
+        left: ["newer"],
+      },
+    ])("pins nothing after $after", ({ newer, left }) => {
+      const stepRow = makeAssistantMessage("live", [step], "running");
+      const tracked = [todoItem("tracked task", "in_progress")];
+
+      const derived = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [toolSegment("create-1", "TaskCreate", { subject: "A task" })],
+            null,
+          ),
+          makeAssistantMessage(
+            "assistant-2",
+            [todoSegment("todo-1", newer)],
+            null,
+          ),
+          stepRow,
+        ],
+        { kind: "derive" },
+      );
+      const fromHost = buildPinnedTodoRenderState([stepRow], {
+        kind: "host",
+        todo: newer.length === 0 ? null : { id: "todo-1", items: newer },
+        taskItems: tracked,
+        activeTurnId: null,
+      });
+
+      for (const { todo } of [derived, fromHost]) {
+        expect((todo?.items ?? []).map((item) => item.text)).toEqual(left);
+      }
+    });
+
+    it("does not start the list over as a create, and the next readable one does", () => {
+      const nameless = {
+        ...step,
+        toolName: "TaskCreate",
+        taskTodoItems:
+          items?.map((item) => ({ ...item, action: "create" as const })) ??
+          null,
+      };
+      const rows = [
+        makeAssistantMessage(
+          "assistant-1",
+          [
+            toolSegment("create-1", "TaskCreate", {
+              id: "1",
+              subject: "First",
+            }),
+          ],
+          null,
+        ),
+        makeUserMessage("user-1", "go on"),
+        makeAssistantMessage(
+          "assistant-2",
+          // The clear unpins the list, so only a task still held can pin again.
+          [
+            nameless,
+            todoSegment("todo-1", []),
+            toolSegment("update-1", "TaskUpdate", { taskId: "1" }),
+          ],
+          null,
+        ),
+      ];
+      const texts = (messages: ReadonlyArray<ChatMessageModel>) =>
+        buildPinnedTodoRenderState(messages, {
+          kind: "derive",
+        }).todo?.items.map((item) => item.text);
+
+      expect(texts(rows)).toEqual(["First"]);
+      expect(
+        texts([
+          ...rows,
+          makeAssistantMessage(
+            "assistant-3",
+            [toolSegment("create-2", "TaskCreate", { subject: "Second" })],
+            null,
+          ),
+        ]),
+      ).toEqual(["Second"]);
+    });
+  });
+
   describe("segment stripping", () => {
     it("suppresses every inline todo while preserving unaffected references", () => {
       const plain = makeAssistantMessage(
@@ -301,24 +477,82 @@ describe("buildPinnedTodoRenderState", () => {
       expect(state.messages).toEqual([]);
     });
 
-    it("keeps task tools inline when there is no pinned snapshot", () => {
-      const messages = [
-        makeAssistantMessage(
-          "assistant-1",
-          [
-            toolSegment("task-update-1", "TaskUpdate", {
-              taskId: "missing",
-              status: "completed",
-            }),
-          ],
-          null,
-        ),
-      ];
+    it.each([
+      { what: "a step that could not be read", step: unreadableStep("step-1") },
+      { what: "a tool that shares a name", step: sameNameStep("step-1") },
+    ])("keeps $what inline when the chat has no list", ({ step }) => {
+      const messages = [makeAssistantMessage("assistant-1", [step], null)];
 
       const state = buildPinnedTodoRenderState(messages, { kind: "derive" });
 
       expect(state.todo).toBeNull();
       expect(state.messages).toBe(messages);
+    });
+
+    it("hides a step for a task the chat never saw created, dropping a finished row and keeping a live one", () => {
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage("finished", [updateStep("update-1")], null),
+          makeAssistantMessage("live", [updateStep("update-2")], "running"),
+        ],
+        { kind: "derive" },
+      );
+
+      expect(state.todo).toBeNull();
+      expect(shown(state.messages)).toEqual([["live", []]]);
+    });
+
+    it("hides Claude's TaskList, which names no task, when the chat has no list", () => {
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [textSegment("text-1"), toolSegment("list-1", "TaskList", {})],
+            null,
+          ),
+        ],
+        { kind: "derive" },
+      );
+
+      expect(state.todo).toBeNull();
+      expect(shown(state.messages)).toEqual([["assistant-1", ["text-1"]]]);
+    });
+
+    it("shows the same rows before and after the list is cleared", () => {
+      const before = [
+        makeAssistantMessage(
+          "assistant-1",
+          [
+            textSegment("text-1"),
+            toolSegment("task-create-1", "TaskCreate", { subject: "A task" }),
+            unreadableStep("unread-1"),
+          ],
+          null,
+        ),
+        makeAssistantMessage(
+          "assistant-2",
+          [textSegment("text-2"), updateStep("update-1")],
+          null,
+        ),
+      ];
+      const clear = makeAssistantMessage(
+        "assistant-3",
+        [todoSegment("todo-1", [])],
+        null,
+      );
+
+      const pinned = buildPinnedTodoRenderState(before, { kind: "derive" });
+      const cleared = buildPinnedTodoRenderState([...before, clear], {
+        kind: "derive",
+      });
+
+      expect(pinned.todo).not.toBeNull();
+      expect(cleared.todo).toBeNull();
+      expect(shown(pinned.messages)).toEqual([
+        ["assistant-1", ["text-1"]],
+        ["assistant-2", ["text-2"]],
+      ]);
+      expect(shown(cleared.messages)).toEqual(shown(pinned.messages));
     });
 
     it("suppresses task-tool rows when a snapshot is pinned", () => {
@@ -411,12 +645,12 @@ describe("buildPinnedTodoRenderState", () => {
       ).toEqual(["text"]);
     });
 
-    it("over completed rows only, keeps task-tool segments inline when the host reports no todo, but still strips semantic todo segments", () => {
+    it("over completed rows only, keeps a step that names no task inline when the host reports no list, but still strips semantic todo segments", () => {
       const messages = [
         makeAssistantMessage(
           "assistant-1",
           [
-            toolSegment("task-update-1", "TaskUpdate", { taskId: "1" }),
+            sameNameStep("list-1"),
             todoSegment("todo-1", [todoItem("pinned", "pending")]),
           ],
           null,
@@ -431,11 +665,81 @@ describe("buildPinnedTodoRenderState", () => {
       });
 
       expect(state.todo).toBeNull();
-      const segment = state.messages[0]?.segments[0];
-      expect(segment.kind).toBe("tool");
-      expect(segment.kind === "tool" ? segment.toolName : undefined).toBe(
-        "TaskUpdate",
+      expect(shown(state.messages)).toEqual([["assistant-1", ["list-1"]]]);
+    });
+
+    it("shows the same rows before and after the host's list arrives", () => {
+      const messages = [
+        makeAssistantMessage("steps-only", [updateStep("update-1")], null),
+        makeAssistantMessage(
+          "with-text",
+          [textSegment("text-1"), updateStep("update-2")],
+          null,
+        ),
+      ];
+      const items = [todoItem("host task", "in_progress")];
+
+      const waiting = buildPinnedTodoRenderState(messages, {
+        kind: "host",
+        todo: null,
+        taskItems: [],
+        activeTurnId: null,
+      });
+      const arrived = buildPinnedTodoRenderState(messages, {
+        kind: "host",
+        todo: { id: "host-todo-1", items },
+        taskItems: items,
+        activeTurnId: null,
+      });
+
+      expect(waiting.todo).toBeNull();
+      expect(arrived.todo?.items).toEqual(items);
+      expect(shown(waiting.messages)).toEqual([["with-text", ["text-1"]]]);
+      expect(shown(arrived.messages)).toEqual(shown(waiting.messages));
+    });
+
+    it.each([
+      { when: "during the turn that clears it", clearing: true },
+      { when: "once the host reports it cleared", clearing: false },
+    ])("keeps every step out $when", ({ clearing }) => {
+      const taskItems = [todoItem("host task", "in_progress")];
+
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [textSegment("text-1"), updateStep("update-1")],
+            null,
+          ),
+          makeAssistantMessage(
+            "assistant-2",
+            [textSegment("text-2"), unreadableStep("unread-1")],
+            null,
+          ),
+          ...(clearing
+            ? [
+                makeAssistantMessage(
+                  "assistant-3",
+                  [todoSegment("todo-1", [])],
+                  "running",
+                ),
+              ]
+            : []),
+        ],
+        {
+          kind: "host",
+          todo: clearing ? { id: "host-todo-1", items: taskItems } : null,
+          taskItems,
+          activeTurnId: null,
+        },
       );
+
+      expect(state.todo).toBeNull();
+      expect(shown(state.messages)).toEqual([
+        ["assistant-1", ["text-1"]],
+        ["assistant-2", ["text-2"]],
+        ...(clearing ? [["assistant-3", []]] : []),
+      ]);
     });
 
     it("a live turn that only ADVANCES a host-known task still moves the dock", () => {
@@ -572,6 +876,89 @@ describe("buildPinnedTodoRenderState", () => {
       ]);
     });
 
+    it.each([
+      { held: "the list it names", hostId: "todo-1" },
+      { held: "a list under another id", hostId: "host-todo-1" },
+      { held: "a task list", hostId: "task-create-1:task-todo" },
+    ])("a live turn's clear hides $held at once", ({ hostId }) => {
+      const hostTodo: PinnedTodoSnapshot = {
+        id: hostId,
+        items: [todoItem("host task", "in_progress")],
+      };
+
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [todoSegment("todo-1", [])],
+            "running",
+          ),
+        ],
+        {
+          kind: "host",
+          todo: hostTodo,
+          taskItems: hostTodo.items,
+          activeTurnId: null,
+        },
+      );
+
+      expect(state.todo).toBeNull();
+    });
+
+    it("a live turn that says nothing about todos keeps the host's list", () => {
+      const hostTodo: PinnedTodoSnapshot = {
+        id: "host-todo-1",
+        items: [todoItem("host task", "in_progress")],
+      };
+
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [textSegment("text-1")],
+            "running",
+          ),
+        ],
+        {
+          kind: "host",
+          todo: hostTodo,
+          taskItems: hostTodo.items,
+          activeTurnId: null,
+        },
+      );
+
+      expect(state.todo).toBe(hostTodo);
+    });
+
+    it("a task step after a live clear pins the task list again", () => {
+      const tracked = todoItem("tracked task", "in_progress");
+
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant-1",
+            [
+              todoSegment("todo-1", []),
+              toolSegment("task-complete-live", "TaskComplete", {
+                taskId: tracked.id,
+              }),
+            ],
+            "running",
+          ),
+        ],
+        {
+          kind: "host",
+          todo: { id: "host-todo-1", items: [tracked] },
+          taskItems: [tracked],
+          activeTurnId: null,
+        },
+      );
+
+      expect(state.todo?.items).toMatchObject([
+        { text: "tracked task", status: "completed" },
+      ]);
+    });
+
     it("a still-streaming row's own todo outranks the host's baseline", () => {
       // The live row is delta-built and therefore strictly fresher than
       // whatever the host's last snapshot emit folded - `runState` non-null
@@ -686,9 +1073,8 @@ describe("buildPinnedTodoRenderState", () => {
       const state = buildPinnedTodoRenderState(messages, { kind: "derive" });
 
       expect(state.todo?.id).toBe("todo-1");
-      // Both segments are suppressed (the todo unconditionally, the task tool
-      // because a snapshot is now pinned), leaving the assistant row empty -
-      // and an empty completed assistant row is dropped entirely.
+      // Both segments are suppressed, leaving the assistant row empty - and an
+      // empty completed assistant row is dropped entirely.
       expect(state.messages).toEqual([]);
     });
   });
@@ -841,6 +1227,43 @@ function makeUserMessage(id: string, content: string): ChatMessageModel {
   };
 }
 
+/** Each row with the segments it still shows. */
+function shown(messages: ReadonlyArray<ChatMessageModel>) {
+  return messages.map((message) => [
+    message.id,
+    message.segments.map((segment) => segment.id),
+  ]);
+}
+
+/** A step on a task that no row here creates. */
+function updateStep(id: string): MessageSegment {
+  return toolSegment(id, "TaskUpdate", {
+    taskId: "unseen",
+    status: "completed",
+  });
+}
+
+/** A step whose task could not be read. */
+function unreadableStep(id: string): MessageSegment {
+  return toolSegment(id, "TaskUpdate", { status: "completed" });
+}
+
+function namelessItem(id: string | null): ParsedTaskTodo {
+  return {
+    id,
+    text: null,
+    status: null,
+    priority: null,
+    activeForm: null,
+    action: "update",
+  };
+}
+
+/** Another agent's tool that only shares a task tool's name. */
+function sameNameStep(id: string): MessageSegment {
+  return toolSegment(id, "list_tasks", {});
+}
+
 function textSegment(id: string): MessageSegment {
   return {
     id,
@@ -865,7 +1288,7 @@ function toolSegment(
   id: string,
   toolName: string,
   input: unknown,
-): MessageSegment {
+): ToolSegment {
   return {
     id,
     kind: "tool",

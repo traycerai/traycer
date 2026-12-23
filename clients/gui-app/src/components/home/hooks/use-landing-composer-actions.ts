@@ -62,6 +62,8 @@ import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
   isAttachPromotionPending,
   pressedSignInCurrent,
+  stagedAttachRefusalLine,
+  stagedAttachRefused,
   stagedTeamPlanRefusalLine,
   useEpicAttachmentClient,
   useEpicAttachEnvironment,
@@ -3542,6 +3544,14 @@ export function useLandingComposerActions(
           desktop !== undefined &&
           draftRuntimeRegistry.hasRuntime(desktop.draftId),
       });
+      const toastSavedInDrafts = (draftId: string): void => {
+        toast(returnedSandboxMessageLine(true), {
+          action: {
+            label: "Open draft",
+            onClick: () => openLandingDraft(navigate, draftId),
+          },
+        });
+      };
       // Browser refusals return the message to the composer or Drafts. An
       // attachment refused because the task is still reaching the cloud then
       // deletes it, unless an agent was started in it meanwhile: the next Send
@@ -3559,12 +3569,7 @@ export function useLandingComposerActions(
           return returned;
         }
         // The composer holds the person's next message: saved, not opened.
-        toast(returnedSandboxMessageLine(true), {
-          action: {
-            label: "Open draft",
-            onClick: () => openLandingDraft(navigate, draftId),
-          },
-        });
+        toastSavedInDrafts(draftId);
         return returned;
       };
       const forgetCreate = (): void => {
@@ -3616,6 +3621,26 @@ export function useLandingComposerActions(
           (createdOwner?.kind === "team" ? createdOwner.teamId : null)
           ? args.sandboxTeamId
           : null;
+      // The sandbox's team refused the task, so the message must not wait for
+      // that sandbox: main takes it back to Drafts before the landing ends.
+      // The draft opens again unless the person has left the task's tab.
+      const desktopAttachRefused = async (
+        handoff: DesktopLandingHandoff,
+        error: HostRpcError,
+      ): Promise<void> => {
+        if (!currentDesktopIssue()) return;
+        const draftId = await handoff.recoverUnissued();
+        if (!authorized()) return;
+        // `null`: main could not take it back yet, and its driver will.
+        if (draftId !== null) {
+          if (epicTabFocused(tabId))
+            openReturnedDraft(navigate, draftId, tabId, () => {
+              if (sameAccount()) toastSavedInDrafts(draftId);
+            });
+          else toastSavedInDrafts(draftId);
+        }
+        toastSendRefusal(error, stagedAttachRefusalLine(error));
+      };
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
         args.onCreated?.(epicId);
@@ -3640,7 +3665,7 @@ export function useLandingComposerActions(
         }
         let saved = false;
         try {
-          saved = await desktop.recoverUnissued();
+          saved = (await desktop.recoverUnissued()) !== null;
         } finally {
           if (args.stagedRecoveryCurrent()) {
             if (saved) presentReturn();
@@ -3676,9 +3701,11 @@ export function useLandingComposerActions(
             logLandingSendStop("attach-refused", {
               code: error instanceof HostRpcError ? error.code : null,
             });
-            // On desktop the unconfirmed send's driver attaches again, then
-            // confirms it or gives the message back with the reason.
+            // Without a refusal, the unconfirmed desktop send's driver attaches
+            // again, then confirms it or gives the message back with the reason.
             if (desktop === undefined) attachRefused(error);
+            else if (stagedAttachRefused(error))
+              await desktopAttachRefused(desktop, error);
             return;
           }
         }
@@ -4049,6 +4076,35 @@ function landingAttachRefusalLine(
         ? "Couldn't send your message. It's back in the composer."
         : null;
   }
+}
+
+function epicTabFocused(tabId: string): boolean {
+  const focused = selectHostFocusedRef(useTabsStore.getState());
+  return focused?.kind === "epic" && focused.id === tabId;
+}
+
+/**
+ * Opens a draft main gave back as soon as this window holds its row, while
+ * the task that lost its message is still the tab the person looks at.
+ * `onLeft` runs instead once they have moved to another tab.
+ */
+function openReturnedDraft(
+  navigate: UseNavigateResult<string>,
+  draftId: string,
+  epicTabId: string,
+  onLeft: () => void,
+): void {
+  let stop: () => void = () => undefined;
+  const openOnceHeld = (): void => {
+    const focused = epicTabFocused(epicTabId);
+    const { drafts } = useLandingDraftStore.getState();
+    if (focused && !drafts.some((draft) => draft.id === draftId)) return;
+    stop();
+    if (focused) openLandingDraft(navigate, draftId);
+    else onLeft();
+  };
+  stop = useLandingDraftStore.subscribe(openOnceHeld);
+  openOnceHeld();
 }
 
 /** Publish only into the slot whose exact draft the handoff consumed. */

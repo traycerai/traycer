@@ -53,7 +53,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   useEpicSnapshotLoaded,
   useEpicWriteCommands,
@@ -622,24 +621,21 @@ interface MenuMark {
  * What marks the "…": the status's colour and words while it asks a person to
  * look. On the desktop also a quiet grey while the task holds records the
  * person can still act on that raise no warning: moves that failed across a
- * session replacement, and settled writes waiting to be dismissed; its words
+ * session replacement, and refused writes waiting to be dismissed; its words
  * are the menu's own row for them. Writes merely on their way mark nothing.
  */
 function useMenuMark(
   status: EpicConnectionStatus,
   inDrawer: boolean,
 ): MenuMark | null {
-  const recordsHeld = useEpicStore(
-    (state) =>
-      state.poolReplacementReparentFailures.length > 0 ||
-      state.writeCommands.some((command) => command.state !== "pending"),
-  );
-  const changeCount = useEpicWriteCommands().length;
+  const changes = useEpicWriteCommands();
   if (status.severity === "warning" || status.severity === "danger") {
     return { severity: status.severity, text: status.text };
   }
-  if (inDrawer || !recordsHeld) return null;
-  return { severity: "activity", text: pendingChangesLabel(changeCount) };
+  if (inDrawer || changes.every((change) => change.state === "pending")) {
+    return null;
+  }
+  return { severity: "activity", text: pendingChangesLabel(changes.length) };
 }
 
 /**

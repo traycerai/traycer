@@ -899,10 +899,17 @@ export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
 const selectWriteCommandRows = createSelector(
   (s: OpenEpicState) => s.writeCommands,
   (s: OpenEpicState) => s.poolReplacementReparentFailures,
-  (commands, failures): readonly EpicWriteCommandRow[] =>
-    failures.length === 0 ? commands : [...commands, ...failures],
+  (commands, failures): readonly EpicWriteCommandRow[] => [
+    ...commands.filter((command) => command.state !== "committed"),
+    ...failures,
+  ],
 );
 
+/**
+ * The changes a person may still have to wait for or look at. An applied one
+ * is neither. It stays in the queue, and is back here if another device's
+ * change replaces it later.
+ */
 export function useEpicWriteCommands(): readonly EpicWriteCommandRow[] {
   return useEpicStore(selectWriteCommandRows);
 }
