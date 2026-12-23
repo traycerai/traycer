@@ -366,7 +366,8 @@ export const externalUserMessageSchema = lazySchema(() =>
      * Who wrote the text, when that is not the sender: a reaction quotes the
      * message reacted to, and a label or review request carries the item's
      * body. `displayName` is `null` when the service did not name them, and
-     * an absent `standing` is not checked. Absent: the sender wrote the text.
+     * an absent `standing` is not checked. Absent: no other author was
+     * recorded; older messages and copies never say.
      */
     textAuthor: z
       .object({
