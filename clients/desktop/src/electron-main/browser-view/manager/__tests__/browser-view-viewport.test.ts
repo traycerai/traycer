@@ -3715,6 +3715,79 @@ describe("BrowserViewViewport phone density", () => {
     ]);
   });
 
+  it("makes a takeover wait for one unanswered page read, however many moves asked for a change", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { viewport, entry, webContents } = tab.harness;
+    const read = webContents.executeJavaScript.bind(webContents);
+    let sizeReads = 0;
+    // The phone's size read goes unanswered; the desktop's own is answered.
+    vi.spyOn(webContents, "executeJavaScript").mockImplementation(
+      (script, userGesture) => {
+        if (!script.includes("visualViewport"))
+          return read(script, userGesture);
+        sizeReads += 1;
+        return Promise.withResolvers<never>().promise;
+      },
+    );
+    // Some before the change's turn comes, some while it reads.
+    tab.move();
+    tab.move();
+    tab.move();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sizeReads).toBe(1);
+    tab.move();
+    tab.move();
+    tab.move();
+
+    let hasLanded = false;
+    void viewport
+      .apply(entry, { ...PHONE_INPUT, revision: 2, remoteHolder: false })
+      .then(() => {
+        hasLanded = true;
+      });
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    expect(hasLanded).toBe(true);
+    expect(sizeReads).toBe(1);
+  });
+
+  it("looks again for a change that came while the page was being read", async () => {
+    const tab = await phoneHeldTab(false);
+    const { viewport, presentations, webContents } = tab.harness;
+    const read = webContents.executeJavaScript.bind(webContents);
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const steps: string[] = [];
+    vi.spyOn(webContents, "executeJavaScript").mockImplementation(
+      async (script, userGesture) => {
+        steps.push("read");
+        if (steps.length === 1) {
+          asked.resolve();
+          await answer.promise;
+        }
+        return read(script, userGesture);
+      },
+    );
+    tab.harness.onPresentation(() => steps.push("present"));
+    tab.harness.setDisplayScale(1);
+    viewport.refreshDisplayScale();
+    await asked.promise;
+
+    tab.harness.setDisplayScale(1.5);
+    viewport.refreshDisplayScale();
+    answer.resolve();
+    await tab.settled();
+
+    // The held look and its landing's read back, which already has the newest
+    // scale; then the second look, and last the read this wait makes itself.
+    expect(steps).toEqual(["read", "present", "read", "read", "read"]);
+    expect(presentations.at(-1)?.densityScale).toBeCloseTo(
+      PHONE_DENSITY_DPR / 1.5,
+      6,
+    );
+  });
+
   it("asks for the phone's size once more after a switch and its way back both fail", async () => {
     vi.useFakeTimers();
     const tab = await phoneHeldTab(false);
@@ -5127,6 +5200,34 @@ describe("BrowserViewViewport phone density", () => {
         );
       },
     );
+
+    it("passes an agent's press and release after a dropped press whose own release never came", async () => {
+      vi.useFakeTimers();
+      const tab = await aimedTab(PLAIN);
+      const answer = await tab.keepAnswer(true);
+      tab.press(tab.enlarged);
+      answer(false);
+      await tab.settled();
+      expect(tab.observed).toEqual(["dropped press"]);
+      /** An agent's click: nowhere near the system's pointer. */
+      const agents = (type: "mouseDown" | "mouseUp"): MouseInputEvent => ({
+        type,
+        button: "left",
+        x: 40,
+        y: 60,
+        globalX: 0,
+        globalY: 0,
+      });
+      const down = agents("mouseDown");
+      const up = agents("mouseUp");
+
+      tab.deliver(down);
+      tab.deliver(up);
+
+      expect(tab.reached).toHaveLength(2);
+      expect(tab.reached[0]).toBe(down);
+      expect(tab.reached[1]).toBe(up);
+    });
 
     it.each(FAILURES)(
       "lets the next click pass untouched after a press dropped as $label, whose release never came",

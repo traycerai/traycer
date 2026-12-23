@@ -108,6 +108,8 @@ interface ViewportEntry {
   refusedChanges: number;
   /** What a density change waits for while the phone touches the page. */
   touchSettled: Promise<void> | null;
+  /** The request a density change is queued for, until its turn comes. */
+  queuedRefresh: BrowserViewElectronViewport | null;
   /** The box and the page's metrics are changing in turn: no frame shows either. */
   rescaling: boolean;
   work: Promise<void>;
@@ -345,7 +347,10 @@ export class BrowserViewViewport {
     if (aim === undefined || this.phoneDensity === null) return false;
     const pointer = this.phoneDensity.pointerScreenPoint();
     const isOwnRelease = mouse.type === "mouseUp" && aim.hasPress();
-    if (!isOwnRelease && !isPersonMouse(mouse, pointer, true)) return false;
+    if (!isOwnRelease && !isPersonMouse(mouse, pointer, true)) {
+      if (mouse.type === "mouseDown") aim.forgetDroppedPress(mouse);
+      return false;
+    }
     if (mouse.type === "mouseMove" || aim.placement() === null)
       aim.locate(mouse);
     return isButtonEvent(mouse) && aim.takeButton(mouse);
@@ -538,10 +543,18 @@ export class BrowserViewViewport {
   }
 
   private refreshDensity(entry: BrowserViewEntry, state: ViewportEntry): void {
-    if (this.staleDensity(entry, state, state.personMouse !== null) === null)
-      return;
     const expectedLatest = state.latest;
+    if (
+      state.queuedRefresh === expectedLatest ||
+      this.staleDensity(entry, state, state.personMouse !== null) === null
+    ) {
+      return;
+    }
+    state.queuedRefresh = expectedLatest;
     const refreshWork = state.work.then(async () => {
+      // Cleared before the read: a change during it queues another look.
+      if (state.queuedRefresh === expectedLatest) state.queuedRefresh = null;
+      if (state.latest !== expectedLatest) return;
       // An answer from the page: it has handled the input sent before this.
       await this.readDensityGeometry(entry).catch(() => undefined);
       const unenlarged = state.personMouse !== null;
@@ -656,6 +669,7 @@ export class BrowserViewViewport {
       unenlarged: false,
       refusedChanges: 0,
       touchSettled: null,
+      queuedRefresh: null,
       rescaling: false,
       work: Promise.resolve(),
     };

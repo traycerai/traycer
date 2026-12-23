@@ -133,6 +133,11 @@ export class BrowserViewMouseAim {
     );
   }
 
+  /** Someone else presses the button, so its next release is theirs. */
+  forgetDroppedPress(mouse: MouseInputEvent): void {
+    this.droppedButtons.delete(buttonOf(mouse));
+  }
+
   /** Whether the person's press or release goes on from here, not as it is. */
   takeButton(mouse: MouseInputEvent): boolean {
     if (this.isSending) return false;

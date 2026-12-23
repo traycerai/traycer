@@ -430,7 +430,11 @@ class TouchGesturesVmHarness {
       fNode: FakeNode,
       fOff: number,
     ) => void;
-    readonly modify: (alter: string, direction: string) => void;
+    readonly modify: (
+      alter: string,
+      direction: string,
+      granularity: string,
+    ) => void;
     readonly collapse: (node: FakeNode, offset: number) => void;
     readonly removeAllRanges: () => void;
     readonly toString: () => string;
@@ -533,10 +537,16 @@ class TouchGesturesVmHarness {
         self.selFocusOffset = fOff;
         self.emitGuestEvent("selectionchange", undefined);
       },
-      modify: (alter: string, direction: string) => {
+      modify: (alter: string, direction: string, granularity: string) => {
         const text = self.selAnchorNode?.nodeValue ?? "";
-        if (alter === "move" && direction === "backward") {
+        if (alter === "move" && granularity === "character") {
+          const i = Math.min(text.length, self.selAnchorOffset + 1);
+          self.selAnchorOffset = i;
+          self.selFocusOffset = i;
+        } else if (alter === "move" && direction === "backward") {
           let i = self.selAnchorOffset;
+          // From a word's start, Chrome goes to the start of the word before.
+          while (i > 0 && /\s/.test(text[i - 1] ?? "")) i -= 1;
           while (i > 0 && !/\s/.test(text[i - 1] ?? "")) i -= 1;
           self.selAnchorOffset = i;
           self.selFocusOffset = i;
@@ -1823,6 +1833,30 @@ describe("DesktopTouchGestures", () => {
       await opening;
 
       expect(harness.touchEventsSent().slice(touchesBefore)).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    { where: "right before its first letter", offset: 6 },
+    { where: "right after its last letter", offset: 11 },
+  ])(
+    "selects the word a long press lands on, with the caret $where",
+    async ({ offset }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      harness.paragraphText.nodeValue = "alpha bravo delta";
+      harness.caretUnderPoint = { offsetNode: harness.paragraphText, offset };
+      const release = await harness.ready();
+
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 100, y: 50 },
+      ]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchEnd", []);
+
+      const { anchorOffset, focusOffset } = harness.selectionEnds();
+      expect([anchorOffset, focusOffset]).toEqual([6, 11]);
       release();
     },
   );

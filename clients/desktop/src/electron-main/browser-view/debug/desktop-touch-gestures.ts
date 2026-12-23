@@ -589,6 +589,9 @@ function desktopTouchGestureSource(): string {
             sel.setBaseAndExtent(pos.offsetNode, pos.offset, pos.offsetNode, pos.offset);
             if (pos.offsetNode.nodeType === 3 && (pos.offsetNode.nodeValue || "").trim().length > 0) {
               try {
+                // From right before a word, the move would reach the one before it.
+                const next = pos.offsetNode.nodeValue.slice(pos.offset);
+                if (/^[\p{L}\p{N}\p{M}_]/u.test(next)) sel.modify("move", "forward", "character");
                 sel.modify("move", "backward", "word");
                 sel.modify("extend", "forward", "word");
               } catch {}
