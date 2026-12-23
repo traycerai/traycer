@@ -660,9 +660,10 @@ function ReadSkillForm(props: {
   const [pickedMode, setPickedMode] = useState<SkillMode | null>(null);
   const mode = pickedMode ?? props.newSkillsMode;
   const proposes = list !== null && list.newSkillsIn !== null;
-  const repository = proposes
-    ? repositoryOfNewSkills(list, props.repositories)
-    : null;
+  const repository =
+    props.repositories.find(
+      ({ sourceId }) => sourceId === list?.newSkillsIn?.sourceId,
+    ) ?? null;
   // Once added, the skill is itself in the list.
   const nameRefused = pending ? null : whyNameRefused(skill.name, list);
   return (
@@ -718,7 +719,8 @@ function ReadSkillForm(props: {
         </dl>
         {repository === null ? null : (
           <p className="text-muted-foreground wrap-anywhere">
-            Becomes a pull request in {repository}.
+            Becomes a pull request in {repositoryName(repository)}
+            {repository.isPublic === true ? ", which is public" : ""}.
           </p>
         )}
       </div>
@@ -735,17 +737,6 @@ function ReadSkillForm(props: {
       />
     </>
   );
-}
-
-/** The repository new skills are created in; null until `repositories` is read. */
-function repositoryOfNewSkills(
-  { newSkillsIn }: SkillList,
-  repositories: readonly SkillRepository[],
-): string | null {
-  const repository = repositories.find(
-    ({ sourceId }) => sourceId === newSkillsIn?.sourceId,
-  );
-  return repository === undefined ? null : repositoryName(repository);
 }
 
 /** One thing given, by its name, with its files still being read. */
