@@ -567,38 +567,56 @@ describe("the Activity tab", () => {
     expect(diffLines()).toEqual({ removed: [], added: ["first steps"] });
   });
 
-  it("View of a removal shows what was removed, with nothing beside it", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.addVersion("lived", { "SKILL.md": "the steps" }, { name: "old" });
-    answerPeriod(shell, {
-      readAt,
-      seenUpTo: readAt,
-      skills: [
-        activitySkill({
-          skillId: "old",
-          now: null,
-          changes: [
-            activityChange({
-              at: at(2),
-              kind: "removed",
-              version: "gone",
-              before: "lived",
-            }),
-          ],
-        }),
-      ],
-      pullRequests: [],
-    });
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
+  it.each([
+    { left: "a removal", kind: "removed", happened: "Removed" },
+    {
+      left: "a move to where this environment is not",
+      kind: "changed",
+      happened: "Applies to changed",
+    },
+  ] as const)(
+    "View of $left shows the skill as it was and where it applied, with nothing beside it",
+    async ({ kind, happened }) => {
+      const shell = new SkillStoreShell();
+      const { readAt, at } = clock();
+      shell.addVersion(
+        "lived",
+        { "SKILL.md": "the steps" },
+        { name: "old", places: [WHOLE_ENVIRONMENT] },
+      );
+      answerPeriod(shell, {
+        readAt,
+        seenUpTo: readAt,
+        skills: [
+          activitySkill({
+            skillId: "old",
+            now: null,
+            changes: [
+              // The store names no version for a change that left nothing here.
+              activityChange({
+                at: at(2),
+                kind,
+                text: false,
+                places: true,
+                version: null,
+                before: "lived",
+              }),
+            ],
+          }),
+        ],
+        pullRequests: [],
+      });
+      mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+      const user = userEvent.setup();
 
-    const table = await openActivity(user);
-    const dialog = await viewRow(user, rowSaying(table, "Removed"));
+      const table = await openActivity(user);
+      const dialog = await viewRow(user, rowSaying(table, happened));
 
-    expect(await within(dialog).findByText("the steps")).toBeTruthy();
-    expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
-  });
+      expect(await within(dialog).findByText("the steps")).toBeTruthy();
+      expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
+      expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
+    },
+  );
 
   it("View shows the old and new chips when only where a skill applies changed", async () => {
     const shell = new SkillStoreShell();

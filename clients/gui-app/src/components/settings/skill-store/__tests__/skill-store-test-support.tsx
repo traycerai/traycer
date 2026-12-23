@@ -343,8 +343,8 @@ export function byBotChat(
 
 /** One change that took effect, as `activity` sends it. */
 type ActivityChangeEntry = {
-  /** The version it made: for a removal, the removal itself. */
-  readonly version: string;
+  /** The version it made; null when it left nothing of the skill here. */
+  readonly version: string | null;
   readonly before: string | null;
   readonly at: number;
   readonly change:
@@ -365,7 +365,7 @@ type ActivityChangeEntry = {
  */
 export function activityChange(fields: {
   readonly at: number;
-  readonly version?: string;
+  readonly version?: string | null;
   readonly before?: string | null;
   readonly kind?: "created" | "removed" | "restored" | "changed";
   readonly text?: boolean;
@@ -375,8 +375,10 @@ export function activityChange(fields: {
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
+  // A removal leaves nothing here, so the store names no version for it.
+  const made = kind === "removed" ? null : "after";
   return {
-    version: fields.version ?? "after",
+    version: fields.version === undefined ? made : fields.version,
     before: fields.before === undefined ? "before" : fields.before,
     at: fields.at,
     change:
