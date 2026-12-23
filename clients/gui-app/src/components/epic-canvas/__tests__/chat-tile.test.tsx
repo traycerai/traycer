@@ -14127,7 +14127,7 @@ describe("<ChatTile />", () => {
           queueItems: [],
           settings: null,
           messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-          activeTurn: null,
+          activeTurn: runningActiveTurn(),
           pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
         });
       });
@@ -14141,6 +14141,32 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
         "interviewAnswer",
       ]);
+    });
+
+    it("puts the full question card in place of the message box once the bot's session has ended", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      const ask = (activeTurn: ChatActiveTurn | null) => {
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: null,
+            messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+            activeTurn,
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          });
+        });
+      };
+
+      ask(runningActiveTurn());
+      await screen.findByRole("region", { name: "Question from the agent" });
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+
+      ask(null);
+      const card = await screen.findByTestId("interview-card");
+      expect(within(card).getByText("Which path should we take?")).toBeTruthy();
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
     });
 
     async function loadedWithProse(): Promise<void> {
@@ -14413,7 +14439,7 @@ describe("<ChatTile />", () => {
           queueItems: [],
           settings: SESSION_SETTINGS,
           messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-          activeTurn: null,
+          activeTurn: runningActiveTurn(),
           pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
         });
       });
@@ -16378,7 +16404,7 @@ describe("<ChatTile />", () => {
             queueItems: [],
             settings: null,
             messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-            activeTurn: null,
+            activeTurn: runningActiveTurn(),
             pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
           });
         });
@@ -16588,7 +16614,7 @@ describe("<ChatTile />", () => {
         queueItems: [],
         settings: null,
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-        activeTurn: null,
+        activeTurn: runningActiveTurn(),
         pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
       });
     });
@@ -16638,7 +16664,7 @@ describe("<ChatTile />", () => {
         queueItems: [],
         settings: null,
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-        activeTurn: null,
+        activeTurn: runningActiveTurn(),
         pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
       });
     });
