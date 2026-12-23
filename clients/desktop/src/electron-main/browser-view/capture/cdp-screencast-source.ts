@@ -224,16 +224,19 @@ interface DocumentFence {
  * same one show different top-level documents. Chromium's paint holding is
  * why the generation cannot just follow commits: after a commit, the
  * previous document's picture stays on screen until the new document's first
- * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a navigation's
- * start until no navigation is outstanding and a frame provably shows the
- * latest committed document, every frame gets a value of its own, and the
- * first frame after gets one more that later frames share:
+ * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a commit until a
+ * frame provably shows the latest committed document, every frame gets a
+ * value of its own, and the first frame after gets one more that later
+ * frames share:
  *
- * - A navigation begins at the browser's `start` event, which runs before
- *   its commit and so before any picture of its document. Started
- *   navigations are counted until each commits; a `stop` means none is left,
- *   since the guest is not loading. A commit says that some navigation
- *   committed, not which, so it settles one count and never all of them.
+ * - Until its commit a navigation leaves the old document on screen and in
+ *   use, so the frames keep their value. What asks the document a question
+ *   has to know of it all the same, as the answer can wait for the commit.
+ *   Started navigations are counted until each commits. One that is ready to
+ *   commit has replaced every one before it, which leaves its own count. A
+ *   commit says that some navigation committed, not which, so it settles one
+ *   count and never all of them: another can have started since that one was
+ *   ready. A `stop` means none is left, since the guest is not loading.
  * - Each commit raises a fence for its document, replacing any earlier one:
  *   the guest names the document (`Page.getFrameTree`), and the fence is
  *   settled when that document's first paint has been presented
@@ -247,13 +250,11 @@ interface DocumentFence {
  *   settle can follow it, whatever the clock does; and the fresh session
  *   captures only what is on screen from its start. The old session stops
  *   capturing on its own once two of its frames go unacknowledged.
- * - Frames go back to sharing one value once no navigation is outstanding
- *   and no fence stands, so a navigation that
- *   never replaced the document (cancelled, a download, a 204) ends at its
- *   `stop`, which restarts the screencast: a page that does not repaint
- *   sends no frame to settle on. A `commit` with no `start` seen, and a capture starting in the
- *   middle of a navigation or within the paint-holding limit after a commit,
- *   take part all the same.
+ * - Frames go back to sharing one value once no fence stands. A `stop` with
+ *   no frame sent since restarts the screencast: a page that does not repaint
+ *   sends no frame to settle on. A `commit` with no `start` seen, and a
+ *   capture starting in the middle of a navigation or within the
+ *   paint-holding limit after a commit, take part all the same.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -314,7 +315,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * shows it.
    */
   private movedAtSeconds: number | null = null;
-  /** Each frame gets its own value: a navigation or a fence can still change the document. */
+  /** Each frame gets its own value: which document it shows is not settled. */
   private unstable = false;
   /** Navigations started and neither committed nor stopped. */
   private outstanding = 0;
@@ -423,6 +424,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   settledNavigationGeneration(): number | null {
+    return this.outstanding > 0 ? null : this.documentGeneration();
+  }
+
+  documentGeneration(): number | null {
     return this.stopped || this.unstable ? null : this.navigationGeneration;
   }
 
@@ -713,10 +718,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** A capture starting in the middle of a navigation takes it up. */
   private joinNavigation(): void {
     const { outstanding, committedAtMs } = this.deps.navigations.current();
-    if (outstanding > 0) {
-      this.outstanding = outstanding;
-      this.unstable = true;
-    }
+    this.outstanding = outstanding;
     if (committedAtMs === null) return;
     const sinceCommitMs = this.deps.monotonicMs() - committedAtMs;
     if (sinceCommitMs >= PAINT_HOLDING_LIMIT_MS) return;
@@ -727,7 +729,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     if (event === "start") {
       this.outstanding += 1;
-      this.unstable = true;
+      return;
+    }
+    if (event === "ready") {
+      this.outstanding = Math.min(this.outstanding, 1);
       return;
     }
     if (event === "commit") {
@@ -788,7 +793,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   private handleLifecycleEvent(params: unknown): void {
-    if (!this.unstable || !isRecord(params)) return;
+    // The paint can be told before the commit it follows.
+    if ((!this.unstable && this.outstanding === 0) || !isRecord(params)) return;
     const { frameId, loaderId, name } = params;
     if (
       typeof frameId !== "string" ||
@@ -829,10 +835,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private stampNavigation(): number {
     if (!this.unstable) return this.navigationGeneration;
     this.navigationGeneration += 1;
-    if (this.outstanding === 0 && this.fence === null) {
+    if (this.fence === null) {
       // This frame and the ones after it share the value.
       this.unstable = false;
-      this.painted.clear();
+      if (this.outstanding === 0) this.painted.clear();
     }
     return this.navigationGeneration;
   }

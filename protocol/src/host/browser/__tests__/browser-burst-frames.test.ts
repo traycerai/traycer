@@ -97,7 +97,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
   it("advertises screencast 2.10 and sessions 2.10 while keeping earlier contracts", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"][2];
     const screencast = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(sessions.latestMinor).toBe(11);
+    expect(sessions.latestMinor).toBe(12);
     expect(sessions.versions[0]?.contract).toBe(browserSessionsV20);
     expect(sessions.versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions.versions[2]?.contract).toBe(browserSessionsV22);

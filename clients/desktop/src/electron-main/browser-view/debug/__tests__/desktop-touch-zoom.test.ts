@@ -115,6 +115,8 @@ class TouchZoomVmHarness {
   visualOffsetY = 0;
   private bindingName: string | null = null;
   private nextContextId = 10;
+  /** Whether the tab is on its way to another document. */
+  pageChanging = false;
   private activeContextId: number | null = null;
   private vmScope: Record<string, unknown> | null = null;
   private unsubZoom: (() => void) | null = null;
@@ -126,6 +128,10 @@ class TouchZoomVmHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.pageChanging,
+    });
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
     });
     const sink: DesktopTouchZoomObserverSink = {
       pageScale: (pageScaleFactor, ended) => {
@@ -540,6 +546,7 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   viewport: RESTING_VIEWPORT,
   previousContactCount: 1,
   nextContactCount: 2,
+  isPlain: false,
   commit: () => undefined,
   rollback: () => undefined,
 };
@@ -1778,6 +1785,41 @@ describe("DesktopTouchZoom", () => {
     release();
   });
 
+  it("says when a slow tap has settled, and does not count it towards a double tap", async () => {
+    const card = makeElement({
+      localName: "div",
+      display: "block",
+      rect: { left: 20, top: 100, width: 460, height: 200 },
+    });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 980,
+      guestHeight: 1600,
+      contentWidth: 980,
+      contentHeight: 2400,
+      viewportMeta: null,
+      elementAt: () => card,
+    });
+    const release = await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const point = { id: 1, x: 100, y: 150 };
+
+    await dispatchTouch(harness.session, "touchStart", [point], 10.0, 1);
+    await expect(
+      dispatchTouch(harness.session, "touchEnd", [], 10.33, 1),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+      tapDelayed: true,
+    });
+    await vi.waitFor(() => expect(harness.tapSettledCount).toBe(1));
+
+    await dispatchTouch(harness.session, "touchStart", [point], 10.4, 1);
+    await dispatchTouch(harness.session, "touchEnd", [], 10.45, 1);
+    expect(harness.scaleCommandsSent()).toEqual([]);
+
+    release();
+  });
+
   it.each([
     {
       name: "a 980px page with no viewport tag, fitted at phone density",
@@ -2305,5 +2347,83 @@ describe("DesktopTouchZoom", () => {
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
     expect(harness.touchEventsSent().at(-1)?.params["type"]).toBe("touchStart");
     release();
+  });
+});
+
+describe("a gesture on a tab that meets a page load", () => {
+  /** A tab a phone has, on a page a pinch and a double tap can zoom. */
+  async function zoomable() {
+    const body = makeElement({
+      localName: "body",
+      parentElement: makeElement({ localName: "html" }),
+    });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+      // A double tap does nothing on a page as wide as the device.
+      viewportMeta: null,
+      elementAt: () => body,
+    });
+    await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const step = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      points: Parameters<typeof dispatchTouch>[2],
+      seconds: number,
+    ) => dispatchTouch(harness.session, type, points, seconds, 1);
+    const tap = async (seconds: number): Promise<void> => {
+      await step("touchStart", [{ id: 1, x: 200, y: 300 }], seconds);
+      await step("touchEnd", [], seconds + 0.05);
+    };
+    const startLoad = (): void => {
+      harness.pageChanging = true;
+      harness.session.notifyTouchNavigationStarted();
+    };
+    /** The load ends and the page stays, as after a 204. */
+    const stopLoad = (): void => {
+      harness.pageChanging = false;
+    };
+    return { harness, step, tap, startLoad, stopLoad };
+  }
+
+  const FIRST = { id: 1, x: 150, y: 400 };
+  const SECOND = { id: 2, x: 250, y: 400 };
+  const SPREAD = [
+    { id: 1, x: 100, y: 400 },
+    { id: 2, x: 300, y: 400 },
+  ];
+
+  it("starts no pinch from two fingers that met the load, also once it has stopped, and takes the next pinch", async () => {
+    const tab = await zoomable();
+    tab.startLoad();
+    await tab.step("touchStart", [FIRST], 1);
+    await tab.step("touchStart", [FIRST, SECOND], 1.01);
+    tab.stopLoad();
+
+    await tab.step("touchMove", SPREAD, 1.02);
+
+    expect(tab.harness.scaleCommandsSent()).toEqual([]);
+    expect(tab.harness.pageScaleEvents).toEqual([]);
+    await tab.step("touchEnd", [], 1.03);
+    await tab.step("touchStart", [FIRST], 2);
+    await tab.step("touchStart", [FIRST, SECOND], 2.01);
+    await tab.step("touchMove", SPREAD, 2.02);
+    expect(tab.harness.scaleCommandsSent()).not.toEqual([]);
+  });
+
+  it("does not take the first tap after a tap made during the load for the second of a double tap", async () => {
+    const tab = await zoomable();
+    tab.startLoad();
+    await tab.tap(1);
+    tab.stopLoad();
+
+    await tab.tap(1.1);
+
+    expect(tab.harness.scaleCommandsSent()).toEqual([]);
+    // The two taps after it are a double tap.
+    await tab.tap(1.2);
+    expect(tab.harness.scaleCommandsSent()).not.toEqual([]);
   });
 });

@@ -240,6 +240,8 @@ class TouchGesturesVmHarness {
   private hitResolver: (x: number, y: number) => FakeNode;
   private bindingName: string | null = null;
   private nextContextId = 20;
+  /** Whether the tab is on its way to another document. */
+  pageChanging = false;
   private gestureContextId: number | null = null;
   private vmScope: Record<string, unknown> | null = null;
   private unsubGestures: (() => void) | null = null;
@@ -302,6 +304,10 @@ class TouchGesturesVmHarness {
       webContents: this.webContents,
       onDetached: () => undefined,
       interceptFileChooser: () => false,
+      isPageChanging: () => this.pageChanging,
+    });
+    Object.defineProperty(this.webContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
     });
     const sink: DesktopTouchGesturesObserverSink = {
       touchGesture: (report) => {
@@ -1111,6 +1117,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const annotations = new BrowserViewAnnotationHost({
     entries,
@@ -1189,6 +1196,35 @@ function dispatchTouch(
   };
   session.touchArrived(command);
   return session.dispatch(ROOT_TARGET, command);
+}
+
+/** The page finished loading, and its gesture script runs. */
+async function settlePage(harness: TouchGesturesVmHarness): Promise<void> {
+  harness.session.notifyTouchNavigationSettled();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** A finger flicks up and lifts; the page's scrolls that follow are its glide. */
+async function flick(harness: TouchGesturesVmHarness): Promise<void> {
+  await dispatchTouch(harness.session, "touchStart", [
+    { id: 4, x: 200, y: 400 },
+  ]);
+  await dispatchTouch(harness.session, "touchMove", [
+    { id: 4, x: 200, y: 300 },
+  ]);
+  await dispatchTouch(harness.session, "touchEnd", []);
+}
+
+/** The page's second scroll after a lift is what tells a glide from a settle. */
+function coast(harness: TouchGesturesVmHarness): void {
+  harness.emitGuestEvent("scroll", undefined);
+  harness.emitGuestEvent("scroll", undefined);
+}
+
+/** As the tab's commit is told: the old page took touches until now. */
+function commitNavigation(harness: TouchGesturesVmHarness): void {
+  harness.session.notifyTouchNavigationStarted();
+  harness.session.notifyDocumentCommitted();
 }
 
 describe("DesktopTouchGestures", () => {
@@ -1347,6 +1383,33 @@ describe("DesktopTouchGestures", () => {
         (command) => command.method === "Input.dispatchMouseEvent",
       ),
     ).toEqual([]);
+    release();
+  });
+
+  it("starts no long press from a finger that met a page load, one that ended without a new page too, and starts one from the next", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 170 },
+    ]);
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    await dispatchTouch(harness.session, "touchMove", [
+      { id: 1, x: 42, y: 170 },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(harness.contextMenuClicks).toEqual([]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 2, x: 40, y: 170 },
+    ]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(harness.contextMenuClicks).toHaveLength(1);
     release();
   });
 
@@ -1591,6 +1654,106 @@ describe("DesktopTouchGestures", () => {
     harness.session.notifyTouchNavigationStarted();
 
     expect(menuReports(harness)).toEqual([]);
+    release();
+  });
+
+  it("reports a glide that begins while the next page loads", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("does not report a running glide as ended when a navigation starts", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    // The old page is still the one on screen, and says when it came to rest.
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("ends a running glide once when the next page commits", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    await flick(harness);
+    coast(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    expect(harness.glideEvents).toEqual([true]);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    expect(harness.glideEvents).toEqual([true, false]);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+    release();
+  });
+
+  it("takes no glide report from the old page once the next one committed", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    harness.pageChanging = false;
+    commitNavigation(harness);
+    coast(harness);
+
+    expect(harness.glideEvents).toEqual([]);
+    release();
+  });
+
+  it("reports the page's glides after a load that stopped without a new page, before and after its script is installed again", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await settlePage(harness);
+    harness.pageChanging = true;
+    harness.session.notifyTouchNavigationStarted();
+    await flick(harness);
+
+    // A download, or a 204: the load stops and the page stays.
+    harness.pageChanging = false;
+    const install = harness.holdAnswer(
+      ({ method, params }) =>
+        method === "Runtime.addBinding" &&
+        String(params["name"]).includes("TouchGesture"),
+    );
+    harness.session.notifyTouchNavigationSettled();
+    await install.reached;
+    coast(harness);
+    harness.emitGuestEvent("scrollend", undefined);
+    expect(harness.glideEvents).toEqual([true, false]);
+
+    install.release();
+    await vi.advanceTimersByTimeAsync(0);
+    await flick(harness);
+    coast(harness);
+    expect(harness.glideEvents).toEqual([true, false, true]);
     release();
   });
 
