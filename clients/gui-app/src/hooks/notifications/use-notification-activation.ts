@@ -47,8 +47,7 @@ export function notificationPayloadRequiresOriginHost(
     payload.kind === "approval" ||
     payload.kind === "interview" ||
     payload.kind === "feedbackDraft" ||
-    payload.kind === "browserSession" ||
-    (payload.kind === "chat" && payload.requestId !== undefined)
+    payload.kind === "browserSession"
   );
 }
 
