@@ -964,26 +964,31 @@ export function evaluateStartupGate(
 }
 
 /**
- * The exact bytes of every bootstrap record an open gate decision depends on
- * (`location.json` and every `migration*.json`), plus their names. Plain data
- * for another realm: a launch boundary that cannot import this module (the
- * spawn broker's worker loads with node builtins only) re-reads these files
- * and refuses on ANY difference - a barrier cannot go up without changing
- * one of them. Null when the gate is not open, or the records changed while
- * being captured.
+ * Everything on disk an open gate decision depends on: the exact bytes and
+ * names of `location.json` and every `migration*.json` with its previous
+ * revision, and the configured data folder. Plain data for another realm: a
+ * launch boundary that cannot import this module (the spawn broker's worker
+ * loads with node builtins only) re-reads these and refuses on ANY difference.
+ *
+ * The host keeps one capture for many launches, so the same evidence must mean
+ * the same decision: anything new the gate reads belongs here too. Null when
+ * the gate is not open, or the records changed while being captured.
  */
 export type StartupGateEvidence = {
   readonly bootstrapDir: string;
   /** `STARTUP_GATE_EVIDENCE_FILE.source`, so the re-reader lists the same names. */
   readonly namePattern: string;
+  /** The configured data folder, which must stay a directory; null for the default one. */
+  readonly dataRoot: string | null;
   readonly files: readonly {
     readonly name: string;
     readonly content: string;
   }[];
 };
 
+/** The gate never reads `location.prev.json`, so a write to it is no difference. */
 export const STARTUP_GATE_EVIDENCE_FILE =
-  /^(?:location|migration(?:-m-[a-z0-9-]+)?)\.json$/u;
+  /^(?:location|migration(?:-m-[a-z0-9-]+)?(?:\.prev)?)\.json$/u;
 
 export function captureStartupGateEvidence(
   input: StartupGateInput,
@@ -997,9 +1002,21 @@ export function captureStartupGateEvidence(
     ? {
         bootstrapDir,
         namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
+        dataRoot: configuredDataRootOf(after),
         files: after,
       }
     : null;
+}
+
+function configuredDataRootOf(
+  files: StartupGateEvidence["files"],
+): string | null {
+  const location = files.find(
+    (file) => file.name === DATA_LOCATION_RECORD_FILENAME,
+  );
+  return location === undefined
+    ? null
+    : dataLocationRecordSchema.parse(JSON.parse(location.content)).root;
 }
 
 function dataBootstrapDirOf(input: StartupGateInput): string {
