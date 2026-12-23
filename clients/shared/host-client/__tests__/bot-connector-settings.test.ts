@@ -1289,6 +1289,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         mentions,
         gitlabProjects: null,
         chatMentions: null,
+        gitlabConnected: null,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1313,11 +1314,18 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       state: "everywhere",
       names: [],
     };
+    const connected = {
+      installKey: "gitlab-install",
+      scopeKey: "project:44",
+      label: "acme/three",
+      state: "setting-up",
+    };
     const { transport } = transportAnswering(
       json(200, {
         mentions: [],
         gitlabProjects,
         chatMentions: [chat, { provider: "matrix" }],
+        gitlabConnected: [connected, { state: "archived" }],
       }),
     );
 
@@ -1328,6 +1336,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         mentions: [],
         gitlabProjects,
         chatMentions: [chat],
+        gitlabConnected: [connected],
       },
     });
   });
