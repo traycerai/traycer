@@ -97,6 +97,21 @@ export function SideStripNewTask(props: {
   const placement = useColumnOverlayPlacement("top");
   const chord = useShownChord("epic.new");
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
+  const railSlot = useMobileHeaderStore((state) => state.newTaskSlot);
+  if (railSlot !== null) {
+    return createPortal(
+      <Button
+        type="button"
+        size="icon-round"
+        data-testid="side-strip-new-task"
+        aria-label={NEW_TASK_LABEL}
+        onClick={props.onNewTab}
+      >
+        <Plus aria-hidden />
+      </Button>,
+      railSlot,
+    );
+  }
   const tooltip =
     shortcut === null ? NEW_TASK_LABEL : `${NEW_TASK_LABEL} (${shortcut})`;
   const content = (

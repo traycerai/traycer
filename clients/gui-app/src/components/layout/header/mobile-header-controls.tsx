@@ -1,40 +1,19 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { getMobileAppPlatform } from "@/lib/mobile-app";
-import {
-  readSafeAreaInsets,
-  subscribeToSafeAreaInsets,
-} from "@/lib/safe-area-insets";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import "./mobile-header-controls.css";
-
-// The open Duo's landscape status column is 84pt on the right. Never
-// put controls in a conventional phone's landscape camera inset.
-function hasStatusColumn(): boolean {
-  if (getMobileAppPlatform() !== "ios") return false;
-  const { left, right, top } = readSafeAreaInsets();
-  const { clientWidth, clientHeight } = document.documentElement;
-  return (
-    left === 0 &&
-    top === 0 &&
-    right === 84 &&
-    clientWidth > clientHeight &&
-    clientHeight >= 600
-  );
-}
 
 export function MobileHeaderControls(props: {
   readonly tabId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const column = useSyncExternalStore(
-    subscribeToSafeAreaInsets,
-    hasStatusColumn,
-  );
+  const column = useStatusColumn();
   const keyboard = useNativeKeyboardOpen();
   const setNotificationSlot = useMobileHeaderStore(
     (state) => state.setNotificationSlot,
   );
+  const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
   const setSlot = useMobileHeaderStore((state) => state.setRailSlot);
   const rail = column && !keyboard;
   return (
@@ -54,6 +33,13 @@ export function MobileHeaderControls(props: {
           data-tab-id={props.tabId}
           ref={setSlot}
           className="flex flex-col items-center gap-1 rounded-xl border bg-canvas p-1 shadow-sm empty:hidden"
+        />
+      ) : null}
+      {rail ? (
+        <div
+          ref={setNewTaskSlot}
+          data-mobile-rail-new-task=""
+          className="fixed right-0 bottom-safe-bottom flex w-safe-right justify-center pb-3"
         />
       ) : null}
     </div>

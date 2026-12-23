@@ -19,6 +19,20 @@ export function useMobileStripForm(): MobileStripForm | null {
   return useContext(MobileStripFormContext);
 }
 
+/**
+ * What the sidebar's buttons do on the open Duo, `null` on every other screen:
+ * `"dock"` it beside the content, or, while two tiles leave it no room, slide it
+ * `"over"` them.
+ */
+export type MobileSidebarButton = "dock" | "over";
+
+export const MobileSidebarButtonContext =
+  createContext<MobileSidebarButton | null>(null);
+
+export function useMobileSidebarButton(): MobileSidebarButton | null {
+  return useContext(MobileSidebarButtonContext);
+}
+
 /** Whether the phone shell's width has room for the expanded strip. */
 export const MobileExpandedStripFitsContext = createContext(false);
 

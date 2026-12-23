@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
+import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
 import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
@@ -39,7 +40,8 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
-  const stripMounted = useMobileStripForm() !== null;
+  const stripForm = useMobileStripForm();
+  const stripMounted = stripForm !== null;
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
   // `useMobileHeaderRightActions` for why display is a resolution rather than
@@ -100,6 +102,7 @@ export function MobileAppHeader(): ReactNode {
         "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
       )}
     >
+      {stripForm === "hidden" ? <MobileSidebarButton epicId={epicId} /> : null}
       {stripMounted ? null : (
         <Button
           type="button"

@@ -1,3 +1,4 @@
+import { useMobileSidebarButton } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import type { ReactNode } from "react";
 import {
@@ -430,12 +431,16 @@ function SideStripCollapseToggle(props: {
   readonly onToggle: () => void;
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
-  const label = collapseLabel(props.collapsed, props.openTabRows);
+  const duo = useMobileSidebarButton() !== null;
+  const label = duo
+    ? "Hide sidebar"
+    : collapseLabel(props.collapsed, props.openTabRows);
   const chord = useShownChord("app.tabs.vertical.collapse");
   const tooltip =
     chord === null || !shortcutHintsVisible()
       ? label
       : `${label} (${formatChordForDisplay(chord)})`;
+  const toggleSize = props.collapsed ? "nav-tile" : "icon-sm";
   const icons = COLLAPSE_ICON[props.edge];
   const Icon = props.collapsed ? icons.expand : icons.collapse;
   return (
@@ -448,7 +453,7 @@ function SideStripCollapseToggle(props: {
       <Button
         type="button"
         variant="muted"
-        size={props.collapsed ? "nav-tile" : "icon-sm"}
+        size={duo ? "icon-touch" : toggleSize}
         aria-label={label}
         data-testid="side-tab-strip-collapse"
         data-layout-passive

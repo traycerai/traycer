@@ -46,6 +46,8 @@ interface MobileHeaderState {
    */
   readonly notificationSlot: HTMLElement | null;
   readonly setNotificationSlot: (node: HTMLElement | null) => void;
+  readonly newTaskSlot: HTMLElement | null;
+  readonly setNewTaskSlot: (node: HTMLElement | null) => void;
   readonly railSlot: HTMLElement | null;
   readonly setRailSlot: (node: HTMLElement | null) => void;
   readonly frontTabSlot: HTMLElement | null;
@@ -105,6 +107,8 @@ export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
   },
   notificationSlot: null,
   setNotificationSlot: (notificationSlot) => set({ notificationSlot }),
+  newTaskSlot: null,
+  setNewTaskSlot: (newTaskSlot) => set({ newTaskSlot }),
   railSlot: null,
   setRailSlot: (railSlot) => set({ railSlot }),
   frontTabSlot: null,
