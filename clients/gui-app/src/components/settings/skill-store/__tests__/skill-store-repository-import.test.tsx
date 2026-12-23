@@ -61,6 +61,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillMode,
   type SkillSourceRef,
 } from "./skill-store-test-support";
 
@@ -167,14 +168,13 @@ function importedSkill(fields: {
   readonly skillId: string;
   readonly name: string;
   readonly version: string;
-  readonly mode: "follows" | "self_evolving" | "frozen";
+  readonly mode: SkillMode;
   readonly customized: boolean;
   readonly source: SkillSourceRef;
   readonly waiting: ListedSkill["waiting"];
 }): ListedSkill {
   return listedSkill({
     skillId: fields.skillId,
-    frozen: fields.mode !== "self_evolving",
     mode: fields.mode,
     customized: fields.customized,
     source: fields.source,
@@ -307,7 +307,7 @@ describe("Add skill from a repository", () => {
 
   it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to and Changes, and highlights all imported rows", async () => {
     const shell = new SkillStoreShell();
-    shell.newSkillsFrozen = true;
+    shell.newSkillsMode = "supervised";
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
@@ -350,7 +350,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-deploy",
           name: "deploy-checks",
           version: "imp-deploy-v1",
-          mode: "follows",
+          mode: "auto_update",
           customized: false,
           source: branchSkillSource("imp-deploy-v1"),
           waiting: [],
@@ -359,7 +359,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-pr",
           name: "pr-checklist",
           version: "imp-pr-v1",
-          mode: "follows",
+          mode: "auto_update",
           customized: false,
           source: branchSkillSource("imp-pr-v1"),
           waiting: [],
@@ -419,14 +419,16 @@ describe("Add skill from a repository", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByText("Everywhere")).toBeNull();
 
-    // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
+    // Changes presets to how new skills start here, and offers all four modes for a branch source.
     const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Frozen");
+    expect(modeValue(changes)).toBe("Supervised");
     await user.click(changes);
     expect(
       await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
     ).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(4);
     expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.click(
       screen.getByRole("option", { name: /^Follows acme\/skills/ }),
@@ -455,7 +457,7 @@ describe("Add skill from a repository", () => {
       },
       skillNames: ["deploy-checks", "pr-checklist"],
       appliesTo: { kind: "environment" },
-      mode: "follows",
+      mode: "auto_update",
     });
     expect(useJustAddedSkillStore.getState().skillIds).toEqual(
       new Set(["imp-deploy", "imp-pr"]),
@@ -470,9 +472,8 @@ describe("Add skill from a repository", () => {
     ).toBe(true);
   });
 
-  it("shows the pinned commit note and restricts Changes to 2 modes in both the import dialog and the opened skill", async () => {
+  it("shows the pinned commit note, starts a pinned import Frozen, and never offers it Follows, in the import dialog or the opened skill", async () => {
     const shell = new SkillStoreShell();
-    shell.newSkillsFrozen = false;
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
@@ -494,7 +495,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-pinned",
           name: "pinned-lint",
           version: "imp-pinned-v1",
-          mode: "self_evolving",
+          mode: "frozen",
           customized: false,
           source: pinnedSkillSource("imp-pinned-v1"),
           waiting: [],
@@ -534,11 +535,12 @@ describe("Add skill from a repository", () => {
       ),
     ).toBeTruthy();
     const importChanges = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(importChanges)).toBe("Self-evolving");
+    expect(modeValue(importChanges)).toBe("Frozen");
     await user.click(importChanges);
-    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
     expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.keyboard("{Escape}");
 
@@ -546,6 +548,9 @@ describe("Add skill from a repository", () => {
       within(dialog).getByRole("button", { name: "Import 1 skill" }),
     );
     await findNotice("Imported 1 skill.");
+    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+      mode: "frozen",
+    });
 
     await user.click(await findListRow("pinned-lint"));
     const skillDialog = await screen.findByRole("dialog", {
@@ -553,7 +558,7 @@ describe("Add skill from a repository", () => {
     });
     const detailChanges = modeSelectOf(skillDialog);
     await user.click(detailChanges);
-    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
   });
 
@@ -631,64 +636,80 @@ describe("Add skill from a repository", () => {
     ).toEqual([]);
   });
 
-  it("locks Changes to Frozen with member tooltip and says Sent for approval when a member imports under Frozen", async () => {
-    const shell = new SkillStoreShell();
-    shell.reviewer = false;
-    shell.newSkillsFrozen = true;
-    shell.onRepositoryScan = () =>
-      answered({
-        outcome: "ok",
-        source: BRANCH_SCAN_SOURCE,
-        truncated: false,
-        skills: [
-          {
-            name: "member-import",
-            description: "Proposed by a member.",
-            path: "skills/member-import",
-            alreadyHere: false,
-            reserved: false,
-          },
-        ],
+  it.each([
+    {
+      taken: "from a branch",
+      source: BRANCH_SCAN_SOURCE,
+      shown: "Supervised",
+      sent: "supervised",
+    },
+    {
+      taken: "at a commit",
+      source: PINNED_SCAN_SOURCE,
+      shown: "Frozen",
+      sent: "frozen",
+    },
+  ] as const)(
+    "locks Changes to $shown with member tooltip and says Sent for approval when a member imports a skill $taken where new skills start Supervised",
+    async ({ source, shown, sent }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = false;
+      shell.newSkillsMode = "supervised";
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source,
+          truncated: false,
+          skills: [
+            {
+              name: "member-import",
+              description: "Proposed by a member.",
+              path: "skills/member-import",
+              alreadyHere: false,
+              reserved: false,
+            },
+          ],
+        });
+      shell.onRepositoryImport = () =>
+        answered({
+          outcome: "imported",
+          skills: [
+            {
+              skillId: "imp-waiting",
+              name: "member-import",
+              version: "imp-waiting-v1",
+              status: "waiting",
+            },
+          ],
+          skipped: [],
+        });
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, "acme/skills");
+      await within(dialog).findByText("member-import");
+
+      const changes = labeledModeSelectOf(dialog, "Changes");
+      expect(modeValue(changes)).toBe(shown);
+      expect(changes.hasAttribute("disabled")).toBe(true);
+      const tip = modeTooltipTriggerOf(changes);
+      if (tip === null) {
+        throw new Error("Expected member-only tooltip trigger on Changes.");
+      }
+      expect(await tooltipOf(tip)).toBe("Only admins change this.");
+
+      await user.click(
+        within(dialog).getByRole("button", { name: "Import 1 skill" }),
+      );
+
+      await findNotice("Sent for approval");
+      expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+        mode: sent,
       });
-    shell.onRepositoryImport = () =>
-      answered({
-        outcome: "imported",
-        skills: [
-          {
-            skillId: "imp-waiting",
-            name: "member-import",
-            version: "imp-waiting-v1",
-            status: "waiting",
-          },
-        ],
-        skipped: [],
-      });
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await openAddSkillDialog(user);
-
-    await submitRepoInput(user, dialog, "acme/skills");
-    await within(dialog).findByText("member-import");
-
-    const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Frozen");
-    expect(changes.hasAttribute("disabled")).toBe(true);
-    const tip = modeTooltipTriggerOf(changes);
-    if (tip === null) {
-      throw new Error("Expected member-only tooltip trigger on Changes.");
-    }
-    expect(await tooltipOf(tip)).toBe("Only admins change this.");
-
-    await user.click(
-      within(dialog).getByRole("button", { name: "Import 1 skill" }),
-    );
-
-    await findNotice("Sent for approval");
-    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
-      mode: "frozen",
-    });
-    expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
-  });
+      expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
+    },
+  );
 
   it("keeps the scanned repository when a file read that began before Find skills ends after it", async () => {
     const shell = new SkillStoreShell();
@@ -823,7 +844,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       skillId: "imp-custom",
       name: "custom-deploy",
       version: "ours-v2",
-      mode: "frozen",
+      mode: "supervised",
       customized: true,
       source: branchSkillSource("src-v1"),
       waiting: [],
@@ -832,7 +853,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       skillId: "imp-clean",
       name: "clean-deploy",
       version: "src-v1",
-      mode: "frozen",
+      mode: "supervised",
       customized: false,
       source: branchSkillSource("src-v1"),
       waiting: [],
@@ -853,13 +874,13 @@ describe("imported skill mode transitions and history restore confirmations", ()
       const skillId = String(operation.skillId);
       shell.skills = shell.skills.map((skill) =>
         skill.skillId === skillId
-          ? { ...skill, mode: "follows", customized: false }
+          ? { ...skill, mode: "auto_update", customized: false }
           : skill,
       );
       return answered({
         outcome: "mode_set",
         skillId,
-        mode: "follows",
+        mode: "auto_update",
         resetFromCustomized: skillId === "imp-custom",
         held: [],
         released: [],
@@ -909,7 +930,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       {
         kind: "set_mode",
         skillId: "imp-custom",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows acme/skills",
       },
     ]);
@@ -933,17 +954,17 @@ describe("imported skill mode transitions and history restore confirmations", ()
     expect(shell.writes()[1]).toEqual({
       kind: "set_mode",
       skillId: "imp-clean",
-      mode: "follows",
+      mode: "auto_update",
       reason: "Switched to Follows acme/skills",
     });
   });
 
-  it("asks Restore this version? before restoring a customized history version onto a Follows skill", async () => {
+  it("asks Restore this version? before restoring a customized history version onto a following skill", async () => {
     const skill = importedSkill({
       skillId: "imp-history",
       name: "deploy-flow",
       version: "src-v2",
-      mode: "follows",
+      mode: "auto_update",
       customized: false,
       source: branchSkillSource("src-v2"),
       waiting: [],
@@ -1000,7 +1021,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     });
     expect(
       within(confirm).getByText(
-        "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+        "Agents will use these edits again, and this skill will move to Supervised so future changes wait for approval.",
       ),
     ).toBeTruthy();
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -1026,13 +1047,13 @@ describe("imported skill mode transitions and history restore confirmations", ()
     ]);
   });
 
-  it("restores a reach-only (customized: false) History version onto a Follows skill without moves-to-Frozen confirmation", async () => {
+  it("restores a reach-only (customized: false) History version onto a following skill without moves-to-Supervised confirmation", async () => {
     reachPersonalComputer();
     const skill = importedSkill({
       skillId: "imp-reach-history",
       name: "deploy-flow",
       version: "src-v2",
-      mode: "follows",
+      mode: "auto_update",
       customized: false,
       source: branchSkillSource("src-v2"),
       waiting: [],
@@ -1105,64 +1126,150 @@ describe("imported skill mode transitions and history restore confirmations", ()
 });
 
 describe("SkillChangeReviewDialog for repository updates and competing changes", () => {
-  it("shows 2 choices (Decline, Accept) and no compare toggle for an uncustomized source update", async () => {
-    reachPersonalComputer();
-    const update = waitingChange({
-      version: "upstream-v2",
-      name: "deploy-checks",
-      by: bySource("acme/skills"),
-      reason: "",
-      at: minutesAgo(15),
-      sourceCommitSha: "fedcba9876543210fedcba9876543210fedcba98",
-    });
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      importedSkill({
-        skillId: "imp-clean",
+  it.each(["supervised", "self_evolving"] as const)(
+    "shows 2 choices (Decline, Accept) and no compare toggle for an uncustomized source update on a %s skill, and takes it in one step",
+    async (mode) => {
+      reachPersonalComputer();
+      const update = waitingChange({
+        version: "upstream-v2",
         name: "deploy-checks",
-        version: "src-v1",
-        mode: "frozen",
-        customized: false,
-        source: branchSkillSource("src-v1"),
-        waiting: [update],
-      }),
-    ];
-    shell.addVersion(
-      "src-v1",
-      { "SKILL.md": "old upstream line\n" },
-      { name: "deploy-checks" },
-    );
-    shell.addVersion(
-      "upstream-v2",
-      { "SKILL.md": "new upstream line\n" },
-      { name: "deploy-checks" },
-    );
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
-    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
-
-    expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["old upstream line"],
-        added: ["new upstream line"],
+        by: bySource("acme/skills"),
+        reason: "",
+        at: minutesAgo(15),
+        sourceCommitSha: "fedcba9876543210fedcba9876543210fedcba98",
       });
-    });
-    expect(
-      within(review).getByRole("button", { name: "Decline" }),
-    ).toBeTruthy();
-    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(within(review).queryByRole("group", { name: "Compare" })).toBeNull();
-    expect(
-      within(review).queryByRole("button", { name: "Merge with an agent" }),
-    ).toBeNull();
-    expect(
-      within(review).queryByRole("button", { name: "Take theirs" }),
-    ).toBeNull();
-  });
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-clean",
+          name: "deploy-checks",
+          version: "src-v1",
+          mode,
+          customized: false,
+          source: branchSkillSource("src-v1"),
+          waiting: [update],
+        }),
+      ];
+      shell.addVersion(
+        "src-v1",
+        { "SKILL.md": "old upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      shell.addVersion(
+        "upstream-v2",
+        { "SKILL.md": "new upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
+      const review = await screen.findByRole("dialog", {
+        name: "deploy-checks",
+      });
+
+      expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["old upstream line"],
+          added: ["new upstream line"],
+        });
+      });
+      expect(
+        within(review).getByRole("button", { name: "Decline" }),
+      ).toBeTruthy();
+      expect(
+        within(review).getByRole("button", { name: "Accept" }),
+      ).toBeTruthy();
+      expect(
+        within(review).queryByRole("group", { name: "Compare" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Merge with an agent" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Take theirs" }),
+      ).toBeNull();
+      // The update is not in use anywhere until it is taken.
+      expect(within(review).queryByText(/Already in use/)).toBeNull();
+
+      const accept = within(review).getByRole("button", { name: "Accept" });
+      await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
+      await user.click(accept);
+      await waitFor(() => {
+        expect(shell.writes()).toEqual([
+          {
+            kind: "reconcile",
+            skillId: "imp-clean",
+            base: "src-v1",
+            replaced: ["upstream-v2"],
+            result: { version: "upstream-v2" },
+            reason: "Accepted",
+            mode: null,
+          },
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    { mode: "auto_update", warns: true },
+    { mode: "supervised", warns: false },
+  ] as const)(
+    "tells the reviewer that accepting a bot's change moves the skill to Supervised only on a skill that is $mode",
+    async ({ mode, warns }) => {
+      const change = waitingChange({
+        version: "agent-v2",
+        name: "deploy-checks",
+        by: byBot("Scribe"),
+        changes: { text: true, places: false },
+      });
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-clean",
+          name: "deploy-checks",
+          version: "src-v1",
+          mode,
+          customized: false,
+          source: branchSkillSource("src-v1"),
+          waiting: [change],
+        }),
+      ];
+      shell.addVersion(
+        "src-v1",
+        { "SKILL.md": "upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      shell.addVersion(
+        "agent-v2",
+        { "SKILL.md": "agent line\n" },
+        { name: "deploy-checks" },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
+      const review = await screen.findByRole("dialog", {
+        name: "deploy-checks",
+      });
+      await waitFor(() => {
+        expect(diffLines().added).toEqual(["agent line"]);
+      });
+
+      expect(
+        within(review).queryByText(
+          "Accepting moves this skill to Supervised so future changes wait for approval.",
+        ) !== null,
+      ).toBe(warns);
+    },
+  );
 
   it("shows 3 choices and the Against yours / Their changes toggle for a customized source update", async () => {
     reachPersonalComputer();
@@ -1179,7 +1286,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [update],
@@ -1285,7 +1392,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [update],
@@ -1338,7 +1445,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-competing",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [agentProposal, upstreamUpdate],
@@ -1450,7 +1557,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-pinned-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: pinnedSkillSource("settled-v0"),
         waiting: [scribeProposal, reviewerProposal],

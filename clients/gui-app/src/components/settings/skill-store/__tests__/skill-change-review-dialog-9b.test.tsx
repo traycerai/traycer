@@ -123,7 +123,7 @@ function builtinSkill(
   return listedSkill({
     skillId: "traycer-review",
     builtIn: { name: "traycer-review", settled: "app-v0" },
-    frozen: true,
+    mode: "supervised",
     shared: "ours-v1",
     inUse: {
       version: "ours-v1",
@@ -335,7 +335,7 @@ describe("Traycer's update review", () => {
             replaced: ["traycer-v1"],
             result: { version: resultVersion },
             reason,
-            frozen: null,
+            mode: null,
           },
         ]);
       });
@@ -348,7 +348,7 @@ describe("Traycer's update review", () => {
           needsApprovalRowButton(strip, "another-skill", false),
         ).toBeTruthy();
       });
-      // Taking Traycer's leaves the built-in following the app, not customized.
+      // Taking Traycer's leaves the built-in with Traycer's text, not customized.
       const row = await findListRow("traycer-review");
       expect(within(row).queryByText("Customized") !== null).toBe(!takeTraycer);
     },
@@ -363,7 +363,7 @@ describe("Traycer's update review", () => {
     const builtIn = builtinSkill([agentProposal], {
       shared: "app-v0",
       inUse: null,
-      frozen: true,
+      mode: "auto_update",
     });
     const ordinary = listedSkill({
       skillId: "new-ordinary",
@@ -375,7 +375,7 @@ describe("Traycer's update review", () => {
     });
     const settledBuiltIn = builtinSkill([], {
       builtIn: { name: "traycer-review", settled: "app-v0" },
-      frozen: true,
+      mode: "auto_update",
       shared: "settled-v2",
       inUse: null,
     });
@@ -425,7 +425,7 @@ describe("Traycer's update review", () => {
       replaced: ["agent-v1"],
       result: { version: "app-v0" },
       reason: "Declined",
-      frozen: null,
+      mode: null,
     });
 
     // The review moves on only once the list is read again, which is held
@@ -671,7 +671,7 @@ describe("Traycer's update review", () => {
             replaced: ["agent-v1", "traycer-v1"],
             result: { version: resultVersion },
             reason,
-            frozen: null,
+            mode: null,
           },
         ]);
       });
@@ -1042,23 +1042,21 @@ describe("Traycer's update review", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
-  it("uses two-choice Decline and Accept with Now/Traycer's headings and no merge or compare controls for a Traycer update on an uncustomized Frozen built-in", async () => {
+  it("uses two-choice Decline and Accept with Now/Traycer's headings and no merge or compare controls for a Traycer update on an uncustomized Supervised built-in", async () => {
     // Reachable personal computer proves Merge with an agent is omitted because
     // the built-in is uncustomized, not because no computer can open a chat.
     reachPersonalComputer();
-    const uncustomizedFrozen = builtinSkill([traycerUpdate("traycer-v1")], {
-      mode: "frozen",
-      frozen: true,
+    const uncustomizedSupervised = builtinSkill([traycerUpdate("traycer-v1")], {
+      mode: "supervised",
       shared: "app-v0",
       inUse: null,
     });
-    const shell = shellWith(uncustomizedFrozen);
+    const shell = shellWith(uncustomizedSupervised);
     shell.onWrite = () => {
       shell.skills = [
         builtinSkill([], {
           builtIn: { name: "traycer-review", settled: "traycer-v1" },
-          mode: "frozen",
-          frozen: true,
+          mode: "supervised",
           shared: "traycer-v1",
           inUse: null,
         }),
@@ -1114,7 +1112,7 @@ describe("Traycer's update review", () => {
           replaced: ["traycer-v1"],
           result: { version: "traycer-v1" },
           reason: "Accepted",
-          frozen: null,
+          mode: null,
         },
       ]);
     });
@@ -1145,8 +1143,7 @@ describe("Traycer's update review", () => {
 
     shell.skills = [
       builtinSkill([change], {
-        mode: "frozen",
-        frozen: true,
+        mode: "supervised",
         shared: "pinned-v1",
         inUse: null,
       }),
@@ -1177,11 +1174,11 @@ describe("Traycer's update review", () => {
   });
 });
 
-describe("accepting an agent or member change on a Follows skill", () => {
+describe("accepting an agent or member change on a skill that follows its source", () => {
   const TEAM_NOTICE =
-    "Accepting moves this skill to Frozen so future changes wait for approval.";
+    "Accepting moves this skill to Supervised so future changes wait for approval.";
   const PERSONAL_NOTICE =
-    "Accepting moves this skill to Frozen so future changes wait for your approval.";
+    "Accepting moves this skill to Supervised so future changes wait for your approval.";
 
   function followingBuiltIn(
     change: WaitingChange,
@@ -1189,8 +1186,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
   ): SkillStoreShell {
     const shell = shellWith(
       builtinSkill([change], {
-        mode: "follows",
-        frozen: true,
+        mode: "auto_update",
         shared: "app-v0",
         inUse: null,
         ...fields,
@@ -1219,7 +1215,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     return shell;
   }
 
-  it("tells a team reviewer that accepting an agent text change moves the skill to Frozen", async () => {
+  it("tells a team reviewer that accepting an agent text change moves the skill to Supervised", async () => {
     const change = waitingChange({
       version: "agent-v1",
       name: "traycer-review",
@@ -1232,7 +1228,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     expect(await within(review).findByText(TEAM_NOTICE)).toBeTruthy();
   });
 
-  it("uses Personal wording when reviewing an agent text change on a Personal Follows skill", async () => {
+  it("uses Personal wording when reviewing an agent text change on a Personal following skill", async () => {
     const change = waitingChange({
       version: "agent-v1",
       name: "traycer-review",
@@ -1298,7 +1294,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
       role: "editor",
     },
   ] as const)(
-    "omits the moves-to-Frozen notice for $label",
+    "omits the moves-to-Supervised notice for $label",
     async ({ change, reviewer, role }) => {
       const shell = followingBuiltIn(change, { reviewer });
       mountSkillsPageWithHandlers(shell, "team", role, {
@@ -1326,14 +1322,14 @@ describe("accepting an agent or member change on a Follows skill", () => {
   it.each([
     {
       label:
-        "omits the moves-to-Frozen notice when restoring Traycer's settled version of a deleted Follows built-in",
+        "omits the moves-to-Supervised notice when restoring Traycer's settled version of a deleted following built-in",
       version: "restore-settled-v1",
       text: "the settled wording\n",
       expectsMovesNotice: false,
     },
     {
       label:
-        "shows both restore and moves-to-Frozen notices when restoring a customized version of a deleted Follows built-in",
+        "shows both restore and moves-to-Supervised notices when restoring a customized version of a deleted following built-in",
       version: "restore-custom-v1",
       text: "custom restored wording\n",
       expectsMovesNotice: true,
@@ -1347,8 +1343,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     });
     const shell = shellWith(
       builtinSkill([change], {
-        mode: "follows",
-        frozen: true,
+        mode: "auto_update",
         shared: "gone-v1",
         inUse: null,
       }),
@@ -1413,7 +1408,7 @@ describe("accepting an agent or member change on a Follows skill", () => {
     return shell;
   }
 
-  it("keeps Decline enabled and Accept disabled on a Follows built-in text edit until the settled version resolves and shows the moves-to-Frozen notice", async () => {
+  it("keeps Decline enabled and Accept disabled on a following built-in text edit until the settled version resolves and shows the moves-to-Supervised notice", async () => {
     const shell = reachOnlyFollowsBuiltIn();
     const releaseSettled = shell.holdVersion("app-v0");
     try {
