@@ -900,9 +900,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     }
 
     const coverageMessage = this.publishedCoverage(args);
-    // The bar draws the caveat itself only for a partial result; for a ready
-    // one it reads "No matches" over text nobody has looked in yet.
-    const status = coverageMessage === null ? "ready" : "partial";
+    const status = this.publishedStatus(args, coverageMessage);
     if (this.stops.length === 0) {
       this.activeStopIndex = null;
       this.clearReveal();
@@ -1247,6 +1245,34 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     const answer = this.indexAnswer;
     if (answer.kind !== "ready") return;
     this.indexDemand.requestPages(answer.pages + 1);
+  }
+
+  /**
+   * The bar draws the caveat itself only for a partial result; for a ready one
+   * it reads "No matches" over text nobody has looked in yet. While the host
+   * is still looking neither can be said. With nothing found the bar says it
+   * is searching; beside a count it keeps the reading it gave the query
+   * before, so typing does not switch it back and forth.
+   */
+  private publishedStatus(
+    search: ChatFindSearch,
+    coverageMessage: string | null,
+  ): TileFindStateSnapshot["status"] {
+    if (coverageMessage === null) return "ready";
+    if (!this.awaitingIndex(search)) return "partial";
+    if (this.stops.length === 0) return "searching";
+    return this.snapshot.status === "partial" ? "partial" : "ready";
+  }
+
+  /** Whether the host has yet to answer `search`: asked, or about to be. */
+  private awaitingIndex(search: ChatFindSearch): boolean {
+    const answer = this.indexAnswer;
+    return (
+      answer.kind === "pending" ||
+      (answer.kind === "ready" &&
+        (answer.search.query !== search.query ||
+          answer.search.matchCase !== search.matchCase))
+    );
   }
 
   private publishedCoverage(search: ChatFindSearch): string | null {

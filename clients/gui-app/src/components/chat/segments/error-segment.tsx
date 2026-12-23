@@ -1,12 +1,13 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronRight } from "lucide-react";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import type {
-  AgentFailure,
-  AgentFailureReason,
-} from "@traycer/protocol/persistence/epic/content-blocks";
+import type { AgentFailure } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  BOT_COULD_NOT_REPLY,
+  errorRowPresentation,
+} from "@/components/chat/segments/error-row-words";
 import { FallbackManualRungActions } from "@/components/chat/fallback/fallback-manual-rungs";
 import {
   RoutingSettledCard,
@@ -34,16 +35,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import {
-  agentFailureHeadline,
-  agentFailurePresentation,
-  presentationForUntypedCode,
-  type AgentFailurePresentation,
-} from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { buildReportIssueDraftContext } from "@/lib/report-issue-draft-context";
 import { capturePersistedAgentError } from "@/lib/report-issue-error-capture";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
@@ -138,30 +134,6 @@ interface ErrorSegmentProps {
 }
 
 /**
- * How the row presents, and its headline when it is an interruption.
- *
- * A typed reason decides it; a row with none is red unless its CODE is one the
- * client can vouch for (`presentationForUntypedCode` - a torn-down session is
- * "Session ended", not an error).
- */
-function errorRowPresentation(
-  reason: AgentFailureReason | null,
-  code: string | null,
-): {
-  readonly presentation: AgentFailurePresentation;
-  readonly headline: string | null;
-} {
-  if (reason === null) {
-    const untyped = presentationForUntypedCode(code);
-    if (untyped !== null) return untyped;
-  }
-  return {
-    presentation: agentFailurePresentation(reason),
-    headline: agentFailureHeadline(reason),
-  };
-}
-
-/**
  * The row's first line: either the failure's own name, or the ERROR overline.
  *
  * `headline` non-null is the INTERRUPTED row and carries the reason in the same
@@ -200,7 +172,7 @@ function ErrorSegmentHeading({
   if (courierSkin) {
     return (
       <span className="font-medium text-destructive">
-        The bot couldn&apos;t reply.
+        {BOT_COULD_NOT_REPLY}
       </span>
     );
   }
@@ -443,7 +415,7 @@ function ErrorSegmentRow({
             courierSkin={courierSkin}
           />
           {sandboxRefusal === null && courierSkin ? (
-            <ErrorSegmentDetails message={message} />
+            <ErrorSegmentDetails findUnitId={findUnitId} message={message} />
           ) : (
             <span className="whitespace-pre-wrap break-words text-foreground/90">
               {sandboxRefusal === null ? message : sandboxRefusal.description}
@@ -474,10 +446,25 @@ function ErrorSegmentRow({
  * The failure in its provider's own words, folded under Details in a bot's
  * conversation, where the heading already says what happened.
  */
-function ErrorSegmentDetails(props: { readonly message: string }): ReactNode {
+function ErrorSegmentDetails(props: {
+  readonly findUnitId: string | null;
+  readonly message: string;
+}): ReactNode {
+  const find = useCardFind(props.findUnitId ?? "");
+  const [open, setOpen] = useState(false);
+  // A match opens it as a press would, so it stays open after find.
+  if (find?.forcedOpen === true && !open) setOpen(true);
   return (
-    <Collapsible className="group/error-details">
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) find?.release();
+        setOpen(next);
+      }}
+      className="group/error-details"
+    >
       <CollapsibleTrigger
+        data-find-skip=""
         variant="quiet"
         className="-ml-1 flex w-fit items-center text-ui-xs"
       >

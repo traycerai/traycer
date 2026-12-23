@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   RequestCommand,
   RequestShell,
@@ -15,11 +16,13 @@ import {
  */
 export function UncheckedCommandLine(props: {
   readonly message: string | null;
+  readonly findUnitId: string;
 }): ReactNode {
   const command = uncheckedCommandOf(props.message);
+  const find = useCardFind(props.findUnitId);
   return (
     <RequestShell
-      find={null}
+      find={find}
       label="Command that ran unchecked"
       kind="Permission"
       askedAt={null}
@@ -37,7 +40,11 @@ export function UncheckedCommandLine(props: {
         facts: null,
       }}
     >
-      {command.length === 0 ? null : <RequestCommand command={command} />}
+      {command.length === 0 ? null : (
+        <div data-chat-find-unit={props.findUnitId}>
+          <RequestCommand command={command} />
+        </div>
+      )}
       <RequestWhy>This command ran without being checked first.</RequestWhy>
     </RequestShell>
   );

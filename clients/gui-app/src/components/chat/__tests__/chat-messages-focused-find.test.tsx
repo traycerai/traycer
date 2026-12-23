@@ -222,6 +222,58 @@ describe("find in a bot's focused view", () => {
     });
   });
 
+  describe("in a card that folds its words", () => {
+    const failed: ChatMessage = {
+      ...bubbleRow(1, "", 110, false),
+      manualRungAnchorId: "error-1",
+      segments: [
+        {
+          id: "error-1",
+          kind: "error",
+          message: "Provider quota exhausted",
+          code: null,
+          recoverable: false,
+          failure: null,
+          hostTimestamp: null,
+        },
+      ],
+    };
+    const unchecked: ChatMessage = {
+      ...bubbleRow(1, "", 110, false),
+      segments: [
+        {
+          id: "shell-gate-unchecked:call-1",
+          kind: "provider_notice",
+          status: "completed",
+          noticeKind: "harness_message",
+          tone: "warning",
+          title: "Unchecked command",
+          message: "This ran unchecked: git status --short",
+          details: [],
+          receipt: null,
+          parentId: null,
+        },
+      ],
+    };
+
+    it.each([
+      ["an error's heading", failed, "couldn't reply"],
+      ["an error's details", failed, "quota exhausted"],
+      ["a command that ran unchecked", unchecked, "git status"],
+    ])("finds %s, unfolded", async (_what, message, query) => {
+      const { adapter } = mountWithFind(scene(null, [message]));
+      await settle();
+
+      await search(adapter(), query);
+
+      expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+      const unit = activeUnit(adapter());
+      expect(unit?.textContent.toLowerCase()).toContain(query);
+      expect(unit?.querySelector("[data-state='closed']") ?? null).toBeNull();
+      expect(unit?.closest("[data-open='false'], [data-find-skip]")).toBeNull();
+    });
+  });
+
   it("opens the old-history fold a match is in", async () => {
     const { adapter } = mountWithFind(scene(FOLDED, TRANSCRIPT));
     await settle();

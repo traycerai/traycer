@@ -30,6 +30,8 @@ import {
 import { importedChatMarkerLabel } from "@/components/chat/segments/imported-chat-marker-display";
 import { autoJudgeUnattendedDenialText } from "@/components/chat/segments/auto-judge-unattended-denial-display";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
+import { conversationErrorText } from "@/components/chat/segments/error-row-words";
+import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -378,11 +380,17 @@ function chatFindUnitsForMessage(
         // The quiet lines naming chats, documents and skills have no anchor.
         if (isCourierLine(item.segment)) return NO_UNITS;
         if (item.segment.kind === "interview") {
-          return questionCardUnits(
+          return foldingCardUnits(
             tileInstanceId,
             item.segment.id,
             answeredQuestionFindTexts(item.segment),
           );
+        }
+        if (item.segment.kind === "error" && settled === null) {
+          const unitId = chatFindSegmentUnitId(item.segment.id);
+          return foldingCardUnits(tileInstanceId, unitId, [
+            { unitId, text: conversationErrorText(item.segment) },
+          ]);
         }
       }
       return settled !== null && item.kind === "segment"
@@ -447,8 +455,8 @@ function chatFindUnitsForMessage(
   return personMessageSearchUnits(message, rendering);
 }
 
-/** A question card's units, each behind the card, which folds once settled. */
-function questionCardUnits(
+/** The units of a card that folds its words away, which a match opens (`useCardFind`). */
+function foldingCardUnits(
   tileInstanceId: string,
   cardId: string,
   texts: ReadonlyArray<{ readonly unitId: string; readonly text: string }>,
@@ -771,11 +779,20 @@ function segmentSearchUnits(
   const question = segment.kind === "tool" ? segment.request : undefined;
   if (question !== undefined && question.input !== null) {
     const { requestId, input, settlement } = question;
-    return questionCardUnits(
+    return foldingCardUnits(
       tileInstanceId,
       requestId,
       questionCardTexts(requestId, input, settlement),
     );
+  }
+  if (
+    segment.kind === "provider_notice" &&
+    isUncheckedCommandNotice(segment.id)
+  ) {
+    const unitId = chatFindSegmentUnitId(segment.id);
+    return foldingCardUnits(tileInstanceId, unitId, [
+      { unitId, text: uncheckedCommandOf(segment.message ?? null) },
+    ]);
   }
   if (segment.kind === "tool") {
     return compactUnits([
@@ -1135,8 +1152,6 @@ function commandSegmentSearchText(
 function providerNoticeSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "provider_notice" }>,
 ): ReadonlyArray<string> {
-  // Drawn as a settled request's card, which is `data-find-skip`.
-  if (isUncheckedCommandNotice(segment.id)) return [];
   // Retry diagnostics are optional disclosure content, outside the Find unit.
   if (segment.presentation === "retry") {
     return [normalizeSearchableText(segment.title)];

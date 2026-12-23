@@ -181,9 +181,9 @@ export function useChatFindIndexHits(args: {
   if (next !== null) setWalk({ key: walkKey, cursors: [...cursors, next] });
 
   return useMemo<ChatFindIndexAnswer>(() => {
-    if (search === null || pages.kind !== "ready") {
-      return CHAT_FIND_INDEX_ABSENT;
-    }
+    if (search === null) return CHAT_FIND_INDEX_ABSENT;
+    if (pages.kind === "loading") return { kind: "pending", search };
+    if (pages.kind !== "ready") return CHAT_FIND_INDEX_ABSENT;
     return {
       kind: "ready",
       search,

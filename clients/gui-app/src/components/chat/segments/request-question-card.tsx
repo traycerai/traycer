@@ -61,8 +61,8 @@ import {
   questionTitleFindUnitId,
 } from "@/components/chat/segments/question-find-units";
 import {
-  useQuestionCardFind,
-  type QuestionCardFind,
+  useCardFind,
+  type CardFind,
 } from "@/stores/chats/chat-find-force-store-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -570,7 +570,7 @@ function QuestionCardBody(props: {
   } | null;
 }): ReactNode {
   const { requestId, input, actions, settled } = props;
-  const find = useQuestionCardFind(requestId);
+  const find = useCardFind(requestId);
   const { page: safePage, setPage } = useQuestionPage(
     requestId,
     input.fields.length,
@@ -680,7 +680,7 @@ function QuestionTitle(props: {
 function useQuestionPage(
   requestId: string,
   count: number,
-  find: QuestionCardFind | null,
+  find: CardFind | null,
 ): { readonly page: number; readonly setPage: (page: number) => void } {
   const [page, setPage] = useState(0);
   const matched =

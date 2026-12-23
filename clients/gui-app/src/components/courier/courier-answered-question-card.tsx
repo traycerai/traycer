@@ -13,7 +13,7 @@ import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
 } from "@/components/chat/segments/question-find-units";
-import { useQuestionCardFind } from "@/stores/chats/chat-find-force-store-context";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import type { InterviewSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -25,7 +25,7 @@ export function CourierAnsweredQuestionCard(props: {
   readonly segment: InterviewSegment;
 }): ReactNode {
   const { segment } = props;
-  const find = useQuestionCardFind(segment.id);
+  const find = useCardFind(segment.id);
   const model = answeredQuestionModel(segment);
   const skipped = model.outcome === "skipped";
   const first = model.pages.at(0) ?? null;

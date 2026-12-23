@@ -411,7 +411,8 @@ function TileFindStatusLabel(props: {
     >
       <span
         className={cn(
-          "max-w-[min(42vw,20rem)] min-w-[5ch] truncate text-right text-ui-xs text-muted-foreground",
+          // Room left beside the input and the buttons in the bar's own cap.
+          "max-w-[min(42vw,16rem)] min-w-[5ch] truncate text-right text-ui-xs text-muted-foreground",
           destructive && "text-destructive",
           snapshot.status === "partial" && "text-warning-foreground",
         )}

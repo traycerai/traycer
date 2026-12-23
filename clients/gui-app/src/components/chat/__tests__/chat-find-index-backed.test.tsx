@@ -917,6 +917,39 @@ describe("chat find over a windowed transcript: older rows from the index", () =
     });
   });
 
+  it("says it is searching, not that nothing matches, until the host answers", async () => {
+    const answers: Array<(response: ChatFindResponse) => void> = [];
+    const host = hostFixture(
+      () =>
+        new Promise<ChatFindResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const adapter = renderFind({
+      initial: oldAndNew(false),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+    }).getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "absent", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+    expect(adapter.getSnapshot().status).toBe("searching");
+
+    act(() => {
+      answers[0]({ hits: [], nextCursor: null, searchedKinds: ["person"] });
+    });
+    await waitFor(() => {
+      expect(adapter.getSnapshot().status).toBe("partial");
+    });
+  });
+
   it("names a kind the host cannot look in even when it finds nothing", async () => {
     viewKinds = CONVERSATION_FIND_KINDS;
     const host = hostFixture(() => ({

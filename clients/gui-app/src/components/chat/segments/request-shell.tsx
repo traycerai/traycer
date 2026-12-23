@@ -12,7 +12,7 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
-import type { QuestionCardFind } from "@/stores/chats/chat-find-force-store-context";
+import type { CardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -128,7 +128,7 @@ export function RequestShell(props: {
    * How find reaches the units its body marks, `null` for a card whose body
    * marks none. The row and the footer around the body are never searched.
    */
-  readonly find: QuestionCardFind | null;
+  readonly find: CardFind | null;
 }): ReactNode {
   if (props.settled !== null) {
     return <SettledShell {...props} settled={props.settled} />;
@@ -206,7 +206,7 @@ function SettledShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead;
-  readonly find: QuestionCardFind | null;
+  readonly find: CardFind | null;
 }): ReactNode {
   const { find, settled } = props;
   const [open, setOpen] = useState(false);

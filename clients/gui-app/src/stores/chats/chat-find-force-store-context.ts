@@ -172,8 +172,8 @@ export function useChatFindActiveTargetUnitId(
   });
 }
 
-/** How find holds one question card open, for the card to draw. */
-export interface QuestionCardFind {
+/** How find holds one folding card open, for the card to draw. */
+export interface CardFind {
   /** Whether the active match is in this card, which must then be open. */
   readonly forcedOpen: boolean;
   /** The unit the active match is in. */
@@ -184,8 +184,12 @@ export interface QuestionCardFind {
 
 const NO_FIND_STORE = createChatFindForceStore();
 
-/** `null` where no transcript offers find, as for a card drawn by itself. */
-export function useQuestionCardFind(cardId: string): QuestionCardFind | null {
+/**
+ * `null` where no transcript offers find, as for a card drawn by itself. Every
+ * card that folds its words away shares the interview's kind of key, told
+ * apart by `cardId`.
+ */
+export function useCardFind(cardId: string): CardFind | null {
   const provided = use(ChatFindForceStoreContext);
   const tileInstanceId = use(ChatFindForceTileInstanceIdContext);
   const store = provided ?? NO_FIND_STORE;
