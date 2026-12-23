@@ -5,6 +5,8 @@ import type {
   MutationKind,
   ServiceStatusSnapshot,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
@@ -28,6 +30,7 @@ import {
   buildHostScopeOptions,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
+import { sharedHostScopeOptions } from "@/components/settings/host-scope/shared-host-scope-options";
 import {
   hostListReadiness,
   sandboxSummariesPending,
@@ -39,6 +42,9 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
+
+const NO_DIRECTORY: readonly HostDirectoryEntry[] = [];
+const NO_REGISTRY: readonly HostListItem[] = [];
 
 /** The cadence relative-time labels in the host pickers refresh at. */
 const HOST_OPTION_LABEL_TICK_MS = 60_000;
@@ -272,6 +278,10 @@ export function useHostOptions(): HostOptions {
     [directory, registry],
   );
   const hasLiveSession = useRemoteSessionsPollReadiness(scopeHostIds);
+  const liveHostIds = useMemo(
+    () => scopeHostIds.filter(hasLiveSession).join("\n"),
+    [scopeHostIds, hasLiveSession],
+  );
 
   // M5's "setting up" row state, sourced HERE rather than in the row component.
   // Every picker suite mocks this module wholesale, so a runner-host read down
@@ -321,22 +331,24 @@ export function useHostOptions(): HostOptions {
 
   const hosts = useMemo(
     () =>
-      buildHostScopeOptions({
-        directory: directory ?? [],
-        registry: registry?.hosts ?? [],
-        localHostId,
-        activeHostId,
-        localService,
-        localPlatform,
-        hasLiveSession,
-        leases,
-        authorityAttached,
-        localHostSettingUp,
-        localHostTerminalRunNote,
-        sandboxes,
-        sandboxListFailed,
+      sharedHostScopeOptions(
+        {
+          directory: directory ?? NO_DIRECTORY,
+          registry: registry?.hosts ?? NO_REGISTRY,
+          localHostId,
+          activeHostId,
+          localService,
+          localPlatform,
+          liveHostIds,
+          leases,
+          authorityAttached,
+          localHostSettingUp,
+          localHostTerminalRunNote,
+          sandboxes,
+          sandboxListFailed,
+        },
         nowMs,
-      }),
+      ),
     [
       directory,
       registry,
@@ -344,7 +356,7 @@ export function useHostOptions(): HostOptions {
       activeHostId,
       localService,
       localPlatform,
-      hasLiveSession,
+      liveHostIds,
       leases,
       authorityAttached,
       localHostSettingUp,

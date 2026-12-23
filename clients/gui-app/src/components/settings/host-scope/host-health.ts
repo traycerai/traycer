@@ -246,6 +246,19 @@ function localServiceHealth(
   };
 }
 
+/** The one health whose wording depends on the time it is read. */
+export function offlineHostHealth(
+  item: HostListItem | null,
+  nowMs: number,
+): HostHealth {
+  return {
+    state: "offline",
+    label: "Offline",
+    detail: capitalize(formatLastSeen(item?.status.lastSeenAt ?? null, nowMs)),
+    tone: HOST_HEALTH_TONE.offline,
+  };
+}
+
 /** What the dead-reason table needs to word an answer. */
 interface DeadHealthContext {
   readonly item: HostListItem | null;
@@ -263,14 +276,7 @@ const DEAD_HEALTH: Record<
   HostLeaseDeadState["reason"],
   (context: DeadHealthContext) => HostHealth
 > = {
-  offline: (context) => ({
-    state: "offline",
-    label: "Offline",
-    detail: capitalize(
-      formatLastSeen(context.item?.status.lastSeenAt ?? null, context.nowMs),
-    ),
-    tone: HOST_HEALTH_TONE.offline,
-  }),
+  offline: (context) => offlineHostHealth(context.item, context.nowMs),
   removed: () => ({
     state: "removed",
     label: "Removed",
