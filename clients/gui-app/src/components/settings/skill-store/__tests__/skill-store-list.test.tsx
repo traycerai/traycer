@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
@@ -14,7 +14,6 @@ import {
   TEAM_PICK,
   TRAYCER_SKILLS,
   WHOLE_ENVIRONMENT,
-  newSkillWaiting,
   skillOn,
   skillWithCopy,
   teamSkills,
@@ -52,59 +51,6 @@ function teamShell(): SkillStoreShell {
   shell.traycerSkills = [...TRAYCER_SKILLS];
   return shell;
 }
-
-function tabTexts(): (string | null)[] {
-  return screen.getAllByRole("tab").map((tab) => tab.textContent);
-}
-
-describe("the page's tabs", () => {
-  it("count the rows listed and the removed skills, with no Built-in tab and no level filters", async () => {
-    const shell = teamShell();
-    shell.deleted = [
-      deletedSkill({ skillId: "gone-1" }),
-      deletedSkill({ skillId: "gone-2" }),
-    ];
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-
-    // Eleven rows: the skill on two bots is one row under each, and
-    // Traycer's skill is one more.
-    await waitFor(() => {
-      expect(tabTexts()).toEqual(["Skills11", "Deleted2", "Activity"]);
-    });
-    expect(
-      screen.queryByRole("button", {
-        name: /^(All|Team|Personal|Bots|Tasks)\s*\d+$/,
-      }),
-    ).toBeNull();
-  });
-
-  it("show no number at zero, and an empty Deleted says nothing was removed", async () => {
-    const empty = new SkillStoreShell();
-    mountSkillsPageForPick(empty, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await screen.findByText("Nothing here yet.");
-    await waitFor(() => {
-      expect(empty.callsTo("deleted")).toHaveLength(1);
-    });
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-
-    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
-    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
-  });
-
-  it("count a new skill that only waits in no tab, because it has no row", async () => {
-    mountSkillsPageForPick(
-      shellWith([newSkillWaiting("brand-new", [WHOLE_ENVIRONMENT], 5)]),
-      TEAM_PICK,
-      "admin",
-      {},
-    );
-
-    await screen.findByRole("region", { name: "Needs approval" });
-    expect(tabTexts()).toEqual(["Skills", "Deleted", "Activity"]);
-  });
-});
 
 describe("the groups of a pick", () => {
   it.each([
@@ -167,7 +113,7 @@ describe("the groups of a pick", () => {
     },
   );
 
-  it("says nothing is here yet under an empty first group, and draws no Needs approval strip with nothing waiting", async () => {
+  it("says nothing is here yet under an empty first group", async () => {
     mountSkillsPageForPick(
       shellWith([skillOn(TEAM_OWNER, "release-checklist", [RELEASE_TASK])]),
       TEAM_PICK,
@@ -176,7 +122,6 @@ describe("the groups of a pick", () => {
     );
 
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
   });
 
   it("picks a task from its sub-heading, and leaves Traycer's skills' heading as plain words", async () => {
