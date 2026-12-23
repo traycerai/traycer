@@ -170,17 +170,19 @@ export function useHomeWorkspaceSource(
       ? seededWorkspaceState.workspace
       : workspaceSeed;
   const seededWorkspaceRef = useRef<{
+    readonly hostId: string | null;
     readonly seed: LandingDraftWorkspaceSnapshot | null;
     readonly workspace: LandingDraftWorkspaceSnapshot | null;
-  }>({ seed: workspaceSeed, workspace: seededWorkspace });
+  }>({ hostId, seed: workspaceSeed, workspace: seededWorkspace });
   const onSeededWorkspaceEditRef = useRef(onSeededWorkspaceEdit);
   useLayoutEffect(() => {
     seededWorkspaceRef.current = {
+      hostId,
       seed: workspaceSeed,
       workspace: seededWorkspace,
     };
     onSeededWorkspaceEditRef.current = onSeededWorkspaceEdit;
-  }, [onSeededWorkspaceEdit, seededWorkspace, workspaceSeed]);
+  }, [hostId, onSeededWorkspaceEdit, seededWorkspace, workspaceSeed]);
   const source = modalWorkspace ?? draftWorkspace ?? seededWorkspace;
   const activeDraftId = draftWorkspace === null ? null : draftId;
   const modalSeedWorkspace = useMemo(
@@ -239,6 +241,9 @@ export function useHomeWorkspaceSource(
     // switch) belongs to the copy it was rendered for, not the new one.
     const mayStage = (): boolean =>
       useWorktreeIntentStagingStore.persist.getOptions().name === boundBucket;
+    const canEdit = (): boolean =>
+      mayStage() &&
+      (!usingSeededWorkspace || seededWorkspaceRef.current.hostId === hostId);
     const readLiveSeededWorkspace = (): LandingDraftWorkspaceSnapshot => {
       const current = seededWorkspaceRef.current.workspace ?? workspaceSeed;
       return current ?? emptyLandingDraftWorkspaceSnapshot();
@@ -246,8 +251,9 @@ export function useHomeWorkspaceSource(
     const commitSeededWorkspace = (
       next: LandingDraftWorkspaceSnapshot,
     ): void => {
+      if (seededWorkspaceRef.current.hostId !== hostId) return;
       const liveSeed = seededWorkspaceRef.current.seed;
-      seededWorkspaceRef.current = { seed: liveSeed, workspace: next };
+      seededWorkspaceRef.current = { hostId, seed: liveSeed, workspace: next };
       setSeededWorkspaceState({ seed: liveSeed, workspace: next });
       onSeededWorkspaceEditRef.current?.(next);
     };
@@ -258,7 +264,7 @@ export function useHomeWorkspaceSource(
       primaryPath,
       primaryWorkspacePath,
       addResolvedFolders: (folders) => {
-        if (!mayStage()) return;
+        if (!canEdit()) return;
         // The 50-folder cap can evict a SECONDARY folder as a side effect of
         // an add; an evicted folder disappears from rows/persistence but its
         // staged intent entry (if any) would otherwise survive and still
@@ -300,7 +306,9 @@ export function useHomeWorkspaceSource(
         }
       },
       removeFolder: (folderPath) => {
-        if (!mayStage()) return { primaryChanged: false, newPrimaryName: null };
+        if (!canEdit()) {
+          return { primaryChanged: false, newPrimaryName: null };
+        }
         const liveSeeded = usingSeededWorkspace
           ? readLiveSeededWorkspace()
           : null;
@@ -349,7 +357,7 @@ export function useHomeWorkspaceSource(
         };
       },
       setPrimaryFolder: (folderPath) => {
-        if (!mayStage()) return;
+        if (!canEdit()) return;
         // Suppress only the duplicate EVENT on a same-primary re-selection;
         // the state writes below must still run so a staged worktree intent's
         // stale isPrimary bit is restamped before launch consumers read it.
