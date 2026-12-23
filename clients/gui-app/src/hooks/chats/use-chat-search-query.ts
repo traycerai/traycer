@@ -154,9 +154,11 @@ export function useChatSearchResults(args: {
   // What to ask of a list whose rows are not read. An older host refuses
   // `null`, so it is asked for as little as it takes.
   const unread = useChatSearchServesOneList(hostId) ? null : 1;
-  // The host is part of the request's identity: a cursor is the answering
-  // host's, so a host switch under an unchanged query must reset paging.
-  const requestKey = base === null ? "" : JSON.stringify([hostId, base, lists]);
+  // The host is part of the request's identity, and so is what it is asked for:
+  // a cursor is a place in the ranking of the host that gave it, and another
+  // version of that host may rank other chats.
+  const requestKey =
+    base === null ? "" : JSON.stringify([hostId, base, lists, unread]);
   const [paging, setPaging] = useState<Paging>({ key: "", steps: NO_STEPS });
   const steps = paging.key === requestKey ? paging.steps : NO_STEPS;
   const { status, nextSteps } = useHostQueries<

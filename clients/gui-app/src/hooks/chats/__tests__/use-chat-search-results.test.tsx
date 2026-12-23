@@ -347,6 +347,36 @@ describe("useChatSearchResults: show more", () => {
     expect(cursorsOf(requests.slice(2))).toEqual([[null, null]]);
     expect(listed(result.current.status).chats).toEqual(["title-1"]);
   });
+
+  it("drops a 1.1 host's cursor when that host is upgraded to 1.2", async () => {
+    vi.useFakeTimers();
+    const negotiate = (minor: number): void => {
+      recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+        "chat.search": { major: 1, minor },
+      });
+    };
+    negotiate(1);
+    const { result, requests } = renderSearch(twoSections, "messages");
+    await advance(0);
+    act(() => {
+      result.current.showMoreMessages("messages-2");
+    });
+    await advance(0);
+    expect(cursorsOf(requests)).toEqual([
+      [null, null],
+      [null, "messages-2"],
+    ]);
+
+    act(() => {
+      negotiate(2);
+    });
+    await advance(0);
+
+    const after = requests.slice(2);
+    expect(cursorsOf(after)).toEqual([[null, null]]);
+    expect(after[0].chatLimit).toBeNull();
+    expect(listed(result.current.status).messages).toEqual(["message-1"]);
+  });
 });
 
 describe.each([
