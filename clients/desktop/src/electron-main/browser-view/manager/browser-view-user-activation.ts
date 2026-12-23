@@ -175,10 +175,21 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
   switch (command.kind) {
     case "cdpApplyTextEdit":
       return command.operation.kind !== "read";
+    case "cdpTouchMenuAction":
+      return (
+        command.action === "cut" ||
+        command.action === "paste" ||
+        command.action === "selectAll" ||
+        command.action === "clearSelection" ||
+        command.action === "openLink"
+      );
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
     case "cdpCaptureScreenshot":
     case "cdpGetFrameTree":
     case "cdpGetNavigationHistory":
     case "cdpDescribeNode":
+    case "cdpResolveClosedRoot":
     case "cdpReleaseObject":
       return false;
     default:

@@ -1,9 +1,11 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import {
+  archiveBodyCut,
   captureRendererBodyCut,
   combineBodyCutCaptures,
   compactRendererBodyBasis,
+  cutDocument,
   type RendererBodyBasis,
   type RendererBodyCutRef,
 } from "../renderer-body-cut";
@@ -197,4 +199,27 @@ it("does not move an intervening edit already represented by another worker arch
   expect(manifest.bodies.flatMap((body) => body.rendererCuts ?? [])).toEqual(
     cuts.slice(0, 3),
   );
+});
+
+it("names the document an archived edit was made in, until it is settled", () => {
+  const doc = new Y.Doc();
+  onTestFinished(() => doc.destroy());
+  const baseUpdate = Y.encodeStateAsUpdate(doc);
+  doc.getText("body").insert(0, "typed");
+  const archive = archiveBodyCut(
+    {
+      cutId: "cut-1",
+      baseUpdate,
+      localUpdate: Y.encodeStateAsUpdate(doc),
+      sourceDocGuid: "left-document",
+      includedLocalSequence: 1,
+    },
+    [],
+    { artifactId: "artifact", binding: "binding", target: "attachment" },
+  );
+  if (archive === null) throw new Error("expected an archive");
+  expect(archive.readHeld).toBeUndefined();
+  expect(cutDocument(archive)).toBe("left-document");
+  archive.retire();
+  expect(cutDocument(archive)).toBeUndefined();
 });

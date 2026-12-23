@@ -15,6 +15,8 @@ import {
   type BrowserCdpCommand,
   type BrowserCdpFrameInfo,
   type BrowserCdpResult,
+  type BrowserCdpV211CommandKind,
+  type BrowserCdpV212CommandKind,
 } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserCompositionOperation } from "./composition";
 
@@ -75,18 +77,25 @@ export const MARKED_COMPOSITION_WATCH_POLICY_SOURCE = `(() => {
     }
     return { editable: isEditable(active, true), roots, frames };
   }
-  // One frame's part of a tap's read: the frame element focus continues into,
+  // The element focus rests on in a document or a shadow root, open roots
+  // inside it included.
+  function focusedIn(root) {
+    let active = root.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  }
+  // One root's part of a tap's read: the frame element focus continues into,
   // which the caller reads next inside that frame, or whether the focused
   // element takes text.
-  function focusStep() {
-    let active = document.activeElement;
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  function focusStep(root) {
+    const active = focusedIn(root);
     if (active?.localName === "iframe" || active?.localName === "frame") return active;
     return isEditable(active, true);
   }
   return {
     activeEditable,
     readTextFocus,
+    focusedIn,
     focusStep,
     canResume: (target) => activeEditable() === target,
     observesEnd: (target, paused, event) =>
@@ -213,6 +222,13 @@ export async function dispatchCuratedCdp(
     }
     case "cdpApplyTextEdit":
       throw new Error("Field edits require the native field reader handler");
+    case "cdpTouchSelectionHandle":
+    case "cdpDropTouchSelectionHandle":
+    case "cdpRefreshTouchSelection":
+    case "cdpTouchMenuAction":
+      throw new Error(
+        "Touch gesture commands require the desktop touch handler",
+      );
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
     case "cdpDispatchPointerEvent":
@@ -238,6 +254,16 @@ export async function dispatchCuratedCdp(
         frameId: nullableString(node.frameId),
       };
     }
+    case "cdpResolveClosedRoot":
+      return {
+        kind: command.kind,
+        ok: true,
+        objectId: await resolveClosedRoot(
+          send,
+          command.objectId,
+          command.executionContextId,
+        ),
+      };
     default: {
       const exhaustive: never = command;
       throw new Error(
@@ -290,7 +316,15 @@ export async function resolveClosedRoot(
 
 function sendCommand(
   send: CuratedCdpSend,
-  command: Exclude<BrowserCdpCommand, { kind: "cdpApplyTextEdit" }>,
+  command: Exclude<
+    BrowserCdpCommand,
+    {
+      kind:
+        | "cdpApplyTextEdit"
+        | BrowserCdpV211CommandKind
+        | BrowserCdpV212CommandKind;
+    }
+  >,
 ): Promise<unknown> {
   return send(
     CURATED_CDP_METHOD_BY_KIND[command.kind],

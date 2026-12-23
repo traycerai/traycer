@@ -4,7 +4,9 @@ import type {
   ArtboardElementLocator,
   EpicEditArtboardRequest,
 } from "@traycer/protocol/host/epic/artboard-edit";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -49,7 +51,9 @@ export function useCanvasEditComputerNeeded(): boolean {
 
 /**
  * The one mutation behind every element edit, the id insert included, with
- * `computerNeeded` from {@link useCanvasEditComputerNeeded}.
+ * `computerNeeded` from {@link useCanvasEditComputerNeeded}. `mayBeSaved` tells
+ * whether an edit that failed with `error` can be in the file all the same: it
+ * left the app, and no answer came.
  */
 export function useArtboardEdit(artifactId: string) {
   const client = useEpicSessionHostClient();
@@ -123,5 +127,9 @@ export function useArtboardEdit(artifactId: string) {
       // Errors and normal refusals are shown beside the text field.
     },
   });
-  return { ...mutation, computerNeeded };
+  const mayBeSaved = (error: unknown): boolean =>
+    error instanceof HostRpcError &&
+    hostWriteFailureOutcome(error, client?.getActiveHostId() ?? null) ===
+      "unknown";
+  return { ...mutation, computerNeeded, mayBeSaved };
 }

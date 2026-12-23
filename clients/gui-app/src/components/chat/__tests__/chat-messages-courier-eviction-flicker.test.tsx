@@ -1,4 +1,4 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -9,6 +9,7 @@ import {
   mount,
   proseRow,
   scene,
+  scrollAwayFromEnd,
   settle,
   userRow,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -254,6 +255,107 @@ describe("bot view eviction stability", () => {
       ),
     };
     expect(await greyOrdinals(changed)).toEqual(["2"]);
+  });
+
+  it("draws nothing for a hidden last row the voided index no longer names", async () => {
+    const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
+    const reply = bubbleRow(1, "All eight passed.", DAY + 20_000, false);
+    const hidden = proseRow(2, "Internal pass", DAY + 30_000, false);
+    const rows = [prompt, reply, hidden];
+    const named = [prompt, reply].map((row) =>
+      skeletonForRow(row, 512, `d-${row.id}`),
+    );
+    const spans = [span(0, [prompt.id, reply.id]), span(2, [hidden.id])];
+    const mounted = mount({
+      ...scene(null, rows),
+      transcriptWindow: windowOf({
+        rowCount: rows.length,
+        spans,
+        skeleton: named,
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    act(() => {
+      mounted.update({
+        messages: [prompt, reply],
+        transcriptWindow: windowOf({
+          rowCount: rows.length,
+          spans: [],
+          staleSpans: [spans[0]],
+          skeleton: [],
+          carriedSkeleton: named,
+          skeletonComplete: false,
+          invalidated: true,
+        }),
+      });
+    });
+    await settle();
+    expect(
+      document.querySelector('[data-testid="chat-transcript-placeholder-row"]'),
+    ).toBeNull();
+    expect(screen.getByText("All eight passed.")).toBeTruthy();
+  });
+
+  it("leaves the space above the last drawn message blank while older rows load, and paints them once the reader scrolls up", async () => {
+    const reply = bubbleRow(30, "All eight passed.", DAY + 20_000, false);
+    const loadingRows = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        ),
+        (row) =>
+          row.firstElementChild?.classList.contains("invisible") === true
+            ? "blank"
+            : "grey",
+      );
+    mount({
+      ...scene(null, [reply]),
+      transcriptWindow: windowOf({
+        rowCount: 31,
+        spans: [span(30, [reply.id])],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    expect(screen.getByText("All eight passed.")).toBeTruthy();
+    expect(new Set(loadingRows())).toEqual(new Set(["blank"]));
+
+    fireEvent.wheel(screen.getByTestId("chat-messages-scroll"), {
+      deltaY: -80,
+    });
+    await scrollAwayFromEnd();
+    await settle();
+    expect(screen.getByTestId("chat-messages-scroll").dataset.scrollMode).toBe(
+      "free-scrolling",
+    );
+    expect(new Set(loadingRows())).toEqual(new Set(["grey"]));
+  });
+
+  it("paints loading rows at the end of the detailed view", async () => {
+    const reply = bubbleRow(30, "All eight passed.", DAY + 20_000, false);
+    mount({
+      ...scene(null, [reply]),
+      courierSkin: false,
+      transcriptWindow: windowOf({
+        rowCount: 31,
+        spans: [span(30, [reply.id])],
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+      }),
+    });
+    await settle();
+    const rows = document.querySelectorAll(
+      '[data-testid="chat-transcript-placeholder-row"]',
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    rows.forEach((row) =>
+      expect(row.firstElementChild?.classList).not.toContain("invisible"),
+    );
   });
 
   it("extends the reported visible range across contiguous hydrated trailing rows collapsed into the last drawn row", async () => {

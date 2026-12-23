@@ -38,6 +38,7 @@ import {
   type RectLike,
 } from "@/components/epic-canvas/dnd/dnd";
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
@@ -566,6 +567,7 @@ function placeResolvedCanvasTile(
         viewTabId,
         existing.instanceId,
       );
+      notePersonTileOpening(existing.instanceId);
       navigateNested(
         epicId,
         viewTabId,
@@ -734,6 +736,7 @@ export function commitHeaderStripDrop(
   // observes a transient appended-at-the-end order.
   const tabId = canvasStore.openTileInNewTab(source.epicId, tile, insertIndex);
   if (tabId === null) return null;
+  notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
   goToDroppedPlace(source, tile, tabId);

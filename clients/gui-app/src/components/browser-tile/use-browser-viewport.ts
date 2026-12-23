@@ -31,12 +31,14 @@ import {
   browserWindowHasFocus,
   endBrowserLinkOpening,
   isWindowBackWithoutInput,
+  isWindowUnusedSinceLoad,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isMobileApp } from "@/lib/mobile-app";
+import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   getNativeKeyboardState,
   readNativeKeyboardHeight,
@@ -202,6 +204,7 @@ export function useBrowserViewport(
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
+  const inDesktopApp = useDesktopWindowId() !== null;
   const { takingFit, noteReport } = useNativeFitClaim({
     paneFocused,
     input,
@@ -254,6 +257,7 @@ export function useBrowserViewport(
       input.visible &&
       paneFocused &&
       browserWindowHasFocus(input.instanceId) &&
+      !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
       !(
         geometryRef.current !== null &&
         area !== null &&
@@ -267,6 +271,8 @@ export function useBrowserViewport(
     input.hostId,
     input.sessionId,
     input.tabId,
+    input.native,
+    inDesktopApp,
   ]);
 
   const sendGeometry = useCallback(
@@ -1357,12 +1363,17 @@ function viewportDimensions(
   readonly intrinsic: BrowserViewportController["size"];
   readonly zoom: number;
 } {
-  if (request !== null)
+  if (request !== null) {
+    const size = nativeViewportSize(request);
     return {
-      size: nativeViewportSize(request),
-      intrinsic: { width: request.width, height: request.height },
+      size,
+      intrinsic:
+        request.densityScale !== undefined
+          ? size
+          : { width: request.width, height: request.height },
       zoom: request.zoom,
     };
+  }
   const size =
     state.applied ?? (state.intent.mode === "fixed" ? state.intent : null);
   return {
@@ -1380,9 +1391,10 @@ function nativeViewportSize(request: BrowserViewGuestViewportRequested): {
   readonly height: number;
 } {
   if (request.intent.mode === "fixed") return request.intent;
+  const scale = request.densityScale ?? request.zoom;
   return {
-    width: Math.max(1, Math.round(request.width / request.zoom)),
-    height: Math.max(1, Math.round(request.height / request.zoom)),
+    width: Math.max(1, Math.round(request.width / scale)),
+    height: Math.max(1, Math.round(request.height / scale)),
   };
 }
 

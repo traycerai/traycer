@@ -52,7 +52,10 @@ import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
-import { artifactSubscribeServerFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  artifactSubscribeServerFrameSchemaV17,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -273,6 +276,8 @@ export interface CapturedPoolTaskSession {
   status: EpicStatusStreamCallbacks | null;
   state: EpicStateStreamCallbacks | null;
   readonly bodyLanes: CapturedPoolBodyLane[];
+  /** What the app agreed with the server for `artifact.subscribe`. */
+  artifactMinor: number;
   statusClosed: boolean;
   stateClosed: boolean;
 }
@@ -285,6 +290,8 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Hands the app a server's answer on what it took in; at once by default. */
+  deliverSessionRecords: (deliver: () => void) => void;
   /** Answers the migration screen's Retry; it rejects until a suite sets it. */
   retryMigration: () => Promise<void>;
   waitForSession(index: number): Promise<CapturedPoolTaskSession>;
@@ -347,6 +354,7 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
     waitForSession: (index) => {
       const session = spy.sessions.at(index);
@@ -417,6 +425,7 @@ export function installPoolTaskTransportSpy(
         status: null,
         state: null,
         bodyLanes: [],
+        artifactMinor: ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
         statusClosed: false,
         stateClosed: false,
       };
@@ -480,7 +489,11 @@ export function installPoolTaskTransportSpy(
           },
           awareness: () => undefined,
           needSessionRecords: (docGuid, requestId, sessions) => {
-            if (spy.sessionRecords.size === 0) return false;
+            if (
+              spy.sessionRecords.size === 0 ||
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
+            )
+              return false;
             const frame = artifactSubscribeServerFrameSchemaV17.parse({
               kind: "sessionRecords",
               hasBinaryPayload: false,
@@ -503,7 +516,9 @@ export function installPoolTaskTransportSpy(
             });
             if (frame.kind !== "sessionRecords")
               throw new Error("expected session records");
-            queueMicrotask(() => lane.callbacks.onSessionRecords(frame));
+            spy.deliverSessionRecords(() =>
+              lane.callbacks.onSessionRecords(frame),
+            );
             return true;
           },
           close: () => {

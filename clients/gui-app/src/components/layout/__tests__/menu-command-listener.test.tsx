@@ -985,7 +985,7 @@ describe("<MenuCommandListener />", () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  it("uses the unsynced wait/discard guard for dirty Epic close commands", async () => {
+  it("closes a dirty Epic tab silently on the close command", () => {
     const tabId = openEpicFixture(EPIC_A);
     routerState.pathname = `/epics/e-a/${tabId}`;
     __getOpenEpicRegistryForTests().acquire(EPIC_A.id, () =>
@@ -1005,15 +1005,10 @@ describe("<MenuCommandListener />", () => {
       menu.emit("epic.closeTab");
     });
 
-    expect(
-      await screen.findByTestId("epic-tab-unsynced-dialog"),
-    ).not.toBeNull();
-    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([tabId]);
-
-    fireEvent.click(screen.getByTestId("epic-tab-unsynced-discard"));
-
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
     expect(navigateMock).toHaveBeenCalledWith({ to: "/" });
+    expect(screen.queryByTestId("epic-tab-unsynced-dialog")).toBeNull();
+    expect(toastMocks.warning).not.toHaveBeenCalled();
   });
 
   function makeHostManagementFixture(

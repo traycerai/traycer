@@ -58,6 +58,7 @@ import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { getMobileAppPlatform } from "@/lib/mobile-app";
+import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import { readClipboardText } from "@/lib/native-clipboard";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -67,6 +68,7 @@ import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-
 import {
   isWindowBackWithoutInput,
   isWindowFocusRestore,
+  isWindowUnusedSinceLoad,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
@@ -689,6 +691,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
+  const inDesktopApp = useDesktopWindowId() !== null;
   const keyboard = screencastKeyboardInput({
     session,
     inputOwnerId,
@@ -712,7 +715,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       onFocusCapture={(event) => {
         // Focus the window hands around on its way back is nobody using the
         // tile; only a press or a key is.
-        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
+        if (
+          isWindowFocusRestore(event.target) ||
+          isWindowBackWithoutInput() ||
+          (inDesktopApp && isWindowUnusedSinceLoad())
+        )
           return;
         claimFitOn(event);
       }}

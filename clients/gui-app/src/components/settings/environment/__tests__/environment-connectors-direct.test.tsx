@@ -64,6 +64,7 @@ import {
   githubAccount,
   githubRow,
   releasedGithubRow,
+  confirmDisconnect,
 } from "./environment-connectors-support";
 import {
   LAUNCH_PATH,
@@ -321,6 +322,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     );
     if (row === null) throw new Error("The Linear row was not rendered.");
     fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
+    confirmDisconnect();
 
     await waitFor(() =>
       expect(postsTo(harness, disconnectPath)).toHaveLength(1),
@@ -368,6 +370,7 @@ describe("Guarded catalogue writes from the combined list", () => {
         name: "Disconnect",
       }),
     );
+    confirmDisconnect();
 
     await waitFor(() => expect(postsTo(harness, customPath)).toHaveLength(1));
     expect(postsTo(harness, customPath)[0]?.body).toEqual({});
@@ -1571,6 +1574,7 @@ describe("environment-scoped service-only connector rows", () => {
       await userEvent.click(
         await within(row).findByRole("button", { name: "Disconnect" }),
       );
+      confirmDisconnect();
       await waitFor(() =>
         expect(
           authnWritesSince(harness, requestStart).filter(
@@ -1654,6 +1658,7 @@ describe("environment-scoped service-only connector rows", () => {
     await userEvent.click(
       within(listItem).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
     await waitFor(() =>
       expect(
         within(listItem).getByRole("button", { name: "Connect" }),
@@ -1784,6 +1789,7 @@ describe("the Teams row's add-to-team link", () => {
     await userEvent.click(
       within(row).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
     await waitFor(() => expect(rowActions(row)).toEqual(["Connect"]));
     expect(authnWritesSince(harness, requestStart)).toEqual([
       {
@@ -2616,6 +2622,7 @@ describe("Slack with tools only", () => {
     await userEvent.click(
       within(serverRow("Slack")).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
     await waitFor(() =>
       expect(
         harness.cloudRequests.filter(
@@ -2951,6 +2958,7 @@ describe("GitHub beside the generic direct connectors", () => {
     await userEvent.click(
       within(github).getByRole("button", { name: "Disconnect octo-1" }),
     );
+    confirmDisconnect();
 
     const posts = () =>
       harness.cloudRequests.filter((request) => request.method === "POST");

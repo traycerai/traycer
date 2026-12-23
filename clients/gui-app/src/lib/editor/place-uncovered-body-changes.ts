@@ -637,7 +637,8 @@ function typesOn(base: Block, authored: Block): boolean {
 /**
  * The seed's block as it is, where the server does not say what arrived. What
  * the writer typed goes to its end if the block is as they knew it, and else
- * into a block of their own below it. What they deleted stays.
+ * into a block of their own below it, and so does what they formatted. What
+ * they deleted stays.
  * Null where that is no question: the block is theirs, or keeps its text.
  */
 function keepUnanswered(
@@ -656,9 +657,24 @@ function keepUnanswered(
     return null;
   if (authored === undefined) return [seed];
   const merged = mergeContainer(base, authored, seed, placing);
-  if (merged) return [merged];
-  if (authored.id === base.id && !typesIn(base, authored))
-    return deletesIn(base, authored) ? [seed] : null;
+  return merged ? [merged] : keepUnmerged(base, authored, seed);
+}
+
+/** As `keepUnanswered`, for a block that is one text or no text at all. */
+function keepUnmerged(
+  base: Block,
+  authored: Block,
+  seed: Block,
+): Block[] | null {
+  if (authored.id === base.id && !typesIn(base, authored)) {
+    if (!deletesIn(base, authored)) return null;
+    // The seed's block may already be exactly the writer's: the same text,
+    // formatting, kind, level and tick. It stays alone only because they typed
+    // nothing here. A single letter, and their block comes in, twice if need be:
+    // two people may have written the same words.
+    if (seed.key === authored.key || onlyDeletesIn(base, authored))
+      return [seed];
+  }
   return seed.key === base.key && typesOn(base, authored)
     ? null
     : [seed, authored];
@@ -707,6 +723,38 @@ function typesIn(base: Block | undefined, authored: Block): boolean {
     Array.from(base ? contentText(base) : ""),
     Array.from(contentText(authored)),
   ).some(({ from, to }) => from < to);
+}
+
+/**
+ * The block's content: each letter with its marks, and whatever is not text with
+ * its attributes.
+ */
+function contentParts(block: Block): string[] {
+  const value = block.body.values.get(block.child);
+  if (!value) return [];
+  const parts: string[] = [];
+  const add = (node: ProseMirrorNode): void => {
+    if (node.isText) {
+      const marks = JSON.stringify(node.marks);
+      for (const letter of node.text ?? "") parts.push(letter + marks);
+      return;
+    }
+    parts.push(JSON.stringify([node.type.name, node.attrs, node.marks]));
+    node.forEach(add);
+  };
+  if ("type" in value) add(value);
+  else value.forEach(add);
+  return parts;
+}
+
+/** Whether all that the writer left of the block was in it, and looked so. */
+function onlyDeletesIn(base: Block, authored: Block): boolean {
+  const left = contentParts(authored);
+  let found = 0;
+  for (const part of contentParts(base)) {
+    if (part === left[found]) found += 1;
+  }
+  return found === left.length;
 }
 
 /**
@@ -851,6 +899,20 @@ function validContainerChildren(
   return match.validEnd;
 }
 
+/**
+ * Whether the writer ticked the task, or set another attribute of the block,
+ * and the server does not say what arrived. It is then set in the block as the
+ * server has it. A task ticked there already stays ticked. A second block would
+ * stand beside it with the same text.
+ */
+function setsUnanswered(
+  base: Block,
+  authored: Block,
+  { answered }: Placing,
+): boolean {
+  return !answered && authored.id === base.id;
+}
+
 function mergeContainer(
   base: Block,
   authored: Block,
@@ -860,14 +922,12 @@ function mergeContainer(
   const original = container(base);
   const edited = container(authored);
   const peer = container(seed);
-  if (
-    !original ||
-    !edited ||
-    !peer ||
-    !original.value.sameMarkup(edited.value) ||
-    !original.value.sameMarkup(peer.value)
-  )
-    return null;
+  if (!original || !edited || !peer) return null;
+  const isUnchanged = original.value.sameMarkup(peer.value);
+  const isMergeable = setsUnanswered(base, authored, placing)
+    ? isUnchanged || edited.value.sameMarkup(peer.value)
+    : isUnchanged && original.value.sameMarkup(edited.value);
+  if (!isMergeable) return null;
   const before = original.element;
   const local = edited.element;
   const fresh = peer.element;

@@ -1,4 +1,7 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
 import {
@@ -14,9 +17,33 @@ import {
  * the document the edits were made in. Only this shows that a held edit
  * arrived. An edit it does not name is placed again, whatever the text says.
  */
-export type SessionRecords = ReadonlyMap<string, readonly Y.Snapshot[]>;
+export interface SessionRecords extends ReadonlyMap<
+  string,
+  readonly Y.Snapshot[]
+> {
+  /** Set by `outdatedRecords`: an edit not named here may have arrived. */
+  readonly outdated?: true;
+}
 
 export const NO_SESSION_RECORDS: SessionRecords = new Map();
+
+/**
+ * How long held edits wait for the server to say which of them arrived. The
+ * person goes on typing meanwhile, and without the answer words they typed can
+ * stand twice.
+ */
+export const SESSION_RECORDS_WAIT_MS = 60_000;
+
+/**
+ * `records` for a document that changed after the server gave them. The edits
+ * they name are in it. The others cannot be taken as missing: the change may
+ * have been another server's version that holds them, which looks here just
+ * like someone typing. Repeating their deletions could then take what someone
+ * else wrote.
+ */
+export function outdatedRecords(records: SessionRecords): SessionRecords {
+  return Object.assign(new Map(records), { outdated: true as const });
+}
 
 /** Null for anything but the exact encoding of one snapshot. */
 function decodeSnapshot(base64: string): Y.Snapshot | null {
@@ -51,6 +78,20 @@ export function readSessionRecords(
     read.set(docGuid, [...(read.get(docGuid) ?? []), snapshot]);
   }
   return read;
+}
+
+/**
+ * The documents of `sessions` that a question about `docGuid` names: the
+ * latest ones, where there are more than it can hold. Of the others it stays
+ * unknown what arrived.
+ */
+export function askedDocuments(
+  docGuid: string,
+  sessions: Iterable<string>,
+): readonly string[] {
+  return [...new Set(sessions)]
+    .filter((session) => session !== docGuid)
+    .slice(-MAX_ARTIFACT_SESSION_RECORDS);
 }
 
 /** The records, and the one a seed frame brought with it. */
@@ -133,6 +174,14 @@ export class ArrivedEdits {
   /** Whether anything is known of edits made in `docGuid`. */
   knows(docGuid: string): boolean {
     return this.records.has(docGuid) || this.served?.docGuid === docGuid;
+  }
+
+  /** Whether an edit of `docGuid` would be shown if it had arrived. */
+  showsAll(docGuid: string): boolean {
+    return (
+      this.served?.docGuid === docGuid ||
+      (this.records.has(docGuid) && this.records.outdated !== true)
+    );
   }
 
   /**
@@ -237,7 +286,7 @@ export class ArrivedEdits {
 
   /** Whether an edit of `docGuid` that is not shown to have arrived did not. */
   private answers(docGuid: string): boolean {
-    return this.knows(docGuid) && !this.restored.has(docGuid);
+    return this.showsAll(docGuid) && !this.restored.has(docGuid);
   }
 
   private heldEdits(docGuid: string): BodyBatchProof[] {

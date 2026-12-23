@@ -53,6 +53,7 @@ import {
   githubAccount,
   githubRow,
   managedGithubServer,
+  confirmDisconnect,
 } from "./environment-connectors-support";
 import {
   WIRE_LAUNCH_NONCE,
@@ -526,6 +527,7 @@ describe("Unified catalogue service rows", () => {
     fireEvent.click(
       within(selectedRow).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
 
     await waitFor(() => {
       expect(
@@ -608,6 +610,7 @@ describe("Unified catalogue service rows", () => {
     fireEvent.click(
       within(selectedRow).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
 
     expect(
       await screen.findByText("Couldn't disconnect. Try again."),
@@ -904,6 +907,7 @@ describe("Connector sign-in", () => {
     fireEvent.click(
       within(customRow).getByRole("button", { name: "Disconnect" }),
     );
+    confirmDisconnect();
     await waitFor(() => {
       expect(
         harness.cloudRequests.some(

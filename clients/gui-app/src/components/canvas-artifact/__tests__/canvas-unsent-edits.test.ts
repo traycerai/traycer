@@ -38,7 +38,7 @@ describe("a canvas with edits its peer has not answered", () => {
     for (const canvas of opened.splice(0)) canvas.release();
   });
 
-  it("is asked about on quit, update and tab close until the edits are answered", () => {
+  it("reports pending edits to the registry until the peer answers", () => {
     const changes = vi.fn();
     registry.subscribe(changes);
     const { computer } = openWithUnansweredEdit("quit");

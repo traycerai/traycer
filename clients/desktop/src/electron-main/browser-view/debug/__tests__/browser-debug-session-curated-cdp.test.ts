@@ -25,6 +25,13 @@ const DEVICE_METRICS = {
   deviceScaleFactor: 2,
   mobile: true,
 } as const;
+const PHONE_DENSITY = {
+  width: 390,
+  height: 844,
+  deviceScaleFactor: 2.5,
+  scale: 2.5,
+  boxScale: 2.5,
+} as const;
 
 async function recordRootFrame(
   harness: BrowserDebugSessionHarness,
@@ -144,6 +151,25 @@ function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
 }
 
 describe("BrowserDebugSession curated CDP dispatch", () => {
+  it("resolves a refused gesture command with a failure", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+
+    await expect(
+      harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpDropTouchSelectionHandle" },
+        harness.session.inputResetCount(),
+        (send) => send(1),
+        () => "the page changed",
+      ),
+    ).resolves.toEqual({
+      kind: "cdpDropTouchSelectionHandle",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+  });
+
   it("dispatches curated touch input through the leased debugger session", async () => {
     const harness = createHarness();
     const lease = harness.session.acquire();
@@ -749,6 +775,254 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
         ),
     ).toBe(true);
     lease.release();
+  });
+
+  it("fails the enable when replaying the phone density is refused", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Density replay failed"),
+    );
+
+    const lease = harness.session.acquire();
+
+    await expect(lease.ready()).rejects.toThrow("Density replay failed");
+    expect(harness.session.isReady()).toBe(false);
+    lease.release();
+  });
+
+  it("clears a phone density set over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    const afterSet = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterSet)).toEqual([
+      {
+        method: "Emulation.clearDeviceMetricsOverride",
+        params: {},
+        sessionId: undefined,
+      },
+    ]);
+  });
+
+  it("puts an agent's metrics back when a phone density clears over another client's attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    // Another client takes the debugger before this session enables again.
+    browserDebugger.emitDetach("target closed");
+    browserDebugger.attached = true;
+    const afterTakeover = browserDebugger.commands.length;
+
+    await harness.session.setViewportDensityOverride(null);
+
+    expect(browserDebugger.commands.slice(afterTakeover)).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  /** A phone density whose clear was refused once, the debugger still attached. */
+  async function refusedDensityClear() {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    // Another client's attachment, so no detach of ours takes the override.
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.failures.set(
+      "Emulation.clearDeviceMetricsOverride",
+      new Error("Clear refused"),
+    );
+    await expect(
+      harness.session.setViewportDensityOverride(null),
+    ).rejects.toThrow("Clear refused");
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+    const refused = browserDebugger.commands.length;
+    return {
+      session: harness.session,
+      release: () => lease.release(),
+      dispose: () => harness.session.dispose(),
+      clearsSinceRefusal: () =>
+        browserDebugger.commands
+          .slice(refused)
+          .filter(
+            (command) =>
+              command.method === "Emulation.clearDeviceMetricsOverride",
+          ).length,
+    };
+  }
+
+  it.each(["release", "dispose"] as const)(
+    "sends a refused phone density clear again on %s",
+    async (end) => {
+      const refused = await refusedDensityClear();
+
+      refused[end]();
+
+      expect(refused.clearsSinceRefusal()).toBe(1);
+    },
+  );
+
+  it("sends a refused phone density clear again on the next clear, and then owes none", async () => {
+    const refused = await refusedDensityClear();
+
+    await refused.session.setViewportDensityOverride(null);
+    expect(refused.clearsSinceRefusal()).toBe(1);
+
+    refused.release();
+    expect(refused.clearsSinceRefusal()).toBe(1);
+  });
+
+  it("owes no phone density clear when the debugger detached under it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.detachBeforeFailure = true;
+    browserDebugger.failures.set(
+      "Emulation.clearDeviceMetricsOverride",
+      new Error("Target closed"),
+    );
+    await expect(
+      harness.session.setViewportDensityOverride(null),
+    ).rejects.toThrow("Target closed");
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    const beforeRelease = browserDebugger.commands.length;
+    lease.release();
+
+    expect(
+      browserDebugger.commands
+        .slice(beforeRelease)
+        .map((command) => command.method),
+    ).not.toContain("Emulation.clearDeviceMetricsOverride");
+  });
+
+  /**
+   * The last lease goes while another client holds the debugger. Returns once
+   * the clear that release sent has been answered, or with it still pending.
+   */
+  async function densityReleasedOnAnotherClient(
+    answer: "refused" | "cleared" | "pending",
+  ) {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    if (answer === "refused") {
+      browserDebugger.failures.set(
+        "Emulation.clearDeviceMetricsOverride",
+        new Error("Clear refused"),
+      );
+    }
+    if (answer === "pending") {
+      browserDebugger.deferResponse(
+        "Emulation.clearDeviceMetricsOverride",
+        undefined,
+      );
+    }
+    const sendCommand = browserDebugger.sendCommand.bind(browserDebugger);
+    let releaseClear: Promise<unknown> | null = null;
+    const spy = vi
+      .spyOn(browserDebugger, "sendCommand")
+      .mockImplementation((method, params, sessionId) => {
+        const sent = sendCommand(method, params, sessionId);
+        if (method === "Emulation.clearDeviceMetricsOverride") {
+          releaseClear = sent;
+        }
+        return sent;
+      });
+    lease.release();
+    spy.mockRestore();
+    browserDebugger.failures.delete("Emulation.clearDeviceMetricsOverride");
+    // Waited on after the session's own handler was attached to it.
+    const answered = () => Promise.allSettled([releaseClear]);
+    if (answer !== "pending") await answered();
+    const released = browserDebugger.commands.length;
+    return {
+      session: harness.session,
+      refusePendingClear: async () => {
+        browserDebugger.rejectResponse(
+          "Emulation.clearDeviceMetricsOverride",
+          undefined,
+          new Error("Clear refused"),
+        );
+        await answered();
+      },
+      clearsSinceRelease: () =>
+        browserDebugger.commands
+          .slice(released)
+          .filter(
+            (command) =>
+              command.method === "Emulation.clearDeviceMetricsOverride",
+          ).length,
+    };
+  }
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends a density clear refused at the last release again when the next lease from %s is ready",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("refused");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(1);
+    },
+  );
+
+  it.each(["acquire", "acquireBare"] as const)(
+    "sends no further clear on the next lease from %s when the release cleared the density",
+    async (acquire) => {
+      const released = await densityReleasedOnAnotherClient("cleared");
+
+      await released.session[acquire]().ready();
+
+      expect(released.clearsSinceRelease()).toBe(0);
+    },
+  );
+
+  it("sends a density clear again when it is refused after the next lease is ready", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(1);
+  });
+
+  it("sends no further clear when an old one is refused after the next lease set its own density", async () => {
+    const released = await densityReleasedOnAnotherClient("pending");
+    await released.session.acquire().ready();
+    await released.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await released.refusePendingClear();
+
+    expect(released.clearsSinceRelease()).toBe(0);
   });
 
   it("inherits a same-process frame route without attaching a child target", async () => {
@@ -2245,5 +2519,136 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
       });
       expect(harness.webContents.reloads).toEqual([]);
     });
+  });
+});
+
+describe("BrowserDebugSession's phone density on one attachment", () => {
+  const SET = "Emulation.setDeviceMetricsOverride";
+  const WIDER = { ...PHONE_DENSITY, width: 400 };
+
+  interface PhoneTab {
+    readonly harness: BrowserDebugSessionHarness;
+    readonly browserDebugger: FakeDebugger;
+    readonly ready: () => Promise<void>;
+    /** The width of each phone density sent, in order. */
+    readonly widthsSent: () => unknown[];
+  }
+
+  async function phoneTab(): Promise<PhoneTab> {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const ready = (): Promise<void> => harness.session.acquire().ready();
+    const widthsSent = (): unknown[] =>
+      browserDebugger.commands
+        .filter(
+          (command) =>
+            command.method === SET && command.params["scale"] === 2.5,
+        )
+        .map((command) => command.params["width"]);
+    await ready();
+    return { harness, browserDebugger, ready, widthsSent };
+  }
+
+  it.each([
+    {
+      after: "a new attachment",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.emitDetach("external detach");
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "a different value",
+      change: (tab: PhoneTab) =>
+        tab.harness.session.setViewportDensityOverride(WIDER),
+      widths: [390, 400],
+    },
+    {
+      after: "a set that failed",
+      change: async (tab: PhoneTab): Promise<void> => {
+        tab.browserDebugger.failures.set(SET, new Error("Refused"));
+        await expect(
+          tab.harness.session.setViewportDensityOverride(WIDER),
+        ).rejects.toThrow("Refused");
+        tab.browserDebugger.failures.delete(SET);
+      },
+      widths: [390, 400, 400],
+    },
+    {
+      after: "a clear and a new set",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.setViewportDensityOverride(null);
+        await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      },
+      widths: [390, 390],
+    },
+    {
+      after: "an agent's own metrics override",
+      change: async (tab: PhoneTab): Promise<void> => {
+        await tab.harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+      },
+      widths: [390, 390],
+    },
+  ])(
+    "sends it once, not again when readied, and again after $after",
+    async ({ change, widths }) => {
+      const tab = await phoneTab();
+      await tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+      await tab.ready();
+      expect(tab.widthsSent()).toEqual([390]);
+
+      await change(tab);
+      await tab.ready();
+      await tab.ready();
+
+      expect(tab.widthsSent()).toEqual(widths);
+    },
+  );
+
+  it("sends a density chosen before the debugger was attached once, with the attachment", async () => {
+    const harness = createHarness();
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+
+    await harness.session.acquire().ready();
+    await harness.session.acquire().ready();
+
+    expect(
+      harness.webContents.debugger.commands.filter(
+        (command) => command.method === SET,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("sends none of its own for a ready during the enable that sends it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    browserDebugger.deferResponse(SET, undefined);
+
+    const first = harness.session.acquire().ready();
+    const second = harness.session.acquire().ready();
+    browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([first, second]);
+
+    expect(
+      browserDebugger.commands.filter((command) => command.method === SET),
+    ).toHaveLength(1);
+  });
+
+  it("waits for a set that is in flight, and does not send it twice", async () => {
+    const tab = await phoneTab();
+    tab.browserDebugger.deferResponse(SET, undefined);
+    const set = tab.harness.session.setViewportDensityOverride(PHONE_DENSITY);
+    let isReady = false;
+    const ready = tab.ready().then(() => {
+      isReady = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(isReady).toBe(false);
+
+    tab.browserDebugger.resolveResponse(SET, undefined, {});
+    await Promise.all([set, ready]);
+
+    expect(tab.widthsSent()).toEqual([390]);
   });
 });

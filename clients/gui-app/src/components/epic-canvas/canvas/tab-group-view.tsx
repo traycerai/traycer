@@ -1,3 +1,4 @@
+import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { useChatLiveMove } from "@/lib/chats/chat-live-move-state";
@@ -337,6 +338,7 @@ export const TabGroupView = memo(function TabGroupView(
 
   const handleSelectTab = useCallback(
     (groupId: string, tileTabId: string) => {
+      notePersonTileOpening(tileTabId);
       navigateNested(
         epicId,
         tabId,

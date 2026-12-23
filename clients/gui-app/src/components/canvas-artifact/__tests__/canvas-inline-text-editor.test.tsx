@@ -17,6 +17,7 @@ import { canvasTextEditorStyle } from "../canvas-inline-text-geometry";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import {
   failSave,
+  loseAnswer,
   pendingSaves,
   REFUSED,
   SAVED,
@@ -37,6 +38,7 @@ const SELECTION = textSelection(null, { tid: "t1" });
 interface Mounted {
   readonly onClose: () => void;
   readonly onSaved: (sha256After: string) => void;
+  readonly onUnanswered: (text: string) => void;
   readonly outerKeyDown: () => void;
   readonly outerPointerDown: () => void;
 }
@@ -60,6 +62,7 @@ function mountReading(
 function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
   const onClose = vi.fn();
   const onSaved = vi.fn();
+  const onUnanswered = vi.fn();
   const outerKeyDown = vi.fn();
   const outerPointerDown = vi.fn();
   render(
@@ -77,10 +80,11 @@ function mountTarget(target: CanvasRetypeTarget, readText: ReadText): Mounted {
         onKeep={() => undefined}
         onSend={() => undefined}
         onSaved={onSaved}
+        onUnanswered={onUnanswered}
       />
     </div>,
   );
-  return { onClose, onSaved, outerKeyDown, outerPointerDown };
+  return { onClose, onSaved, onUnanswered, outerKeyDown, outerPointerDown };
 }
 
 function textarea(): HTMLTextAreaElement {
@@ -341,8 +345,28 @@ describe("CanvasInlineTextEditor when the host says no", () => {
     expect(textarea().value).toBe("First, then more");
   });
 
+  it("says the text may be saved when no answer comes, and sends it again on Enter", async () => {
+    const { onClose, onSaved, onUnanswered } = mount(null);
+    type("Hello world");
+    await enter();
+    await startedSaves(1);
+    await loseAnswer(0);
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "The change may have been saved. Check the page before making another edit.",
+    );
+    expect(onUnanswered).toHaveBeenCalledExactlyOnceWith("Hello world");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(textarea().readOnly).toBe(false);
+
+    await enter();
+    await startedSaves(2);
+    await settleSave(1, SAVED);
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
   it("shows a plain message when the save fails outright", async () => {
-    const { onClose } = mount(null);
+    const { onClose, onUnanswered } = mount(null);
     type("Unlucky");
     await enter();
     await startedSaves(1);
@@ -353,6 +377,7 @@ describe("CanvasInlineTextEditor when the host says no", () => {
       "The change could not be saved. Try again.",
     );
     expect(textarea().value).toBe("Unlucky");
+    expect(onUnanswered).not.toHaveBeenCalled();
   });
 
   it("clears the message when the next try starts", async () => {

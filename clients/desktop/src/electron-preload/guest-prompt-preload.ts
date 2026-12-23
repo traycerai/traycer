@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../ipc-contracts/guest-prompt-channel";
+import {
+  answerEmbedQuestions,
+  claimFramePresses,
+  offerGuestFrames,
+} from "./guest-frame-presses";
 
 /**
  * Gives a tile's browser guest page Chromium's own `window.prompt` back.
@@ -15,6 +20,10 @@ type Prompt = (message: string, defaultText: string) => string | null;
 function isPrompt(value: unknown): value is Prompt {
   return typeof value === "function";
 }
+
+claimFramePresses();
+offerGuestFrames();
+answerEmbedQuestions();
 
 webFrame
   .executeJavaScriptInIsolatedWorld(
