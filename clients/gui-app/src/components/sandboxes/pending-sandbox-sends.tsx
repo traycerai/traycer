@@ -796,6 +796,7 @@ function PendingMessageReturnDriver(props: {
     (state) => state.view?.displacedDraftRevision,
   );
   const needsLandingAdmission = awaitsLandingReturnAdmission(props.send);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!needsLandingAdmission || !desktopUndeliveredSends()) return;
     let disposed = false;
@@ -854,9 +855,32 @@ function PendingMessageReturnDriver(props: {
   }
   useEffect(() => {
     if (observedIntent === null || observedIntent === undefined) return;
+    let retry: number | null = null;
+    let disposed = false;
     // As it was decided when it began, sandbox and all.
-    void resumePendingSandboxMessageReturn(id).catch(() => undefined);
-  }, [id, observedIntent, mainCoverage, mainDraftRevision]);
+    void resumePendingSandboxMessageReturn(id)
+      .catch(() => undefined)
+      .then(() => {
+        // A finished return unmounts this driver. A held one, such as after
+        // a failed save, leaves the message only here: it is asked again.
+        if (disposed || !needsLandingAdmission) return;
+        retry = window.setTimeout(
+          () => setAttempt((count) => count + 1),
+          UNCONFIRMED_LOOKUP_RETRY_MS,
+        );
+      });
+    return () => {
+      disposed = true;
+      if (retry !== null) window.clearTimeout(retry);
+    };
+  }, [
+    attempt,
+    id,
+    mainCoverage,
+    mainDraftRevision,
+    needsLandingAdmission,
+    observedIntent,
+  ]);
   return null;
 }
 
