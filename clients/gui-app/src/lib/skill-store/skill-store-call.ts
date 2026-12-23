@@ -9,15 +9,21 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import {
+  laterTraycerSkillsSchema,
+  skillRepositoryCheckedSchema,
   skillRepositoryFollowAnswerSchema,
   skillRepositoryImportAnswerSchema,
   skillRepositoryRefusalSchema,
   skillRepositoryScanAnswerSchema,
+  skillRepositoryStoppedSchema,
   skillSeenSchema,
+  skillsSwitchSchema,
   newSkillsSettingSchema,
   skillStaleSchema,
   skillWrittenSchema,
+  type NewSkillsIn,
   type NewSkillsMode,
+  type NewSkillsSetting,
   type SkillMode,
   traycerSkillSettingSchema,
   type SkillRepositoryFollowAnswer,
@@ -167,7 +173,7 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
-/** A scan's, a follow's or an import's answer. */
+/** An answer about a repository, which says in words for the person why it could not be read. */
 function repositoryAnswerAs<T>(
   answer: SkillStoreAnswer,
   schema: z.ZodType<T>,
@@ -187,6 +193,9 @@ export async function readSkillStore<T>(
     | "traycer-skill"
     | "places"
     | "seen"
+    | "new-skills"
+    | "switch"
+    | "later-traycer-skills"
     | "repository/scan"
     | "repository/import"
     | "repository/check"
@@ -249,31 +258,72 @@ export async function writeSkillsSeen(
 }
 
 /**
- * An environment's setting for new skills: the mode they start on, and the
- * followed repository they are raised in as pull requests instead, in `folder`
- * or, when it is null, beside the skills already there. A null `createdIn`
- * makes them in Traycer; an undefined one keeps where they are made.
+ * A change of an environment's setting for new skills. The store asks for the
+ * mode each time; the rest, left undefined, stays as it is. A null `createdIn`
+ * makes new skills in Traycer.
  */
-export interface NewSkillsSetting {
+export interface NewSkillsChange {
   readonly mode: NewSkillsMode;
-  readonly createdIn:
-    | { readonly sourceId: string; readonly folder: string | null }
-    | null
-    | undefined;
+  readonly createdIn: NewSkillsIn | null | undefined;
+  readonly followedSkillsPropose: boolean | undefined;
 }
 
-/** Sets the caller's environment's setting for new skills, and answers the mode now held. Only the environment's reviewer is let. */
+/** GitHub acts by itself on what lies in the folder chosen for new skills, or no folder can have the name. */
+export class NewSkillsFolderRefusedError extends Error {
+  constructor(readonly folder: string) {
+    super(`${folder} can't hold skills. Choose another folder.`);
+    this.name = "NewSkillsFolderRefusedError";
+  }
+}
+
+/** Sets the caller's environment's setting for new skills, and answers the one now held. Only the environment's reviewer is let. */
 export async function writeNewSkillsSetting(
   caller: SkillStoreCaller,
-  setting: NewSkillsSetting,
-): Promise<NewSkillsMode> {
+  change: NewSkillsChange,
+): Promise<NewSkillsSetting> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "new-skills",
-    requestInEnvironment(caller, setting),
+    requestInEnvironment(caller, change),
   );
-  return answerAs(answer, newSkillsSettingSchema).mode;
+  const folder = change.createdIn?.folder ?? null;
+  // 400 is the server's word for a folder that is no path in a repository.
+  if (
+    folder !== null &&
+    (answer.status === 400 ||
+      errorBodyCode(answer.body) === "skill_new_skills_folder_refused")
+  )
+    throw new NewSkillsFolderRefusedError(folder);
+  return answerAs(answer, newSkillsSettingSchema);
+}
+
+/** Turns the caller's environment's skills on or off, and answers which they now are. Only the environment's reviewer is let. */
+export async function writeSkillsSwitch(
+  caller: SkillStoreCaller,
+  on: boolean,
+): Promise<boolean> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "switch",
+    requestInEnvironment(caller, { on }),
+  );
+  return answerAs(answer, skillsSwitchSchema).on;
+}
+
+/** Sets whether a skill Traycer adds later arrives on, and answers which now holds. Only the environment's reviewer is let. */
+export async function writeLaterTraycerSkills(
+  caller: SkillStoreCaller,
+  enabled: boolean,
+): Promise<boolean> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "later-traycer-skills",
+    requestInEnvironment(caller, { enabled }),
+  );
+  return answerAs(answer, laterTraycerSkillsSchema).enabled;
 }
 
 /** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
@@ -356,6 +406,43 @@ export async function importSkillRepository(
     requestInEnvironment(caller, body),
   );
   return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
+}
+
+/** Checks one repository for changes now. Throws with the cause when it could not be read. */
+export async function checkSkillRepository(
+  caller: SkillStoreCaller,
+  sourceId: string,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/check",
+    requestInEnvironment(caller, { sourceId }),
+  );
+  const { failures } = repositoryAnswerAs(answer, skillRepositoryCheckedSchema);
+  if (failures.length > 0)
+    throw new SkillRepositoryUnreadableError(failures[0].message);
+}
+
+/** What becomes of a repository's skills here once it is no longer followed: they stay as skills made here, or go to Deleted. */
+export type SkillsOfStopped = "keep" | "remove";
+
+export async function stopFollowingSkillRepository(
+  caller: SkillStoreCaller,
+  sourceId: string,
+  skills: SkillsOfStopped,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/stop",
+    requestInEnvironment(caller, {
+      sourceId,
+      // The store keeps them unless it is told to remove them.
+      skills: skills === "remove" ? "remove" : undefined,
+    }),
+  );
+  repositoryAnswerAs(answer, skillRepositoryStoppedSchema);
 }
 
 /** Follows a branch of a scanned GitHub repository, or a folder in it, with every skill it holds. */

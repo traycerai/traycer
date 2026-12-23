@@ -1,0 +1,395 @@
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { SKILLS } from "@/components/settings/panels/skills.definitions";
+import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
+import { SettingsGroup } from "@/components/settings/settings-group";
+import { SettingsRow } from "@/components/settings/settings-row";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  useNewSkillsChange,
+  useSkillSettingsChanging,
+} from "@/hooks/skill-store/use-skill-settings-mutations";
+import type {
+  NewSkillsIn,
+  NewSkillsMode,
+  SkillList,
+  SkillRepository,
+} from "@/lib/skill-store/skill-store-answers";
+import {
+  NewSkillsFolderRefusedError,
+  type NewSkillsChange,
+} from "@/lib/skill-store/skill-store-call";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import { AdminOnly } from "./admin-only";
+import { repositoryName, takesPullRequests } from "./skill-repository";
+
+/** One value of a setting for new skills, and what picking it asks of the store. */
+interface NewSkillsOption {
+  readonly value: string;
+  readonly label: string;
+  readonly change: NewSkillsChange;
+}
+
+/**
+ * How new skills start: one made here, and one that a followed repository
+ * adds. Where Traycer may raise pull requests in no followed repository there
+ * is nothing to choose for the second, nor a repository to make the first in,
+ * so neither is offered.
+ */
+export function NewSkillsSettings(props: {
+  readonly environmentId: string;
+  readonly list: SkillList;
+  readonly repositories: readonly SkillRepository[];
+}): ReactNode {
+  const { environmentId, list } = props;
+  const { newSkillsIn, reviewer } = list;
+  // The one new skills go to stays, also once Traycer can no longer write there.
+  const offered = props.repositories.filter(
+    (repository) =>
+      takesPullRequests(repository) ||
+      repository.sourceId === newSkillsIn?.sourceId,
+  );
+  const target =
+    newSkillsIn === null
+      ? null
+      : (offered.find(({ sourceId }) => sourceId === newSkillsIn.sourceId) ??
+        null);
+  return (
+    <SettingsGroup
+      group={SKILLS.definitions.newSkills}
+      showTitle
+      tone="default"
+      dataTestId="skills-settings-new"
+      fill={false}
+    >
+      <SettingsRow
+        row={SKILLS.definitions.madeHere}
+        hint={
+          target === null || takesPullRequests(target)
+            ? null
+            : `Traycer can't write to ${target.owner}/${target.repo}. New skills can't be saved.`
+        }
+        controlSpansLine
+        control={
+          <NewSkillsSelect
+            environmentId={environmentId}
+            reviewer={reviewer}
+            label={SKILLS.definitions.madeHere.label}
+            value={newSkillsIn?.sourceId ?? list.newSkillsMode}
+            options={[
+              madeInTraycer("self_evolving", "Used at once"),
+              madeInTraycer("supervised", "Wait for approval"),
+              ...offered.map((repository) =>
+                raisedIn(repository, list.newSkillsMode),
+              ),
+            ]}
+          />
+        }
+      />
+      {newSkillsIn === null || target === null ? null : (
+        <NewSkillsFolder
+          key={target.sourceId}
+          environmentId={environmentId}
+          reviewer={reviewer}
+          mode={list.newSkillsMode}
+          newSkillsIn={newSkillsIn}
+          besideSkills={target.follow?.newSkillsFolder ?? ""}
+        />
+      )}
+      {offered.length === 0 ? null : (
+        <SettingsRow
+          row={SKILLS.definitions.fromFollowed}
+          controlSpansLine
+          control={
+            <NewSkillsSelect
+              environmentId={environmentId}
+              reviewer={reviewer}
+              label={SKILLS.definitions.fromFollowed.label}
+              value={
+                list.followedSkillsPropose
+                  ? "auto_update_proposing"
+                  : "auto_update"
+              }
+              options={[
+                addedByRepository("auto_update", list.newSkillsMode),
+                addedByRepository("auto_update_proposing", list.newSkillsMode),
+              ]}
+            />
+          }
+        />
+      )}
+    </SettingsGroup>
+  );
+}
+
+function madeInTraycer(mode: NewSkillsMode, label: string): NewSkillsOption {
+  return {
+    value: mode,
+    label,
+    change: { mode, createdIn: null, followedSkillsPropose: undefined },
+  };
+}
+
+function raisedIn(
+  repository: SkillRepository,
+  mode: NewSkillsMode,
+): NewSkillsOption {
+  const { sourceId } = repository;
+  return {
+    value: sourceId,
+    label: `Pull request in ${repositoryName(repository)}`,
+    change: {
+      mode,
+      createdIn: { sourceId, folder: null },
+      followedSkillsPropose: undefined,
+    },
+  };
+}
+
+function addedByRepository(
+  setting: "auto_update" | "auto_update_proposing",
+  mode: NewSkillsMode,
+): NewSkillsOption {
+  return {
+    value: setting,
+    label: skillModeLabel(setting),
+    change: {
+      mode,
+      createdIn: undefined,
+      followedSkillsPropose: setting === "auto_update_proposing",
+    },
+  };
+}
+
+function NewSkillsSelect(props: {
+  readonly environmentId: string;
+  readonly reviewer: boolean;
+  readonly label: string;
+  readonly value: string;
+  readonly options: readonly NewSkillsOption[];
+}): ReactNode {
+  const change = useNewSkillsChange(props.environmentId);
+  const changing = useSkillSettingsChanging(props.environmentId);
+  return (
+    <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
+      {change.isPending ? <MutedAgentSpinner /> : null}
+      <AdminOnly reviewer={props.reviewer}>
+        <Select
+          value={props.value}
+          disabled={!props.reviewer || changing}
+          onValueChange={(value) => {
+            const picked = props.options.find(
+              (option) => option.value === value,
+            );
+            if (picked !== undefined)
+              change.mutate({ change: picked.change, value: picked.label });
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            aria-label={props.label}
+            className="max-w-full"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {props.options.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </AdminOnly>
+    </span>
+  );
+}
+
+/** A folder as the row shows it, its repository's top included. */
+function shownFolder(folder: string): string {
+  return folder === "" ? "/" : folder;
+}
+
+/** What was typed, as the store takes it: "/" alone is the top, and nothing typed is beside the skills already there. */
+function typedFolder(typed: string): string | null {
+  const folder = typed.trim();
+  return folder === "" ? null : folder.replace(/^\/+|\/+$/g, "");
+}
+
+/**
+ * Where in the repository new skills go, in the folder followed: beside the
+ * skills already there until another is typed.
+ */
+function NewSkillsFolder(props: {
+  readonly environmentId: string;
+  readonly reviewer: boolean;
+  readonly mode: NewSkillsMode;
+  readonly newSkillsIn: NewSkillsIn;
+  /** Where most of the repository's skills lie. */
+  readonly besideSkills: string;
+}): ReactNode {
+  const { besideSkills } = props;
+  const { sourceId, folder } = props.newSkillsIn;
+  const shown = shownFolder(folder ?? besideSkills);
+  const [draft, setDraft] = useState<string | null>(null);
+  // The field had the keyboard when it closed, so "Change" takes it back.
+  const [closedByKey, setClosedByKey] = useState(false);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (closedByKey) changeButton.current?.focus();
+  }, [closedByKey]);
+  const change = useNewSkillsChange(props.environmentId);
+  const changing = useSkillSettingsChanging(props.environmentId);
+  const errorId = useId();
+  const refused =
+    change.error instanceof NewSkillsFolderRefusedError
+      ? change.error.message
+      : null;
+
+  const close = (byKey: boolean): void => {
+    change.reset();
+    setDraft(null);
+    setClosedByKey(byKey);
+  };
+  const save = (byKey: boolean): void => {
+    if (draft === null || changing || refused !== null) return;
+    const next = typedFolder(draft);
+    if (next === folder || shownFolder(next ?? besideSkills) === shown) {
+      close(byKey);
+      return;
+    }
+    change.mutate(
+      {
+        change: {
+          mode: props.mode,
+          createdIn: { sourceId, folder: next },
+          followedSkillsPropose: undefined,
+        },
+        value: shownFolder(next ?? besideSkills),
+      },
+      { onSuccess: () => close(byKey) },
+    );
+  };
+
+  return (
+    <SettingsRow
+      row={SKILLS.definitions.newSkillsFolder}
+      status={
+        refused === null ? null : (
+          <p id={errorId} role="alert" className="text-destructive">
+            {refused}
+          </p>
+        )
+      }
+      controlSpansLine
+      control={
+        <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
+          {change.isPending ? <MutedAgentSpinner /> : null}
+          {draft === null ? (
+            <>
+              <span className="min-w-0 truncate font-mono text-ui-sm">
+                {shown}
+              </span>
+              <AdminOnly reviewer={props.reviewer}>
+                <Button
+                  ref={changeButton}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Change the folder"
+                  disabled={!props.reviewer || changing}
+                  onClick={() => {
+                    setClosedByKey(false);
+                    setDraft(shown);
+                  }}
+                >
+                  Change
+                </Button>
+              </AdminOnly>
+            </>
+          ) : (
+            <FolderField
+              value={draft}
+              placeholder={shownFolder(besideSkills)}
+              saving={change.isPending}
+              errorId={refused === null ? null : errorId}
+              onType={(typed) => {
+                change.reset();
+                setDraft(typed);
+              }}
+              onSave={save}
+              onCancel={() => close(true)}
+            />
+          )}
+        </span>
+      }
+    />
+  );
+}
+
+/** The folder being typed: Enter or leaving the field saves it, Escape does not. */
+function FolderField(props: {
+  readonly value: string;
+  readonly placeholder: string;
+  readonly saving: boolean;
+  /** What says why it was refused; null while it was not. */
+  readonly errorId: string | null;
+  readonly onType: (typed: string) => void;
+  readonly onSave: (byKey: boolean) => void;
+  readonly onCancel: () => void;
+}): ReactNode {
+  const field = useRef<HTMLInputElement>(null);
+  const cancel = useEffectEvent(props.onCancel);
+  useEffect(() => {
+    field.current?.focus();
+  }, []);
+  useEffect(
+    () =>
+      registerSettingsEscapeConsumer(() => {
+        if (document.activeElement !== field.current) return false;
+        cancel();
+        return true;
+      }),
+    [],
+  );
+  return (
+    <Input
+      ref={field}
+      font="mono"
+      size="sm"
+      className="w-[min(60vw,18rem)] max-md:min-w-0 max-md:flex-1"
+      aria-label={SKILLS.definitions.newSkillsFolder.label}
+      aria-invalid={props.errorId !== null}
+      aria-describedby={props.errorId ?? undefined}
+      placeholder={props.placeholder}
+      // Not disabled while saving, so a refusal finds the keyboard still here.
+      readOnly={props.saving}
+      value={props.value}
+      onChange={(event) => props.onType(event.target.value)}
+      onBlur={() => props.onSave(false)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") props.onSave(true);
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          props.onCancel();
+        }
+      }}
+    />
+  );
+}

@@ -1041,6 +1041,7 @@ export function useSkillRepositoryFollow(
             await writeNewSkillsSetting(caller, {
               mode: newSkillsHere.mode,
               createdIn: { sourceId, folder: null },
+              followedSkillsPropose: undefined,
             });
           },
         ).then(
@@ -1067,8 +1068,8 @@ export function useSkillRepositoryFollow(
   });
 }
 
-/** Everything a follow or an import changes is read again, and with it the bell's rounds. */
-async function rereadAfterRepositoryWrite(
+/** Everything a write about a repository changes is read again, and with it the bell's rounds. */
+export async function rereadAfterRepositoryWrite(
   queryClient: QueryClient,
   userId: string | null,
   environmentId: string,
