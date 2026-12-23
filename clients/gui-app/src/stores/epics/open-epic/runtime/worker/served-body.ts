@@ -15,18 +15,18 @@ function deletedIn(snapshot: Y.Snapshot, item: Y.Item): boolean {
   return Y.isDeleted(snapshot.ds, item.id) && Y.isDeleted(snapshot.ds, last);
 }
 
-/**
- * Whether the server holds every item and deletion in `type` that the
- * candidate had before this pass. What the pass itself wrote is sent with it.
- * Words shown only in this window are not in the head and do not prove that
- * the head holds the writer's own words.
- */
 /** The items of a Yjs type: its children in order, and its attributes. */
 interface YjsItems {
   readonly _start: Y.Item | null;
   readonly _map: Map<string, Y.Item>;
 }
 
+/**
+ * Whether the server holds every item and deletion in `type` that the
+ * candidate had before this pass. What the pass itself wrote is sent with it.
+ * Words shown only in this window are not in the head and do not prove that
+ * the head holds the writer's own words.
+ */
 function heldByHead(
   type: YjsItems,
   { authority, start }: HeldBodyHead,
