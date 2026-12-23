@@ -195,6 +195,8 @@ export function NeedsApproval(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
+  /** New skills are raised in a repository, so none of them comes here. */
+  readonly newSkillsInRepository: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
 }): ReactNode {
@@ -206,6 +208,7 @@ export function NeedsApproval(props: {
     );
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
   const explainsNewSkills =
+    !props.newSkillsInRepository &&
     props.newSkillsMode === "supervised" &&
     props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
