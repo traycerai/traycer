@@ -26,6 +26,7 @@ import { createTestSignIn } from "@/hooks/environment/__tests__/test-sign-in";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 
 const fixture = vi.hoisted(() => ({
   offersSignIns: false,
@@ -489,7 +490,6 @@ function renderDialogWithOauthGate(
   const profile = profileOfKind("managed");
   return renderSwitchAccountDialog(
     opencodeState(profile),
-    profile,
     canOauth,
     oauthUnavailableHint,
   );
@@ -497,10 +497,10 @@ function renderDialogWithOauthGate(
 
 function renderSwitchAccountDialog(
   state: ProviderCliState,
-  profile: ProviderProfile,
   canOauth: boolean,
   oauthUnavailableHint: string | null,
 ) {
+  const [profile] = state.profiles;
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -572,38 +572,52 @@ describe("<ProfileEditDialog /> Switch account tooltip", () => {
     expect(button.disabled).toBe(false);
     expect(tooltipTextNear(button)).toBeNull();
   });
+});
+
+describe("<ProfileEditDialog /> Switch account on Antigravity", () => {
+  const OWN_ACCOUNT_HINT = "Sign in with a different account for this profile.";
+
+  function antigravityState(
+    kind: ProviderProfile["kind"],
+    status: ProviderProfile["auth"]["status"],
+  ): ProviderCliState {
+    const profile = profileOfKind(kind);
+    return {
+      ...opencodeState({ ...profile, auth: { ...profile.auth, status } }),
+      providerId: "antigravity",
+    };
+  }
+
+  afterEach(() => {
+    cleanup();
+    fixture.client = null;
+    useProviderProfileAddFlowStore.getState().close();
+  });
+
+  it("signs another account in as its own profile while the computer's account is signed in", () => {
+    installClient({});
+    renderSwitchAccountDialog(
+      antigravityState("ambient", "authenticated"),
+      true,
+      null,
+    );
+    expect(screen.queryByText(OWN_ACCOUNT_HINT)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+
+    expect(useProviderProfileAddFlowStore.getState()).toMatchObject({
+      harnessId: "antigravity",
+      hostId: mockLocalHostEntry.hostId,
+      switchSourceProfileId: "ambient",
+    });
+  });
 
   it.each([
-    [
-      "off while the computer's own CLI is signed in",
-      "ambient",
-      "oauth-personal",
-      true,
-    ],
-    ["on while that CLI is not signed in", "ambient", undefined, false],
-    ["on for an added profile", "managed", "oauth-personal", false],
-  ] as const)(
-    "Antigravity's Switch account is %s",
-    (_label, kind, antigravityAuthMethod, held) => {
-      const profile: ProviderProfile = {
-        ...profileOfKind(kind),
-        antigravityAuthMethod,
-      };
-      renderSwitchAccountDialog(
-        { ...opencodeState(profile), providerId: "antigravity" },
-        profile,
-        true,
-        null,
-      );
-      const button = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Switch account",
-      });
-      expect(button.disabled).toBe(held);
-      expect(tooltipTextNear(button)).toBe(
-        held
-          ? "To use another account, sign out in the Antigravity CLI or add a profile."
-          : null,
-      );
-    },
-  );
+    ["the computer's account while signed out", "ambient", "unauthenticated"],
+    ["an added profile", "managed", "authenticated"],
+  ] as const)("signs in on %s itself", (_label, kind, status) => {
+    renderSwitchAccountDialog(antigravityState(kind, status), true, null);
+
+    expect(screen.getByText(OWN_ACCOUNT_HINT)).toBeTruthy();
+  });
 });
