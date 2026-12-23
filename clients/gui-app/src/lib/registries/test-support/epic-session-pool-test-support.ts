@@ -53,8 +53,9 @@ import {
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
+  ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
-  artifactSubscribeServerFrameSchemaV17,
+  artifactSubscribeServerFrameSchemaV18,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
@@ -292,6 +293,13 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /**
+   * The saved version a server's text is exactly that of: it has no edit typed
+   * since. A question that names it is answered so. Null when there is none.
+   */
+  savedVersion: number | null;
+  /** The version each question named for its held edits. */
+  readonly heldSinceAsked: (number | undefined)[];
   /** Runs once a server was asked for its records, before it answers. */
   beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
   /** Hands the app a server's answer on what it took in; at once by default. */
@@ -358,6 +366,8 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    savedVersion: null,
+    heldSinceAsked: [],
     beforeRecordsAnswer: null,
     deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
@@ -493,13 +503,20 @@ export function installPoolTaskTransportSpy(
             if (waiters.length === 0) bodyUpdateWaiters.delete(key);
           },
           awareness: () => undefined,
-          needSessionRecords: (docGuid, requestId, sessions) => {
+          needSessionRecords: (docGuid, requestId, sessions, since) => {
             if (
-              spy.sessionRecords.size === 0 ||
+              (spy.sessionRecords.size === 0 && spy.savedVersion === null) ||
               session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
             )
               return false;
-            const frame = artifactSubscribeServerFrameSchemaV17.parse({
+            const heldSince =
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR
+                ? undefined
+                : since;
+            spy.heldSinceAsked.push(heldSince);
+            const hasNone =
+              heldSince !== undefined && heldSince === spy.savedVersion;
+            const frame = artifactSubscribeServerFrameSchemaV18.parse({
               kind: "sessionRecords",
               hasBinaryPayload: false,
               authorityEpoch: lane.authorityEpoch,
@@ -509,7 +526,7 @@ export function installPoolTaskTransportSpy(
               records: sessions.map((session) => {
                 const record = spy.sessionRecords.get(session);
                 return record === undefined
-                  ? { result: "none", docGuid: session }
+                  ? { result: hasNone ? "nothing" : "none", docGuid: session }
                   : {
                       result: "record",
                       docGuid: session,

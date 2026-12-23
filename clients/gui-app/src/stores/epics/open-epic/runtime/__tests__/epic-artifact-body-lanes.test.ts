@@ -423,8 +423,8 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       (_, index) => `earlier-${index}`,
     );
 
-    await rig.lanes.readSessionRecords("art-1", "replaced", earlier);
-    await rig.lanes.readSessionRecords("art-1", "served", earlier);
+    await rig.lanes.readSessionRecords("art-1", "replaced", earlier, undefined);
+    await rig.lanes.readSessionRecords("art-1", "served", earlier, undefined);
 
     expect(client.recordQuestions).toEqual([earlier.slice(2)]);
   });

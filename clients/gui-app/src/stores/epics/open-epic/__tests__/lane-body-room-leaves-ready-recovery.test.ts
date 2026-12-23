@@ -75,7 +75,8 @@ import type {
 import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV13,
-  artifactSubscribeServerFrameSchemaV17,
+  artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -156,6 +157,8 @@ interface RecoveryRig {
   mountTile(): Promise<TileLeases>;
   /** The host serves this body, full bytes under the given content. */
   seed(content: string): Promise<Y.Doc>;
+  /** As `seed`, with the saved `version` the host states, if any. */
+  seedSaved(content: string, version: number | undefined): Promise<Y.Doc>;
   /**
    * A remote edit on the SAME document identity, expressed as a delta against
    * a state vector taken before the edit - the shape a live collaborator's
@@ -202,7 +205,7 @@ interface RecoveryRig {
   recordQuestions(): readonly RecordQuestion[];
   answerRecordQuestion(
     question: RecordQuestion | undefined,
-    records: ReadonlyMap<string, Y.Snapshot>,
+    records: ReadonlyMap<string, Y.Snapshot> | "nothing",
   ): Promise<void>;
   /** Captured client body writes, including their document generation. */
   writes(): readonly BodyWrite[];
@@ -236,6 +239,7 @@ interface RecordQuestion {
   readonly docGuid: string;
   readonly requestId: string;
   readonly sessions: readonly string[];
+  readonly heldSince: number | undefined;
 }
 
 type BodyUpdateRequest = RuntimeWorkerCallRequest<"body/update">;
@@ -527,9 +531,9 @@ function createRecoveryRig(input: {
         bodyWrites.push(write);
       },
       awareness: () => undefined,
-      needSessionRecords: (docGuid, requestId, sessions) => {
+      needSessionRecords: (docGuid, requestId, sessions, heldSince) => {
         if (takesRecordQuestions)
-          recordQuestions.push({ docGuid, requestId, sessions });
+          recordQuestions.push({ docGuid, requestId, sessions, heldSince });
         return takesRecordQuestions;
       },
       // COUNTED: "the demand came off" is a claim about something NOT
@@ -780,20 +784,27 @@ function createRecoveryRig(input: {
         },
       };
     },
-    async seed(content: string): Promise<Y.Doc> {
+    seed(content: string): Promise<Y.Doc> {
+      return this.seedSaved(content, undefined);
+    },
+    async seedSaved(
+      content: string,
+      version: number | undefined,
+    ): Promise<Y.Doc> {
       const donor = new Y.Doc();
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText(content)]);
       donor
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
         .insert(0, [paragraph]);
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+      const parsed = artifactSubscribeServerFrameSchemaV15.parse({
         kind: "doc",
         hasBinaryPayload: true,
         authorityEpoch: EPOCH,
         artifactId: ARTIFACT,
         docGuid: DOC_GUID,
         stateVectorBase64: encodeDocStateVectorBase64(donor),
+        ...(version === undefined ? {} : { publishedSeq: version }),
       });
       if (parsed.kind !== "doc") {
         throw new Error(`expected a doc frame, got ${parsed.kind}`);
@@ -951,7 +962,7 @@ function createRecoveryRig(input: {
     recordQuestions: () => recordQuestions,
     async answerRecordQuestion(question, records) {
       if (question === undefined) throw new Error("nothing was asked");
-      const parsed = artifactSubscribeServerFrameSchemaV17.parse({
+      const parsed = artifactSubscribeServerFrameSchemaV18.parse({
         kind: "sessionRecords",
         hasBinaryPayload: false,
         authorityEpoch: EPOCH,
@@ -959,6 +970,7 @@ function createRecoveryRig(input: {
         docGuid: question.docGuid,
         requestId: question.requestId,
         records: question.sessions.map((docGuid) => {
+          if (records === "nothing") return { result: "nothing", docGuid };
           const record = records.get(docGuid);
           return record === undefined
             ? { result: "none", docGuid }
@@ -2347,6 +2359,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       tile.release();
     });
 
+    const SAVED_VERSION = 7;
+
     /**
      * " word" is deleted, but that did not reach the host before it rebuilt the
      * body. `changes` is what the host then takes in while the app waits.
@@ -2355,7 +2369,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       rig.takeRecordQuestions();
       await rig.announceEpoch();
       const tile = await rig.mountTile();
-      const typedIn = await rig.seed("base word");
+      const typedIn = await rig.seedSaved("base word", SAVED_VERSION);
       await changeBodyText(rig, (text) => text.delete(4, 5));
       const missing = new Map([[DOC_GUID, Y.snapshot(typedIn)]]);
       Y.applyUpdate(typedIn, rig.writes()[0].update);
@@ -2398,6 +2412,33 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       tile.release();
     });
 
+    it("deletes the word when the host says that nothing arrived", async () => {
+      const rig = rigUnderTest();
+      const { tile, settled } = await askAboutDeletion(rig);
+      const question = rig.recordQuestions().at(-1);
+      expect(question?.heldSince).toBe(SAVED_VERSION);
+      await rig.answerRecordQuestion(question, "nothing");
+
+      expect(shown(rig)).toBe("<paragraph>base</paragraph>");
+      expect(settled()).toBe("<paragraph>base</paragraph>");
+      tile.release();
+    });
+
+    it("leaves a word someone put back when that came after the host said that nothing arrived", async () => {
+      const rig = rigUnderTest();
+      const { tile, taken, change, settled } = await askAboutDeletion(rig);
+      const question = rig.recordQuestions().at(-1);
+      await change((text) => text.delete(4, 5));
+      await change((text) => text.insert(4, " word"));
+      await rig.answerRecordQuestion(question, "nothing");
+      expect(rig.recordQuestions()).toHaveLength(2);
+      await rig.answerRecordQuestion(rig.recordQuestions().at(-1), taken);
+
+      expect(shown(rig)).toBe("<paragraph>base word</paragraph>");
+      expect(settled()).toBe("<paragraph>base word</paragraph>");
+      tile.release();
+    });
+
     it("still deletes the word when others only typed while the app asked", async () => {
       const rig = rigUnderTest();
       const { tile, missing, change, settled } = await askAboutDeletion(rig);
@@ -2410,23 +2451,27 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       tile.release();
     });
 
-    it("asks for no longer than a minute when others never pause, and then repeats no deletion", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const rig = rigUnderTest();
-      const { tile, missing, change, settled } = await askAboutDeletion(rig);
-      let seconds = 0;
-      while (shown(rig) === "<paragraph>base</paragraph>" && seconds < 120) {
-        await change((text) => text.insert(text.length, "."));
-        await rig.answerRecordQuestion(rig.recordQuestions().at(-1), missing);
-        await vi.advanceTimersByTimeAsync(10_000);
-        seconds += 10;
-      }
+    it.each(["missing", "nothing"] as const)(
+      "asks for no longer than a minute when others never pause, and then repeats no deletion (%s)",
+      async (said) => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const rig = rigUnderTest();
+        const { tile, missing, change, settled } = await askAboutDeletion(rig);
+        const answer = said === "nothing" ? said : missing;
+        let seconds = 0;
+        while (shown(rig) === "<paragraph>base</paragraph>" && seconds < 120) {
+          await change((text) => text.insert(text.length, "."));
+          await rig.answerRecordQuestion(rig.recordQuestions().at(-1), answer);
+          await vi.advanceTimersByTimeAsync(10_000);
+          seconds += 10;
+        }
 
-      expect(seconds).toBe(60);
-      expect(shown(rig)).toBe("<paragraph>base word......</paragraph>");
-      expect(settled()).toBe("<paragraph>base word......</paragraph>");
-      tile.release();
-    });
+        expect(seconds).toBe(60);
+        expect(shown(rig)).toBe("<paragraph>base word......</paragraph>");
+        expect(settled()).toBe("<paragraph>base word......</paragraph>");
+        tile.release();
+      },
+    );
 
     it("opens a page that shows nothing yet after five seconds, also when others never pause", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -255,6 +255,25 @@ describe("the bridge vocabulary and its version", () => {
   });
 });
 
+describe("session records bridge response", () => {
+  it("keeps what a server states of a document, and that nothing arrived", () => {
+    const parse = CALL_RESPONSE_PARSERS["body/session-records"];
+    const record = { docGuid: "doc-a", snapshotBase64: "AAA=" };
+    const nothing = { result: "nothing", docGuid: "doc-b" };
+    const answer = { records: [record, nothing] };
+    expect(parse(structuredClone(answer))).toEqual(answer);
+  });
+
+  it.each([
+    { result: "missing", docGuid: "doc-b" },
+    { result: "nothing" },
+    { result: "none", docGuid: "doc-b" },
+  ])("takes no statement from %o", (entry) => {
+    const parse = CALL_RESPONSE_PARSERS["body/session-records"];
+    expect(parse({ records: [entry] })).toEqual({ records: [] });
+  });
+});
+
 describe("body carry admission bridge response", () => {
   it("round-trips admitted cut identity and rejects malformed admissions", () => {
     const parse = CALL_RESPONSE_PARSERS["body/read-carry"];

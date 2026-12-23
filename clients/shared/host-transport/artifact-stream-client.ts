@@ -49,7 +49,6 @@ import {
   type ArtifactPlacing,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeClientFrameV16,
-  type ArtifactSubscribeClientFrameV17,
   type ArtifactSubscribeClientFrameV18,
   type ArtifactSubscribeSeedOffer,
   type ArtifactSubscribeServerFrameV18,
@@ -240,12 +239,14 @@ export class ArtifactStreamClient {
 
   /**
    * Asks what saved revisions hold of the documents in `sessions`. False when
-   * this connection cannot be asked, so no answer comes.
+   * this connection cannot be asked, so no answer comes. A host that does not
+   * know `heldSince` is asked without it.
    */
   needSessionRecords(
     docGuid: string,
     requestId: string,
     sessions: readonly string[],
+    heldSince: number | undefined,
   ): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     if (
@@ -255,12 +256,16 @@ export class ArtifactStreamClient {
       version.minor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
     )
       return false;
-    const frame: ArtifactSubscribeClientFrameV17 = {
+    const states =
+      heldSince !== undefined &&
+      version.minor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR;
+    const frame: ArtifactSubscribeClientFrameV18 = {
       kind: "needSessionRecords",
       artifactId: this.artifactId,
       docGuid,
       requestId,
       sessions: [...sessions],
+      ...(states ? { heldSince } : {}),
       hasBinaryPayload: false,
     };
     this.session.sendClientFrame(frame, null);

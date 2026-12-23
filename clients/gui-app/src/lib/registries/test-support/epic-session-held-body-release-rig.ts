@@ -333,8 +333,14 @@ export interface ReleaseRig {
   readonly send: () => Promise<void>;
   /** The other window's word, at the end of the line on the pool. */
   readonly otherWindowTypesOnPool: (word: string) => void;
-  /** Someone else's edit on the pool, which reaches the window. */
-  readonly poolEdits: (edit: BodyEdit) => Promise<void>;
+  /**
+   * Someone else's edit on the pool, which reaches the window, with the last
+   * saved version where the pool states one.
+   */
+  readonly poolEdits: (
+    edit: BodyEdit,
+    version: number | undefined,
+  ) => Promise<void>;
   /** The pool takes what w2 sent and answers it. */
   readonly poolAnswers: (
     position: number | undefined,
@@ -539,6 +545,8 @@ export interface ReleaseRigOptions {
 interface PlacingTyping {
   readonly edit: BodyEdit;
   readonly reachesWorker: "before" | "after";
+  /** The window is shown the newer version before it is typed. */
+  readonly seesNewerVersion?: true;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -1059,7 +1067,16 @@ export async function openReleaseRig(
     assertTestFixture(lane, "the server has no lane");
     assertTestFixture(doc, "the server has no copy");
     assertTestFixture(worker, "the server has no worker");
+    const before = Y.encodeStateVector(doc);
     edit(bodyOf(doc));
+    if (typed?.seesNewerVersion) {
+      await act(async () => {
+        const update = Y.encodeStateAsUpdate(doc, before);
+        sendUpdate(lane, guid, update, (computerRef.position ?? 0) + 1);
+        await worker.flush();
+      });
+      await flushAll();
+    }
     typed?.edit(shownFragment());
     if (typed?.reachesWorker === "before") await flushAll();
     const frame = artifactSubscribeServerFrameSchemaV18.parse({
@@ -1410,7 +1427,7 @@ export async function openReleaseRig(
         Y.encodeStateAsUpdate(otherWindow, poolBeforeOtherWindow.vector),
       );
     },
-    poolEdits: async (edit) => {
+    poolEdits: async (edit, version) => {
       const before = Y.encodeStateVector(poolDoc);
       edit(bodyOf(poolDoc));
       await act(async () => {
@@ -1418,7 +1435,7 @@ export async function openReleaseRig(
           pool().lane,
           pool().guid,
           Y.encodeStateAsUpdate(poolDoc, before),
-          undefined,
+          version,
         );
         await pool().worker.flush();
       });

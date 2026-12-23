@@ -43,12 +43,12 @@ import type {
   ArtifactStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
-import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
-  ArtifactSeedCoverage,
-  ArtifactSubscribeSeedOffer,
-} from "@traycer/protocol/host/epic/artifact-subscribe";
+  ArtifactArrivalRecord,
+  ArtifactPublishedSeqDemand,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { ArtifactSubscribeSeedOffer } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   MAX_ARTIFACT_SESSION_RECORDS,
   type ArtifactPlacing,
@@ -187,7 +187,8 @@ export interface EpicArtifactBodyLanes {
     artifactId: string,
     docGuid: string,
     sessions: readonly string[],
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+    heldSince: number | undefined,
+  ): Promise<readonly ArtifactArrivalRecord[]>;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -739,19 +740,21 @@ export function createEpicArtifactBodyLanes(
       if (lane !== undefined) statePublishedSeqNeed(artifactId, lane);
     },
 
-    async readSessionRecords(artifactId, docGuid, sessions) {
+    async readSessionRecords(artifactId, docGuid, sessions, heldSince) {
       const lane = open.get(artifactId);
       if (lane?.docGuid !== docGuid || sessions.length === 0) return [];
       const answer = await lane.adapter.readSessionRecords({
         docGuid,
         sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
+        heldSince,
         waitMs: SESSION_RECORDS_WAIT_MS,
       });
-      return answer.flatMap((record) =>
-        record?.result === "record"
-          ? [{ docGuid: record.docGuid, snapshotBase64: record.snapshotBase64 }]
-          : [],
-      );
+      return answer.flatMap((record): ArtifactArrivalRecord[] => {
+        if (record?.result === "nothing") return [record];
+        if (record?.result !== "record") return [];
+        const { docGuid: session, snapshotBase64 } = record;
+        return [{ docGuid: session, snapshotBase64 }];
+      });
     },
 
     sendAwareness(artifactId, frame): SendOutcome {

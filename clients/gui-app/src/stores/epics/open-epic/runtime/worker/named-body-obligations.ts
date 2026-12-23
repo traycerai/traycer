@@ -22,7 +22,7 @@ import type {
   HotBodyBudget,
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
-import type { SessionRecords } from "../session-records";
+import { heldSince, type SessionRecords } from "../session-records";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
@@ -179,6 +179,7 @@ function acknowledgedSource(
     includedLocalSequence: edit.sequence,
     rawUpdate: edit.update,
     restored: edit.basis.restored,
+    knownSeq: edit.basis.knownSeq,
     get baseUpdate() {
       return read().baseUpdate;
     },
@@ -323,6 +324,8 @@ interface Options {
      * those of the worker's `sources` included. None when it holds no edit.
      */
     readonly heldSessions: (sources: readonly OwedSource[]) => string[];
+    /** A saved version from before all of those edits; see `heldSince`. */
+    readonly heldSince: (sources: readonly OwedSource[]) => number | undefined;
   }) => Promise<Materialize>;
   readonly endGrant: (
     key: string,
@@ -1375,6 +1378,11 @@ export function createNamedBodyObligations(options: Options) {
         sourceGuid: installed?.docGuid ?? null,
         completionIds: attempt.completionIds,
         heldSessions: (sources) => heldSessions(room, sources),
+        heldSince: (sources) =>
+          heldSince([
+            ...sources.map(({ knownSeq }) => knownSeq),
+            ...[...room.edits.values()].map(({ basis }) => basis?.knownSeq),
+          ]),
       });
     };
     const reportFailure = (error: unknown) => {

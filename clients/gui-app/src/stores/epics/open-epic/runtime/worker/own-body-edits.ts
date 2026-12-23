@@ -451,7 +451,7 @@ export class OwnBodyEdits {
     const arrived = new ArrivedEdits(records, null);
     for (const copy of edits.flat())
       if (copy.docGuid === docGuid || records.has(copy.docGuid))
-        arrived.hold({ sourceDocGuid: copy.docGuid }, () => copy.proof);
+        arrived.holdPlacing(copy.docGuid, () => copy.proof);
     const allHeld = holdsAll(
       holds,
       edits.flat().filter((copy) => copy.docGuid === docGuid),

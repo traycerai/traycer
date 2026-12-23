@@ -5,6 +5,8 @@ import {
   NO_SESSION_RECORDS,
   askedDocuments,
   heldLast,
+  heldSince,
+  type HeldEdits,
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_WAIT_MS,
@@ -208,6 +210,7 @@ import {
   AcknowledgedBodyCutReader,
   combineBodyCutCapturesWith,
   cutDocument,
+  cutKnownSeq,
   type CapturedRendererBodyCut,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
@@ -4371,6 +4374,7 @@ export function createOpenEpicStore(
       prepared?: ArchiveReading;
       records?: {
         readonly asked: ReadonlySet<string>;
+        readonly heldSince: number | undefined;
         readonly answer: Promise<SessionRecords>;
       };
     }
@@ -4674,10 +4678,11 @@ export function createOpenEpicStore(
     }
 
     /**
-     * The documents the held edits were made in, or placed in since. None when
-     * the seed's position settles every one of them.
+     * The documents the held edits were made in, or placed in since, and a
+     * saved version from before all of them. None when the seed's position
+     * settles every one of them.
      */
-    function heldSessions({
+    function heldEdits({
       archives,
       cuts,
       sources,
@@ -4687,7 +4692,7 @@ export function createOpenEpicStore(
       cuts: readonly RendererBodyCutRef[];
       sources: readonly OpenEpicStoreHandle[];
       seed: ArtifactBodyTakeoverSeed;
-    }): ReadonlySet<string> {
+    }): HeldEdits {
       const acknowledged = [...archives.values()]
         .flat()
         .filter(
@@ -4695,7 +4700,8 @@ export function createOpenEpicStore(
             isUncoveredBodyCarry(heldContext.work, cut.binding, cut) &&
             !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
         );
-      if (cuts.length === 0 && acknowledged.length === 0) return new Set();
+      if (cuts.length === 0 && acknowledged.length === 0)
+        return { sessions: new Set(), since: undefined };
       const held = new Set<string>();
       const add = (docGuid: string | undefined) => {
         if (docGuid !== undefined) held.add(docGuid);
@@ -4704,7 +4710,13 @@ export function createOpenEpicStore(
       for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
-      return heldLast(heldContext.work.placedDocuments(), held);
+      return {
+        sessions: heldLast(heldContext.work.placedDocuments(), held),
+        since: heldSince([
+          ...acknowledged.map(({ source }) => source.knownSeq),
+          ...cuts.map(cutKnownSeq),
+        ]),
+      };
     }
 
     /**
@@ -4720,23 +4732,33 @@ export function createOpenEpicStore(
       if (isPlaced && outdated !== true) endRecordsWait();
     }
 
-    /** One question for each seed, and another when more edits are held. */
+    /**
+     * One question for each seed, and another when more edits are held. An
+     * answer that nothing arrived says nothing of an edit typed before it.
+     */
     function recordsFor(
       reading: BodySeedReading,
       { docGuid, generation }: ArtifactBodyTakeoverSeed,
-      sessions: ReadonlySet<string>,
+      { sessions, since }: HeldEdits,
     ): Promise<SessionRecords> {
       const asked = askedDocuments(docGuid, sessions);
       const earlier = reading.records;
-      if (earlier && asked.every((session) => earlier.asked.has(session)))
+      const countsAll =
+        earlier?.heldSince === undefined ||
+        (since !== undefined && since >= earlier.heldSince);
+      if (
+        earlier &&
+        countsAll &&
+        asked.every((session) => earlier.asked.has(session))
+      )
         return earlier.answer;
       if (recordsWait?.generation !== generation) {
         endRecordsWait();
         const wait = beginRecordsWait(artifactId, SESSION_RECORDS_WAIT_MS);
         recordsWait = { ...wait, generation };
       }
-      const answer = recordsWait.ask(docGuid, asked);
-      reading.records = { asked: new Set(asked), answer };
+      const answer = recordsWait.ask(docGuid, { sessions: asked, since });
+      reading.records = { asked: new Set(asked), heldSince: since, answer };
       return answer;
     }
 
@@ -4859,7 +4881,7 @@ export function createOpenEpicStore(
       const records = await recordsFor(
         reading,
         seed,
-        heldSessions({ archives, cuts, sources, seed }),
+        heldEdits({ archives, cuts, sources, seed }),
       );
       await notePlacingWhile(isFresh, artifactId, seed.docGuid);
       if (!isFresh()) return { kind: "wait", for: "proof" };
@@ -5599,12 +5621,20 @@ export function createOpenEpicStore(
   async function askSessionRecords(
     artifactId: string,
     docGuid: string,
-    sessions: readonly string[],
+    {
+      sessions,
+      since,
+    }: { sessions: readonly string[]; since: number | undefined },
   ): Promise<SessionRecords> {
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
         "body/session-records",
-        { artifactId, docGuid, sessions },
+        {
+          artifactId,
+          docGuid,
+          sessions,
+          ...(since === undefined ? {} : { heldSince: since }),
+        },
         NO_TRANSFER,
       ),
     ).catch((cause: unknown) => {
@@ -5615,7 +5645,7 @@ export function createOpenEpicStore(
       );
       return null;
     });
-    return readSessionRecords(answer?.records ?? []);
+    return readSessionRecords(answer?.records ?? [], since);
   }
 
   /**
@@ -5627,10 +5657,7 @@ export function createOpenEpicStore(
    */
   interface RecordsWait {
     /** The answer, or what earlier ones named once the wait is over. */
-    readonly ask: (
-      docGuid: string,
-      sessions: Iterable<string>,
-    ) => Promise<SessionRecords>;
+    readonly ask: (docGuid: string, held: HeldEdits) => Promise<SessionRecords>;
     readonly cancel: () => void;
   }
 
@@ -5639,7 +5666,7 @@ export function createOpenEpicStore(
     const { promise: end, resolve } = Promise.withResolvers<SessionRecords>();
     let timer: RuntimeTimer | null = null;
     return {
-      ask: (docGuid, sessions) => {
+      ask: (docGuid, { sessions, since }) => {
         const asked = askedDocuments(docGuid, sessions);
         // With nothing held there is nothing to ask, and nothing waits.
         if (asked.length === 0) return Promise.resolve(NO_SESSION_RECORDS);
@@ -5648,7 +5675,10 @@ export function createOpenEpicStore(
         );
         return Promise.race([
           end,
-          askSessionRecords(artifactId, docGuid, asked).then((records) => {
+          askSessionRecords(artifactId, docGuid, {
+            sessions: asked,
+            since,
+          }).then((records) => {
             if (records.size > 0) latest = records;
             return records;
           }),
@@ -5661,16 +5691,16 @@ export function createOpenEpicStore(
   interface RecordsQuestion {
     readonly artifactId: string;
     readonly docGuid: string;
-    readonly sessions: Iterable<string>;
+    readonly held: HeldEdits;
   }
 
   /**
-   * What arrived of the held edits of `sessions`, asked until nobody changed the
-   * document before the answer, or `waitMs` are over. `note` runs before each
+   * What arrived of the `held` edits, asked until nobody changed the document
+   * before the answer, or `waitMs` are over. `note` runs before each
    * answer is used.
    */
   async function readSettledRecords(
-    { artifactId, docGuid, sessions }: RecordsQuestion,
+    { artifactId, docGuid, held }: RecordsQuestion,
     waitMs: number,
     note: () => Promise<void> | null,
   ): Promise<SessionRecords> {
@@ -5678,7 +5708,7 @@ export function createOpenEpicStore(
     try {
       for (;;) {
         const counted = namedBodies.changes(artifactId);
-        const records = await wait.ask(docGuid, sessions);
+        const records = await wait.ask(docGuid, held);
         const noted = note();
         if (noted !== null) await noted;
         if (
@@ -5777,7 +5807,7 @@ export function createOpenEpicStore(
       const target = await shownBody(artifactId);
       const { docGuid } = target;
       const records = await readSettledRecords(
-        { artifactId, docGuid, sessions },
+        { artifactId, docGuid, held: { sessions, since: undefined } },
         Math.max(0, end - bodyClock.monotonicNow()),
         () => noteWithin(artifactId, docGuid, HELD_BODY_RESTORE_HOLD_MS),
       );
@@ -5987,6 +6017,8 @@ export function createOpenEpicStore(
       }
     },
     needsLocalCutBasis: (docKey) => namedBodies.displayed(docKey) !== null,
+    knownSeq: (docKey) =>
+      storeApi?.getState().artifactRooms.bodyPublishedSeqByArtifactId?.[docKey],
     onLocalDocUpdate: dispatchBodyUpdate,
     onLocalAwareness: (docKey, frame, localClientId) => {
       runtime.awarenessOut(
@@ -6061,6 +6093,7 @@ export function createOpenEpicStore(
       sourceGuid: sourceDocGuid,
       completionIds,
       heldSessions,
+      heldSince: readHeldSince,
     }) => {
       const request = {
         artifactId,
@@ -6087,7 +6120,10 @@ export function createOpenEpicStore(
       const records = await readOpeningRecords({
         artifactId,
         docGuid: body.docGuid,
-        sessions: heldLast(placed ?? [], sessions),
+        held: {
+          sessions: heldLast(placed ?? [], sessions),
+          since: readHeldSince(body.sources ?? []),
+        },
       });
       return { ...body, records };
     },

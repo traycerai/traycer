@@ -102,9 +102,9 @@ describe("ArtifactStreamClient - session records", () => {
     const { client, handlers, sent } = connect(7);
     handlers.status("open", null, null, null);
 
-    expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
-      true,
-    );
+    expect(
+      client.needSessionRecords("served", "question-1", ["typed"], 4),
+    ).toBe(true);
     expect(sent).toHaveLength(1);
     expect(artifactSubscribeClientFrameSchemaV17.parse(sent[0])).toEqual({
       kind: "needSessionRecords",
@@ -116,15 +116,33 @@ describe("ArtifactStreamClient - session records", () => {
     });
   });
 
+  it.each([4, undefined])(
+    "names the version from before the held edits, where there is one (%s)",
+    (heldSince) => {
+      const { client, handlers, sent } = connect(8);
+      handlers.status("open", null, null, null);
+      client.needSessionRecords("served", "question-1", ["typed"], heldSince);
+      expect(artifactSubscribeClientFrameSchemaV18.parse(sent[0])).toEqual({
+        kind: "needSessionRecords",
+        artifactId: ARTIFACT_ID,
+        docGuid: "served",
+        requestId: "question-1",
+        sessions: ["typed"],
+        ...(heldSince === undefined ? {} : { heldSince }),
+        hasBinaryPayload: false,
+      });
+    },
+  );
+
   it("sends nothing to a host that does not know the question, or before the connection is open", () => {
     const older = connect(6);
     older.handlers.status("open", null, null, null);
     const opening = connect(7);
 
     for (const { client, sent } of [older, opening]) {
-      expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
-        false,
-      );
+      expect(
+        client.needSessionRecords("served", "question-1", ["typed"], 4),
+      ).toBe(false);
       expect(sent).toEqual([]);
     }
   });
