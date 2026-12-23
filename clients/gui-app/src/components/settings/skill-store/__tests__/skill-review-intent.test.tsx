@@ -31,6 +31,7 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  openPageTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -354,7 +355,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: /^Skills/ })
+        .getByRole("tab", { name: /^Needs approval/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
     const review = await screen.findByRole("dialog", { name: "notes" });
@@ -374,7 +375,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: /^Skills/ })
+        .getByRole("tab", { name: /^Needs approval/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(await screen.findByText(CHANGED)).toBeTruthy();
@@ -480,17 +481,13 @@ describe("a review opened from the bell onto the Skills page", () => {
     await secondRequest;
 
     await releaseGeneration(1);
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull(),
-    );
+    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
     await releaseGeneration(0);
     await firstConfirmation;
 
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    expect(screen.getByText("Nothing waits.")).toBeTruthy();
   });
 
   it("keeps an ordinary skill opened while the bell confirmation is still out", async () => {
@@ -526,6 +523,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     act(() => armNotes());
     await requestArrived;
+    await openPageTab("Skills");
     await user.click(await findListRow("other-skill"));
     const otherDialog = await screen.findByRole("dialog", {
       name: "other-skill",
@@ -656,7 +654,7 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    expect(screen.getByText("Nothing waits.")).toBeTruthy();
   });
 
   it("opens nothing when its confirmation is refused while another decision lands", async () => {
