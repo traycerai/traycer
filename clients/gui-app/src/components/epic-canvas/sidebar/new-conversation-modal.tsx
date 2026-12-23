@@ -3104,6 +3104,7 @@ function ComputerNewConversationModalBody(
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
         placeholder={null}
+        turnStarting={false}
         header={<NewConversationModalHeader />}
         topBanner={
           <>

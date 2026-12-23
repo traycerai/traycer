@@ -1,0 +1,299 @@
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
+import {
+  EPIC_ID,
+  HOST,
+  OWNER,
+  TEAMMATE,
+  bot,
+  botsListState,
+  cleanupBotsListAfterEach,
+  mountBotsList,
+  resetBotsListBeforeEach,
+  type MountedPanel,
+} from "@/components/task-bots/task-panel/__tests__/task-panel-bots-list-test-fixture";
+import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
+import {
+  closeSentDraft,
+  openSentDraft,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import {
+  createChatDraft,
+  useChatDrafts,
+  type ChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
+function createDraft(
+  target: Partial<Pick<ChatDraft, "userId" | "epicId" | "thread">>,
+): Promise<ChatDraft> {
+  return createChatDraft(
+    {
+      userId: OWNER,
+      epicId: EPIC_ID,
+      hostId: HOST,
+      thread: null,
+      fork: null,
+      anchorTitle: null,
+      anchorText: null,
+      ...target,
+    },
+    null,
+  );
+}
+
+function openDraftTab(draft: ChatDraft): ChatDraftTileRef {
+  const tile: ChatDraftTileRef = {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: `instance-${draft.id}`,
+    hostId: HOST,
+    name: "New bot",
+  };
+  act(() => {
+    useEpicCanvasStore.getState().openTileInTab(botsListState.tabId, tile);
+  });
+  return tile;
+}
+
+function canvasPanes() {
+  return collectPanes(
+    useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]?.root ??
+      null,
+  );
+}
+
+/** Two bots of the person's and one of a teammate's, as `botOrders` ranks them. */
+function mountPanel(botOrders: OrganizationView["botOrders"]): MountedPanel {
+  botsListState.teammates = teammateTaskBots(
+    [TEAMMATE],
+    { artifactIds: [] },
+    new Set(),
+  );
+  const mounted = mountBotsList([bot("own-first", 3), bot("own-last", 2)]);
+  mounted.view.rerender(
+    <OrganizationBotOrderFixture botOrders={botOrders}>
+      {mounted.panelTree("visible")}
+    </OrganizationBotOrderFixture>,
+  );
+  return mounted;
+}
+
+function rowOrder(): string[] {
+  return [
+    ...screen
+      .getByTestId("task-panel-bots")
+      .querySelectorAll<HTMLElement>(
+        '[data-testid="task-panel-bot-row"], [data-testid="task-panel-draft-bot-row"], [data-testid="task-panel-teammate-bot-row"]',
+      ),
+  ].map((row) =>
+    row.dataset.testid === "task-panel-teammate-bot-row"
+      ? "teammate"
+      : (row.dataset.chatId ?? ""),
+  );
+}
+
+function botCount(): string | null | undefined {
+  return screen.getByText("Bots", { exact: true }).nextElementSibling
+    ?.textContent;
+}
+
+function draftRow(): HTMLElement {
+  return screen.getByTestId("task-panel-draft-bot-row");
+}
+
+function send(draft: ChatDraft): void {
+  act(() => {
+    openSentDraft({
+      draftId: draft.id,
+      userId: OWNER,
+      hostId: HOST,
+      epicId: EPIC_ID,
+      chatId: draft.chatId,
+      messageId: draft.messageId,
+      clientActionId: draft.clientActionId,
+      content: { type: "doc", content: [] },
+      browserAnnotations: [],
+      settings: {
+        harnessId: "claude",
+        model: "claude-sonnet",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+        ultracode: false,
+      },
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
+}
+
+function recordArrives(chatId: string): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    const { chats, artifacts } = handle.store.getState();
+    const next = {
+      allIds: [...chats.allIds, chatId],
+      // Added after the person's other bots, as a new record is.
+      byId: { ...chats.byId, [chatId]: { ...bot(chatId, 4), createdAt: 4 } },
+    };
+    handle.store.setState({
+      chats: next,
+      tree: projectTreeSlice(artifacts, next),
+    });
+  });
+}
+
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+  resetBotsListBeforeEach();
+});
+afterEach(() => {
+  cleanupBotsListAfterEach();
+  useChatDrafts.setState(new Map(), true);
+  useInitialChatHandoffStore.getState().resetForTests();
+});
+
+describe("a New bot tab's row in the Bots list", () => {
+  it("stands after the person's own bots with no order served, counted, until its tab closes", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    const tile = openDraftTab(draft);
+
+    expect(rowOrder()).toEqual([
+      "own-first",
+      "own-last",
+      draft.chatId,
+      "teammate",
+    ]);
+    expect(draftRow().textContent).toContain("New bot");
+    expect(draftRow().textContent).toContain("Draft");
+    expect(botCount()).toBe("4");
+
+    const pane = canvasPanes().find((candidate) =>
+      candidate.tabInstanceIds.includes(tile.instanceId),
+    );
+    if (pane === undefined) throw new Error("the draft tab is not open");
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(botsListState.tabId, pane.id, tile.instanceId);
+    });
+
+    expect(rowOrder()).toEqual(["own-first", "own-last", "teammate"]);
+    expect(botCount()).toBe("3");
+  });
+
+  it("stands after every bot of a served order", async () => {
+    mountPanel([{ taskId: EPIC_ID, version: "0", entries: [] }]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+
+    expect(rowOrder().at(-1)).toBe(draft.chatId);
+    expect(rowOrder()).toHaveLength(4);
+  });
+
+  it("reads Working once sent, and its bot's record takes its place still Working", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+
+    send(draft);
+    expect(draftRow().textContent).toContain("Working");
+    const before = rowOrder();
+
+    recordArrives(draft.chatId);
+
+    expect(screen.queryByTestId("task-panel-draft-bot-row")).toBeNull();
+    expect(rowOrder()).toEqual(before);
+    const row = within(screen.getByTestId("task-panel-bots"))
+      .getAllByTestId("task-panel-bot-row")
+      .filter((candidate) => candidate.dataset.chatId === draft.chatId);
+    expect(row).toHaveLength(1);
+    expect(row[0].textContent).toContain("Working");
+  });
+
+  it("reads Draft again when the send fails", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+    send(draft);
+
+    act(() => {
+      closeSentDraft(draft.id);
+    });
+
+    expect(draftRow().textContent).toContain("Draft");
+    expect(draftRow().textContent).not.toContain("Working");
+  });
+
+  it("brings its tab to the front when pressed, without opening another", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    const tile = openDraftTab(draft);
+    const other = openDraftTab(await createDraft({}));
+    expect(canvasPanes().map((pane) => pane.activeTabId)).toContain(
+      other.instanceId,
+    );
+    const open = canvasPanes().flatMap((pane) => pane.tabInstanceIds);
+
+    const rows = screen.getAllByTestId("task-panel-draft-bot-row");
+    const row = rows.find(
+      (candidate) => candidate.dataset.chatId === draft.chatId,
+    );
+    if (row === undefined) throw new Error("no row for the draft");
+    fireEvent.click(within(row).getByRole("button", { name: "New bot" }));
+
+    expect(canvasPanes().map((pane) => pane.activeTabId)).toContain(
+      tile.instanceId,
+    );
+    expect(canvasPanes().flatMap((pane) => pane.tabInstanceIds)).toEqual(open);
+  });
+
+  it("is only for a new bot of this task and this account", async () => {
+    mountPanel([]);
+    const thread = await createDraft({
+      thread: { botChatId: "own-first", anchorMessageId: null, anchorAt: null },
+    });
+    const elsewhere = await createDraft({ epicId: "another-task" });
+    const theirs = await createDraft({ userId: "another-account" });
+    const mine = await createDraft({});
+
+    for (const draft of [thread, elsewhere, theirs, mine]) openDraftTab(draft);
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-draft-bot-row")
+        .map((row) => row.dataset.chatId),
+    ).toEqual([mine.chatId]);
+  });
+
+  it("appears once a draft this window has not read yet is read from the device", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    useChatDrafts.setState(new Map(), true);
+
+    openDraftTab(draft);
+
+    const row = await screen.findByTestId("task-panel-draft-bot-row");
+    expect(row.dataset.chatId).toBe(draft.chatId);
+  });
+});

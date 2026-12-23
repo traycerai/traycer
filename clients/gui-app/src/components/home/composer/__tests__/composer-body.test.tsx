@@ -151,6 +151,7 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       initialSelection={null}
       canSubmit
       isSubmitting={false}
+      turnStarting={false}
       editorReadOnly={false}
       attachmentPending={false}
       workspaceDisabledHint={null}

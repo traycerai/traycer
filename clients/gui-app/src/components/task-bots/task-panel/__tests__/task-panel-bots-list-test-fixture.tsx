@@ -18,6 +18,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { vi } from "vitest";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -68,6 +69,26 @@ export const EPIC_ID = "task-bots-list";
 export const HOST = mockLocalHostEntry.hostId;
 export const OWNER = "owner-user";
 export const PERSIST_KEY = "traycer-gui-app:left-panel";
+
+export const TEAM_ID = "team-bot";
+/** A teammate's bot as the cloud lists it. */
+export const TEAMMATE: CloudChatSummaryV13 = {
+  identity: { taskId: EPIC_ID, chatId: TEAM_ID, ownerUserId: "teammate" },
+  ownerHostId: "teammate-host",
+  createdAt: 2,
+  visibility: "task",
+  title: "Teammate bot",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 2,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
 
 export function bot(id: string, updatedAt: number): ChatProjection {
   return chatProjection(id, {

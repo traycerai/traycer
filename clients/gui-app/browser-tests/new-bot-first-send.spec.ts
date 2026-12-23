@@ -1,0 +1,207 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
+
+/**
+ * A New bot tab turns into its running bot under the person's eyes. Its
+ * message box is the bot's own, in the same place, and from the frame Send is
+ * pressed in the message is drawn as sent: the create's answer, the tab's
+ * change to the chat and the chat's first snapshot move nothing. Its row in the
+ * Bots list is there before the press and stays in its place.
+ */
+
+test.use({
+  colorScheme: "light",
+  deviceScaleFactor: 1,
+  viewport: { width: 1280, height: 800 },
+});
+
+let tileCrashes: readonly string[] = [];
+test.beforeEach(({ page }) => {
+  tileCrashes = recordTileCrashes(page);
+});
+test.afterEach(() => {
+  expect(tileCrashes, "a tile crashed").toEqual([]);
+});
+
+const FIRST_MESSAGE = "Fix the flaky login test";
+const LATER_TEXT = "Then open a PR";
+const RECT_EPSILON_PX = 1;
+const BUBBLE = "[data-user-message-display]";
+const EDITOR = "[data-chat-composer] [contenteditable=true]";
+const STILL = {
+  editor: EDITOR,
+  button:
+    "[data-chat-composer] button:is([aria-label=Send], [aria-label=Stop])",
+  bubble: BUBBLE,
+  workingLine: '[data-testid="courier-working-status"]',
+  listRow:
+    ':is([data-testid="task-panel-draft-bot-row"], [data-testid="task-panel-bot-row"])',
+} as const;
+
+type Part = keyof typeof STILL;
+type Rect = readonly [number, number, number, number];
+
+interface FrameSample {
+  /** Where each part is painted, or `null` unless exactly one is. */
+  readonly rects: Readonly<Record<Part, Rect | null>>;
+  /** The word on the bot's row in the Bots list. */
+  readonly listWord: string | null;
+  readonly start: boolean;
+  readonly waitText: boolean;
+  readonly focusInBox: boolean;
+}
+
+/** Samples every painted frame from the next one on. */
+async function recordFrames(page: Page): Promise<void> {
+  await page.evaluate((parts) => {
+    const frames: FrameSample[] = [];
+    Reflect.set(window, "__newBotFrames", frames);
+    const painted = (element: Element): boolean => {
+      const { width, height } = element.getBoundingClientRect();
+      return (
+        width > 0 &&
+        height > 0 &&
+        element.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+      );
+    };
+    const rectOf = (selector: string): Rect | null => {
+      const shown = Array.from(document.querySelectorAll(selector)).filter(
+        painted,
+      );
+      if (shown.length !== 1) return null;
+      const { x, y, width, height } = shown[0].getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    const record = (): void => {
+      frames.push({
+        rects: {
+          editor: rectOf(parts.editor),
+          button: rectOf(parts.button),
+          bubble: rectOf(parts.bubble),
+          workingLine: rectOf(parts.workingLine),
+          listRow: rectOf(parts.listRow),
+        },
+        listWord:
+          document.querySelector('[data-testid="bot-activity-word"]')
+            ?.textContent ?? null,
+        start: rectOf('[data-testid="courier-empty-start"]') !== null,
+        waitText: /Waiting for|Loading|Opening/.test(document.body.innerText),
+        focusInBox:
+          document
+            .querySelector("[data-chat-composer]")
+            ?.contains(document.activeElement) === true,
+      });
+    };
+    const tick = (): void => {
+      // An observer made in the frame runs last in it, after what moves layout.
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        record();
+      });
+      observer.observe(document.documentElement);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, STILL);
+}
+
+async function framesOf(page: Page): Promise<ReadonlyArray<FrameSample>> {
+  return page.evaluate(
+    () => Reflect.get(window, "__newBotFrames") as FrameSample[],
+  );
+}
+
+function drift(a: Rect | null, b: Rect | null): number {
+  if (a === null || b === null) return Number.POSITIVE_INFINITY;
+  return Math.max(...a.map((value, index) => Math.abs(value - b[index])));
+}
+
+async function openNewBot(page: Page): Promise<void> {
+  await page.goto(fixture("new-bot-first-send"));
+  await expect(page.getByText("Start a new bot")).toBeVisible();
+  await page.locator(EDITOR).click();
+  await page.keyboard.type(FIRST_MESSAGE);
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeEnabled();
+}
+
+async function answerCreate(page: Page): Promise<void> {
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  await page.evaluate("window.__newBotProbe.answerCreate()");
+  await page.waitForFunction("window.__newBotProbe.streamConnected()");
+}
+
+test("nothing moves from the press through the running bot's first snapshot", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await nextFrames(page, 5);
+  await recordFrames(page);
+  await nextFrames(page, 5);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await nextFrames(page, 5);
+  await answerCreate(page);
+  await nextFrames(page, 5);
+  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await nextFrames(page, 10);
+
+  const all = await framesOf(page);
+  const settled = all[all.length - 1];
+  const pressed = all.findIndex((frame) => !frame.start);
+  expect(pressed).toBeGreaterThan(0);
+  all.forEach((frame, index) => {
+    const parts: ReadonlyArray<Part> =
+      index < pressed
+        ? ["editor", "button", "listRow"]
+        : ["editor", "button", "bubble", "workingLine", "listRow"];
+    for (const part of parts) {
+      expect(
+        drift(frame.rects[part], settled.rects[part]),
+        `${part} in frame ${String(index)} of ${String(all.length)}, sent in ${String(pressed)}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    }
+    expect(frame.listWord, `the list's word in frame ${String(index)}`).toBe(
+      index < pressed ? "Draft" : "Working",
+    );
+    expect(frame.waitText, `wait text in frame ${String(index)}`).toBe(false);
+    expect(frame.focusInBox, `focus in frame ${String(index)}`).toBe(true);
+  });
+});
+
+test("text typed while the bot is being created is in the running bot's box", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await page.keyboard.type(LATER_TEXT);
+  await answerCreate(page);
+  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+
+  await expect(page.locator(BUBBLE)).toHaveCount(1);
+  await expect(page.locator(EDITOR)).toHaveText(LATER_TEXT);
+});
+
+test("a message whose bot could not be created goes back in the box", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  await page.evaluate("window.__newBotProbe.refuseCreate()");
+
+  await expect(page.locator(EDITOR)).toHaveText(FIRST_MESSAGE);
+  await expect(page.locator(BUBBLE)).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await answerCreate(page);
+  await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await expect(page.locator(EDITOR)).toHaveText("");
+});

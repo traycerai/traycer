@@ -62,6 +62,21 @@ const OPENING_WORKING_LEAD: ChatDockRowLead = {
   list: null,
 };
 
+/** The opening's transcript over the dock the hosted record owns. */
+export function OpeningChatTranscript(props: {
+  readonly chat: OpeningChat;
+  readonly liveDrawn: boolean;
+}): ReactNode {
+  const owner = use(RestoredComposerContext);
+  return (
+    <OpeningTranscript
+      {...props}
+      dock={owner?.dock ?? null}
+      dockRows={owner?.dockRows ?? null}
+    />
+  );
+}
+
 /**
  * A new task's chat before its task opens: the tile's frame with the first
  * message and the messages queued behind it, laid out where the live tile
@@ -72,11 +87,15 @@ const OPENING_WORKING_LEAD: ChatDockRowLead = {
  * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
  * move.
  */
-export function OpeningChatTranscript(props: {
+export function OpeningTranscript(props: {
   readonly chat: OpeningChat;
   readonly liveDrawn: boolean;
+  /** The box's dock, whose height the list keeps clear under its last row. */
+  readonly dock: HTMLDivElement | null;
+  /** Where in the dock the working line stands on the box. */
+  readonly dockRows: HTMLDivElement | null;
 }): ReactNode {
-  const { chat, liveDrawn } = props;
+  const { chat, liveDrawn, dock, dockRows } = props;
   const opening = useChatTileOpening(chat, true);
   const courierSkin = useCourierChatSkin(chat.chatId);
   // The follow-ups the chat's queue lists are drawn in the dock, not here.
@@ -124,10 +143,6 @@ export function OpeningChatTranscript(props: {
   );
   const courierChat = useIsCourierChat(chat.chatId);
   const readingWidth = useReadingWidthStyle();
-  // The box's dock, whose height the list keeps clear under its last row.
-  const owner = use(RestoredComposerContext);
-  const dock = owner?.dock ?? null;
-  const dockRows = owner?.dockRows ?? null;
   const { setElement: setInsetElement, height: dockHeight } =
     useMeasuredElementHeight(false);
   useLayoutEffect(() => {

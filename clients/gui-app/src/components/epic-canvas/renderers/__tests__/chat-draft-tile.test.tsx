@@ -16,10 +16,6 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  CreateChatRequestV18,
-  CreateChatResponseV18,
-} from "@traycer/protocol/host/epic/unary-schemas";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import type {
   GuiAgentModelOption,
@@ -47,7 +43,6 @@ import {
   changeChatDraft,
   editChatDraft,
   readChatDraft,
-  sweepClosedChatDrafts,
   useChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
 
@@ -84,80 +79,6 @@ beforeEach(startDraftTileCase);
 afterEach(endDraftTileCase);
 
 describe("ChatDraftTile DraftEditor sending", () => {
-  it("flushes a debounced edit made while epic.createChat is in flight before recording the receipt outcome", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
-    const createAnswer = Promise.withResolvers<CreateChatResponseV18>();
-
-    const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
-      [],
-      {
-        "epic.createChat": (request) => {
-          createStarted.resolve(request);
-          return createAnswer.promise;
-        },
-      },
-    );
-
-    const sendButton = screen.getByRole("button", { name: "Send" });
-    expect(sendButton.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(sendButton);
-
-    const dispatchedRequest = await createStarted.promise;
-    expect(dispatchedRequest.initialMessage?.content).toEqual(
-      doc("sent words"),
-    );
-    expect(locks?.heldNames()).toContain(draft.id);
-
-    act(() => {
-      bodySeam.latestProps?.onDocumentChange(doc("sent words, then more"), {
-        from: 1,
-        to: 1,
-      });
-    });
-    expect((await readChatDraft(USER, draft.id))?.content).toEqual(
-      doc("sent words"),
-    );
-
-    const outcomeSettled = new Promise<void>((resolve) => {
-      const check = () => {
-        if (
-          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId
-        ) {
-          unsubscribe();
-          resolve();
-        }
-      };
-      const unsubscribe = useChatDrafts.subscribe(check);
-      check();
-    });
-
-    await act(async () => {
-      createAnswer.resolve({ chatId: draft.chatId, resolution: "created" });
-      await outcomeSettled;
-      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-    });
-
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
-
-    const stored = await readChatDraft(USER, draft.id);
-    if (stored === undefined) throw new Error("expected draft to remain");
-    expect(stored.destination).toBe(draft.chatId);
-    expect(stored.content).toEqual(doc("sent words, then more"));
-    expect(stored.issue).toMatchObject({ code: "unsent", retryable: false });
-
-    await sweepClosedChatDrafts(USER, new Set());
-    expect(await readChatDraft(USER, draft.id)).toEqual(stored);
-  });
-
   it("surfaces FirstSendValidationError directly in the alert banner without dispatching epic.createChat", async () => {
     const { draft, messenger } = await mountDraftTile(
       (created) =>
@@ -381,86 +302,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
         () => useChatDrafts.getState().get(draft.id) === undefined,
       );
     });
-  });
-
-  it("drains an edit typed mid-flush before recording the receipt outcome", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const createStarted = Promise.withResolvers<CreateChatRequestV18>();
-    const createAnswer = Promise.withResolvers<CreateChatResponseV18>();
-
-    const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
-      [],
-      {
-        "epic.createChat": (request) => {
-          createStarted.resolve(request);
-          return createAnswer.promise;
-        },
-      },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await createStarted.promise;
-
-    act(() => {
-      bodySeam.latestProps?.onDocumentChange(doc("sent words, then edit 1"), {
-        from: 1,
-        to: 1,
-      });
-    });
-
-    let midFlushTyped = false;
-    const unsubscribeMidFlush = useChatDrafts.subscribe((state) => {
-      const current = state.get(draft.id);
-      if (
-        !midFlushTyped &&
-        current !== undefined &&
-        current.destination === null &&
-        JSON.stringify(current.content) ===
-          JSON.stringify(doc("sent words, then edit 1"))
-      ) {
-        midFlushTyped = true;
-        bodySeam.latestProps?.onDocumentChange(
-          doc("sent words, then mid-flush edit 2"),
-          { from: 1, to: 1 },
-        );
-      }
-    });
-
-    const outcomeSettled = new Promise<void>((resolve) => {
-      const check = () => {
-        if (
-          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId
-        ) {
-          unsubscribeOutcome();
-          resolve();
-        }
-      };
-      const unsubscribeOutcome = useChatDrafts.subscribe(check);
-      check();
-    });
-
-    try {
-      await act(async () => {
-        createAnswer.resolve({ chatId: draft.chatId, resolution: "created" });
-        await outcomeSettled;
-        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
-      });
-    } finally {
-      unsubscribeMidFlush();
-    }
-
-    expect(midFlushTyped).toBe(true);
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-
-    const stored = await readChatDraft(USER, draft.id);
-    if (stored === undefined) throw new Error("expected draft to remain");
-    expect(stored.destination).toBe(draft.chatId);
-    expect(stored.content).toEqual(doc("sent words, then mid-flush edit 2"));
-    expect(stored.issue).toMatchObject({ code: "unsent", retryable: false });
   });
 
   it("holds auto-upload across keystrokes while destination is occupied, exposes Retry moving edit, and resumes when cleared", async () => {
@@ -753,92 +594,5 @@ describe("ChatDraftTile DraftEditor sending", () => {
     } finally {
       unsubscribeComposer();
     }
-  });
-
-  it("clears saving.current on settlement so Retry succeeds after a failed flush whose edit was folded into an unconfirmed outcome", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const create1Started = Promise.withResolvers<CreateChatRequestV18>();
-    const create1Answer = Promise.withResolvers<CreateChatResponseV18>();
-    let createCalls = 0;
-
-    const { draft } = await mountDraftTile(
-      (created) => editChatDraft(created, { content: doc("sent words") }),
-      [],
-      {
-        "epic.createChat": (request) => {
-          createCalls += 1;
-          if (createCalls === 1) {
-            create1Started.resolve(request);
-            return create1Answer.promise;
-          }
-          return Promise.resolve({
-            chatId: request.chatId,
-            resolution: "created",
-          });
-        },
-      },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await create1Started.promise;
-
-    act(() => {
-      bodySeam.latestProps?.onDocumentChange(doc("sent words, then more"), {
-        from: 1,
-        to: 1,
-      });
-    });
-
-    const putSpy = vi
-      .spyOn(IDBObjectStore.prototype, "put")
-      .mockImplementationOnce(() => {
-        throw new Error("idb put failed");
-      });
-
-    try {
-      await act(async () => {
-        create1Answer.resolve({
-          chatId: draft.chatId,
-          refusal: {
-            kind: "local-store-unavailable",
-            message: "The store is closed.",
-            remedy: "Reopen it.",
-          },
-        });
-        await untilClockless(
-          () =>
-            useChatDrafts.getState().get(draft.id)?.issue?.retryable === true &&
-            (locks?.heldNames().length ?? 0) === 0,
-        );
-      });
-    } finally {
-      putSpy.mockRestore();
-    }
-
-    const foldedAfterRefusal = await readChatDraft(USER, draft.id);
-    expect(foldedAfterRefusal?.content).toEqual(doc("sent words, then more"));
-    expect(foldedAfterRefusal?.issue?.retryable).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-    await act(async () => {
-      await untilClockless(
-        () =>
-          useChatDrafts.getState().get(draft.id)?.destination ===
-            draft.chatId && (locks?.heldNames().length ?? 0) === 0,
-      );
-    });
-
-    expect(createCalls).toBe(2);
-    expect(
-      screen.getByText("Message sent. Your later edit is unsent."),
-    ).toBeDefined();
-    const afterRetry = await readChatDraft(USER, draft.id);
-    expect(afterRetry?.destination).toBe(draft.chatId);
-    expect(afterRetry?.content).toEqual(doc("sent words, then more"));
-    expect(afterRetry?.issue).toMatchObject({
-      code: "unsent",
-      retryable: false,
-    });
   });
 });

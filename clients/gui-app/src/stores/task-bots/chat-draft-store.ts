@@ -27,6 +27,11 @@ import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent
 
 interface DraftBody {
   content: JsonContent;
+  /**
+   * What was typed after Send, for the box of the chat the draft creates, and
+   * back under the message if the send fails.
+   */
+  later?: JsonContent | null;
   selection: DraftSelection | null;
   browserAnnotations: BrowserAnnotationRecord[];
   crops: AnnotationImageAtom[];
@@ -79,6 +84,8 @@ export interface ChatDraft extends DraftTarget, DraftBody {
   submission: {
     request: CreateChatRequestV18;
     revision: number;
+    /** The box as it was sent. `undefined` in a draft an earlier build sent. */
+    typed?: JsonContent;
     files: LocalDraftFile[];
   } | null;
   destination: string | null;
@@ -301,6 +308,29 @@ export async function setChatDraftHost(
   });
 }
 
+/** Saves what was typed after Send, as `read` gives it when the write is made. */
+export async function saveChatDraftLater(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  read: () => JsonContent | null,
+): Promise<void> {
+  await changeChatDraft(draft, (current) => {
+    const later = read();
+    return (current.later ?? null) === later ? current : { ...current, later };
+  });
+}
+
+/** Names the chat a Send is about to create, before anything is sent for it. */
+export async function setChatDraftChatId(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  chatId: string,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) =>
+    current.submission !== null || current.chatId === chatId
+      ? current
+      : { ...current, chatId },
+  );
+}
+
 export async function setChatDraftWorkspace(
   draft: Pick<ChatDraft, "userId" | "id">,
   hostId: string,
@@ -357,7 +387,8 @@ function clearDraftWorkspaceStaging(draft: ChatDraft): void {
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
 export function keepClosedDraft(draft: ChatDraft): boolean {
   if (draft.transfer) return true;
-  if (draft.destination !== null) return draft.issue?.code === "unsent";
+  if (draft.destination !== null)
+    return draft.issue?.code === "unsent" || (draft.later ?? null) !== null;
   return draft.submission !== null && draft.issue?.retryable !== false;
 }
 
