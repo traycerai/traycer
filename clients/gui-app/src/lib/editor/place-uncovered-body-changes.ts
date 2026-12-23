@@ -21,9 +21,14 @@ export interface ReplayBody {
   readonly values: ReadonlyMap<BodyChild, ProseMirrorNode | Fragment>;
 }
 
+type PlacementKind = "write" | "peer-match";
+
 export interface BodyBlockTarget {
   readonly id: string;
-  readonly kind: "write" | "peer-match";
+  readonly kind: PlacementKind;
+  /** What became of the characters the writer changed there. `null` where they
+   * changed none, as with formatting. */
+  readonly text: PlacementKind | null;
 }
 
 export type BodyBlockTargets = ReadonlyMap<string, BodyBlockTarget>;
@@ -589,7 +594,7 @@ function theirsThenOurs(
   if (served !== undefined) {
     const landed = typedTextLanded(base, authored, seed, {
       last: last?.(authored.id) ?? null,
-      previous: previous?.get(authored.id)?.kind,
+      previous: previous?.get(authored.id)?.text,
     });
     if (landed ?? holdsAuthoredText(base, authored, seed))
       return keepLandedText(base, authored, seed, landed);
@@ -633,7 +638,7 @@ function typedTextLanded(
     previous,
   }: {
     readonly last: string | null;
-    readonly previous: BodyBlockTarget["kind"] | undefined;
+    readonly previous: BodyBlockTarget["text"] | undefined;
   },
 ): Range | false | null {
   const before = base && textAndBreaks(base);
@@ -654,7 +659,7 @@ function typedTextLanded(
   const left = rest.slice(ourAddition.from, ourAddition.to);
   const earlier = previous === "peer-match";
   // Once a part of the text had to be written, the rest goes with it.
-  if (previous !== undefined && !earlier) return false;
+  if (previous === "write") return false;
   const whole =
     earlier || letterCount(left) >= LANDED_LETTERS
       ? placeOfAll(theirs, rest, ourAddition)

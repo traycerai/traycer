@@ -309,6 +309,7 @@ function recordClone(
   translated.set(bodyChildIdentity(source), {
     id: bodyChildIdentity(clone),
     kind: "write",
+    text: "write",
   });
   for (const [i, child] of source.toArray().entries()) {
     const inserted = clone.get(i);
@@ -328,7 +329,31 @@ function recordPeerMatch(
     translated?.set(bodyChildIdentity(part.coalesced), {
       id: bodyChildIdentity(part.seed),
       kind: "peer-match",
+      text: "peer-match",
     });
+}
+
+/** The characters and elements in `node`, without formatting or attributes. */
+function contentOf(node: Y.XmlElement | Y.XmlText): string {
+  if (node instanceof Y.XmlText) return characterText(node);
+  const inner = node
+    .toArray()
+    .map((child) =>
+      child instanceof Y.XmlElement || child instanceof Y.XmlText
+        ? contentOf(child)
+        : "",
+    );
+  return `<${node.nodeName}>${inner.join("")}</>`;
+}
+
+function characterText(text: Y.XmlText): string {
+  const delta: unknown = text.toDelta();
+  if (!Array.isArray(delta)) return "";
+  return delta
+    .map((op: unknown) =>
+      isRecord(op) && typeof op.insert === "string" ? op.insert : "",
+    )
+    .join("");
 }
 
 /** The planner emits survivors in seed order; a Yjs move is a deletion
@@ -365,6 +390,7 @@ export function writeBodyChildren(
         translated?.set(bodyChildIdentity(part.local), {
           id: bodyChildIdentity(part.seed),
           kind: "write",
+          text: contentOf(part.base) === contentOf(part.local) ? null : "write",
         });
         break;
       case "text":
