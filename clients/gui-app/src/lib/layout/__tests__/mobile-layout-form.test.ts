@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveMobileLayoutForm,
   type MobileLayoutForm,
+  type MobileSidebar,
   type MobileStripPreference,
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
@@ -22,6 +23,7 @@ function resolve(
     phonePortrait: false,
     portrait: false,
     stripPreference,
+    sidebar: "none",
     openTiles,
   });
 }
@@ -91,6 +93,7 @@ describe("resolveMobileLayoutForm", () => {
           phonePortrait,
           portrait: cell.endsWith("portrait"),
           stripPreference: "expanded",
+          sidebar: "none",
           openTiles: 1,
         }),
       ).toEqual(form);
@@ -121,6 +124,28 @@ describe("resolveMobileLayoutForm", () => {
     });
   });
 
+  // The open iPhone Duo on its side: 952 less its 84 status column.
+  it.each<[MobileSidebar, MobileTileCount, MobileLayoutForm]>([
+    ["hidden", 1, { level1: "hidden", level2: { column: 256 }, tiles: 1 }],
+    ["docked", 1, { level1: "expanded", level2: { column: 220 }, tiles: 1 }],
+    ["hidden", 2, { level1: "hidden", level2: "menu", tiles: 2 }],
+    ["docked", 2, { level1: "hidden", level2: "menu", tiles: 2 }],
+  ])(
+    "answers the Duo's %s sidebar with %i tiles open",
+    (sidebar, openTiles, form) => {
+      expect(
+        resolveMobileLayoutForm({
+          contentWidth: 868,
+          phonePortrait: false,
+          portrait: false,
+          stripPreference: "expanded",
+          sidebar,
+          openTiles,
+        }),
+      ).toEqual(form);
+    },
+  );
+
   // No matrix cell sits on a threshold, so each is held on both of its sides.
   it.each<[number, MobileLayoutForm]>([
     [443, PHONE_PORTRAIT],
@@ -142,6 +167,7 @@ describe("resolveMobileLayoutForm", () => {
         phonePortrait: true,
         portrait: true,
         stripPreference: "expanded",
+        sidebar: "none",
         openTiles: 2,
       }),
     ).toEqual(PHONE_PORTRAIT);
@@ -154,6 +180,7 @@ describe("resolveMobileLayoutForm", () => {
         phonePortrait: false,
         portrait: true,
         stripPreference: "expanded",
+        sidebar: "none",
         openTiles: 2,
       }),
     ).toEqual({ level1: "expanded", level2: { column: 256 }, tiles: 1 });
