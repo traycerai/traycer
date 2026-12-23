@@ -123,10 +123,11 @@ export interface ChatSearchResults {
   readonly showMoreMessages: (cursor: string) => void;
 }
 
-/** What the loaded pages say, and the step they ask to be followed by. */
+/** What the loaded pages say, and what is to be asked for instead. */
 interface ChatSearchAnswer {
   readonly status: ChatSearchStatus;
-  readonly follow: ChatSearchStep | null;
+  /** The steps to go on with; `null` when they are the ones asked for. */
+  readonly nextSteps: ReadonlyArray<ChatSearchStep> | null;
 }
 
 /**
@@ -148,7 +149,7 @@ export function useChatSearchResults(args: {
   const requestKey = base === null ? "" : JSON.stringify([hostId, base]);
   const [paging, setPaging] = useState<Paging>({ key: "", steps: NO_STEPS });
   const steps = paging.key === requestKey ? paging.steps : NO_STEPS;
-  const { status, follow } = useHostQueries<
+  const { status, nextSteps } = useHostQueries<
     HostRpcRegistry,
     "chat.search",
     ChatSearchAnswer
@@ -186,13 +187,13 @@ export function useChatSearchResults(args: {
     options: CHAT_SEARCH_QUERY_OPTIONS,
     combine: (results) =>
       base === null
-        ? { status: { kind: "idle" }, follow: null }
+        ? { status: { kind: "idle" }, nextSteps: null }
         : answerOf(results, steps, client),
   });
   // React's "adjust state during render" idiom: the next page is asked for in
   // the same pass as the empty one that named it.
-  if (follow !== null) {
-    setPaging({ key: requestKey, steps: [...steps, follow] });
+  if (nextSteps !== null) {
+    setPaging({ key: requestKey, steps: nextSteps });
   }
 
   const rechecking = status.kind === "ready" && status.recheck !== null;
@@ -236,9 +237,9 @@ function answerOf(
   // Only the first page decides the whole surface: a later page the host
   // refused keeps what is already loaded and reports beside its section.
   const refusal = refusalOf(first);
-  if (refusal !== null) return { status: refusal, follow: null };
+  if (refusal !== null) return { status: refusal, nextSteps: null };
   if (first.data === undefined) {
-    return { status: loadingStatus([first]), follow: null };
+    return { status: loadingStatus([first]), nextSteps: null };
   }
   const moreOf = (
     section: keyof ChatSearchStep,
@@ -260,7 +261,13 @@ function answerOf(
     follow !== null ||
     rest.some((result) => result.data === undefined && !result.isError);
   const found = merged.chatMatches.length + merged.messageMatches.length > 0;
-  if (!found && loadingMore) return { status: loadingStatus(rest), follow };
+  // A recheck can move where an empty page ends. Its old next step would skip
+  // what lies between, so the search goes on from the first page again.
+  if (!found && !stepsFollowOn(first.data, rest, steps)) {
+    return { status: loadingStatus(rest), nextSteps: NO_STEPS };
+  }
+  const nextSteps = follow === null ? null : [...steps, follow];
+  if (!found && loadingMore) return { status: loadingStatus(rest), nextSteps };
   const loadMoreError = loadMoreErrorOf(rest, steps, client);
   const exhausted =
     !found &&
@@ -284,8 +291,32 @@ function answerOf(
             }
           : null,
     },
-    follow,
+    nextSteps,
   };
+}
+
+/** Whether every step starts where the page before it in its section ended. */
+function stepsFollowOn(
+  first: ChatSearchResponse,
+  rest: ReadonlyArray<ChatSearchPageResult>,
+  steps: ReadonlyArray<ChatSearchStep>,
+): boolean {
+  let previous = { chats: first, messages: first };
+  for (const [index, { chatCursor, messageCursor }] of steps.entries()) {
+    const chatsFollow =
+      chatCursor === null || chatCursor === previous.chats.chatNextCursor;
+    const messagesFollow =
+      messageCursor === null ||
+      messageCursor === previous.messages.messageNextCursor;
+    if (!chatsFollow || !messagesFollow) return false;
+    const page = rest[index].data;
+    if (page === undefined) return true;
+    previous = {
+      chats: chatCursor === null ? previous.chats : page,
+      messages: messageCursor === null ? previous.messages : page,
+    };
+  }
+  return true;
 }
 
 function loadingStatus(

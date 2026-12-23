@@ -427,6 +427,26 @@ describe("useChatSearchResults: a host still indexing", () => {
     expect(requests).toHaveLength(2);
   });
 
+  it("goes on from the first page's new cursor when a recheck moves it", async () => {
+    vi.useFakeTimers();
+    let first = "old";
+    const { result } = renderSearch(({ messageCursor }) => {
+      if (messageCursor === null) {
+        return page({ messageNextCursor: first, indexState: "partial" });
+      }
+      return messageCursor === "new"
+        ? page({ messageMatches: [matched("chat-1")] })
+        : page({ indexState: "partial" });
+    });
+    await advance(100);
+    expect(readyOf(result.current.status).recheck).not.toBeNull();
+
+    first = "new";
+    await advance(10_100);
+
+    expect(listed(result.current.status).messages).toEqual(["chat-1"]);
+  });
+
   it("does not ask again once the index is complete", async () => {
     vi.useFakeTimers();
     const { result, requests } = renderSearch(() => page({}));
