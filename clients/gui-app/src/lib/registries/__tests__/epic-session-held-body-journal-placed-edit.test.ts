@@ -141,6 +141,10 @@ describe("the app closes after a kept edit was placed in another document", () =
 
     await staysAt(second, changed);
     expect(writesToServers(second.rig)).toBe(0);
+    expect(second.rig.snapshot()).toMatchObject({
+      held: null,
+      unsynced: false,
+    });
   }, 20_000);
 
   it("A word that was deleted again stays deleted", async () => {
@@ -354,5 +358,9 @@ describe("the app closes after a kept edit was placed in another document", () =
     const second = await startNext(name, first, changed, sessionRecords);
     await staysAt(second, changed);
     expect(writesToServers(second.rig)).toBe(0);
+    expect(second.rig.snapshot()).toMatchObject({
+      held: null,
+      unsynced: false,
+    });
   }, 30_000);
 });
