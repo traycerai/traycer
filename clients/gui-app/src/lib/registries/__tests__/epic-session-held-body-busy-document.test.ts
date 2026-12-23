@@ -51,27 +51,31 @@ function runLongWaitsOn(now: () => number): () => void {
  * The person typed `there`, which arrived. Then they typed `held`, and with
  * `deletes` they deleted `words` before it, and the connection was gone before
  * that was sent. Someone else types once in each second for which `isTyping`
- * holds. Gives the second in which `held` was placed, and the lines the person
- * wrote in.
+ * holds. Until `composesUntil` the person composes a character, and nothing can
+ * be placed. Gives the second in which `held` was placed, and the lines the
+ * person wrote in.
  */
 async function placeInBusyDocument({
   name,
   deletes,
+  composesUntil,
   isTyping,
 }: {
   readonly name: string;
   readonly deletes: boolean;
+  readonly composesUntil: number;
   readonly isTyping: (second: number) => boolean;
 }): Promise<{ second: number; lines: readonly string[] }> {
+  let second = 0;
   const rig = await openReleaseRig({
     name: `busy-document-${name}`,
     paragraphs: ["published words", "other line"],
     staysOnComputer: false,
     minors: { pool: 7, computer: 7 },
+    editorDrain: () => second >= composesUntil,
   });
   await rig.type(edits.append(0, "there"));
   rig.serversRecordWhatArrived("sent");
-  let second = 0;
   const endLongWaits = runLongWaitsOn(() => second);
   let waiting: { due: number; deliver: () => void }[] = [];
   rig.transportSpy.deliverSessionRecords = (deliver) => {
@@ -107,6 +111,7 @@ it("places held edits exactly at the first pause as long as an answer takes", as
   const { second, lines } = await placeInBusyDocument({
     name: "pause",
     deletes: true,
+    composesUntil: 0,
     isTyping: (at) => at < 10,
   });
 
@@ -119,6 +124,7 @@ it("places held words after a minute when others never pause, without what an an
   const { second, lines } = await placeInBusyDocument({
     name: "words",
     deletes: false,
+    composesUntil: 0,
     isTyping: () => true,
   });
 
@@ -127,10 +133,24 @@ it("places held words after a minute when others never pause, without what an an
   expect(second).toBeLessThan(66);
 }, 20_000);
 
+it("counts that minute from the first question, also when an answer came and nothing could be placed", async () => {
+  const { second, lines } = await placeInBusyDocument({
+    name: "composing",
+    deletes: true,
+    composesUntil: 40,
+    isTyping: (at) => at >= 40 || at % 8 === 0,
+  });
+
+  expect(lines).toEqual(["published words there", "published there held"]);
+  expect(second).toBeGreaterThan(55);
+  expect(second).toBeLessThan(66);
+}, 20_000);
+
 it("repeats no held deletion after that minute", async () => {
   const { lines } = await placeInBusyDocument({
     name: "deletion",
     deletes: true,
+    composesUntil: 0,
     isTyping: () => true,
   });
 
