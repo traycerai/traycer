@@ -325,7 +325,7 @@ export function startEpicRuntimeWorkerHost(
   let currentUserId: string | null = null;
   let viewerEpoch = 0;
   let externalFactsEpoch: number | null = null;
-  const encodeTables = createProjectionTableEncoder();
+  const tables = createProjectionTableEncoder();
   let stopped = false;
   // A repeated prepare can arrive while equality still awaits coverage, or
   // after its answer was lost. Both deliveries share the original ruling.
@@ -804,16 +804,19 @@ export function startEpicRuntimeWorkerHost(
         );
         return;
       }
-      const encoded = encodeTables({ ...value, externalFactsEpoch });
-      bridge.emit(
-        {
-          kind: "projection",
-          revision: projectionRevision,
-          value: encoded.value,
-        },
-        NO_TRANSFER,
-      );
-      encoded.sent();
+      try {
+        bridge.emit(
+          {
+            kind: "projection",
+            revision: projectionRevision,
+            value: tables.encode({ ...value, externalFactsEpoch }),
+          },
+          NO_TRANSFER,
+        );
+      } catch (error) {
+        tables.forget();
+        throw error;
+      }
     },
     dirtyProjectionRevision: () => dirtyProjectionRevision,
     onBootstrap(listener): () => void {
