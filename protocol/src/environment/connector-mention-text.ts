@@ -25,14 +25,31 @@ export function connectorMentionText(mentionName: string): string | null {
   return prefix === null ? null : `${prefix}, …`;
 }
 
-/** Only spaces and tabs may separate words within the address. */
+/** What a person types to reach a bot in a chat channel. */
+export function connectorChatMentionText(
+  provider: "discord" | "teams",
+  mentionName: string,
+): string {
+  const name = normalizeConnectorMentionName(mentionName);
+  return provider === "teams"
+    ? `@Traycer ${name}`
+    : `/traycer, then pick ${name}`;
+}
+
 export function matchesConnectorMention(
   text: string,
   mentionName: string,
 ): boolean {
   const prefix = connectorMentionPrefix(mentionName);
-  if (prefix === null) return false;
-  const literal = prefix
+  return prefix !== null && matchesMentionName(text, prefix);
+}
+
+/** Whether the text starts with the full name. Only spaces and tabs may
+ * separate its words. */
+export function matchesMentionName(text: string, mentionName: string): boolean {
+  const name = normalizeConnectorMentionName(mentionName);
+  if (!name) return false;
+  const literal = name
     .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replaceAll(" ", "[ \\t]+");
   return new RegExp(`^${literal}(?=$|[\\s,:.!?;])`, "iu").test(
