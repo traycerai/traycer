@@ -2,9 +2,7 @@ import {
   APPROVED_ACCOUNT,
   DISCONNECTED_ACCOUNT,
   WAITING_ACCOUNT,
-  json,
   newWorld,
-  posts,
   servicesReads,
   topConnects,
   mountGithub,
@@ -12,14 +10,10 @@ import {
   renderVisit,
   githubItem,
 } from "./environment-connectors-github-test-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { TeamPageHarness } from "./team-configuration-test-support";
-import {
-  GITHUB_PATHS,
-  GITHUB_SELECTION_VERSION,
-  githubAccount,
-} from "./environment-connectors-support";
+import { githubAccount } from "./environment-connectors-support";
 
 const LINK = "Link my account";
 const UNLINK = "Unlink";
@@ -47,7 +41,7 @@ function buttonsNamed(scope: HTMLElement, name: string): HTMLElement[] {
 describe("the person control on the GitHub row", () => {
   describe("for an editor", () => {
     it.each(UNCONNECTED)(
-      "offers neither Link my account nor Unlink beside $state when the viewer is not linked, and its one Connect stays",
+      "offers no Link my account beside $state when the viewer is not linked, and its one Connect stays",
       async ({ accounts }) => {
         const github = await loadedGithub(
           mountGithub(newWorld([...accounts]), "editor", [], []),
@@ -60,7 +54,6 @@ describe("the person control on the GitHub row", () => {
           accounts.length,
         );
         expect(buttonsNamed(github, LINK)).toEqual([]);
-        expect(buttonsNamed(github, UNLINK)).toEqual([]);
       },
     );
   });
@@ -100,75 +93,40 @@ describe("the person control on the GitHub row", () => {
         ],
       },
     ])(
-      "offers Link my account and no Unlink beside $state when the viewer is not linked",
+      "offers Link my account beside $state when the viewer is not linked",
       async ({ accounts }) => {
         const github = await loadedGithub(
           mountGithub(newWorld([...accounts]), role, [], []),
         );
 
         expect(buttonsNamed(github, LINK)).toHaveLength(1);
-        expect(buttonsNamed(github, UNLINK)).toEqual([]);
       },
     );
   });
 
-  // The editor's Unlink beside a connected account is the actions file's case.
   it.each([
     {
       role: "viewer",
       state: "a connected account",
       accounts: [githubAccount(1, {})],
-      linksAfterUnlink: 1,
-    },
-    {
-      role: "viewer",
-      state: "no account",
-      accounts: [],
-      linksAfterUnlink: 0,
     },
     {
       role: "editor",
-      state: "no account",
-      accounts: [],
-      linksAfterUnlink: 0,
+      state: "a connected account",
+      accounts: [githubAccount(1, {})],
     },
+    { role: "viewer", state: "no account", accounts: [] },
+    { role: "editor", state: "no account", accounts: [] },
   ] as const)(
-    "offers Unlink, never Link my account, to a linked $role beside $state, unlinks only after the confirmation, and then shows $linksAfterUnlink Link my account",
-    async ({ role, accounts, linksAfterUnlink }) => {
+    "offers a linked $role neither Unlink nor Link my account beside $state",
+    async ({ role, accounts }) => {
       const world = newWorld([...accounts]);
       world.personLinked = true;
-      const harness = mountGithub(world, role, [], []);
-      harness.cloudResponses.set(`POST ${GITHUB_PATHS.unlink}`, () => {
-        world.personLinked = false;
-        return json(200, { status: "unlinked" });
-      });
-      const github = await loadedGithub(harness);
+
+      const github = await loadedGithub(mountGithub(world, role, [], []));
+
       expect(buttonsNamed(github, LINK)).toEqual([]);
-
-      fireEvent.click(within(github).getByRole("button", { name: UNLINK }));
-
-      const dialog = await screen.findByRole("dialog");
-      expect(within(dialog).getByText("Unlink GitHub?")).toBeTruthy();
-      expect(
-        within(dialog).getByText(
-          "Unlinks it in every environment. Bots and sandboxes lose access through it.",
-        ),
-      ).toBeTruthy();
-      expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(0);
-      fireEvent.click(within(dialog).getByRole("button", { name: UNLINK }));
-
-      await waitFor(() =>
-        expect(posts(harness, GITHUB_PATHS.unlink)).toHaveLength(1),
-      );
-      expect(posts(harness, GITHUB_PATHS.unlink)[0].body).toEqual({
-        selectionVersion: GITHUB_SELECTION_VERSION,
-      });
-      // The row shows what the fresh read says: Link only beside a connected account.
-      const refreshed = await githubItem();
-      await waitFor(() => expect(buttonsNamed(refreshed, UNLINK)).toEqual([]));
-      await waitFor(() =>
-        expect(buttonsNamed(refreshed, LINK)).toHaveLength(linksAfterUnlink),
-      );
+      expect(buttonsNamed(github, UNLINK)).toEqual([]);
     },
   );
 
