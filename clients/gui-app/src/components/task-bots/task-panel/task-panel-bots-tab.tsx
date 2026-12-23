@@ -1,11 +1,9 @@
 import { ThreadMovePending } from "./inline-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
-import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
   AttentionPreviewContext,
-  nextAttention,
   matchesAttention,
   type AttentionItem,
 } from "./task-attention";
@@ -372,9 +370,10 @@ function TaskBotsList(
   );
   const pendingRestores = usePendingRestores(epicId);
   const { chats, filter } = use(AttentionContext);
+  const filtered = filter.length > 0;
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    filter === null;
+    !filtered;
   const archived = useArchivedTaskBots(showArchived);
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -389,7 +388,7 @@ function TaskBotsList(
   // drop is saved against the order shown when it began.
   const dragging = useTaskBotRowDragActive(tabId, epicId);
   const orderEdit = useTaskBotOrderEdit(epicId);
-  const liveEdit = filter === null ? orderEdit : null;
+  const liveEdit = filtered ? null : orderEdit;
   const { order, edit } = useHeldWhile(dragging, {
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
@@ -399,7 +398,7 @@ function TaskBotsList(
       ? DESKTOP_THREAD_LEVELS
       : DRAWER_THREAD_LEVELS;
   const visibleBots = useMemo(() => {
-    if (filter === null) return props.bots;
+    if (!filtered) return props.bots;
     return props.bots.flatMap((bot) => {
       const threads = bot.threads.filter((thread) =>
         matchesAttention(chats.get(thread.chat.id), filter),
@@ -411,7 +410,7 @@ function TaskBotsList(
         return [];
       return [withShownThreads(bot, threads)];
     });
-  }, [chats, filter, props.bots]);
+  }, [chats, filter, filtered, props.bots]);
   const live = liveBotSection({
     chats,
     epicId,
@@ -496,7 +495,7 @@ function TaskBotsList(
   // The person's own among them are new ones the records do not have yet.
   const ownBlocks = useMemo(
     () =>
-      filter !== null || threadsOfOwnBots.size === 0
+      filtered || threadsOfOwnBots.size === 0
         ? live.blocks
         : live.blocks.map((block, index) => {
             const botId = props.bots[index].chat.id;
@@ -523,7 +522,7 @@ function TaskBotsList(
           }),
     [
       epicId,
-      filter,
+      filtered,
       levels,
       live,
       open,
@@ -534,43 +533,34 @@ function TaskBotsList(
   );
   const bots = useMemo(
     () =>
-      botRowsInOrder(
-        ownBlocks,
-        filter === null ? teammateBlocks : [],
-        order,
-        listId,
-      ),
-    [filter, listId, order, ownBlocks, teammateBlocks],
+      botRowsInOrder(ownBlocks, filtered ? [] : teammateBlocks, order, listId),
+    [filtered, listId, order, ownBlocks, teammateBlocks],
   );
   const hidden = useMemo(() => {
-    if (chats.size === 0) return [];
+    if (!filtered) return [];
     const listed = new Set(bots.rows.map((row) => row.nodeId));
-    if (filter === null) {
-      for (const bot of archived) listed.add(bot.chat.id);
-      for (const chat of removed.focusChats.values()) listed.add(chat.id);
-      for (const chat of live.focusChats.values()) listed.add(chat.id);
-    }
     return Array.from(chats.values()).filter(
-      (item) =>
-        (filter === null || matchesAttention(item, filter)) &&
-        !listed.has(item.id),
+      (item) => matchesAttention(item, filter) && !listed.has(item.id),
     );
-  }, [archived, bots.rows, chats, filter, live, removed]);
-  const rows = useMemo(
-    () =>
-      filter === null
-        ? [...(empty ? [EMPTY_BOTS_ROW] : []), ...bots.rows, ...removed.rows]
-        : [
-            ...bots.rows,
-            ...hidden.map((item): PanelVirtualRow => ({
-              key: `attention:${item.id}`,
-              nodeId: item.id,
-              estimate: 34,
-              content: <HiddenChatLink item={item} count={1} onOpen={null} />,
-            })),
-          ],
-    [bots, empty, removed, hidden, filter],
-  );
+  }, [bots.rows, chats, filter, filtered]);
+  const rows = useMemo(() => {
+    if (!filtered)
+      return [
+        ...(empty ? [EMPTY_BOTS_ROW] : []),
+        ...bots.rows,
+        ...removed.rows,
+      ];
+    const matches = [
+      ...bots.rows,
+      ...hidden.map((item): PanelVirtualRow => ({
+        key: `attention:${item.id}`,
+        nodeId: item.id,
+        estimate: 34,
+        content: <HiddenChatLink item={item} />,
+      })),
+    ];
+    return matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
+  }, [bots, empty, removed, hidden, filtered]);
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
@@ -640,9 +630,6 @@ function TaskBotsList(
           />
         </RowPressMenuContext>
       </BotOrderListContext>
-      {filter === null && hidden.length > 0 && (
-        <HiddenChatAttention hidden={hidden} />
-      )}
       {threadDrop.pending ? <ThreadMovePending /> : null}
       <BotOrderDropZone {...target.dropZone} />
       <BotOrderAnnouncer said={target.said} />
@@ -690,22 +677,8 @@ function teammateThreadPanelRows(input: {
   });
 }
 
-function HiddenChatAttention({ hidden }: { hidden: readonly AttentionItem[] }) {
-  const [last, setLast] = useState<AttentionItem | null>(null);
-  const next = nextAttention(hidden, last, 1);
-  return next ? (
-    <HiddenChatLink item={next} count={hidden.length} onOpen={setLast} />
-  ) : null;
-}
-function HiddenChatLink({
-  item,
-  count,
-  onOpen,
-}: {
-  item: AttentionItem;
-  count: number;
-  onOpen: ((item: AttentionItem) => void) | null;
-}) {
+/** A chat a status filter matches that the list has no row for. */
+function HiddenChatLink({ item }: { item: AttentionItem }) {
   const { open } = use(AttentionContext);
   const chat = useEpicStore((state) =>
     Object.hasOwn(state.chats.byId, item.id) ? state.chats.byId[item.id] : null,
@@ -725,16 +698,13 @@ function HiddenChatLink({
       variant="ghost"
       size="xs"
       className="w-full"
-      onClick={() => {
-        onOpen?.(item);
-        open(item);
-      }}
+      onClick={() => open(item)}
     >
       <span className="truncate">
         {source} · {chat.title || "Untitled"}
         {parentTitle ? ` in ${parentTitle}` : ""}
       </span>
-      <span>Open{count > 1 ? ` (${String(count)})` : ""}</span>
+      <span>Open</span>
     </Button>
   );
 }
@@ -869,6 +839,15 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
   nodeId: null,
   estimate: 28,
   content: <PanelEmpty text={null} action={null} />,
+};
+
+const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
+  key: "empty:filter",
+  nodeId: null,
+  estimate: 40,
+  content: (
+    <PanelEmpty text="No bots or threads match the filter." action={null} />
+  ),
 };
 
 /**
@@ -1297,7 +1276,6 @@ function TaskBotsHeading(props: {
       count={props.count + teammates.length}
       add={
         <>
-          <BotAttentionBell />
           <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton

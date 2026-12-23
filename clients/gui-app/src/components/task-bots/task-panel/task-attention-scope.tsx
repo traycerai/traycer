@@ -182,12 +182,7 @@ function ReadyAttention({
     }
     return { counts, chats };
   }, [items]);
-  const [filter, setFilter] = useState<AttentionFilter>(null);
-  if (
-    filter !== null &&
-    (filter === "pending" ? chats.size : counts[filter]) === 0
-  )
-    setFilter(null);
+  const [filter, setFilter] = useState<AttentionFilter>([]);
   const close = useTaskPanelDrawerClose();
   const mobileTarget = use(MobileTileOpenTargetContext);
   const router = useRouter({ warn: false });
@@ -254,11 +249,11 @@ function ReadyAttention({
   );
   useActivePaneEffect(
     useCallback(() => {
-      function move(direction: 1 | -1, tone: AttentionFilter) {
+      function move(direction: 1 | -1, wanted: AttentionFilter) {
         const matches =
-          tone === null
+          wanted.length === 0
             ? items
-            : items.filter((item) => matchesAttention(item, tone));
+            : items.filter((item) => matchesAttention(item, wanted));
         let cursor = current.current;
         for (let remaining = matches.length; remaining > 0; remaining--) {
           const match = nextAttention(matches, cursor, direction);
@@ -268,11 +263,11 @@ function ReadyAttention({
             continue;
           }
           if (
-            filter !== null &&
+            filter.length > 0 &&
             match.kind === "chat" &&
             !matchesAttention(match, filter)
           )
-            setFilter(match.tone);
+            setFilter([...filter, match.tone]);
           return;
         }
       }
@@ -280,10 +275,10 @@ function ReadyAttention({
         registerDynamicActionHandler("attention.next", () => move(1, filter)),
         registerDynamicActionHandler("attention.prev", () => move(-1, filter)),
         registerDynamicActionHandler("attention.unread", () =>
-          move(1, "unread"),
+          move(1, ["unread"]),
         ),
         registerDynamicActionHandler("attention.needsYou", () =>
-          move(1, "needs-you"),
+          move(1, ["needs-you"]),
         ),
       ];
       return () => {

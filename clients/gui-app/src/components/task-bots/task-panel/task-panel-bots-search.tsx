@@ -119,8 +119,8 @@ export function TaskBotsSearchField(props: {
     <div
       data-testid="task-panel-bots-search-bar"
       className={cn(
-        "sticky top-0 z-10 pt-1.5 pb-1",
-        headingless ? "mb-1" : "-mt-1.5",
+        "sticky top-0 z-10 mb-1 pt-1.5 pb-1",
+        !headingless && "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
