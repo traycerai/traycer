@@ -1,7 +1,0 @@
-{
-  "collation": "utf8mb4_unicode_ci",
-  "mysqlVersion": "9.7.1",
-  "sourceSha256": "e97345da79baf2ab6a72304fe84732b5d0c4b4c6adc888679fd17a6a546ec195",
-  "measuredBmpScalars": 63488,
-  "overrides": [[65018, "fbc1fdfa"]]
-}
