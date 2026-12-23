@@ -204,6 +204,67 @@ describe("DesktopStateStore writes", () => {
     }
   });
 
+  it("answers for a landing draft during a save only when no save can change the answer", async () => {
+    const alice = credentialAccountHash("alice");
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const row = { ...draft("sent"), closed: true };
+    const holding = {
+      ...snapshotWithTab("tab-a", "Alpha"),
+      landingDrafts: [row],
+    };
+    const without = { ...holding, landingDrafts: [] };
+    const elsewhere = (name: string) => ({ b: snapshotWithTab("tab-b", name) });
+    const mounted = async () => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        alice,
+        () => true,
+        () => true,
+      );
+      return store;
+    };
+    const seed = await mounted();
+    await afterBatch(seed.setWindowSnapshots({ a: holding }, [], null));
+    await seed.flush();
+
+    // The account mounts with the row already in its saved section.
+    const store = await mounted();
+    const lookup = () => store.lookupPendingLandingReturn("alice", row.id);
+    const saved = { kind: "saved", windowId: "a", saved: row, live: row };
+    const saves: Promise<void>[] = [];
+    const save = (entries: Readonly<Record<string, PerWindowSnapshot>>) => {
+      saves.push(store.setWindowSnapshots(entries, [], null));
+    };
+    save(elsewhere("Beta"));
+    expect(lookup()).toEqual(saved);
+    let writing = store.flush();
+    expect(store.durableWindowSnapshots()).toBeNull();
+    expect(lookup()).toEqual(saved);
+
+    // The batch being written still holds the row its window just lost.
+    save({ a: without });
+    expect(lookup().kind).toBe("held");
+    await writing;
+    await store.flush();
+    expect(lookup()).toEqual({ kind: "absent" });
+
+    save(elsewhere("Gamma"));
+    expect(lookup()).toEqual({ kind: "absent" });
+    writing = store.flush();
+    expect(store.durableWindowSnapshots()).toBeNull();
+    expect(lookup()).toEqual({ kind: "absent" });
+
+    save({ a: holding });
+    expect(lookup().kind).toBe("held");
+    await writing;
+    await store.flush();
+    await Promise.all(saves);
+    expect(lookup()).toEqual(saved);
+  });
+
   it("keeps a legacy recovery offer undecided until its owner is durably known", async () => {
     const seed = new DesktopStateStore({ filePath, logger });
     await seed.load();
