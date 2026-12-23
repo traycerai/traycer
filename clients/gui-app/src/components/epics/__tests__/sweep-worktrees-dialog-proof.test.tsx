@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { toast } from "sonner";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
+import type { SweepWorktreesResult } from "@/hooks/epic/use-epic-sweep-worktrees-mutation";
 import { useSweepSessionStore } from "@/stores/epics/sweep-session-store";
 
 /**
@@ -160,6 +162,10 @@ function inUseRow(worktreePath: string, branch: string): EpicSweepWorktreeRow {
     holders: HOLDERS,
     holdersStatus: "ready",
   };
+}
+
+function withUnknownFacts(row: EpicSweepWorktreeRow): EpicSweepWorktreeRow {
+  return { ...row, entry: { ...row.entry, resolvedAt: null } };
 }
 
 function renderDialog(
@@ -326,25 +332,31 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     expect(screen.queryByText("Review this sweep")).toBeNull();
   });
 
-  it("removes nothing when the check could not settle one of the selected worktrees", async () => {
-    testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
-    testState.prove.mockImplementation(() =>
-      Promise.resolve([
-        safeRow("/wt/a", "feat-a"),
-        { ...safeRow("/wt/b", "feat-b"), disabled: true, note: "checking" },
-      ]),
-    );
-    renderDialog(["epic-1"], vi.fn());
-
-    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-        "Nothing was removed — the selected worktrees couldn't be checked.",
+  it.each([
+    [
+      "an idle",
+      { ...safeRow("/wt/b", "feat-b"), disabled: true, note: "checking" },
+    ],
+    ["an in-use", withUnknownFacts(inUseRow("/wt/b", "feat-b"))],
+  ] satisfies ReadonlyArray<readonly [string, EpicSweepWorktreeRow]>)(
+    "removes nothing when the check could not settle %s selected worktree",
+    async (_label, unsettled) => {
+      testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
+      testState.prove.mockImplementation(() =>
+        Promise.resolve([safeRow("/wt/a", "feat-a"), unsettled]),
       );
-    });
-    expect(testState.mutate).not.toHaveBeenCalled();
-  });
+      renderDialog(["epic-1"], vi.fn());
+
+      fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Nothing was removed — the selected worktrees couldn't be checked.",
+        );
+      });
+      expect(testState.mutate).not.toHaveBeenCalled();
+    },
+  );
 
   it("never blocks on the dialog: an all-safe proof still mutates after unmount", async () => {
     testState.rows = [safeRow("/wt/a", "feat-a")];
@@ -393,6 +405,40 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     });
     expect(screen.getByTestId("sweep-inventory-changed")).toBeTruthy();
     expect(useSweepSessionStore.getState().parked.size).toBe(0);
+  });
+
+  it("keeps a failure from an earlier sweep that settles during the check", async () => {
+    testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
+    testState.prove.mockImplementation(() => Promise.resolve(testState.rows));
+    renderDialog(["epic-1"], vi.fn());
+    const [boxA, boxB] = screen.getAllByRole("checkbox", { name: /feat-/ });
+    fireEvent.click(boxB);
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => {
+      expect(testState.mutate).toHaveBeenCalledTimes(1);
+    });
+    const { onSuccess } = testState.mutate.mock.calls[0]?.[1] as {
+      onSuccess: (result: SweepWorktreesResult) => void;
+    };
+
+    const deferred = deferredProve();
+    testState.prove.mockImplementation(() => deferred.promise);
+    fireEvent.click(boxA);
+    fireEvent.click(boxB);
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    act(() => {
+      onSuccess({
+        hostId: "host-1",
+        removed: [],
+        uncertain: [],
+        failed: [{ worktreePath: "/wt/a", reason: "Removing it failed." }],
+      });
+    });
+    deferred.resolve([safeRow("/wt/a", "feat-a"), inUseRow("/wt/b", "feat-b")]);
+
+    expect(
+      (await screen.findByTestId("sweep-review-failed")).textContent,
+    ).toContain("feat-a");
   });
 
   it("toast action activates the first Task but parks the full original target on the proven host", async () => {

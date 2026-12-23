@@ -191,7 +191,7 @@ describe("consentCoversRow", () => {
       },
     });
 
-  const openPr = (ahead: number): EpicSweepWorktreeRow =>
+  const openPr = (ahead: number | null): EpicSweepWorktreeRow =>
     row({
       note: "not-landed",
       entry: {
@@ -256,6 +256,7 @@ describe("consentCoversRow", () => {
     ],
     ["more commits on an open PR", openPr(1), openPr(3), false],
     ["fewer commits on an open PR", openPr(3), openPr(1), true],
+    ["an open PR's commits no longer known", openPr(3), openPr(null), false],
     [
       "unlanded work on another branch",
       unlanded(1),

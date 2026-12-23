@@ -164,12 +164,19 @@ export function consentCoversRow(
   return (
     unprovenRowHint(fresh) === unprovenRowHint(consented) &&
     fresh.entry.uncommittedCount <= consented.entry.uncommittedCount &&
-    aheadCount(fresh) <= aheadCount(consented)
+    aheadWithinConsent(fresh, consented)
   );
 }
 
-function aheadCount(row: EpicSweepWorktreeRow): number {
-  return row.entry.branchStatus?.ahead ?? 0;
+/** A `null` count is unknown, not zero, so it cannot stand in for a known one. */
+function aheadWithinConsent(
+  fresh: EpicSweepWorktreeRow,
+  consented: EpicSweepWorktreeRow,
+): boolean {
+  const freshAhead = fresh.entry.branchStatus?.ahead ?? null;
+  const consentedAhead = consented.entry.branchStatus?.ahead ?? null;
+  if (freshAhead === null) return consentedAhead === null;
+  return freshAhead <= (consentedAhead ?? 0);
 }
 
 export function selectAllCountCopy(input: {

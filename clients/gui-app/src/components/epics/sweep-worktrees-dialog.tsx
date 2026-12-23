@@ -229,6 +229,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     epicIds,
   );
   const isActiveSession = useIsActiveSweepSession(selectionKey);
+  const latestOutcomes = useLatestSessionOutcomes(sessionOutcomes);
   const [previousSelectionKey, setPreviousSelectionKey] =
     useState(selectionKey);
   const [previousInUseByPath, setPreviousInUseByPath] = useState<
@@ -406,7 +407,9 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
       selectedEpicIds,
       prove: proveCandidates,
       kickoff,
-      sessionOutcomes,
+      // Another sweep of this session can settle while this one is checking.
+      currentOutcomes: () =>
+        isActiveSession(selectionKey) ? latestOutcomes() : sessionOutcomes,
       setSessionOutcomes: (next) => {
         if (isActiveSession(selectionKey)) setSessionOutcomes(next);
       },
@@ -599,6 +602,17 @@ function useIsActiveSweepSession(
       sessionKey !== null && activeSessionKeyRef.current === sessionKey,
     [],
   );
+}
+
+/** Reads the outcomes as they are when called, not as they were at the click. */
+function useLatestSessionOutcomes(
+  sessionOutcomes: ReadonlyMap<string, SweepSessionOutcome>,
+): () => ReadonlyMap<string, SweepSessionOutcome> {
+  const latestRef = useRef(sessionOutcomes);
+  useEffect(() => {
+    latestRef.current = sessionOutcomes;
+  }, [sessionOutcomes]);
+  return useCallback(() => latestRef.current, []);
 }
 
 /**
@@ -797,7 +811,7 @@ function startBackgroundSweep(input: {
   readonly selectedEpicIds: ReadonlySet<string>;
   readonly prove: () => Promise<ReadonlyArray<EpicSweepWorktreeRow>>;
   readonly kickoff: (targets: ReadonlyArray<EpicSweepWorktreeRow>) => void;
-  readonly sessionOutcomes: ReadonlyMap<string, SweepSessionOutcome>;
+  readonly currentOutcomes: () => ReadonlyMap<string, SweepSessionOutcome>;
   readonly setSessionOutcomes: (
     next: ReadonlyMap<string, SweepSessionOutcome>,
   ) => void;
@@ -821,7 +835,7 @@ function startBackgroundSweep(input: {
     .prove()
     .then((freshRows) => {
       const nextOutcomes = reconcileSessionOutcomes(
-        input.sessionOutcomes,
+        input.currentOutcomes(),
         freshRows,
       );
       input.setSessionOutcomes(nextOutcomes);
@@ -834,7 +848,10 @@ function startBackgroundSweep(input: {
         );
         return;
       }
-      if (selected.some((row) => row.disabled)) {
+      // An in-use row stays selectable while its facts are unknown.
+      if (
+        selected.some((row) => row.disabled || row.entry.resolvedAt === null)
+      ) {
         toast.error(SWEEP_UNCHECKED_COPY);
         return;
       }
