@@ -258,7 +258,8 @@ interface ResourceChartsProps {
   readonly data: Response | null;
   readonly loading: boolean;
   readonly unavailable: boolean;
-  readonly retry: () => void;
+  /** `null` where another Retry on the page reads this again too. */
+  readonly retry: (() => void) | null;
   readonly totals: boolean;
   readonly layout: "detail" | "totals";
 }
@@ -361,7 +362,6 @@ function ChartFrame(
   const metric = frame.metric;
   let content: ReactNode;
   if (props.loading) content = "Loading…";
-  else if (props.unavailable) content = "Unavailable";
   else if (data === null || metric === null || isEmpty(metric, data))
     content = "No resource data yet";
   else
@@ -396,11 +396,7 @@ function ChartFrame(
   let caption: string | null = null;
   if (data?.grain === "hour") caption = "Hourly";
   if (data?.grain === "day") caption = "Daily";
-  const state =
-    props.loading ||
-    props.unavailable ||
-    data === null ||
-    isEmpty(metric, data);
+  const state = props.loading || data === null || isEmpty(metric, data);
   return (
     <div className="min-w-0 space-y-1.5 rounded-lg border bg-[var(--rc-surface,var(--background))] p-3">
       <div className="flex justify-between text-ui-xs">
@@ -437,6 +433,18 @@ export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   else if (props.layout === "totals") columns = "@lg:grid-cols-4";
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
+  // One read fills every frame, so one line stands for all of them.
+  if (props.unavailable)
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-ui-sm text-muted-foreground">
+        Couldn't load resource usage.
+        {props.retry === null ? null : (
+          <Button variant="outline" size="sm" onClick={props.retry}>
+            Retry
+          </Button>
+        )}
+      </div>
+    );
   return (
     <div className="@container space-y-3">
       <div className={cn("grid grid-cols-1 gap-3", columns)}>
@@ -449,27 +457,17 @@ export function ResourceCharts(props: ResourceChartsProps): ReactNode {
           />
         ))}
       </div>
-      {props.unavailable ? (
-        // One read fills every frame, so one Retry stands for all of them.
-        <div className="flex flex-wrap items-center gap-2 text-ui-sm text-muted-foreground">
-          Couldn't load resource usage.
-          <Button variant="outline" size="sm" onClick={props.retry}>
-            Retry
-          </Button>
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-3 text-ui-xs text-muted-foreground">
-          {labels.map((label) => (
-            <span key={label} className="flex items-center gap-1.5">
-              <span
-                aria-hidden
-                className={cn("inline-block w-4", legendClass(label))}
-              />
-              {label}
-            </span>
-          ))}
-        </div>
-      )}
+      <div className="flex flex-wrap gap-3 text-ui-xs text-muted-foreground">
+        {labels.map((label) => (
+          <span key={label} className="flex items-center gap-1.5">
+            <span
+              aria-hidden
+              className={cn("inline-block w-4", legendClass(label))}
+            />
+            {label}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }

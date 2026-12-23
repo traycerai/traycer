@@ -206,6 +206,8 @@ export function ThemeGallery() {
         <ThemeManager
           onOpenChange={setManageOpen}
           onReturnFocus={() => manageTrigger.current?.focus()}
+          onCreate={beginCreate}
+          onImport={() => setImportOpen(true)}
         />
       ) : null}
       {importOpen ? (
@@ -447,16 +449,27 @@ function PaletteSwatch({
 function ThemeManager({
   onOpenChange,
   onReturnFocus,
+  onCreate,
+  onImport,
 }: {
   onOpenChange: (open: boolean) => void;
   onReturnFocus: () => void;
+  onCreate: () => void;
+  onImport: () => void;
 }) {
   const themes = useThemeLibraryStore((state) => state.themes);
   const setDraft = useThemeLibraryStore((state) => state.setDraft);
   const error = useThemeLibraryStore((state) => state.error);
   const [query, setQuery] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
+  // Set when the dialog closes into the editor or the importer, which takes
+  // the focus itself.
   const editing = useRef(false);
+  const leaveFor = (next: () => void) => {
+    editing.current = true;
+    onOpenChange(false);
+    next();
+  };
   const groups = new Map<string, ThemeDefinition[]>();
   for (const theme of themes) {
     const key = theme.collection?.id ?? "custom";
@@ -469,11 +482,7 @@ function ThemeManager({
     `${theme.name} ${theme.collection?.name ?? ""}`
       .toLowerCase()
       .includes(search);
-  const edit = (theme: ThemeDefinition) => {
-    editing.current = true;
-    onOpenChange(false);
-    setDraft(theme);
-  };
+  const edit = (theme: ThemeDefinition) => leaveFor(() => setDraft(theme));
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
@@ -530,7 +539,20 @@ function ThemeManager({
               icon={Palette}
               title="No saved themes yet"
               description="Create or import a theme to add it here."
-              action={null}
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button size="sm" onClick={() => leaveFor(onCreate)}>
+                    Create theme
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => leaveFor(onImport)}
+                  >
+                    Import theme
+                  </Button>
+                </div>
+              }
               testId={undefined}
             />
           ) : null}

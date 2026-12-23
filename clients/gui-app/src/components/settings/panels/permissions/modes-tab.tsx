@@ -4,7 +4,6 @@
  */
 import { useId, type ReactNode } from "react";
 import { Check } from "lucide-react";
-import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import {
@@ -35,6 +34,8 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 export function ModesTab(): ReactNode {
   const defaultPermission = useSettingsStore((s) => s.defaultPermission);
   const setDefaultPermission = useSettingsStore((s) => s.setDefaultPermission);
+  // A mode this build no longer offers shows as the one it runs as.
+  const selectedId = findPermissionOption(defaultPermission).id;
   const dismissRemovedModesNotice = useRemovedPermissionModesNotice({
     enabled: true,
     currentMode: null,
@@ -63,22 +64,27 @@ export function ModesTab(): ReactNode {
           row={PERMISSIONS.definitions.defaultPermission}
           control={null}
           details={
-            <RadioGroupPrimitive.Root
+            // Buttons, not radios: a radio saves as an arrow key reaches it,
+            // and what a new conversation may do unasked is saved only by a
+            // deliberate press.
+            <div
+              role="group"
               aria-label={PERMISSIONS.definitions.defaultPermission.label}
-              // A mode this build no longer offers shows as the one it runs as.
-              value={findPermissionOption(defaultPermission).id}
-              onValueChange={(next) => {
-                const option = PERMISSION_OPTIONS.find(({ id }) => id === next);
-                if (option === undefined) return;
-                trackSettingChanged("permissions", "defaultPermission");
-                setDefaultPermission(option.id);
-              }}
               className="grid grid-cols-1 gap-3 sm:grid-cols-2"
             >
               {PERMISSION_OPTIONS.map((option) => (
-                <PermissionModeCard key={option.id} option={option} />
+                <PermissionModeCard
+                  key={option.id}
+                  option={option}
+                  selected={option.id === selectedId}
+                  onSelect={() => {
+                    if (option.id === defaultPermission) return;
+                    trackSettingChanged("permissions", "defaultPermission");
+                    setDefaultPermission(option.id);
+                  }}
+                />
               ))}
-            </RadioGroupPrimitive.Root>
+            </div>
           }
         />
       </SettingsGroup>
@@ -88,17 +94,24 @@ export function ModesTab(): ReactNode {
 
 function PermissionModeCard(props: {
   readonly option: SelectablePermissionOption;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
 }): ReactNode {
-  const { option } = props;
+  const { option, selected, onSelect } = props;
   const Icon = option.icon;
   const details = PERMISSION_MODE_DETAILS[option.id];
   const nameId = useId();
   const descriptionId = useId();
   return (
-    // The radio is laid over the card as a sibling: a button may not hold the
+    // The button is laid over the card as a sibling: a button may not hold the
     // list of what the mode runs.
     <div
-      className="relative flex min-w-0 flex-col gap-1.5 rounded-lg border border-border px-4 py-3 transition-colors hover:bg-foreground/5 has-data-[state=checked]:border-foreground/60 has-data-[state=checked]:bg-foreground/5"
+      className={cn(
+        "relative flex min-w-0 flex-col gap-1.5 rounded-lg border px-4 py-3 transition-colors",
+        selected
+          ? "border-foreground/60"
+          : "border-border hover:border-foreground/30",
+      )}
       data-testid={`permission-mode-card-${option.id}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2 pr-6 font-medium text-foreground">
@@ -142,16 +155,20 @@ function PermissionModeCard(props: {
           speed.
         </p>
       ) : null}
-      <RadioGroupPrimitive.Item
-        value={option.id}
+      <button
+        type="button"
+        aria-pressed={selected}
         aria-labelledby={nameId}
         aria-describedby={descriptionId}
-        className="absolute -inset-px rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onSelect}
+        className="absolute -inset-px rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        <RadioGroupPrimitive.Indicator className="absolute top-3 right-3 flex size-4 items-center justify-center rounded-full bg-foreground text-background">
-          <Check aria-hidden className="size-3" strokeWidth={3} />
-        </RadioGroupPrimitive.Indicator>
-      </RadioGroupPrimitive.Item>
+        {selected ? (
+          <span className="absolute top-3 right-3 flex size-4 items-center justify-center rounded-full bg-foreground text-background">
+            <Check aria-hidden className="size-3" strokeWidth={3} />
+          </span>
+        ) : null}
+      </button>
     </div>
   );
 }

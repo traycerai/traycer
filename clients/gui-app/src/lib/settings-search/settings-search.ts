@@ -185,8 +185,9 @@ export function searchSettings(
 const PHRASE_LEAD = 24;
 
 /**
- * The part of a result's description that answers the query, or `null` when its
- * name or its page already shows why it is listed. A page's own result has no
+ * The part of a result's description that answers the query, else the related
+ * word that does, or `null` when its name or its page already shows why it is
+ * listed. A page's own result has no
  * path to show besides its name, so it always says what the page holds.
  */
 export function matchedDescriptionPhrase(
@@ -208,7 +209,10 @@ export function matchedDescriptionPhrase(
   const at = terms
     .map((term) => folded.indexOf(term))
     .find((index) => index !== -1);
-  if (at === undefined) return null;
+  if (at === undefined) {
+    const keyword = entry.keywords.find(holdsTerm);
+    return keyword === undefined ? null : `Related: ${keyword}`;
+  }
   if (at <= PHRASE_LEAD) return description;
   const start = description.indexOf(" ", at - PHRASE_LEAD) + 1;
   return `…${description.slice(start > at ? at : start)}`;

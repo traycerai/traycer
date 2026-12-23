@@ -9,14 +9,11 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
-import {
-  BROWSER_TILE_PLACEMENT_LABELS,
-  effectiveBrowserPlacement,
-} from "@/lib/settings/browser-tile-placement";
+import { BrowserTilePlacementSelect } from "@/components/settings/controls/browser-tile-placement-select";
+import { SINGLE_TILE_VIEWPORT_NOTE } from "@/lib/settings/browser-tile-placement";
 import { altLabel, modLabel, shiftLabel } from "@/lib/keybindings/platform";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
 import {
-  isBrowserTilePlacement,
   isLinkOpenDefault,
   isLinkOpenMode,
   type LinkOpenMode,
@@ -54,9 +51,6 @@ const TILE_PLACEMENT_DEFAULT_LABELS: Record<
  * status, in its description's place, rather than the amber hint: nothing is
  * wrong, and nothing was overridden - the window is simply narrow.
  */
-const SINGLE_TILE_VIEWPORT_NOTE =
-  "Narrow windows show one tile at a time, so everything opens in this pane.";
-
 /** The mouse keys that overrule the choices above, once each. */
 const MODIFIER_TIPS: ReadonlyArray<{
   readonly keys: string;
@@ -184,25 +178,8 @@ export function OpeningBehaviorPanel(): ReactNode {
           <SettingsRow
             row={OPENING_BEHAVIOR.definitions.tileBrowser}
             control={
-              <EnumSelect
-                labels={BROWSER_TILE_PLACEMENT_LABELS}
-                isValue={isBrowserTilePlacement}
-                value={effectiveBrowserPlacement(tilePlacement)}
-                onValueChange={(browser) => {
-                  trackOpeningBehaviorSetting("tilePlacement");
-                  // The other types keep where they open now, as their own.
-                  setTilePlacement(
-                    tilePlacement.default === "per-category"
-                      ? { browser }
-                      : {
-                          default: "per-category",
-                          browser,
-                          content: tilePlacement.default,
-                          conversation: tilePlacement.default,
-                          sideChat: tilePlacement.default,
-                        },
-                  );
-                }}
+              <BrowserTilePlacementSelect
+                page="opening-behavior"
                 ariaLabel="Browser tabs"
               />
             }

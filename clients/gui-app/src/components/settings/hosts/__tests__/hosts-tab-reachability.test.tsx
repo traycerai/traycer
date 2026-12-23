@@ -166,7 +166,7 @@ describe("Host overview tabs and header", () => {
     ]);
   });
 
-  it("keeps Rename, Restart, Doctor, and Copy ID on the header", async () => {
+  it("keeps Rename, Doctor, Copy ID, and Restart on the header", async () => {
     render(
       <>
         <NameAction />
@@ -222,9 +222,9 @@ describe("Host overview tabs and header", () => {
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual([
       "Stop",
-      "Restart host",
       "Run diagnostics",
       "Copy host ID",
+      "Restart host",
       "Destroy sandbox…",
     ]);
   });

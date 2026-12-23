@@ -47,10 +47,9 @@ export const BROWSER = defineSettingsSection("browser", {
   tileBrowser: {
     kind: "row",
     group: "browsing",
-    search: { contributesTo: "browsing" },
+    search: { anchor: "browser-tile-placement" },
     label: "Open browser tabs",
-    // Drawn as its current value and the way to the page that sets it.
-    description: null,
+    description: "Also under Browser tabs in Opening behavior.",
     availableWhen: alwaysAvailable,
     keywords: ["canvas", "pip", "picture in picture", "split", "pane"],
   },

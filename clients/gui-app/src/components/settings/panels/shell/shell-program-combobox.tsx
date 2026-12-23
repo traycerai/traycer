@@ -238,7 +238,7 @@ export function ShellProgramCombobox(props: {
           ref={triggerRef}
           type="button"
           disabled={disabled}
-          className="inline-flex w-[min(60vw,22rem)] items-center gap-2 rounded-md border border-control-border bg-background px-3 py-2 text-left text-ui-sm transition-colors outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          className="inline-flex w-[min(60vw,22rem)] items-center gap-2 rounded-md border border-control-border bg-background px-3 py-2 text-left text-ui-sm transition-colors hover:bg-foreground/5 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
         >
           <TriggerLabel
             synthesised={synthesised}

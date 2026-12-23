@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -237,18 +238,28 @@ function SupportLinks(props: SupportLinksProps): ReactNode {
   return (
     <div className="flex flex-wrap gap-2 pt-1">
       {props.snapshot.links.map((entry) => (
-        <Button
+        // The address itself, for a computer with no mail app to open it in.
+        <TooltipWrapper
           key={entry.id}
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            void openLink(entry.url, "docs", null);
-          }}
+          label={
+            entry.url.startsWith("mailto:") ? props.snapshot.supportEmail : null
+          }
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
         >
-          <ExternalLink />
-          {entry.label}
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void openLink(entry.url, "docs", null);
+            }}
+          >
+            <ExternalLink />
+            {entry.label}
+          </Button>
+        </TooltipWrapper>
       ))}
     </div>
   );

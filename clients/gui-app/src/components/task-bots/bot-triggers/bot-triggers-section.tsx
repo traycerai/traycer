@@ -1,3 +1,4 @@
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useRef } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
@@ -64,7 +65,10 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       {props.sandboxRemoved === true ? null : (
-        <NothingToTrigger controller={controller} />
+        <NothingToTrigger
+          controller={controller}
+          onOpenConnectors={openConnectors}
+        />
       )}
       <UnavailableEdits controller={controller} />
       {adding === "choose" && controller.canEdit ? (
@@ -137,21 +141,42 @@ function cardKey({ provider, installKey }: PickedTriggerService): string {
   return serviceDraftKey(provider, installKey ?? provider);
 }
 
+function openConnectors(): void {
+  navigateToSettingsSection("mcp-servers");
+}
+
 /** Why the tab holds no trigger, so an empty one does not read as loading. */
 function NothingToTrigger(props: {
   readonly controller: BotTriggersController;
+  readonly onOpenConnectors: () => void;
 }) {
   const { controller } = props;
   if (controller.loadFailed || controller.phase === "loading") return null;
   if (controller.phase === "ready" && controller.bindings.length > 0)
     return null;
   const offered = controller.services.length > 0;
+  if (offered)
+    return (
+      <p className="text-ui-sm text-muted-foreground">
+        Start this bot when something happens in a service you connect.
+      </p>
+    );
   return (
-    <p className="text-ui-sm text-muted-foreground">
-      {offered
-        ? "Start this bot when something happens in a service you connect."
-        : "There is no service this bot can use for triggers yet."}
-    </p>
+    <div className="flex flex-col items-start gap-2 text-ui-sm">
+      <p className="font-medium text-foreground">No services yet</p>
+      <p className="text-pretty text-muted-foreground">
+        A trigger starts this bot when something happens in a connected service.
+        None here can do that yet.
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={props.onOpenConnectors}
+      >
+        Open Connectors
+      </Button>
+    </div>
   );
 }
 

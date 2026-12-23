@@ -236,6 +236,7 @@ export function RoutingTiersTab(props: {
             { value: NO_DEFAULT_TIER, label: "no tier, skip this step" },
           ]}
           disabled={readOnly}
+          align="start"
           onChange={(value) =>
             onEdit((current) => ({
               ...current,

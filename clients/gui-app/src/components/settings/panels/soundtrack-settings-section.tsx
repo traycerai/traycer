@@ -77,7 +77,7 @@ export function SoundtrackSettingsSection(): ReactNode {
           <Switch
             checked={on}
             onCheckedChange={setSoundtrackOn}
-            aria-label="Music"
+            aria-label={APP_NOTIFICATIONS.definitions.soundtrackEnabled.label}
           />
         }
       />
@@ -126,7 +126,12 @@ export function SoundtrackSettingsSection(): ReactNode {
               <SliderTrack size="default">
                 <SliderRange />
               </SliderTrack>
-              <SliderThumb size="default" aria-label="Soundtrack volume" />
+              <SliderThumb
+                size="default"
+                aria-label={
+                  APP_NOTIFICATIONS.definitions.soundtrackVolume.label
+                }
+              />
             </Slider>
             <span
               aria-hidden
@@ -148,7 +153,9 @@ export function SoundtrackSettingsSection(): ReactNode {
           >
             <SelectTrigger
               className="w-[min(50vw,13rem)]"
-              aria-label="What the soundtrack follows"
+              aria-label={
+                APP_NOTIFICATIONS.definitions.soundtrackDirector.label
+              }
             >
               <SelectValue />
             </SelectTrigger>

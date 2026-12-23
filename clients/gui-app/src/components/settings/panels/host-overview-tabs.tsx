@@ -97,7 +97,7 @@ export function HostOverviewTabs(props: {
       }}
       className="gap-0 md:min-h-0"
     >
-      <div className="shrink-0 px-5">
+      <div {...fit.pickerProps} className="shrink-0 px-5">
         {showSelect && editor ? (
           <button
             type="button"
@@ -165,10 +165,11 @@ export function HostOverviewTabs(props: {
             forceMount={visited.has(value) ? true : undefined}
             className={cn(
               "data-[state=inactive]:hidden",
-              // Its list scrolls on its own, so it gives way to the card rather
-              // than making the card scroll around it.
+              // Its list scrolls on its own, so it gives way to the card. The
+              // card scrolls around it only once the toolbar and a few rows no
+              // longer fit.
               value === "worktrees" &&
-                "md:data-[state=active]:flex md:min-h-0 md:flex-col",
+                "md:data-[state=active]:flex md:min-h-80 md:flex-col",
             )}
             data-testid={`host-overview-tab-panel-${value}`}
             {...contentLabel(value)}

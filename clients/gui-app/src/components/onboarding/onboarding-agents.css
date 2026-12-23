@@ -31,7 +31,14 @@
 /* ---------------------------------------------------------- act 2: grid */
 
 .onboarding-provider-scroller {
-  scroll-padding-block: 0.25rem;
+  /* The end padding is as deep as the fade, so the last row clears it. */
+  padding-bottom: 1.25rem;
+  scroll-padding-block: 0.25rem 1.5rem;
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - 1.25rem),
+    transparent
+  );
 }
 .onboarding-provider-cards {
   /* 4px so a card's focus ring is inside the scroll box, never clipped by it. */
@@ -145,6 +152,17 @@
   > svg {
   opacity: 1;
   transform: scale(1);
+}
+/* On, but not known to work: the tick says the choice, without the accent that
+   says it is ready. */
+.onboarding-provider-card[data-enabled="true"]:not(:has([data-account-ready])) {
+  box-shadow: 0 0 0 1px var(--border);
+}
+.onboarding-provider-card[data-enabled="true"]:not(:has([data-account-ready]))
+  .onboarding-provider-check {
+  background: transparent;
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1.5px var(--control-border);
 }
 
 @media (hover: hover) and (pointer: fine) {

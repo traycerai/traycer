@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import type { ProviderListRow } from "@/components/providers/provider-list";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { OnboardingProviderGrid } from "@/components/onboarding/onboarding-provider-grid";
@@ -87,29 +81,6 @@ describe("<OnboardingProviderGrid />", () => {
       expect(
         screen.getByTestId("onboarding-provider-grid").className,
       ).toContain("no-scrollbar");
-    } finally {
-      setPhoneLayoutOnly(false);
-    }
-  });
-
-  it("releases the desktop height cap when the window becomes a phone's", () => {
-    render(<OnboardingProviderGrid rows={rows} />);
-    const grid = screen.getByTestId("onboarding-provider-grid");
-    const box = new DOMRect(0, 0, 100, 100);
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(box);
-    Object.defineProperty(grid, "clientHeight", { value: 100 });
-    Object.defineProperty(grid, "offsetHeight", { value: 100 });
-    act(() => {
-      fireEvent(window, new Event("resize"));
-    });
-    expect(grid.style.maxHeight).toBe("100px");
-
-    setPhoneLayoutOnly(true);
-    try {
-      act(() => {
-        fireEvent(window, new Event("resize"));
-      });
-      expect(grid.style.maxHeight).toBe("");
     } finally {
       setPhoneLayoutOnly(false);
     }

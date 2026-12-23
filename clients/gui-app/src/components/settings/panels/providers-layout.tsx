@@ -121,7 +121,9 @@ export function ProvidersLayout({
       setPhoneList(false);
     }
   }
-  const showList = phone.kind === "list" && phoneList;
+  // Never on a desktop width: a stylesheet would hide the detail in the frame
+  // before this renders, and a keyboard inside it would lose its place.
+  const showList = mobile && phone.kind === "list" && phoneList;
   return (
     // The detail stays mounted across every width, so an unsaved edit
     // survives a window crossing the phone breakpoint. The switcher sits
@@ -161,7 +163,7 @@ export function ProvidersLayout({
       <div
         className={cn(
           "flex min-w-0 flex-1 flex-col max-md:px-5 max-md:pt-5 md:min-h-0",
-          showList && "max-md:hidden",
+          showList && "hidden",
         )}
       >
         {children}
@@ -417,28 +419,30 @@ export function ProviderSections(props: {
               environmentName={props.environmentName}
             />
           ) : null}
-          {mobile || single ? null : (
-            <div {...slotProps}>
-              <TabsList
-                variant="line"
-                className="w-max min-w-full shrink-0 justify-start"
-              >
-                {tabs.map((tab) => (
-                  <TabsTrigger key={tab} value={tab} className="flex-none">
-                    {tabLabel(tab)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-          )}
-          {dropdown ? (
-            <ProviderSectionSelect
-              tabs={tabs}
-              activeTab={activeTab}
-              onSelect={onActiveTabChange}
-              labelFor={tabLabel}
-            />
-          ) : null}
+          <div {...layout.pickerProps} className="contents">
+            {mobile || single ? null : (
+              <div {...slotProps}>
+                <TabsList
+                  variant="line"
+                  className="w-max min-w-full shrink-0 justify-start"
+                >
+                  {tabs.map((tab) => (
+                    <TabsTrigger key={tab} value={tab} className="flex-none">
+                      {tabLabel(tab)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </div>
+            )}
+            {dropdown ? (
+              <ProviderSectionSelect
+                tabs={tabs}
+                activeTab={activeTab}
+                onSelect={onActiveTabChange}
+                labelFor={tabLabel}
+              />
+            ) : null}
+          </div>
 
           {tabs.map((tab) => (
             <TabsContent

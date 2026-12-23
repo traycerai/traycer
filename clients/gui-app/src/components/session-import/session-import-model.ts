@@ -136,6 +136,11 @@ export interface SessionImportWizardState {
    * Re-ticking the header, or a fresh scan, lifts it.
    */
   readonly deletedFoldersCleared: boolean;
+  /**
+   * Whether the user cleared every pick. Folders the same scan still delivers
+   * then arrive unticked; a fresh scan lifts it.
+   */
+  readonly selectionCleared: boolean;
   readonly query: string;
   readonly showImported: boolean;
   readonly importedSupport: SessionImportImportedSupport;
@@ -165,6 +170,7 @@ export const SESSION_IMPORT_INITIAL_STATE: SessionImportWizardState = {
   selected: new Set(),
   expandedGroups: new Set(),
   deletedFoldersCleared: false,
+  selectionCleared: false,
   query: "",
   showImported: false,
   importedSupport: "unknown",
@@ -352,14 +358,16 @@ function applyScanGroup(
       ),
   );
   // Everything importable arrives pre-selected, missing folders included:
-  // those still import, just without a workspace. Two
+  // those still import, just without a workspace. Three
   // exceptions: a provider the user has switched out of the import - its
   // rows are not on screen, so ticking them would import work the user
-  // cannot see - and a missing folder landing under a Deleted Folders
+  // cannot see - a missing folder landing under a Deleted Folders
   // header the user has already cleared, which shares that header's
-  // decision rather than reopening it.
+  // decision rather than reopening it, and anything landing after the user
+  // cleared the whole selection.
   const preselect =
-    group.location.kind !== "missing_folder" || !state.deletedFoldersCleared;
+    !state.selectionCleared &&
+    (group.location.kind !== "missing_folder" || !state.deletedFoldersCleared);
   const selected = new Set(state.selected);
   const nextImportableKeys = new Set(
     group.sessions
@@ -433,7 +441,7 @@ function applyUserAction(
       return { ...state, selected };
     }
     case "selectionCleared": {
-      return { ...state, selected: new Set() };
+      return { ...state, selected: new Set(), selectionCleared: true };
     }
     case "queryChanged": {
       return { ...state, query: action.query };
@@ -549,7 +557,7 @@ function applyProviderScopeToggle(
         candidate.nativeSessionId,
       );
       if (removing) selected.delete(key);
-      else selected.add(key);
+      else if (!state.selectionCleared) selected.add(key);
     }
   }
   return { ...state, disabledHarnesses, selected };

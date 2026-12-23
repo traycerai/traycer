@@ -1,4 +1,3 @@
-import { shortMachineName } from "@/lib/host/short-machine-name";
 import {
   HOST_FROZEN_WORD,
   HOST_SANDBOX_STATE_WORDS,
@@ -37,6 +36,8 @@ export interface HostChoice {
   readonly consequence: string | null;
   /** One visible cue. Full detail and consequence remain available to search and assistive tech. */
   readonly compactLabel?: string | null;
+  /** `compactLabel` tells this row from another with the same name. */
+  readonly identityCue?: boolean;
   /** Immediate wake terms take precedence over a status or identity cue. */
   readonly wakeLabel?: string | null;
   /** What the row shows for a wake. The terms stay in `wakeLabel`, for the card and assistive tech. */
@@ -419,7 +420,7 @@ function qualifyCompactGroup(
               ? `${WAKE_CUE}${label.slice(row.wakeLabel.length)}`
               : label,
           }
-        : { ...row, compactLabel: label },
+        : { ...row, compactLabel: label, identityCue: true },
     );
   }
 }
@@ -428,10 +429,8 @@ function qualifyCompactGroup(
 function qualifiedChoices(choices: readonly HostChoice[]): HostChoice[] {
   const details = new Map<HostChoice, string>();
   const replacements = new Map<HostChoice, HostChoice>();
-  // Grouped by the name a row draws, so two full names that shorten to the
-  // same words still get their cues.
   for (const group of Map.groupBy(choices, (row) =>
-    normalize(shortMachineName(row.name)),
+    normalize(row.name),
   ).values()) {
     if (group.length < 2) continue;
     qualifyCompactGroup(group, replacements);

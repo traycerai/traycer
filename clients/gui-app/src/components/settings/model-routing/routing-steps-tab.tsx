@@ -83,6 +83,7 @@ export function RoutingStepsTab(props: {
                       label: waitLabel(minutes),
                     }))}
                     disabled={readOnly}
+                    align="start"
                     onChange={(value) =>
                       onEdit((current) => ({
                         ...current,
@@ -150,6 +151,7 @@ export function RoutingStepsTab(props: {
           value={draft.returnToPreferred}
           options={RETURN_OPTIONS}
           disabled={readOnly}
+          align="end"
           onChange={(value) =>
             onEdit((current) => ({
               ...current,
@@ -173,7 +175,7 @@ export function RoutingStepsTab(props: {
             open={confirmingReset}
             onOpenChange={setConfirmingReset}
             title="Reset model routing?"
-            description="It turns off, and the original tiers and steps come back."
+            description="This turns off model routing and replaces your tiers and steps with the defaults."
             cascadeSummary={null}
             actionLabel="Turn off and reset"
             isPending={false}

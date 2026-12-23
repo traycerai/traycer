@@ -263,6 +263,26 @@ describe("the header menu's Restart during a foreground run", () => {
     await screen.findByTestId("confirm-destructive-dialog");
   });
 
+  it("puts Restart host after Run diagnostics and Copy host ID", async () => {
+    renderOverview({
+      hostId: "host-remote",
+      isLocalMachine: false,
+      admittedAs: null,
+    });
+
+    await openHostOverviewMenu();
+    const restart = await screen.findByTestId("host-overview-restart");
+    for (const earlier of [
+      await screen.findByTestId("host-overview-run-doctor"),
+      screen.getByRole("menuitem", { name: "Copy host ID" }),
+    ]) {
+      expect(
+        earlier.compareDocumentPosition(restart) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+    }
+  });
+
   it("GREEN control: a remote host stays undegraded even though THIS machine is foreground", async () => {
     renderOverview({
       hostId: "host-remote",

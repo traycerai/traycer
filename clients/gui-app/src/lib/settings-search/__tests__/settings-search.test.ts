@@ -282,6 +282,16 @@ describe("settings search", () => {
     );
   });
 
+  it("names the related word that matched when neither the name nor the description holds it", () => {
+    const links = searchSettings("terminal", DESKTOP).find(
+      (result) => result.entry.label === "Open links",
+    );
+    if (links === undefined) throw new Error("Open links is not listed");
+    expect(matchedDescriptionPhrase(links, "terminal")).toBe(
+      "Related: terminal",
+    );
+  });
+
   it("lands Worktrees, which is no page of its own, on the host's tab", () => {
     expect(
       searchSettings("Worktrees", DESKTOP).some(

@@ -377,19 +377,25 @@ function WorktreesToolbar(props: {
           >
             <WorktreesUpdatedAgoLabel updatedAt={lastUpdatedAt} />
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!canRefresh || refresh.refreshing}
-            onClick={refresh.trigger}
-            aria-label="Refresh worktrees"
+          <TooltipWrapper
+            label="Refresh worktrees"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
           >
-            <RefreshCw
-              className={cn("size-4", refresh.refreshing && "animate-spin")}
-            />
-            <span>Refresh</span>
-          </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={!canRefresh || refresh.refreshing}
+              onClick={refresh.trigger}
+              aria-label="Refresh worktrees"
+            >
+              <RefreshCw
+                className={cn("size-4", refresh.refreshing && "animate-spin")}
+              />
+            </Button>
+          </TooltipWrapper>
         </div>
       </div>
       {filters !== null ? <WorktreesFilterControls filters={filters} /> : null}
@@ -417,11 +423,20 @@ function WorktreesUpdatedAgoText(props: {
 }): ReactNode {
   const ago = useRelativeTimestamp(props.updatedAt);
   return (
-    <span
-      className="text-ui-xs whitespace-nowrap text-muted-foreground"
-      data-testid="worktrees-updated-ago"
-    >
-      Updated {ago}
+    // As wide as its longest wording, so the controls beside it hold still and
+    // never move to another line as the list ages.
+    <span className="grid justify-items-end text-ui-xs whitespace-nowrap text-muted-foreground">
+      <span
+        aria-hidden
+        data-label="Updated just now"
+        className="invisible col-start-1 row-start-1 after:content-[attr(data-label)]"
+      />
+      <span
+        className="col-start-1 row-start-1"
+        data-testid="worktrees-updated-ago"
+      >
+        Updated {ago === "Just now" ? "just now" : ago}
+      </span>
     </span>
   );
 }
@@ -1843,7 +1858,7 @@ export function WorktreesList(props: {
         {/* The Hosts card sizes to its contents. The absolute scroller
             contributes no height, so give its wrapper a starting height
             that can still grow or shrink in a bounded panel. */}
-        <div className="relative h-[40svh] min-h-40 grow">
+        <div className="relative h-[40svh] min-h-0 grow">
           <div
             ref={scrollParentRef}
             data-testid="worktrees-virtual-scroll"
@@ -2668,8 +2683,8 @@ function WorktreeRowDetails(props: {
         )}
         {facts}
       </div>
-      {activity}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {activity}
         <WorktreeTaskAssociation
           owners={props.entry.owners}
           taskTitlesByEpicId={props.taskTitlesByEpicId}

@@ -119,7 +119,7 @@ function SessionImportDialogBody(props: {
             or OpenCode on{" "}
             <MachineName
               name={scope.hostLabel}
-              className="font-medium text-foreground"
+              className="font-medium whitespace-nowrap text-foreground"
             />{" "}
             into Traycer as tasks.
           </DialogDescription>

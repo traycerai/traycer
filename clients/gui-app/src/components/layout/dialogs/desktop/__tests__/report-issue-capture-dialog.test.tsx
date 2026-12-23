@@ -266,14 +266,14 @@ describe("Report issue capture dialog (deep interactions)", () => {
 
       fireEvent.click(screen.getByRole("combobox"));
       fireEvent.click(
-        await screen.findByRole("option", { name: "Bot, thread or worker" }),
+        await screen.findByRole("option", { name: "Bot or thread" }),
       );
       fireEvent.click(screen.getByRole("button", { name: "Send report" }));
 
       expect(
         await screen.findByRole("heading", { name: "Report sent" }),
       ).not.toBeNull();
-      expect(lastSubmittedForm(harness).location).toBe("Bot, thread or worker");
+      expect(lastSubmittedForm(harness).location).toBe("Bot or thread");
       expect(lastSubmittedForm(harness).intent).toBe("");
     });
 

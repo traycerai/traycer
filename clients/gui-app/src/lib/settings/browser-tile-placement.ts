@@ -19,3 +19,7 @@ export function effectiveBrowserPlacement(
     ? placement.browser
     : placement.default;
 }
+
+/** A narrow window draws one tile, so where a new one goes is not a choice. */
+export const SINGLE_TILE_VIEWPORT_NOTE =
+  "Narrow windows show one tile at a time, so everything opens in this pane.";

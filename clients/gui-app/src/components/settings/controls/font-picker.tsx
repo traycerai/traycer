@@ -66,16 +66,6 @@ function FontPickerStatus(props: {
 }
 
 /**
- * A font's name drawn in the font itself, except where the font has pictures in
- * place of letters and its name would be unreadable.
- */
-function fontSampleFamily(family: string): string | undefined {
-  return /symbol|emoji|dingbat|webding|wingding|icon/i.test(family)
-    ? undefined
-    : quoteFontFamily(family);
-}
-
-/**
  * Searchable font picker modeled on `ThemePresetPicker` (Popover + cmdk
  * combobox, portaled into the enclosing Settings dialog so its scroll shard
  * still works). The first entry is always the group's default ("Figtree
@@ -156,12 +146,7 @@ export function FontPicker(props: FontPickerProps) {
           aria-label={ariaLabel}
           className="w-[min(50vw,12rem)] min-w-0"
         >
-          <span
-            className="min-w-0 flex-1 truncate text-left"
-            style={{
-              fontFamily: value === null ? undefined : fontSampleFamily(value),
-            }}
-          >
+          <span className="min-w-0 flex-1 truncate text-left">
             {value ?? defaultLabel}
           </span>
         </SelectTrigger>
@@ -226,11 +211,17 @@ export function FontPicker(props: FontPickerProps) {
                       data-checked={font.family === value ? "true" : "false"}
                       onSelect={() => commit(font.family)}
                     >
-                      <span
-                        className="min-w-0 flex-1 break-words"
-                        style={{ fontFamily: fontSampleFamily(font.family) }}
-                      >
+                      <span className="min-w-0 flex-1 break-words">
                         {font.family}
+                      </span>
+                      {/* The name stays in the app's font: a font of pictures
+                          would draw its own name in them. */}
+                      <span
+                        aria-hidden
+                        className="shrink-0 text-muted-foreground"
+                        style={{ fontFamily: quoteFontFamily(font.family) }}
+                      >
+                        Aa
                       </span>
                     </CommandItem>
                   ))}

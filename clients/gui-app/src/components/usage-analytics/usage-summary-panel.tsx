@@ -1,6 +1,6 @@
 import { isMobileApp } from "@/lib/mobile-app";
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   isTransientHostRpcFailure,
@@ -399,6 +399,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         hostId={hostId}
         plane={plane}
         model={query.isError ? null : (query.data ?? null)}
+        pageRetries={query.error !== null}
       />
       <UsageSummaryPanelBody
         ownerReady={ownerReady}
@@ -428,6 +429,8 @@ interface AccountSandboxUsageProps {
   readonly hostId: string | null;
   readonly plane: "local-only" | null;
   readonly model: UsageSummaryResponse | null;
+  /** The page's own failure is up, and its Retry reads these again too. */
+  readonly pageRetries: boolean;
 }
 
 function useAccountSandboxReport(props: AccountSandboxUsageProps) {
@@ -492,7 +495,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         model={props.model}
         onSelect={null}
       />
-      {query.isEnabled && (retryable || retrying) ? (
+      {query.isEnabled && !props.pageRetries && (retryable || retrying) ? (
         <Button
           type="button"
           variant="outline"
@@ -527,6 +530,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
           owner={resourceOwner}
           windowDays={props.windowDays}
           timezone={query.timezone}
+          pageRetries={props.pageRetries}
         />
       ) : null}
     </>
@@ -633,6 +637,7 @@ function UsageSummaryPanelBody(props: {
   /** The picked host's display name, or `null` for the All-hosts default. */
   readonly hostScopeName: string | null;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const {
     ownerReady,
     query,
@@ -668,6 +673,15 @@ function UsageSummaryPanelBody(props: {
         onRetry={() => {
           if (currentHostId !== null) redialHostForRetry(currentHostId);
           void query.refetch();
+          void queryClient.refetchQueries({
+            type: "active",
+            predicate: ({ queryKey }) =>
+              queryKey.some(
+                (part) =>
+                  part === "host.usage.sandboxSummary" ||
+                  part === "host.usage.sandboxResources",
+              ),
+          });
         }}
       />
     );

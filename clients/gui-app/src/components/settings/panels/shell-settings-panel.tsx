@@ -139,7 +139,7 @@ const OS_LABELS = {
 function variablesEmptyLabel(personal: boolean): string {
   return personal
     ? "Variables are plain values every computer and sandbox running Personal gets."
-    : "Variables are plain values every host gets.";
+    : "No variables yet. Values you add here reach this host and the agents it runs, once the host restarts.";
 }
 type ShellSaveTarget = "program" | "flags";
 

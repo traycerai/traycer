@@ -314,7 +314,7 @@ function ProfileDropdownView({
     );
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={changeOpen}>
-      <div className="relative w-full">
+      <div className="@container/profile relative w-full">
         <DropdownMenuTrigger asChild>
           <button
             id={triggerId}
@@ -484,7 +484,7 @@ function ProfileTriggerContents(props: {
       <span
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2",
-          props.besideSwitch && "pe-34",
+          props.besideSwitch && "pe-12 @md/profile:pe-34",
         )}
       >
         <span className="min-w-0 flex-1 truncate text-left font-medium">
@@ -895,7 +895,9 @@ function TriggerEnablementSwitch(props: {
     <span className="pointer-events-none absolute end-10 top-1/2 z-10 flex -translate-y-1/2 items-center gap-2 text-ui-xs text-muted-foreground">
       {/* For the eye: the switch's own name says the same with the profile's. */}
       {controls.onSetEnabled === null ? null : (
-        <span aria-hidden>Allow agents</span>
+        <span aria-hidden className="hidden @md/profile:inline">
+          Allow agents
+        </span>
       )}
       <ProfileEnablementSwitch
         controls={controls}

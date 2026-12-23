@@ -51,7 +51,6 @@ function NotifyKinds(): ReactNode {
   return (
     <KindsTable
       switchHeader="Notify"
-      interrupts={(kind) => notify[kind]}
       renderSwitch={(entry) => (
         <Switch
           checked={notify[entry.kind]}
@@ -70,7 +69,6 @@ function PushKinds(): ReactNode {
   return (
     <KindsTable
       switchHeader="Push"
-      interrupts={push.delivers}
       renderSwitch={(entry) => (
         <Switch
           checked={push.delivers(entry.kind)}
@@ -95,7 +93,6 @@ const ROW = "col-span-full grid grid-cols-subgrid";
 
 function KindsTable(props: {
   readonly switchHeader: string;
-  readonly interrupts: (kind: NotificationChimeEventType) => boolean;
   readonly renderSwitch: (entry: KindRow) => ReactNode;
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
@@ -153,13 +150,20 @@ function KindsTable(props: {
                 label={entry.row.label}
                 eventType={entry.kind}
                 sound={sounds[entry.kind]}
-                silent={!props.interrupts(entry.kind)}
                 setSoundForEvent={setSoundForEvent}
               />
             </div>
           </div>
         ))}
       </div>
+      <p
+        className={cn(
+          "border-t border-border/40 py-2 text-ui-xs text-muted-foreground",
+          padding,
+        )}
+      >
+        A sound plays only while its kind is on.
+      </p>
     </SettingsGroup>
   );
 }

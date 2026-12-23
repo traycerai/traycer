@@ -157,7 +157,9 @@ export function InspectorShell(props: InspectorShellProps): ReactNode {
           onExit("done");
         }}
       />
-      <div className="min-h-0 flex-1 overflow-auto">{props.children}</div>
+      <div className="relative min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable]">
+        {props.children}
+      </div>
     </div>
   );
 }

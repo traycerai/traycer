@@ -12,6 +12,7 @@ import {
   HelpCircle,
   LogOut,
   Monitor,
+  Search,
   Server,
   ShieldAlert,
   Smartphone,
@@ -23,6 +24,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostSettingsDisclosure } from "./host-settings-disclosure";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { NoMatchState } from "@/components/ui/empty-state";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   type RevokeUserSessionInput,
@@ -312,6 +315,7 @@ export function DevicesSessionsPanel() {
     [activeSessionFamilyId, binding, queryClient, requestStepUpCredential],
   );
 
+  const signOutAllRef = useRef<HTMLButtonElement>(null);
   const handleRevokeAll = useCallback(async (): Promise<void> => {
     if (binding === null || revokeAllSessions.isPending) {
       return;
@@ -345,12 +349,27 @@ export function DevicesSessionsPanel() {
         description="Review where your account is signed in and remove access you no longer recognize."
       >
         <div className="flex flex-col">
-          <div className="min-w-0 space-y-1 border-b border-border/60 px-5 py-4">
-            <h2 className="text-ui font-medium">Signed-in sessions</h2>
-            <p className="wrap-anywhere text-ui-xs text-muted-foreground">
-              Browser, desktop, CLI, extension, and host access for this
-              account.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/60 px-5 py-4">
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-ui font-medium">Signed-in sessions</h2>
+              <p className="wrap-anywhere text-ui-xs text-muted-foreground">
+                Browser, desktop, CLI, extension, and host access for this
+                account.
+              </p>
+            </div>
+            {/* The action sits after the list, beside what it costs. */}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!signedIn}
+              onClick={() => {
+                signOutAllRef.current?.scrollIntoView({ block: "center" });
+                signOutAllRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              Go to Sign out everywhere
+            </Button>
           </div>
 
           <DevicesSessionsBody
@@ -368,6 +387,7 @@ export function DevicesSessionsPanel() {
               Signs out every session on this account, this one included.
             </p>
             <Button
+              ref={signOutAllRef}
               type="button"
               variant="destructive"
               size="sm"
@@ -418,6 +438,18 @@ export function DevicesSessionsPanel() {
   );
 }
 
+/** A list this long is searched rather than read. */
+const SEARCHABLE_SESSIONS = 10;
+
+/** By what a row shows: its name, its kind of app, and its details. */
+function sessionMatches(session: UserSessionListItem, query: string): boolean {
+  return [
+    sessionTitle(session),
+    sessionClientLabel(session),
+    sessionDisplayLine(session) ?? "",
+  ].some((text) => text.toLowerCase().includes(query.trim().toLowerCase()));
+}
+
 function DevicesSessionsBody(props: {
   readonly signedIn: boolean;
   readonly loading: boolean;
@@ -431,6 +463,10 @@ function DevicesSessionsBody(props: {
     mutation: SessionMutation,
   ) => Promise<void>;
 }) {
+  const [query, setQuery] = useState("");
+  const shown = props.sessions.filter((session) =>
+    sessionMatches(session, query),
+  );
   if (!props.signedIn) {
     return (
       <div className="px-5 py-6 text-ui-sm text-muted-foreground">
@@ -460,13 +496,40 @@ function DevicesSessionsBody(props: {
           <span>{props.actionError}</span>
         </div>
       )}
+      {props.sessions.length > SEARCHABLE_SESSIONS || query !== "" ? (
+        <div className="relative border-b border-border/60 px-5 py-3">
+          <Search
+            aria-hidden
+            className="pointer-events-none absolute start-8 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label="Search sessions"
+            placeholder="Search by name, app or place"
+            className="ps-9"
+          />
+        </div>
+      ) : null}
       {props.sessions.length === 0 ? (
         <div className="px-5 py-6 text-ui-sm text-muted-foreground">
           No signed-in sessions found.
         </div>
-      ) : (
+      ) : null}
+      {props.sessions.length > 0 && shown.length === 0 ? (
+        <NoMatchState
+          things="sessions"
+          query={query}
+          note={null}
+          onClear={() => setQuery("")}
+          size="inline"
+          testId={undefined}
+        />
+      ) : null}
+      {shown.length === 0 ? null : (
         <ul className="divide-y divide-border/60">
-          {props.sessions.map((session) => (
+          {shown.map((session) => (
             <SessionRow
               key={session.familyId}
               session={session}

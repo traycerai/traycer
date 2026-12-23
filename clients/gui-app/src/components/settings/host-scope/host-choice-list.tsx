@@ -131,8 +131,15 @@ function HostChoiceCue(props: {
           data-slot="host-choice-cue"
           aria-hidden={detail ? true : undefined}
           className={cn(
-            "shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground",
-            wake ? "relative max-w-[65%] text-end" : "max-w-[45%] truncate",
+            "shrink-0 text-ui-xs",
+            wake
+              ? "relative max-w-[65%] text-end whitespace-nowrap text-muted-foreground"
+              : "max-w-[45%]",
+            // What tells two rows apart is never cut.
+            !wake &&
+              (choice.identityCue === true
+                ? "text-end wrap-anywhere whitespace-normal text-foreground"
+                : "truncate text-muted-foreground"),
           )}
         >
           {wake ? (
@@ -658,7 +665,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
                   className={cn(
                     "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-sm py-1.5 ps-2 pe-0.5 text-start text-ui-sm whitespace-nowrap pointer-coarse:min-h-11",
                     choice.disabled
-                      ? "cursor-not-allowed opacity-60"
+                      ? "cursor-not-allowed text-muted-foreground [&_svg]:opacity-60"
                       : "cursor-pointer",
                     reviewing &&
                       "bg-foreground/8 ring-1 ring-inset ring-primary/40",

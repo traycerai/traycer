@@ -156,7 +156,12 @@ export function MascotEditor(props: {
           >
             Reset
           </Button>
-          <Button type="button" size="sm" onClick={() => setOpen(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setOpen(false)}
+          >
             Done
           </Button>
         </div>

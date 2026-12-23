@@ -59,46 +59,48 @@ export function SettingsAreaTabs<Id extends string>(props: {
       data-settings-master-detail=""
       className="flex flex-col gap-0 md:h-full md:min-h-0"
     >
-      {mobile || fit.overflow ? (
-        <div className="shrink-0 max-md:border-b max-md:border-border/60 max-md:p-2">
-          <SettingsMasterSelect
-            label={props.menuLabel}
-            value={area}
-            options={areas.map((entry) => ({
-              value: entry.id,
-              label: entry.label,
-              icon: <entry.icon className="size-4 shrink-0" />,
-              trailing: entry.changed ? (
-                <ChangedDot className="size-1.5 shrink-0 rounded-full bg-info" />
-              ) : null,
-            }))}
-            onSelect={onAreaChange}
-          />
-        </div>
-      ) : null}
-      {mobile ? null : (
-        <div {...fit.slotProps}>
-          <TabsList
-            variant="line"
-            aria-label={props.label}
-            className="w-max min-w-full shrink-0 justify-start"
-          >
-            {areas.map((entry) => (
-              <TabsTrigger
-                key={entry.id}
-                value={entry.id}
-                className="flex-none"
-              >
-                {entry.label}
-                {entry.changed ? (
-                  // Out of the flow, so no tab moves as it comes and goes.
-                  <ChangedDot className="absolute top-0.5 -right-0.5 size-1.5 rounded-full bg-info" />
-                ) : null}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-      )}
+      <div {...fit.pickerProps} className="contents">
+        {mobile || fit.overflow ? (
+          <div className="shrink-0 max-md:border-b max-md:border-border/60 max-md:p-2">
+            <SettingsMasterSelect
+              label={props.menuLabel}
+              value={area}
+              options={areas.map((entry) => ({
+                value: entry.id,
+                label: entry.label,
+                icon: <entry.icon className="size-4 shrink-0" />,
+                trailing: entry.changed ? (
+                  <ChangedDot className="size-1.5 shrink-0 rounded-full bg-info" />
+                ) : null,
+              }))}
+              onSelect={onAreaChange}
+            />
+          </div>
+        ) : null}
+        {mobile ? null : (
+          <div {...fit.slotProps}>
+            <TabsList
+              variant="line"
+              aria-label={props.label}
+              className="w-max min-w-full shrink-0 justify-start"
+            >
+              {areas.map((entry) => (
+                <TabsTrigger
+                  key={entry.id}
+                  value={entry.id}
+                  className="flex-none"
+                >
+                  {entry.label}
+                  {entry.changed ? (
+                    // Out of the flow, so no tab moves as it comes and goes.
+                    <ChangedDot className="absolute top-0.5 -right-0.5 size-1.5 rounded-full bg-info" />
+                  ) : null}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+        )}
+      </div>
       {areas.map((entry) => (
         <TabsContent
           key={entry.id}

@@ -1,13 +1,27 @@
 import "../../../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenEpicInNewWindowDialog } from "@/components/layout/dialogs/desktop/open-epic-in-new-window-dialog";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const list = vi.hoisted(() => ({
   isPlaceholderData: false,
   refetch: vi.fn(),
   fetchNextPage: vi.fn(),
+  extra: new Array<{
+    pinned: boolean;
+    epic: {
+      repos: { repoIdentifier: { repo: string } | null }[];
+      workspaces: { workspacePath: string }[];
+      light: {
+        id: string;
+        title: string;
+        initialUserPrompt: string;
+        updatedAt: number;
+      };
+    };
+  }>(),
 }));
 
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => {
@@ -15,6 +29,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => {
     {
       pinned: false,
       epic: {
+        repos: [],
+        workspaces: [],
         light: {
           id: "e-a",
           title: "Alpha",
@@ -27,7 +43,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => {
   return {
     useCloudEpicTasksQuery: () => ({
       hostId: "host-1",
-      tasks,
+      tasks: [...tasks, ...list.extra],
       query: {
         data: { pages: [] },
         isLoading: false,
@@ -75,12 +91,14 @@ async function tabTo(user: UserEvent, target: HTMLElement): Promise<void> {
 
 beforeEach(() => {
   list.isPlaceholderData = false;
+  list.extra = [];
   list.refetch.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("<OpenEpicInNewWindowDialog /> keyboard", () => {
@@ -111,6 +129,55 @@ describe("<OpenEpicInNewWindowDialog /> keyboard", () => {
     await screen.findByRole("option", { name: /Alpha/ });
     await user.keyboard("{Enter}");
     expect(requestOpenInNewWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists pinned tasks first, then the newest", () => {
+    const task = (title: string, updatedAt: number, pinned: boolean) => ({
+      pinned,
+      epic: {
+        repos: [],
+        workspaces: [],
+        light: { id: title, title, initialUserPrompt: "", updatedAt },
+      },
+    });
+    list.extra = [task("Newest", 3, false), task("Pinned", 0, true)];
+    renderDialog();
+
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([
+      expect.stringContaining("Pinned"),
+      expect.stringContaining("Newest"),
+      expect.stringContaining("Alpha"),
+    ]);
+  });
+
+  it("names a task's repositories, else its folders, and badges one open in this window", () => {
+    const task = (
+      title: string,
+      repos: { repoIdentifier: { repo: string } | null }[],
+    ) => ({
+      pinned: false,
+      epic: {
+        repos,
+        workspaces: [{ workspacePath: "/home/me/scratch" }],
+        light: { id: title, title, initialUserPrompt: "", updatedAt: 2 },
+      },
+    });
+    list.extra = [
+      task("Repo task", [{ repoIdentifier: { repo: "web" } }]),
+      task("Folder task", []),
+    ];
+    useEpicCanvasStore.getState().openEpicTab("Folder task", "Folder task");
+    renderDialog();
+
+    const repo = screen.getByRole("option", { name: /Repo task/ });
+    expect(repo.textContent).toContain("web");
+    expect(repo.textContent).not.toContain("scratch");
+    expect(within(repo).queryByText("Open")).toBeNull();
+    const folder = screen.getByRole("option", { name: /Folder task/ });
+    expect(within(folder).getByText("scratch")).toBeTruthy();
+    expect(within(folder).getByText("Open")).toBeTruthy();
   });
 
   it("offers no row while the last search's rows stand in", async () => {

@@ -222,10 +222,11 @@ async function searchOpenVsxThemesWithin(
 /**
  * The registry files icon themes under the same category as color themes and
  * says which only inside the package, so the name is what can be told apart.
- * An exact identity still finds one.
+ * Only a name that ends as an icon set is left out: "Icons and Color Theme"
+ * may hold both. An exact identity still finds one.
  */
 function namesIconTheme(extension: OpenVsxExtension): boolean {
-  return /\bicons?\b/i.test(extension.name);
+  return /\bicons?(?:\s+(?:themes?|packs?|sets?))?\s*$/i.test(extension.name);
 }
 
 export function installOpenVsxTheme(

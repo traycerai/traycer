@@ -76,6 +76,7 @@ import type {
   ContextUsageValues,
   LayoutValues,
   ModelValues,
+  ReadingStyle,
   ResourceMonitorValues,
   SizedValues,
   UsageLimitsValues,
@@ -288,18 +289,32 @@ export function regionStyleDepiction(
   if (region === "model" && styleKey === "ultracodeStyle")
     return depictModelUltracode(values.model);
   if (region === "usageLimits" && styleKey === "readingStyle")
-    return regionDepiction(region, values, {
-      ...arrangement,
-      usageProviders: depictedUsageProviders(arrangement).slice(
-        0,
-        READING_STYLE_CARD_PROFILES,
-      ),
-    });
+    // The readings themselves, wherever usage sits: only a narrow window's
+    // status bar draws them, and the desktop's one button has no style.
+    return (
+      <span className="flex min-w-0 items-center gap-3 overflow-hidden">
+        {depictedUsageProviders(arrangement)
+          .slice(0, readingStyleCardProfiles(values.usageLimits.readingStyle))
+          .map((providerId) => (
+            <span
+              key={providerId}
+              className="inline-flex shrink-0 items-center"
+            >
+              {depictUsageProviderSegment(providerId, values.usageLimits)}
+            </span>
+          ))}
+      </span>
+    );
   return regionDepiction(region, values, arrangement);
 }
 
-/** What a Reading style card shows of the status bar: this many profiles. */
-const READING_STYLE_CARD_PROFILES = 2;
+/**
+ * How many profiles a Reading style card shows. "Everything" spells the name
+ * and the word too, so in the narrow inspector only one fits uncut.
+ */
+function readingStyleCardProfiles(style: ReadingStyle): number {
+  return style === "full" ? 1 : 2;
+}
 
 /**
  * Every full-size dock row in ONE joined frame (L-97).

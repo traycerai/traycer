@@ -96,7 +96,7 @@ const INSTALL_LABELS: Record<InstallState, string> = {
 
 interface AccountLine {
   readonly text: string;
-  readonly tone: "good" | "muted";
+  readonly tone: "good" | "muted" | "warning";
   readonly title: string | null;
 }
 
@@ -174,6 +174,15 @@ function phoneStatusFor(input: {
   return PHONE_STATUS.unknown;
 }
 
+const ACCOUNT_UNREAD_REASON =
+  "Traycer couldn't read this account. You can check it later in Settings → Providers.";
+
+const ACCOUNT_DOT_CLASS: Readonly<Record<AccountLine["tone"], string>> = {
+  good: "bg-success",
+  muted: "bg-foreground/30",
+  warning: "bg-warning",
+};
+
 /** Mirrors `ProviderAuthLine`, restyled for the cinematic copy column. */
 function accountLineFor(state: ProviderCliState): AccountLine {
   if (state.providerId === "traycer") {
@@ -244,14 +253,15 @@ function accountLineFor(state: ProviderCliState): AccountLine {
     return {
       text: "Configured, not verified",
       tone: "muted",
-      title: auth.detail,
+      title:
+        auth.detail ?? "An account is set up. Traycer can't confirm it works.",
     };
   }
   if (auth.status === "unavailable") {
     return {
       text: "Status check failed",
-      tone: "muted",
-      title: auth.detail,
+      tone: "warning",
+      title: auth.detail ?? ACCOUNT_UNREAD_REASON,
     };
   }
   if (state.apiKey.configured) {
@@ -260,7 +270,11 @@ function accountLineFor(state: ProviderCliState): AccountLine {
   if (auth.status === "unauthenticated") {
     return { text: "Not signed in", tone: "muted", title: null };
   }
-  return { text: "Account status unavailable", tone: "muted", title: null };
+  return {
+    text: "Account status unavailable",
+    tone: "muted",
+    title: ACCOUNT_UNREAD_REASON,
+  };
 }
 
 function installLabelFor(
@@ -316,11 +330,14 @@ function providerStatusLine(
     state !== undefined && installDetected ? accountLineFor(state) : null;
   const text = account?.text ?? installLabel;
   const tone = account?.tone ?? "muted";
+  // The sign-in refusal outranks the account detail: it is the reason the
+  // card's expected affordance is missing, and the detail is a nicety.
+  const detail = signInHint ?? account?.title ?? null;
+  // A signed-in card needs no explanation, so its detail stays a tooltip only.
+  const reason = tone === "good" ? signInHint : detail;
   return (
     <TooltipWrapper
-      // The sign-in refusal outranks the account detail: it is the reason the
-      // card's expected affordance is missing, and the detail is a nicety.
-      label={signInHint ?? account?.title ?? undefined}
+      label={detail ?? undefined}
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -328,9 +345,10 @@ function providerStatusLine(
       <span className="flex min-w-0 items-start gap-2">
         <span
           aria-hidden="true"
+          data-account-ready={tone === "good" ? "" : undefined}
           className={cn(
             "mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full",
-            tone === "good" ? "bg-success" : "bg-foreground/30",
+            ACCOUNT_DOT_CLASS[tone],
           )}
         />
         <span
@@ -341,7 +359,7 @@ function providerStatusLine(
         >
           {text}
         </span>
-        {signInHint !== null ? (
+        {reason !== null ? (
           <>
             <Info
               aria-hidden="true"
@@ -349,7 +367,7 @@ function providerStatusLine(
             />
             {/* The sentence itself stays in the accessible name - a tooltip is
                 a pointer affordance, and this is the card's whole explanation. */}
-            <span className="sr-only">{signInHint}</span>
+            <span className="sr-only">{reason}</span>
           </>
         ) : null}
       </span>

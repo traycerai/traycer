@@ -49,7 +49,8 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
     group: "links",
     search: { contributesTo: "openLinks" },
     label: "Markdown",
-    description: "In messages, artifacts, comm graph, and markdown previews.",
+    description:
+      "In messages, artifacts, the communication graph, and markdown previews.",
     availableWhen: isLinkOpenRowAvailable,
     keywords: [],
   },
@@ -116,7 +117,7 @@ export const OPENING_BEHAVIOR = defineSettingsSection("opening-behavior", {
     group: "tilePlacement",
     search: { anchor: "opening-tiles-browser" },
     label: "Browser tabs",
-    description: "Can differ from the other tiles.",
+    description: "Where a browser tab opens. Set apart from the other tiles.",
     availableWhen: alwaysAvailable,
     keywords: [
       "open browser tabs",

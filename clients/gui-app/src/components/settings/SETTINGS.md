@@ -249,8 +249,8 @@ predicates; it never imports the assembled index or the search consumer.
   per-category Tile rows into **Open new tiles**.
 - A result's second line is its page and group ("Appearance › Terminal"), the
   words that matched marked. Where only the description matched, the line shows
-  that phrase instead, and a page's own result shows what the page holds
-  (`matchedDescriptionPhrase`).
+  that phrase instead; where only a keyword matched, "Related: {keyword}"; and
+  a page's own result shows what the page holds (`matchedDescriptionPhrase`).
 - A group's `breadcrumb` is the group segment of its result's breadcrumb —
   `null` for a rendered card, `"Providers"` for that page's region groups.
 - **Availability composes for containment only.** A row's effective
@@ -460,7 +460,7 @@ different answers:
   Traycer" for this computer, "Remove from account" for a registered remote;
   File edit snapshots behind a live route; Data & migration behind the host's
   stream and a negotiated import capability; host Diagnostics' Log detail and
-  both Shell cards, Terminal shell · New terminals and Host environment ·
+  both Shell cards, Terminal shell · New terminals and Variables ·
   After restart, which a host too old for the config RPC replaces with a
   notice; the bodies of Permissions' Judge, Rules, Activity and Allowed tabs,
   which a host that predates `autoJudge.get` / `autoPolicy.get` /
@@ -1033,10 +1033,12 @@ Account; the rest is the app itself.
   one, the client kind (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile
   app**, **Host**, or **Unknown client**), and **Signed out** on a revoked row.
   The next line joins the platform, **App** version and location with `·`, and
-  is absent when none of those are present. The timeline is **Created** {date
+  is absent when none of those are present. More than ten signed-in sessions get
+  a search box over those same words. The timeline is **Created** {date
   and time} · **Last seen** {relative}, **Signed out** {relative}, or **Signing
   out**. The icon is decorative. **Sign out** is on
-  each active row. **Sign out everywhere** follows them, and past sessions are
+  each active row. **Sign out everywhere** follows them (the header's **Go to
+  Sign out everywhere** scrolls to it and focuses it), and past sessions are
   folded under **Signed out · {count}** below it.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
@@ -1499,8 +1501,12 @@ shows the selected host's name alone when it is the sole known choice.
 Where Settings is available, **Manage hosts…** in the account menu opens
 Host Overview on Updates. Opening the menu requests no host lists.
 
-Environment picker names wrap in full. An outdated computer's row reads
-“Update to view these settings.” Its disabled state and Move sheet are unchanged.
+Environment picker rows use the short machine name, wrapped in full, with the
+muted short id only beside a name two computers share. The full name and the id
+both find a row. Computers that cannot be reached come last, in one group headed
+“Can't reach (n)” with no line under each name (`LocalPickerRow.away`). An
+outdated computer's row reads “Update to view these settings.” Its disabled
+state and Move sheet are unchanged.
 
 **Nothing in the host group is local-only any more.** Shell and Diagnostics
 carried a `requiresLocalHost` flag (dimmed rail rows, a `RequiresLocalHostNotice`
@@ -1963,10 +1969,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       and encodes other input as a query in native and streamed tabs. The
       preference is persisted and invalid or missing values fall back to
       Google.
-    - **Open browser tabs** names the effective browser destination, with
-      **Change**, which opens the **Browser tabs** row on Opening behavior
-      (anchor `opening-tiles-browser`). That row is the only writer
-      (`lib/settings/browser-tile-placement.ts`): selecting a destination
+    - **Open browser tabs** (anchor `browser-tile-placement`) sets the
+      effective browser destination. It is the **Browser tabs** row of Opening
+      behavior (anchor `opening-tiles-browser`) over the same control
+      (`controls/browser-tile-placement-select.tsx`): selecting a destination
       enables per-category placement while preserving other categories' current
       effective values.
   - **Agents** (anchor `browser-agents`, drawn by `BrowserSettingsSection`):
@@ -2155,7 +2161,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   notification with none focused, and the receiving window merges the row
   without a toast or chime. **Sound** is the per-kind picker
   (`notification-chime-select.tsx`, stored in `notificationChimeSounds`):
-  **None** first, then the sounds, and disabled while the row's switch is off. In the phone app the switch column is **Push**:
+  **None** first, then the sounds. It stays editable while the row's switch is
+  off, and the card's last line says a sound plays only while its kind is on. In the phone app the switch column is **Push**:
   the per-phone push mute (`usePushSeveritySwitches`), and there is no
   separate in-app switch - the same muted set also gates the toast while the
   app is in front, except while push is not on or the set has not loaded, when
@@ -2304,7 +2311,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     / "Same as code font") and selecting it stores `null`; typing a name
     absent from the list offers a "Use `<typed>`" item so unlisted/misdetected
     fonts, and non-desktop hosts (no enumerated list at all), still work. Each
-    option renders in its own typeface via inline `style={{ fontFamily }}`.
+    option writes its name in the app font, so a symbol font still has a
+    readable name, with an “Aa” sample in its own typeface at the end.
     When the value is `null` the trigger shows the default label muted; a
     ghost reset button (`RotateCcw`) occupies a permanently-reserved `size-7`
     gutter to the _left_ of the trigger and appears once a font is chosen. The
@@ -2441,10 +2449,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`regions/reading-placement.ts`). **Density** is Auto / Compact / Detailed
     in every placement, and its description says what Auto resolves to at the
     current spot (`densityDescription`).
-    The rows only the Detailed form reads sit under Density (U3) and stay in place, disabled with "Set Density to Detailed to use this." while the RESOLVED density is Compact: Reading style, Percent shows and Reset time under Usage limits, Metrics under the Resource monitor.
+    The rows only the Detailed form reads sit under Density (U3) and stay in place, disabled with "Set Density to Detailed to use this." while the RESOLVED density is Compact, and with "Set Location to Tab strip to use this." where the desktop status bar draws its one Usage button: Reading style, Percent shows and Reset time under Usage limits, Metrics under the Resource monitor.
     All three Usage limits rows sit one level under Density, side by side, though Percent shows also reads Reading style: rows nest one level only (`orderedRows`), and a second level for one row would cost every list and the row shell a depth they never otherwise need. Percent shows says what Bar changes in its note instead (U4).
     "Percent shows" is `amount` and "Reset time" is the `reset` switch.
-    **Reading style** (`readingStyle`: Bar, Percent, Bar and percent, Everything) is a pictured style row that applies in the phone layout's Detailed footer only, so on a wide window it is disabled, in the status bar as in a tab strip ("Applies on narrower windows, in the status bar.").
+    **Reading style** (`readingStyle`: Bar, Percent, Bar and percent, Everything) is a pictured style row, each card a sample reading, that applies in the phone layout's Detailed footer only, so on a wide window it is disabled, in the status bar as in a tab strip ("Applies on narrower windows, in the status bar.").
     Under Bar, Percent shows keeps working for the profiles running low and the tooltip, so it stays live with a note (U4).
     Metrics stays live under Compact while the readings on agent rows are on, with a note: the Compact monitor is CPU alone, but agent rows read the metrics picked here, all but RAM share (U2).
     While agent rows print, Metrics also stays live with the monitor Hidden: its rule answers `liveOutsideGate`, so the gate exception and the note come from one rule.
@@ -3690,7 +3698,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     The body is one card: the heading "Who reviews {provider}'s commands"
     with Auto mode's muted xs **Experimental** badge, then
     `ProviderJudgeSwitch` (`panels/permissions/provider-judge-switch.tsx`),
-    then an "All permission settings" link to Permissions ▸ Judge. The link
+    then an "Open judge settings" link to Permissions ▸ Judge. The link
     passes `hostId: null` because Settings is already scoped to the machine
     this tab shows. **This tab is the switch's only home.** Permissions ▸
     Judge used to mirror it in a "Providers with a built-in reviewer" card,
@@ -4698,7 +4706,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `permissions-default-permission-mode`; General's search vocabulary came
     with it and General keeps no alias). It is the only writer of
     `settingsStore.defaultPermission`.
-    - It is a radio group of cards, one per mode in `PERMISSION_PICKER_OPTIONS`.
+    - It is a group of cards, one per mode in `PERMISSION_PICKER_OPTIONS`, each
+      a toggle button and not a radio: a radio saves as an arrow key reaches it,
+      and this default is saved only by Enter, Space or a click.
       Every mode is offered: no harness or host was asked, so neither can rule
       one out. The description says it applies to this app only.
     - A new chat does not read only this row: a composer prefers the last mode
@@ -5256,8 +5266,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       chats nobody opened since it started); then "Still checking this host's
       conversations…" shows above the rows known so far. A failed first read
       shows "Couldn't read what's allowed on this host. Reopen Settings to try
-      again."; nothing allowed shows "Nothing is allowed without asking on this
-      host."
+      again."; nothing allowed shows "No saved approvals for this host. Auto
+      mode also uses built-in rules." with **View rules**, which opens the
+      Rules tab and is absent where the page has none.
     - **Columns** Action / Conversation / Allowed / Remove; the last two are
       fixed widths so they line up from row to row. On a phone the header is
       hidden, the cells stack, and "Allowed {time}" shares the last line with
@@ -5398,7 +5409,9 @@ min`): "Auto mode ran out of time on this, so it's asking you instead."
     `previewTierGroups` line is below 1.1.
   - **Test a model** (`routing-test-model.ts`, pure) computes the account and
     wait steps here, from the answering computer's `providers.list`; the tier
-    step is that computer's walk, with full access.
+    step is that computer's walk, with full access. The outcome leads: "Goes
+    to …", "Waits for the reset, up to …" or "Stops and notifies you". **Show
+    {tier} below** puts the tier it used in the editor.
   - **Read-only:** a team Viewer, and a team-owned computer
     (`source === "team"`). An unreadable saved policy
     (`storedPolicyUnreadable`) keeps its repair notice.
@@ -5581,7 +5594,7 @@ use-team-chat-auto-archive.ts`). The same controls as the account
     WSL earns a caption: PowerShell / Git Bash profile loading and cmd's plain
     Windows environment are expected behavior, so those selections (and all
     non-Windows hosts) render nothing, and the picker row top-aligns only
-    while the caption is shown. There is also a **`"Host environment ·
+    while the caption is shown. There is also a **`"Variables ·
 After restart"`** card with the shared inline `EnvOverrideEditor`
     (host-process scope only - set/unset mode, value edit, key rename, and
     staged add/remove; per-harness env lives in Settings → Providers). Existing
@@ -5952,7 +5965,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     active when a timestamp is present, and the Task association. Names wrap
     rather than truncating. On every width, including a narrow window and
     the installed phone app, one toolbar keeps the policy chips, select-all,
-    expand or collapse all, and Refresh on the action row, with
+    expand or collapse all, and an icon-only Refresh on the action row, with
     **Updated {ago}** beside Refresh (the stamp does not break mid-phrase).
     Search is its own row at every width, placeholder **Search repo, branch,
     path, PR, or Task**. Filter and sort share the row under search. A
@@ -7410,7 +7423,8 @@ level`, `Host log level` and the host's log tails described the selected host.
   the words "provenance"/"modeled"/"unpriced" never appear in UI - the wire
   still carries the full split for the tooltip). `servedBy: "local"` states
   the this-machine-only scope; a cloud-unavailable read renders a retryable
-  error card rather than silently falling back to local-looking data (the
+  error card, the page's only Retry, which also asks for the sandbox usage
+  again, rather than silently falling back to local-looking data (the
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).

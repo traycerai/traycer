@@ -102,7 +102,7 @@ describe("the page's tabs", () => {
     );
     const user = userEvent.setup();
 
-    await screen.findByText("Nothing here yet.");
+    await screen.findByText("No skills yet");
     await waitFor(() => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
@@ -191,7 +191,7 @@ describe("the groups of a pick", () => {
     },
   );
 
-  it("says nothing is here yet under an empty first group, and draws no Needs approval strip with nothing waiting", async () => {
+  it("says there are no skills yet under an empty first group, and draws no Needs approval strip with nothing waiting", async () => {
     mountSkillsPageForPick(
       shellWith([skillOn(TEAM_OWNER, "release-checklist", [RELEASE_TASK])]),
       TEAM_PICK,
@@ -199,8 +199,29 @@ describe("the groups of a pick", () => {
       shippedSkillsHandlers([]),
     );
 
-    expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
+    expect(await screen.findByText("No skills yet")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  });
+
+  it("does not claim an empty group is empty after a failed re-read", async () => {
+    const shell = shellWith([
+      skillOn(TEAM_OWNER, "release-checklist", [RELEASE_TASK]),
+    ]);
+    const { harness } = mountSkillsPageForPick(
+      shell,
+      TEAM_PICK,
+      "admin",
+      shippedSkillsHandlers([]),
+    );
+    await screen.findByText("No skills yet");
+
+    shell.failing.set("list", { kind: "no_response" });
+    await act(() => harness.queryClient.refetchQueries());
+
+    expect(
+      await screen.findByText("Couldn’t check for skills here."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No skills yet")).toBeNull();
   });
 
   it("picks a task from its sub-heading, and leaves Traycer's built-ins as plain words", async () => {

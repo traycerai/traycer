@@ -10,7 +10,13 @@ describe("HostOptionRow", () => {
     const host = hostScopeOptionFixture({ hostId: "host-a", name: "Host A" });
     const name = "Host A on the shared development team";
     const { getByText, container } = render(
-      <HostOptionRow host={host} choiceName={name} fullName={name} />,
+      <HostOptionRow
+        host={host}
+        choiceName={name}
+        fullName={name}
+        wrapName={false}
+        shortId={null}
+      />,
     );
 
     const label = getByText(name);

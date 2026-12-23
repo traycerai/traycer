@@ -388,9 +388,11 @@ function Breadcrumb(props: {
   readonly query: string;
 }): ReactNode {
   const { sectionLabel, entry } = props.result;
-  const parts = [sectionLabel, entry.group].filter(
-    (part): part is string => part !== null && part.length > 0,
-  );
+  const { group } = entry;
+  const parts =
+    group === null || group === "" || group === sectionLabel
+      ? [sectionLabel]
+      : [sectionLabel, group];
   return (
     <>
       {parts.map((part, index) => (

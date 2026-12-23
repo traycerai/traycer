@@ -184,6 +184,50 @@ describe("sessionImportWizardReducer - selection defaults as groups stream in", 
   });
 });
 
+describe("sessionImportWizardReducer - a cleared selection", () => {
+  const cleared: ReadonlyArray<SessionImportWizardAction> = [
+    {
+      kind: "scanGroupArrived",
+      group: group(folderLocation("/repo/a"), [
+        candidate({ nativeSessionId: "a1" }),
+      ]),
+    },
+    { kind: "selectionCleared" },
+  ];
+  const later: SessionImportWizardAction = {
+    kind: "scanGroupArrived",
+    group: group(folderLocation("/repo/b"), [
+      candidate({ nativeSessionId: "b1" }),
+    ]),
+  };
+
+  it("leaves a folder the same scan delivers later unticked", () => {
+    expect(applyActions([...cleared, later]).selected).toEqual(new Set());
+  });
+
+  it("does not reselect when a provider is switched off and on again", () => {
+    const state = applyActions([
+      ...cleared,
+      { kind: "providerScopeToggled", harness: "claude" },
+      { kind: "providerScopeToggled", harness: "claude" },
+    ]);
+
+    expect(state.selected).toEqual(new Set());
+  });
+
+  it("preselects again after a fresh scan", () => {
+    const state = applyActions([
+      ...cleared,
+      { kind: "scanRestarted", reason: "fresh" },
+      later,
+    ]);
+
+    expect(state.selected).toEqual(
+      new Set([sessionImportSelectionKey("claude", "b1")]),
+    );
+  });
+});
+
 describe("buildSessionImportView - disabled rows", () => {
   it("drops an arriving group that holds nothing but already-imported rows", () => {
     // The default view hides already_in_traycer rows. The reducer still keeps

@@ -446,6 +446,8 @@ export function SandboxResourcesSummary(props: {
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
+  /** Another Retry on the page reads this again too. */
+  readonly pageRetries: boolean;
 }): ReactNode {
   const labelId = useId();
   const [selected, setSelected] = useState("all");
@@ -515,9 +517,13 @@ export function SandboxResourcesSummary(props: {
         data={query.data ?? null}
         loading={query.isPending}
         unavailable={query.isError || query.data?.coverage === "unavailable"}
-        retry={() => {
-          void query.refetch();
-        }}
+        retry={
+          props.pageRetries
+            ? null
+            : () => {
+                void query.refetch();
+              }
+        }
         totals={active === "all"}
         layout="totals"
       />

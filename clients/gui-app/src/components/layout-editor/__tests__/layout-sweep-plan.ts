@@ -662,7 +662,12 @@ function displayEntries(
           },
         },
         covers: [`display:${region}`],
-        controls: [radioControl(region, display.ariaLabel, option.label)],
+        controls: [
+          // On or off is one switch; three states are a segmented control.
+          display.options === SHOWN_HIDDEN_OPTIONS
+            ? switchControl(region, display.ariaLabel)
+            : radioControl(region, display.ariaLabel, option.label),
+        ],
       }))
   );
 }
@@ -1372,9 +1377,7 @@ function providerEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
         },
       },
       covers: ["provider-display", "arrangement:hiddenProviders"],
-      controls: [
-        buttonControl(providerId, `${hidden ? "Show" : "Hide"} ${name}`),
-      ],
+      controls: [switchControl(providerId, `Show ${name}`)],
     });
   }
   return entries;

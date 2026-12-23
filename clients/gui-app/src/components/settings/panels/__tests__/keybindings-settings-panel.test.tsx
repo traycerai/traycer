@@ -619,13 +619,13 @@ describe("KeybindingsSettingsPanel - an unbound row", () => {
     renderPanel();
 
     screen
-      .getByRole("button", { name: "Add shortcut for Go to next unread" })
+      .getByRole("button", { name: "Add shortcut for Next unread item" })
       .focus();
     await user.keyboard("{Enter}");
 
     expect(
       screen.getByRole("button", {
-        name: "Recording a new shortcut for Go to next unread",
+        name: "Recording a new shortcut for Next unread item",
       }),
     ).toBeTruthy();
   });

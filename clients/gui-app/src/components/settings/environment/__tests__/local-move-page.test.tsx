@@ -269,7 +269,7 @@ describe("LocalMovePageOr", () => {
       within(page).getByTestId("host-settings-card-move-stopped").textContent,
     ).toBe("Moving stopped: it timed out. 1 item left.");
     expect(
-      within(page).queryByRole("button", { name: "Move to Personal" }),
+      within(page).queryByRole("button", { name: "Move to Personal…" }),
     ).toBeNull();
   });
 

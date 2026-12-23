@@ -20,8 +20,6 @@ export function NotificationChimeSelect(props: {
   readonly label: string;
   readonly eventType: NotificationChimeEventType;
   readonly sound: NotificationChimeSound;
-  /** The kind does not interrupt here, so it plays nothing. */
-  readonly silent: boolean;
   readonly setSoundForEvent: (
     eventType: NotificationChimeEventType,
     sound: NotificationChimeSound,
@@ -30,7 +28,6 @@ export function NotificationChimeSelect(props: {
   return (
     <Select
       value={props.sound}
-      disabled={props.silent}
       onValueChange={(next) => {
         if (!isNotificationChimeSound(next)) return;
         props.setSoundForEvent(props.eventType, next);

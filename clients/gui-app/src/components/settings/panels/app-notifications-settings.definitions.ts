@@ -14,7 +14,8 @@ export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
   page: {
     availableWhen: isSoundtrackRowAvailable,
     label: "Music",
-    description: "Music while you work.",
+    description:
+      "A soundtrack that plays while you work. Changes save automatically.",
     keywords: ["sound", "audio", "volume", "music"],
   },
   soundtrack: {
@@ -31,7 +32,7 @@ export const APP_NOTIFICATIONS = defineSettingsSection("app-notifications", {
     group: "soundtrack",
     search: { anchor: "sounds-soundtrack-music" },
     label: "Play music",
-    description: "Plays music while you work.",
+    description: null,
     availableWhen: isSoundtrackRowAvailable,
     keywords: ["soundtrack", "play"],
   },

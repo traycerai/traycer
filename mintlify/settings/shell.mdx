@@ -5,7 +5,7 @@ description: "Choose the shell a host uses for terminals and for finding your to
 
 **Shell** settings control how Traycer launches terminals, the host, and coding agents on a host. Shell is in the Host group of Settings, so it applies to the host selected in the [host picker](/settings#host-picker), including remote hosts.
 
-The page has two groups: **Terminal shell · New terminals** and **Host environment · After restart**. New terminals pick up shell changes immediately. Host environment changes apply when the host restarts.
+The page has two groups: **Terminal shell · New terminals** and **Variables · After restart**. New terminals pick up shell changes immediately. Variable changes apply when the host restarts.
 
 ## What The Shell Is Used For
 
@@ -55,11 +55,11 @@ Click **Re-detect shells** at the bottom of the list to scan the host again, for
 
 Startup flags affect terminals only. When the host reads your environment to find tools, it runs the shell with its own fixed flags.
 
-## Host Environment
+## Variables
 
-**Host environment · After restart** sets environment variables for the host process on the selected host. The host starts with the environment your shell produces, and these variables are applied on top of it. Everything the host launches, including agents, inherits them. Restart the host after changing them.
+**Variables · After restart** sets environment variables for the host process on the selected host. The host starts with the environment your shell produces, and these variables are applied on top of it. Everything the host launches, including agents, inherits them. Restart the host after changing them.
 
-Click **Add environment variable**, enter a **Name**, choose an action, and confirm:
+Click **Add a variable**, enter a **Name**, choose an action, and confirm:
 
 | Action | What it does |
 |---|---|

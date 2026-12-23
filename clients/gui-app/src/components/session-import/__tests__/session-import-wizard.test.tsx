@@ -928,8 +928,11 @@ describe("<SessionImportWizard />", () => {
 
     expect(screen.getAllByTestId("session-import-group")).toHaveLength(1);
     expect(screen.getByTestId("session-import-submit").textContent).toBe(
-      "Import 2 sessions",
+      "Import 2 sessions, 1 hidden",
     );
+    expect(
+      screen.getByTestId("session-import-selection-count").textContent,
+    ).toContain("1 hidden by your search");
 
     act(() => callbacks.onComplete(ZERO_TOTALS));
     fireEvent.change(screen.getByTestId("session-import-search"), {
@@ -938,11 +941,9 @@ describe("<SessionImportWizard />", () => {
     expect(
       screen.getByText("No sessions match “no matching session”"),
     ).toBeTruthy();
-    expect(
-      screen.getByTestId("session-import-selection-count").textContent,
-    ).toContain("2 outside this view");
+    expect(screen.queryByTestId("session-import-selection-count")).toBeNull();
     expect(screen.getByTestId("session-import-submit").textContent).toBe(
-      "Import 2 sessions",
+      "Import 2 hidden sessions",
     );
 
     fireEvent.change(screen.getByTestId("session-import-search"), {
@@ -950,6 +951,41 @@ describe("<SessionImportWizard />", () => {
     });
 
     expect(screen.getAllByTestId("session-import-group")).toHaveLength(2);
+  });
+
+  it("names the sessions a search hides on the Import button, and Clear all drops them and focuses the search", () => {
+    renderWizard(vi.fn());
+    act(() => {
+      requireCallbacks().onGroup(
+        folderGroup({
+          path: "/repo/a",
+          sessions: [
+            importableCandidate("claude", "s1", "Alpha one"),
+            importableCandidate("claude", "s2", "Alpha two"),
+            importableCandidate("claude", "s3", "Beta work"),
+          ],
+        }),
+      );
+      requireCallbacks().onComplete(ZERO_TOTALS);
+    });
+    const search = screen.getByTestId("session-import-search");
+    const submit = screen.getByTestId("session-import-submit");
+
+    fireEvent.change(search, { target: { value: "Alpha" } });
+    expect(submit.textContent).toBe("Import 3 sessions, 1 hidden");
+
+    fireEvent.change(search, { target: { value: "no matching session" } });
+    expect(submit.textContent).toBe("Import 3 hidden sessions");
+
+    const clear = screen.getByRole("button", { name: "Clear all 3" });
+    clear.focus();
+    fireEvent.click(clear);
+
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByTestId("session-import-submit").textContent).toBe(
+      "Import 0 sessions",
+    );
   });
 
   it("shows a pill per harness with live counts, and switching one off hides its group and drops it from the submission", () => {
@@ -1832,15 +1868,15 @@ describe("<SessionImportWizard /> on a phone", () => {
     expect(
       screen.getByText("No sessions match “no matching session”"),
     ).toBeTruthy();
-    expect(
-      screen.getByTestId("session-import-selection-count").textContent,
-    ).toContain("2 outside this view");
+    expect(screen.queryByTestId("session-import-selection-count")).toBeNull();
     expect(
       screen.queryByRole("checkbox", {
         name: "Select all available sessions shown",
       }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Import 2 sessions" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Import 2 hidden sessions" }),
+    );
     expect(startSessionImportRunMock.mock.calls[0][0].selections).toEqual([
       { harness: "claude", nativeSessionId: "s1" },
       { harness: "claude", nativeSessionId: "s2" },

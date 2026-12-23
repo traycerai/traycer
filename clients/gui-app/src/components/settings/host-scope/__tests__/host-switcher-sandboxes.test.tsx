@@ -494,3 +494,41 @@ describe("<HostSwitcher /> a sandbox no host row stands for", () => {
     ).toBeNull();
   });
 });
+
+describe("<HostSwitcher /> sandbox names", () => {
+  function sleeping(hostId: string, name: string): HostScopeOption {
+    return sandboxOption({
+      hostId,
+      name,
+      connectable: false,
+      sandbox: listed("suspended", false, false, hostId),
+    });
+  }
+
+  function wakeCues(hosts: readonly HostScopeOption[]): (string | null)[] {
+    renderSwitcher({
+      hosts,
+      selected: PERSONAL,
+      action: PICKER_ACTION,
+      intent: "bind",
+    });
+    const cues = hosts.map(
+      (host) =>
+        row(host.hostId).querySelector("[data-host-wake]")?.textContent ?? null,
+    );
+    cleanup();
+    return cues;
+  }
+
+  it("gives sleeping sandboxes whose names only shorten alike the lone row's wake cue", () => {
+    const [lone] = wakeCues([sleeping("sbx-a", "studio.lan")]);
+
+    expect(lone).not.toBeNull();
+    expect(
+      wakeCues([
+        sleeping("sbx-a", "studio.lan"),
+        sleeping("sbx-b", "studio.internal"),
+      ]),
+    ).toEqual([lone, lone]);
+  });
+});

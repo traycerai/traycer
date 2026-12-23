@@ -1385,22 +1385,19 @@ describe("<HostSwitcher /> rail introduction", () => {
 });
 
 describe("<HostSwitcher /> row names", () => {
-  it("draws short names, with a cue on the ones that would read alike", async () => {
-    const user = userEvent.setup();
-    const selected = hostScopeOptionFixture({
-      hostId: "aaaa1111",
-      name: "studio.lan",
-    });
-    const twin = hostScopeOptionFixture({
-      hostId: "bbbb2222",
-      name: "studio.internal",
-    });
+  function renderNamed(
+    names: ReadonlyArray<readonly [hostId: string, name: string]>,
+    onSelect: (hostId: string) => void,
+  ): void {
+    const hosts = names.map(([hostId, name]) =>
+      hostScopeOptionFixture({ hostId, name }),
+    );
     render(
       <TooltipProvider delayDuration={0}>
         <HostSwitcher
-          hosts={[selected, twin]}
-          selected={selected}
-          onSelect={() => undefined}
+          hosts={hosts}
+          selected={hosts[0]}
+          onSelect={onSelect}
           action={null}
           surface="rail"
           intent="view"
@@ -1418,20 +1415,91 @@ describe("<HostSwitcher /> row names", () => {
         />
       </TooltipProvider>,
     );
+    fireEvent.click(screen.getByRole("button", { name: /Settings host/ }));
+  }
 
-    await user.click(screen.getByRole("button", { name: /studio/ }));
-    const rowNames = screen.getAllByText("studio", {
-      selector: '[data-slot="host-choice-name"]',
-    });
-    expect(rowNames).toHaveLength(2);
-    const cues = [
-      ...document.querySelectorAll('[data-slot="host-choice-cue"]'),
-    ].map((cue) => cue.textContent);
-    expect(new Set(cues).size).toBe(2);
+  function option(hostId: string): HTMLElement {
+    return screen.getByTestId(`settings-host-switcher-option-${hostId}`);
+  }
 
-    await user.hover(rowNames[1]);
-    expect((await screen.findByRole("tooltip")).textContent).toMatch(
-      /^studio\.(lan|internal)$/,
+  function drawnName(hostId: string): HTMLElement {
+    const name = option(hostId).querySelector<HTMLElement>(
+      '[data-slot="host-choice-name"]',
     );
+    if (name === null) throw new Error("Expected a drawn host name");
+    return name;
+  }
+
+  it("draws the full, wrapping name where two different names shorten alike, and the short one otherwise", async () => {
+    const user = userEvent.setup();
+    renderNamed(
+      [
+        ["aaaa1111", "studio.lan"],
+        ["bbbb2222", "studio.internal"],
+        ["cccc3333", "solo.lan"],
+      ],
+      () => undefined,
+    );
+
+    expect(drawnName("aaaa1111").textContent).toBe("studio.lan");
+    expect(drawnName("bbbb2222").textContent).toBe("studio.internal");
+    expect(drawnName("aaaa1111").classList).not.toContain("truncate");
+    expect(drawnName("bbbb2222").classList).not.toContain("truncate");
+    expect(drawnName("cccc3333").textContent).toBe("solo");
+    expect(drawnName("cccc3333").getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByRole("option", { name: /solo\.lan/ })).toBe(
+      option("cccc3333"),
+    );
+
+    await user.hover(drawnName("cccc3333"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("solo.lan");
   });
+
+  it("keeps the short name and an uncut cue for hosts with the same full name", () => {
+    renderNamed(
+      [
+        ["aaaa1111", "studio.lan"],
+        ["bbbb2222", "studio.lan"],
+      ],
+      () => undefined,
+    );
+
+    expect(drawnName("aaaa1111").textContent).toBe("studio");
+    expect(drawnName("bbbb2222").textContent).toBe("studio");
+    const cues = ["aaaa1111", "bbbb2222"].map((hostId) =>
+      option(hostId).querySelector('[data-slot="host-choice-cue"]'),
+    );
+    expect(new Set(cues.map((cue) => cue?.textContent)).size).toBe(2);
+    for (const cue of cues) expect(cue?.classList).not.toContain("truncate");
+  });
+
+  it.each(["click", "Enter"] as const)(
+    "picks the host of the named row by %s",
+    async (gesture) => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn<(hostId: string) => void>();
+      renderNamed(
+        [
+          ["aaaa1111", "studio.lan"],
+          ["bbbb2222", "studio.internal"],
+        ],
+        onSelect,
+      );
+      const target = screen.getByRole("option", { name: /studio\.internal/ });
+
+      if (gesture === "click") {
+        await user.click(target);
+      } else {
+        const list = screen.getByRole("listbox", { name: "Hosts" });
+        list.focus();
+        await user.keyboard("{Home}");
+        if (list.getAttribute("aria-activedescendant") !== target.id)
+          await user.keyboard("{ArrowDown}");
+        expect(list.getAttribute("aria-activedescendant")).toBe(target.id);
+        await user.keyboard("{Enter}");
+      }
+
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("bbbb2222");
+    },
+  );
 });

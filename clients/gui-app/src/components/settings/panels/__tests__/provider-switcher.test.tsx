@@ -128,6 +128,24 @@ describe("<ProviderSwitcher />", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("says no providers are left when a status filter alone empties the list", () => {
+    render(
+      <ProviderSwitcher
+        rows={ROWS.filter((row) => row.enabled)}
+        providerId="codex"
+        onSelect={vi.fn()}
+        statusFilter
+      />,
+    );
+    openProviderSwitcher();
+
+    fireEvent.click(screen.getByRole("button", { name: "Disabled" }));
+
+    expect(
+      screen.getAllByRole("status").map((status) => status.textContent),
+    ).toContain("0 providers");
+  });
+
   it("counts what a search or a status filter left, and nothing otherwise", () => {
     renderSwitcher(true);
     openProviderSwitcher();

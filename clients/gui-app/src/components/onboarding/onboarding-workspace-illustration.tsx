@@ -280,9 +280,7 @@ function DioramaChapterStrip(props: {
                 className="diorama-chapter-fill"
               />
             </span>
-            <span className="diorama-chapter-label">
-              {index + 1} {entry.label}
-            </span>
+            <span className="diorama-chapter-label">{entry.label}</span>
             <span className="diorama-chapter-caption">{entry.caption}</span>
           </button>
         );

@@ -13144,11 +13144,11 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
 
     expect(phoneProviderButton("claude-code")).toBeDefined();
     const hiddenSection = screen.getByRole("combobox", { name: "Section" });
-    expect(hiddenSection.closest('[class*="max-md:hidden"]')).not.toBeNull();
+    expect(hiddenSection.closest(".hidden")).not.toBeNull();
 
     fireEvent.click(phoneProviderButton("claude-code"));
     const section = screen.getByRole("combobox", { name: "Section" });
-    expect(section.closest('[class*="max-md:hidden"]')).toBeNull();
+    expect(section.closest(".hidden")).toBeNull();
 
     openSectionPicker();
 

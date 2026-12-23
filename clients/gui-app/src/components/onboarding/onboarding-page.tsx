@@ -980,7 +980,7 @@ function TourStepper(props: {
             {index < props.activeIndex ? (
               <button
                 type="button"
-                className="rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="rounded-sm transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 onClick={() => props.onBackTo(index)}
               >
                 {name}

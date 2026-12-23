@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ExternalLink, Pin } from "lucide-react";
 import { MatchedText } from "@/components/matched-text";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -28,6 +30,7 @@ import {
   patchHistorySearch,
 } from "@/lib/history-search";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
+import { basenameOfPath } from "@/lib/path";
 import { formatRelativeTimestamp } from "@/lib/relative-time";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -74,7 +77,15 @@ export function OpenEpicInNewWindowDialog(
   // A row can be picked only while it answers what is typed now: the text waits
   // out a debounce, and the last search's rows stand in while the next loads.
   const answersSearch = search.trim() === query && !isPlaceholderData;
-  const rows = buildOpenEpicRows(tasks);
+  const openEpicIds = useEpicCanvasStore(
+    useShallow((state) =>
+      state.openTabOrder.flatMap((tabId) => {
+        const tab = state.tabsById[tabId];
+        return tab === undefined ? [] : [tab.epicId];
+      }),
+    ),
+  );
+  const rows = buildOpenEpicRows(tasks, openEpicIds);
   const refreshEpics = useCallback(async () => {
     await refetch();
   }, [refetch]);
@@ -171,6 +182,10 @@ interface OpenEpicPickerRow {
   readonly initialUserPrompt: string;
   readonly updatedAt: number;
   readonly pinned: boolean;
+  /** Its repositories, else its folders, by name; empty with neither. */
+  readonly place: string;
+  /** Open as a tab in this window already. */
+  readonly open: boolean;
 }
 
 interface OpenEpicPickerBodyProps {
@@ -299,16 +314,28 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
           onSelect={() => props.onSelect(row)}
         >
           {row.pinned ? <Pin aria-label="Pinned" className="size-3.5" /> : null}
-          <span className="min-w-0 flex-1 truncate">
-            <MatchedText
-              text={epicDisplayTitle({
-                title: row.title,
-                initialUserPrompt: row.initialUserPrompt,
-              })}
-              query={props.query}
-              part={null}
-            />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate">
+              <MatchedText
+                text={epicDisplayTitle({
+                  title: row.title,
+                  initialUserPrompt: row.initialUserPrompt,
+                })}
+                query={props.query}
+                part={null}
+              />
+            </span>
+            {row.place === "" ? null : (
+              <span className="truncate text-ui-xs text-muted-foreground">
+                {row.place}
+              </span>
+            )}
           </span>
+          {row.open ? (
+            <Badge variant="muted" size="sm">
+              Open
+            </Badge>
+          ) : null}
           <span className="shrink-0 text-ui-xs text-muted-foreground">
             {formatRelativeTimestamp(row.updatedAt, now)}
           </span>
@@ -365,10 +392,22 @@ function openEpicPickerBodyState(input: {
   };
 }
 
+/** Tells apart tasks that share a title. */
+function taskPlace(task: HistoryListedTask): string {
+  const repos =
+    task.epic?.repos.flatMap((repo) => repo.repoIdentifier?.repo ?? []) ?? [];
+  const folders =
+    task.epic?.workspaces.map(({ workspacePath }) =>
+      basenameOfPath(workspacePath),
+    ) ?? [];
+  return [...new Set(repos.length > 0 ? repos : folders)].join(", ");
+}
+
 function buildOpenEpicRows(
   tasks: ReadonlyArray<HistoryListedTask>,
+  openEpicIds: readonly string[],
 ): readonly OpenEpicPickerRow[] {
-  return tasks.flatMap((task) => {
+  const rows = tasks.flatMap((task) => {
     const light = task.epic?.light;
     if (light === null || light === undefined) return [];
     return [
@@ -381,7 +420,14 @@ function buildOpenEpicRows(
         initialUserPrompt: light.initialUserPrompt,
         updatedAt: light.updatedAt,
         pinned: task.pinned === true,
+        place: taskPlace(task),
+        open: openEpicIds.includes(light.id),
       },
     ];
   });
+  // By the date each row shows, pins first: the server's own order can follow
+  // a date the row does not.
+  return rows.sort(
+    (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+  );
 }

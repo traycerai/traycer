@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Bug, Lightbulb, X } from "lucide-react";
+import { Bug, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   queryOptions,
@@ -125,7 +125,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/agents": "Settings - Agents",
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",
-  "/settings/app-notifications": "Settings - Sounds",
+  "/settings/app-notifications": "Settings - Music",
   "/settings/appearance": "Settings - Appearance",
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
@@ -187,7 +187,7 @@ function humanRouteLabel(template: string): string {
 
 const CURRENT_LOCATION_VALUE = "__current__";
 const LOCATION_OPTIONS = [
-  "Bot, thread or worker",
+  "Bot or thread",
   "Terminal",
   "Task canvas",
   "Settings",
@@ -869,7 +869,6 @@ export function ReportIssueDialog(
       <DialogContent className="flex max-h-[min(90vh,48rem)] w-full flex-col sm:max-w-2xl">
         <ReportIssueDialogHeader
           screen={screen}
-          type={form.type}
           hasErrorEnvelope={hasErrorEnvelope}
           isDeliveryUnavailable={isDeliveryUnavailable}
           preparationIsError={freezeEvidenceIsError}
@@ -960,13 +959,11 @@ export function ReportIssueDialog(
 
 function ReportIssueDialogHeader({
   screen,
-  type,
   hasErrorEnvelope,
   isDeliveryUnavailable,
   preparationIsError,
 }: {
   readonly screen: ReportIssueScreen;
-  readonly type: DesktopReportType;
   readonly hasErrorEnvelope: boolean;
   readonly isDeliveryUnavailable: boolean;
   readonly preparationIsError: boolean;
@@ -1002,13 +999,11 @@ function ReportIssueDialogHeader({
       </DialogHeader>
     );
   }
-  // A report that carries an error is about that error, whatever its type.
-  const idea = type === "idea" && !hasErrorEnvelope;
   return (
     <DialogHeader>
       <DialogTitle className="flex items-center gap-2">
-        {idea ? <Lightbulb className="size-4" /> : <Bug className="size-4" />}
-        {idea ? "Share an idea" : "Report an issue"}
+        <Bug className="size-4" />
+        Report an issue
       </DialogTitle>
       <DialogDescription>
         {captureDescriptionCopy(
@@ -1471,8 +1466,8 @@ function IntentFieldHint({
     if (!hasErrorEnvelope) {
       hint =
         type === "bug"
-          ? "You can add a description or screenshot, or choose where the bug happened."
-          : "You can add a description or screenshot.";
+          ? "Describe what happened so others can reproduce it, or add a screenshot."
+          : "Describe it in your own words, or add a screenshot.";
     }
     return <p className="text-ui-xs text-muted-foreground">{hint}</p>;
   }
@@ -1848,7 +1843,7 @@ function AttachmentSection({
         )}
       >
         {canAddMore
-          ? `Paste or drop screenshots (up to ${MAX_REPORT_IMAGES}, kept private)`
+          ? `Click, paste or drop up to ${MAX_REPORT_IMAGES} screenshots`
           : `${MAX_REPORT_IMAGES} screenshots attached`}
       </div>
       {isIngesting ? (

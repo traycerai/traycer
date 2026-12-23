@@ -80,7 +80,7 @@ export function SettingsRow(props: SettingsRowProps) {
           SETTINGS_ROW_STACK.label,
         )}
       >
-        <div className="font-medium text-foreground">
+        <div className="text-ui font-medium text-foreground">
           {row.label}
           {badged ? (
             <>

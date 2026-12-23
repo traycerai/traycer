@@ -175,9 +175,12 @@ function useActiveRowInView(
     const covered =
       switcher !== null &&
       row.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING;
-    const bottom = covered
-      ? switcher.getBoundingClientRect().top
-      : paneBox.bottom;
+    // The rail's own scroll padding, not the switcher's box: with the list
+    // scrolled past it, the switcher is above the pane until this scroll.
+    const inset = covered
+      ? Number.parseFloat(getComputedStyle(pane).scrollPaddingBottom)
+      : 0;
+    const bottom = paneBox.bottom - (Number.isNaN(inset) ? 0 : inset);
     if (rowBox.top >= paneBox.top && rowBox.bottom <= bottom) return;
     // Centered in what is left uncovered.
     pane.scrollBy({

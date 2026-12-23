@@ -311,6 +311,50 @@ describe("<DevicesSessionsPanel />", () => {
     expect(screen.getByText("MacBook Pro")).toBeTruthy();
   });
 
+  it("moves focus to Sign out everywhere from the list header without revoking", () => {
+    render(<DevicesSessionsPanel />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Go to Sign out everywhere" }),
+    );
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    expect(revokeAllMutateAsync).not.toHaveBeenCalled();
+    expect(revokeMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("offers a search past 10 sessions, filtering by place and clearing a search with no match", () => {
+    const sessions = Array.from({ length: 11 }, (_, index) =>
+      makeSession({
+        familyId: `family-${index}`,
+        location: index === 3 ? "Lisbon" : "San Francisco",
+      }),
+    );
+    const searchbox = () =>
+      screen.queryByRole("searchbox", { name: "Search sessions" });
+    const rows = () => screen.queryAllByText("MacBook Pro");
+    sessionsState.sessions = sessions.slice(0, 10);
+    render(<DevicesSessionsPanel />);
+    expect(searchbox()).toBeNull();
+    cleanup();
+
+    sessionsState.sessions = sessions;
+    render(<DevicesSessionsPanel />);
+    const search = screen.getByRole("searchbox", { name: "Search sessions" });
+
+    fireEvent.change(search, { target: { value: "lisbon" } });
+    expect(rows()).toHaveLength(1);
+
+    fireEvent.change(search, { target: { value: "no such place" } });
+    expect(rows()).toHaveLength(0);
+    expect(screen.getByText(/No sessions match/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(rows()).toHaveLength(11);
+  });
+
   it("restores the client-list sentence under Signed-in sessions", () => {
     render(<DevicesSessionsPanel />);
 

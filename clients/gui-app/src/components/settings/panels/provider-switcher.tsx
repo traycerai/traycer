@@ -126,9 +126,10 @@ export function ProviderSwitcher(props: {
               />
             </div>
           ) : null}
-          {/* An empty list says so itself. */}
+          {/* A typed search that finds nothing says so itself, below. */}
           <p role="status" className="sr-only">
-            {isProviderRailViewActive(view) && listed.length > 0
+            {isProviderRailViewActive(view) &&
+            (listed.length > 0 || view.query.trim() === "")
               ? `${String(listed.length)} ${listed.length === 1 ? "provider" : "providers"}`
               : null}
           </p>

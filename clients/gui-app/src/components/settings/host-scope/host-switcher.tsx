@@ -37,7 +37,10 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
-import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
+import {
+  HostOptionRow,
+  HostShortId,
+} from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   hostOptionStatusWord,
@@ -61,6 +64,7 @@ import {
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
 import { shortMachineName } from "@/lib/host/short-machine-name";
+import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 
 /**
  * The trigger's accessible name. A `view` surface keeps the wording it has had
@@ -383,6 +387,7 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
         <PickerPopover open={open} onOpenChange={setOpen}>
           <HostSwitcherTrigger
             intent={props.intent}
+            hosts={props.hosts}
             selected={selected}
             disabled={props.disabled}
             surfaceKind={props.surface}
@@ -716,6 +721,8 @@ function HostSwitcherMenu(
         .join(" · "),
     };
   });
+  const fullyNamed = hostsNeedingFullName(choices);
+  const shortIds = buildShortHostIds(choices);
   const unavailable = unavailableSelection(props, selectedId, byId);
   const [lifetime] = useState(captureAccountWriteLifetime);
   const choose = (hostId: string): void => {
@@ -770,8 +777,18 @@ function HostSwitcherMenu(
           return row ? (
             <HostOptionRow
               host={row.host}
-              choiceName={shortMachineName(choice.name)}
+              choiceName={
+                fullyNamed.has(choice.hostId)
+                  ? choice.name
+                  : shortMachineName(choice.name)
+              }
               fullName={choice.name}
+              wrapName={fullyNamed.has(choice.hostId)}
+              shortId={
+                choice.kind === "computer"
+                  ? twinShortId(shortIds, choice.hostId)
+                  : null
+              }
             />
           ) : null;
         }}
@@ -790,6 +807,39 @@ function HostSwitcherMenu(
       />
     </>
   );
+}
+
+/**
+ * Hosts whose short name another one also has while their full names differ.
+ * Read off every permitted row, so typing never renames one. Hosts with the
+ * same full name are told apart by the list's own cues.
+ */
+function hostsNeedingFullName(
+  choices: readonly HostChoice[],
+): ReadonlySet<string> {
+  const byShortName = Map.groupBy(choices, (choice) =>
+    shortMachineName(choice.name).toLowerCase(),
+  );
+  return new Set(
+    [...byShortName.values()]
+      .filter(
+        (group) =>
+          new Set(group.map((choice) => choice.name.toLowerCase())).size > 1,
+      )
+      .flatMap((group) => group.map((choice) => choice.hostId)),
+  );
+}
+
+/** A host's short id, where another host has its full name; else `null`. */
+function twinShortId(
+  shortIds: ReadonlyMap<
+    string,
+    { readonly shortId: string; readonly isDuplicateName: boolean }
+  >,
+  hostId: string,
+): string | null {
+  const id = shortIds.get(hostId);
+  return id?.isDuplicateName === true ? id.shortId : null;
 }
 
 /**
@@ -884,6 +934,7 @@ function useHostSwitcherTriggerTooltip(
 
 function HostSwitcherTrigger(props: {
   readonly intent: HostPickIntent;
+  readonly hosts: HostSwitcherProps["hosts"];
   readonly selected: HostScopeOption | null;
   readonly disabled: boolean;
   readonly surfaceKind: HostSwitcherSurface;
@@ -891,6 +942,12 @@ function HostSwitcherTrigger(props: {
   readonly composer: HostSwitcherComposerMode | null;
 }): ReactNode {
   const { selected } = props;
+  const selectedShortId =
+    selected === null ||
+    selected.sandbox !== null ||
+    (props.composer !== null && props.composer.stagedLabel !== null)
+      ? null
+      : twinShortId(buildShortHostIds(props.hosts), selected.hostId);
   const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
   const triggerStatus = text.status;
   const nameRef = useRef<HTMLSpanElement>(null);
@@ -948,6 +1005,7 @@ function HostSwitcherTrigger(props: {
             >
               {text.shown}
             </span>
+            <HostShortId shortId={selectedShortId} />
             {triggerStatus === null ? null : (
               <span className="flex shrink-0 items-center gap-2 text-ui-xs whitespace-nowrap text-muted-foreground">
                 <span data-testid="settings-host-switcher-status">

@@ -7,12 +7,8 @@ import { BROWSER } from "@/components/settings/panels/browser-settings.definitio
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsRow } from "@/components/settings/settings-row";
-import { Button } from "@/components/ui/button";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import {
-  BROWSER_TILE_PLACEMENT_LABELS,
-  effectiveBrowserPlacement,
-} from "@/lib/settings/browser-tile-placement";
+import { BrowserTilePlacementSelect } from "@/components/settings/controls/browser-tile-placement-select";
+import { SINGLE_TILE_VIEWPORT_NOTE } from "@/lib/settings/browser-tile-placement";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -27,7 +23,7 @@ import { BrowserSettingsSection } from "@/components/settings/browser-settings-s
 import { EnumSelect } from "@/components/settings/settings-enum-select";
 
 const AGENT_TAB_SURFACING_LABELS: Record<AgentTabSurfacing, string> = {
-  surface: "Like any browser tile",
+  surface: "Open as a tile",
   off: "Leave in the sidebar",
 };
 
@@ -38,11 +34,9 @@ function trackBrowserSetting(setting: AnalyticsSetting): void {
 export function BrowserSettingsPanel(): ReactNode {
   const searchEngine = useSettingsStore((s) => s.browserSearchEngine);
   const setSearchEngine = useSettingsStore((s) => s.setBrowserSearchEngine);
-  const tilePlacement = useSettingsStore((s) => s.tilePlacement);
   const agentTabSurfacing = useSettingsStore((s) => s.agentTabSurfacing);
   const setAgentTabSurfacing = useSettingsStore((s) => s.setAgentTabSurfacing);
   const compact = useSettingsDensity() === "compact";
-  const browserPlacement = effectiveBrowserPlacement(tilePlacement);
   const singleTileViewport = useIsMobileViewport();
 
   return (
@@ -76,22 +70,12 @@ export function BrowserSettingsPanel(): ReactNode {
           />
           <SettingsRow
             row={BROWSER.definitions.tileBrowser}
-            // A narrow window shows one tile at a time, so no placement holds.
-            status={
-              singleTileViewport
-                ? "Set in Opening behavior."
-                : `${BROWSER_TILE_PLACEMENT_LABELS[browserPlacement]}. Set in Opening behavior.`
-            }
+            status={singleTileViewport ? SINGLE_TILE_VIEWPORT_NOTE : undefined}
             control={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="Change where browser tabs open"
-                onClick={() => navigateToSettingsSection("opening-behavior")}
-              >
-                Change
-              </Button>
+              <BrowserTilePlacementSelect
+                page="browser"
+                ariaLabel="Open browser tabs"
+              />
             }
           />
         </SettingsGroup>

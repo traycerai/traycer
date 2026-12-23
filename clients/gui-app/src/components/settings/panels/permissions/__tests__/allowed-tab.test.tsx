@@ -188,13 +188,14 @@ interface PageOptions {
   readonly negotiated: ReadonlyArray<string>;
   readonly list: () => Promise<PermissionAllowsListResponse>;
   readonly remove: () => Promise<PermissionAllowsRemoveResponse>;
+  readonly onViewRules: (() => void) | null;
 }
 
 function renderPage(options: PageOptions): Page {
   const tree = (client: QueryClient, host: MockRunnerHost): ReactNode => (
     <QueryClientProvider client={client}>
       <RunnerHostProvider runnerHost={host}>
-        <AllowedTab />
+        <AllowedTab onViewRules={options.onViewRules} />
       </RunnerHostProvider>
     </QueryClientProvider>
   );
@@ -263,6 +264,7 @@ function renderWith(
     negotiated: BOTH_METHODS,
     list: () => Promise.resolve(answer(allows, complete)),
     remove,
+    onViewRules: null,
   });
 }
 
@@ -306,6 +308,7 @@ describe("<AllowedTab />", () => {
       negotiated: [],
       list: () => Promise.resolve(answer([], true)),
       remove: neverRemoved,
+      onViewRules: null,
     });
 
     const line = await screen.findByTestId("auto-mode-unsupported");
@@ -320,6 +323,7 @@ describe("<AllowedTab />", () => {
       negotiated: BOTH_METHODS,
       list: () => Promise.reject(failure("permissionAllows.list")),
       remove: neverRemoved,
+      onViewRules: null,
     });
 
     expect(
@@ -330,16 +334,31 @@ describe("<AllowedTab />", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("says nothing is allowed, with no table, when the complete list is empty", async () => {
+  it("says there are no saved approvals, with no table and no button without a Rules tab", async () => {
     renderWith([], true, neverRemoved);
 
     expect(
       await screen.findByText(
-        "Nothing is allowed without asking on this host.",
+        "No saved approvals for this host. Auto mode also uses built-in rules.",
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText(/Still checking/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "View rules" })).toBeNull();
+  });
+
+  it("opens the rules from the empty list", async () => {
+    const onViewRules = vi.fn();
+    renderPage({
+      negotiated: BOTH_METHODS,
+      list: () => Promise.resolve(answer([], true)),
+      remove: neverRemoved,
+      onViewRules,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "View rules" }));
+
+    expect(onViewRules).toHaveBeenCalledOnce();
   });
 
   it("keeps re-reading while the host is still filling, and stops once it says complete", async () => {
@@ -357,6 +376,7 @@ describe("<AllowedTab />", () => {
       negotiated: BOTH_METHODS,
       list: () => Promise.resolve(reads[next++]),
       remove: neverRemoved,
+      onViewRules: null,
     });
 
     await advance(0);
@@ -390,6 +410,7 @@ describe("<AllowedTab />", () => {
           ? Promise.resolve(answer([allow({})], true))
           : second.promise,
       remove: neverRemoved,
+      onViewRules: null,
     });
     expect(await screen.findByText("git push origin main")).toBeTruthy();
 
@@ -403,7 +424,7 @@ describe("<AllowedTab />", () => {
     });
     expect(
       await screen.findByText(
-        "Nothing is allowed without asking on this host.",
+        "No saved approvals for this host. Auto mode also uses built-in rules.",
       ),
     ).toBeTruthy();
   });
@@ -419,6 +440,7 @@ describe("<AllowedTab />", () => {
           ? Promise.resolve(answer([], false))
           : Promise.reject(failure("permissionAllows.list")),
       remove: neverRemoved,
+      onViewRules: null,
     });
 
     await advance(0);
@@ -440,6 +462,7 @@ describe("<AllowedTab />", () => {
           ? Promise.resolve(answer([allow({ requestId: "req-a" })], false))
           : Promise.reject(failure("permissionAllows.list")),
       remove: neverRemoved,
+      onViewRules: null,
     });
 
     await advance(0);
@@ -659,6 +682,7 @@ describe("<AllowedTab />", () => {
         negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(remaining, true)),
         remove: () => removeCall.promise,
+        onViewRules: null,
       });
       const button = await screen.findByRole("button", {
         name: "Remove: rm -rf build",
@@ -703,6 +727,7 @@ describe("<AllowedTab />", () => {
         negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(twoRows(), true)),
         remove: () => Promise.resolve({ removed: false }),
+        onViewRules: null,
       });
       const button = await screen.findByRole("button", {
         name: "Remove: rm -rf build",
@@ -744,6 +769,7 @@ describe("<AllowedTab />", () => {
         negotiated: ["permissionAllows.list"],
         list: () => Promise.resolve(answer(twoRows(), true)),
         remove: neverRemoved,
+        onViewRules: null,
       });
 
       const button = await screen.findByRole("button", {
@@ -768,6 +794,7 @@ describe("<AllowedTab />", () => {
           remaining = [allow({})];
           return Promise.resolve({ removed: true });
         },
+        onViewRules: null,
       });
 
       fireEvent.click(
@@ -798,6 +825,7 @@ describe("<AllowedTab />", () => {
             ),
           ),
         remove: () => Promise.resolve({ removed: true }),
+        onViewRules: null,
       });
 
       fireEvent.click(
@@ -813,6 +841,7 @@ describe("<AllowedTab />", () => {
         negotiated: ["permissionAllows.list", "permissionAllows.remove"],
         list: () => Promise.resolve(answer([rule({}), allow({})], true)),
         remove: neverRemoved,
+        onViewRules: null,
       });
 
       expect(
@@ -831,6 +860,7 @@ describe("<AllowedTab />", () => {
         negotiated: BOTH_METHODS,
         list: () => Promise.resolve(answer(twoRows(), true)),
         remove: () => Promise.reject(failure("permissionAllows.remove")),
+        onViewRules: null,
       });
 
       fireEvent.click(
@@ -862,6 +892,7 @@ describe("<AllowedTab />", () => {
           remaining = [];
           return Promise.reject(failure("permissionAllows.removeRule"));
         },
+        onViewRules: null,
       });
 
       fireEvent.click(

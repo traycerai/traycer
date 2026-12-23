@@ -154,7 +154,7 @@ describe("the Record session row", () => {
     vi.stubGlobal("runnerHost", host);
     renderSection();
 
-    expect(screen.getByRole("switch", { name: "Music" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Play music" })).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Record session" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Quality" })).toBeNull();
   });

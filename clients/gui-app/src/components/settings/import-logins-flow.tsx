@@ -247,7 +247,7 @@ function PickStep(props: {
                 // The heading carries the browser visually; the row's own
                 // name keeps it so a screen reader does not hear "Default".
                 aria-label={`${BROWSER_LABELS[group.browser]} · ${source.profileLabel}`}
-                className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-3 py-2 text-left hover:bg-foreground/8 focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-3 py-2 text-left hover:bg-foreground/8 focus-visible:bg-foreground/8 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 onClick={() => {
                   props.onPick(source);
                 }}

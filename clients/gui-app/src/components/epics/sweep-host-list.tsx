@@ -189,6 +189,8 @@ const SweepHostRow = memo(function SweepHostRow(props: {
           host={props.row.host}
           choiceName={props.name}
           fullName={props.name}
+          wrapName={false}
+          shortId={null}
         />
       </span>
       {props.row.isDefault ? (

@@ -3,6 +3,7 @@ import {
   useId,
   useMemo,
   useRef,
+  type RefObject,
   useState,
   type ReactNode,
 } from "react";
@@ -188,6 +189,7 @@ export function SessionImportWizard(props: {
   }, [hostId]);
 
   const { state, dispatch } = scan;
+  const searchRef = useRef<HTMLInputElement>(null);
   const view = useMemo(() => buildSessionImportView(state), [state]);
   const taskRows = useMemo(
     () =>
@@ -262,6 +264,7 @@ export function SessionImportWizard(props: {
       dispatch({ kind: "providerScopeToggled", harness }),
     onScanWindowChange: (window: SessionImportScanWindow) =>
       dispatch({ kind: "windowChanged", window }),
+    searchRef,
   };
 
   // Hoisted so the two shapes read as one choice rather than a ternary
@@ -419,7 +422,11 @@ export function SessionImportWizard(props: {
         canSubmit={canSubmit}
         checkingStatus={checkingStatus}
         secondaryAction={secondaryAction}
-        onClearSelection={() => dispatch({ kind: "selectionCleared" })}
+        onClearSelection={() => {
+          dispatch({ kind: "selectionCleared" });
+          // The button goes with the note it sits in.
+          searchRef.current?.focus();
+        }}
         onSubmit={submit}
       />
     </div>
@@ -470,12 +477,7 @@ function SessionImportEmptyState(props: {
         <p>{message}</p>
       )}
       {state.scanWindow !== null && state.phase !== "failed" ? (
-        <Button
-          variant="outline"
-          size="sm"
-          className="mt-2"
-          onClick={props.onSearchAllTime}
-        >
+        <Button variant="outline" size="xs" onClick={props.onSearchAllTime}>
           Look in all time
         </Button>
       ) : null}
@@ -516,6 +518,8 @@ interface SessionImportFilterProps {
   readonly onQueryChange: (query: string) => void;
   readonly onToggleProvider: (harness: GuiHarnessId) => void;
   readonly onScanWindowChange: (window: SessionImportScanWindow) => void;
+  /** The search field, wherever this shape draws it. */
+  readonly searchRef: RefObject<HTMLInputElement | null>;
 }
 
 /**
@@ -579,7 +583,7 @@ function selectedOfSelectableLabel(
   if (view.selectableSessions === 0 && view.selectedCount === 0) return null;
   const label = `${view.selectedCount.toLocaleString()} of ${view.selectableSessions.toLocaleString()} selected`;
   const outside = view.selectedCount - view.visibleSelectedCount;
-  return outside > 0 ? `${label} · ${outside} outside this view` : label;
+  return outside > 0 ? `${label} · ${outside} hidden by your search` : label;
 }
 
 /**
@@ -598,6 +602,7 @@ function SessionImportFilters(
     onQueryChange,
     onToggleProvider,
     onScanWindowChange,
+    searchRef,
   } = props;
   return (
     <div
@@ -617,6 +622,7 @@ function SessionImportFilters(
             )}
           />
           <Input
+            ref={searchRef}
             type="search"
             value={query}
             aria-label="Search work"
@@ -627,8 +633,6 @@ function SessionImportFilters(
             size="sm"
           />
         </div>
-      </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {/* Rendered even before the first group lands: on an empty result the
             window picker is the one control that can bring older work in. */}
         <ScanWindowSelect
@@ -636,6 +640,8 @@ function SessionImportFilters(
           scanWindow={scanWindow}
           onChange={onScanWindowChange}
         />
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {providers.map((provider) => (
           <ProviderPill
             key={provider.harness}
@@ -702,6 +708,7 @@ function SessionImportPhoneToolbar(
           query={query}
           onQueryChange={onQueryChange}
           onCollapse={() => setSearchOpen(false)}
+          fieldRef={props.searchRef}
         />
       ) : null}
     </div>
@@ -722,12 +729,12 @@ function SessionImportPhoneSearch(props: {
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
   readonly onCollapse: () => void;
+  readonly fieldRef: RefObject<HTMLInputElement | null>;
 }) {
-  const { tone, query, onQueryChange, onCollapse } = props;
-  const fieldRef = useRef<HTMLInputElement>(null);
+  const { tone, query, onQueryChange, onCollapse, fieldRef } = props;
   useEffect(() => {
     fieldRef.current?.focus();
-  }, []);
+  }, [fieldRef]);
   return (
     <div className="onboarding-import-search-overlay">
       <Search
@@ -1064,7 +1071,9 @@ function SessionImportFooter(props: {
           label beside it would be the same number twice on the one screen
           with no room for it. The unavailable tail goes with it: it explains
           a gap between two numbers only one of which is now on screen. */}
-      {onboarding && !props.phone ? (
+      {onboarding &&
+      !props.phone &&
+      view.selectedCount === view.visibleSelectedCount ? (
         <p
           data-testid="session-import-footer-count"
           className={cn("min-w-0 truncate text-ui-xs tabular-nums", tone.muted)}
@@ -1095,7 +1104,12 @@ function SessionImportFooter(props: {
         <button
           type="button"
           data-testid="session-import-submit"
-          className="onboarding-button onboarding-button--primary tabular-nums"
+          className={cn(
+            "onboarding-button tabular-nums",
+            view.visibleSelectedCount === 0
+              ? "onboarding-button--quiet"
+              : "onboarding-button--primary",
+          )}
           disabled={!canSubmit || view.selectedCount === 0}
           onClick={onSubmit}
         >
@@ -1106,12 +1120,13 @@ function SessionImportFooter(props: {
               variant={undefined}
             />
           ) : null}
-          Import {view.selectedCount.toLocaleString()}{" "}
-          {importedCountNoun(view.selectedCount)}
+          {importButtonLabel(view)}
         </button>
       ) : (
         <Button
           type="button"
+          // Not the obvious next step while every session it brings is hidden.
+          variant={view.visibleSelectedCount === 0 ? "outline" : "default"}
           size="sm"
           data-testid="session-import-submit"
           className="tabular-nums"
@@ -1125,18 +1140,26 @@ function SessionImportFooter(props: {
               variant={undefined}
             />
           ) : null}
-          Import {view.selectedCount.toLocaleString()}{" "}
-          {importedCountNoun(view.selectedCount)}
+          {importButtonLabel(view)}
         </Button>
       )}
     </div>
   );
 }
 
+/** What the Import button says it brings, hidden sessions named as such. */
+function importButtonLabel(view: SessionImportWizardView): string {
+  const total = view.selectedCount.toLocaleString();
+  const noun = importedCountNoun(view.selectedCount);
+  const hidden = view.selectedCount - view.visibleSelectedCount;
+  if (hidden <= 0) return `Import ${total} ${noun}`;
+  if (hidden === view.selectedCount) return `Import ${total} hidden ${noun}`;
+  return `Import ${total} ${noun}, ${hidden.toLocaleString()} hidden`;
+}
+
 /**
  * Says beside the Import button that it also brings sessions the list is not
- * showing: a search or a provider switched off hides rows and leaves them
- * chosen.
+ * showing: a search hides rows and leaves them chosen.
  */
 function HiddenSelectionNote(props: {
   readonly view: SessionImportWizardView;
@@ -1164,11 +1187,11 @@ function HiddenSelectionNote(props: {
       >
         <EyeOff aria-hidden className="size-3.5 shrink-0" />
         {hidden === view.selectedCount
-          ? `None of the ${hidden.toLocaleString()} selected are in this list`
-          : `Includes ${hidden.toLocaleString()} not in this list`}
+          ? `Your search hides all ${hidden.toLocaleString()} selected`
+          : `Your search hides ${hidden.toLocaleString()} selected`}
       </p>
       <Button type="button" variant="ghost" size="sm" onClick={props.onClear}>
-        Clear selection
+        Clear all {view.selectedCount.toLocaleString()}
       </Button>
     </div>
   );
@@ -1336,7 +1359,7 @@ function selectionCountLabel(
 ): string {
   const label = `${selected.toLocaleString()} ${importedCountNoun(selected)} selected`;
   return selected > visibleSelected
-    ? `${label} · ${selected - visibleSelected} outside this view`
+    ? `${label} · ${selected - visibleSelected} hidden by your search`
     : label;
 }
 
@@ -1413,8 +1436,9 @@ function SessionImportSelectionToolbar(props: {
   readonly countLabel: string | null;
 }) {
   const { view, tone, dispatch } = props;
-  return (view.groups.length > 0 && view.selectableSessions > 0) ||
-    view.selectedCount > 0 ? (
+  // With every row hidden there is nothing here to tick; the footer has the
+  // selection and the way to clear it.
+  return view.groups.length > 0 && view.selectableSessions > 0 ? (
     <div className="session-import-selection flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pt-2">
       <SessionImportSelectAll
         view={view}

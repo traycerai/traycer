@@ -47,7 +47,10 @@ type RuleAllow = Extract<PermissionAllow, { kind: "rule" }>;
  * Settings ▸ Permissions ▸ Allowed: every "Allow in this chat" and "Always
  * allow" rule still live on this host, newest first, each with Remove.
  */
-export function AllowedTab(): ReactNode {
+export function AllowedTab(props: {
+  /** Opens the Rules tab, or `null` where this page has none. */
+  readonly onViewRules: (() => void) | null;
+}): ReactNode {
   return (
     <AutoModeHostGate
       method="permissionAllows.list"
@@ -58,7 +61,9 @@ export function AllowedTab(): ReactNode {
         </AutoModeUnsupportedLine>
       }
     >
-      {(hostId) => <AllowedList hostId={hostId} />}
+      {(hostId) => (
+        <AllowedList hostId={hostId} onViewRules={props.onViewRules} />
+      )}
     </AutoModeHostGate>
   );
 }
@@ -74,7 +79,10 @@ export function AllowedTab(): ReactNode {
 const ROW_GRID =
   "sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(max-content,0.5fr)_auto]";
 
-function AllowedList(props: { readonly hostId: string | null }): ReactNode {
+function AllowedList(props: {
+  readonly hostId: string | null;
+  readonly onViewRules: (() => void) | null;
+}): ReactNode {
   const query = usePermissionAllowsQuery();
   // The body is mounted on `permissionAllows.list`, and `permissionAllows.remove`
   // is its own optional method. The BOOLEAN form is safe here: the tab only
@@ -136,9 +144,22 @@ function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   return (
     <div className="flex flex-col gap-4">
       {data.complete && data.allows.length === 0 ? (
-        <p className="px-1 text-ui-sm text-muted-foreground">
-          Nothing is allowed without asking on this host.
-        </p>
+        <div className="flex flex-col items-start gap-3 px-1 text-ui-sm text-muted-foreground">
+          <p>
+            No saved approvals for this host. Auto mode also uses built-in
+            rules.
+          </p>
+          {props.onViewRules === null ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={props.onViewRules}
+            >
+              View rules
+            </Button>
+          )}
+        </div>
       ) : null}
       {/* A failed re-read keeps the rows already loaded; the window-focus
           re-read recovers it. */}

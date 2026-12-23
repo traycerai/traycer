@@ -2,7 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { SINGLE_TILE_VIEWPORT_NOTE } from "@/lib/settings/browser-tile-placement";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
@@ -11,10 +11,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  * above it): the rows under test have nothing to do with the host-gated
  * website-sessions group.
  */
-
-vi.mock("@/lib/settings-navigation", () => ({
-  navigateToSettingsSection: vi.fn(),
-}));
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => ({ browserView: {} }),
@@ -43,38 +39,46 @@ function choose(control: string, option: string): void {
 }
 
 describe("<BrowserSettingsPanel /> browser placement", () => {
-  it("states where browser tabs open and links to the page that sets it", () => {
+  it("writes where browser tabs open, leaving the other categories where they open now", () => {
     useSettingsStore.setState({
       tilePlacement: {
-        default: "per-category",
+        default: "split",
         content: "tab",
         conversation: "tab",
-        browser: "pip",
+        browser: "tab",
         sideChat: "tab",
       },
     });
     render(<BrowserSettingsPanel />);
 
-    expect(
-      screen.getByText("Picture in picture. Set in Opening behavior."),
-    ).not.toBeNull();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Change where browser tabs open" }),
-    );
+    choose("Open browser tabs", "Picture in picture");
 
-    expect(navigateToSettingsSection).toHaveBeenCalledWith("opening-behavior");
+    expect(useSettingsStore.getState().tilePlacement).toEqual({
+      default: "per-category",
+      browser: "pip",
+      content: "split",
+      conversation: "split",
+      sideChat: "split",
+    });
+  });
+
+  it("says on the row that a narrow window opens everything in this pane", () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    render(<BrowserSettingsPanel />);
+    window.innerWidth = width;
+
+    expect(screen.getByText(SINGLE_TILE_VIEWPORT_NOTE)).not.toBeNull();
   });
 });
 
-// Moved from opening-behavior-panel.test.tsx - Agent-opened tabs lives on this
-// panel now, in the Agents group rather than Links.
 describe("<BrowserSettingsPanel /> agent-opened tabs", () => {
   it("writes the surfacing mode", () => {
     render(<BrowserSettingsPanel />);
 
     expect(useSettingsStore.getState().agentTabSurfacing).toBe("off");
 
-    choose("Agent-opened tabs", "Like any browser tile");
+    choose("Agent-opened tabs", "Open as a tile");
 
     expect(useSettingsStore.getState().agentTabSurfacing).toBe("surface");
   });

@@ -459,7 +459,7 @@ describe("Secrets page where the environment takes keys by name", () => {
   describe("who sees the list read-only", () => {
     function poolSourceWith(
       overrides: Partial<{
-        effectiveRole: "viewer";
+        effectiveRole: "viewer" | null;
         transportReadOnly: true;
       }>,
     ): ConfigurationSource {
@@ -485,6 +485,21 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-list")).toBeNull();
       expect(screen.queryByTestId("secrets-read-only")).toBeNull();
+    });
+
+    it("claims no emptiness while the role is still unknown", async () => {
+      const { harness } = mountSecretsPage({
+        source: poolSourceWith({
+          effectiveRole: null,
+          transportReadOnly: true,
+        }),
+        secrets: [],
+        renderMode: "page",
+      });
+
+      await settled(harness);
+      await drawn();
+      expect(screen.queryByTestId("secrets-none")).toBeNull();
     });
 
     it("says No secrets. to a reader once the list has answered empty, and not before", async () => {

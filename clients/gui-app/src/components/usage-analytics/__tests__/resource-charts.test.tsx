@@ -1420,7 +1420,7 @@ describe("resource charts", () => {
     expect(Math.max(...numericLabels)).toBeLessThan(10);
     chart.dispose();
   });
-  it("keeps an unavailable response's three-frame shape", () => {
+  it("draws one line in place of the frames for an unavailable response", () => {
     render(
       <ResourceCharts
         data={{ ...response, coverage: "unavailable" }}
@@ -1431,11 +1431,11 @@ describe("resource charts", () => {
         layout="detail"
       />,
     );
-    expect(screen.getAllByText("Unavailable")).toHaveLength(3);
+    expect(screen.getByText("Couldn't load resource usage.")).toBeTruthy();
     expect(screen.queryByText("Disk activity")).toBeNull();
     expect(screen.queryByText("Read")).toBeNull();
   });
-  it("shows loading and unavailable states in the frames", () => {
+  it("shows loading in the frames, and one line with one Retry when unavailable", () => {
     const view = render(
       <ResourceCharts
         data={null}
@@ -1457,7 +1457,8 @@ describe("resource charts", () => {
         layout="detail"
       />,
     );
-    expect(screen.getAllByText("Unavailable")).toHaveLength(4);
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(screen.getByText("Couldn't load resource usage.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
   it("uses the caller's sandbox payer when the panel owner is none", () => {
@@ -1467,6 +1468,7 @@ describe("resource charts", () => {
         owner={{ kind: "none" }}
         windowDays={7}
         timezone="UTC"
+        pageRetries={false}
       />,
     );
     expect(calls.requests[0]).toMatchObject({

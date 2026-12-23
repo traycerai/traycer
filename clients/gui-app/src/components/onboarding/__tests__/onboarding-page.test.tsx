@@ -1013,12 +1013,11 @@ describe("OnboardingPage phone layout", () => {
     safeAreaInsetsMock.right = 0;
   });
 
-  it("puts Back in the header past act one, and renders no eyebrow or wordmark", async () => {
+  it("puts Back in the header past act one, and renders no wordmark", async () => {
     const { container } = renderPage();
 
     // Act 1's leading slot is the brand mark, so there is nothing to go back to.
     expect(screen.queryByTestId("onboarding-back")).toBeNull();
-    expect(container.querySelector(".onboarding-eyebrow")).toBeNull();
     expect(container.querySelector(".onboarding-wordmark")).toBeNull();
     expect(screen.getByTestId("onboarding-skip").textContent).toBe("Skip");
 

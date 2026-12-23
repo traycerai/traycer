@@ -667,7 +667,7 @@ export function ProviderMcpAddDialog(props: {
                         />
                         <Field
                           id={`${uid}-args`}
-                          label="Args"
+                          label="Arguments"
                           value={values.argsText}
                           onChange={(value) => {
                             form.setFieldValue("argsText", value);
@@ -678,11 +678,11 @@ export function ProviderMcpAddDialog(props: {
                         />
                         <SecretRowsEditor
                           idPrefix={`${uid}-env`}
-                          groupLabel="Env vars"
-                          rowLabel="Env var"
+                          groupLabel="Environment variables"
+                          rowLabel="Variable"
                           namePlaceholder="GITHUB_TOKEN"
                           valuePlaceholder="value"
-                          addLabel="Add env var"
+                          addLabel="Add variable"
                           rows={values.envRows}
                           allowMultiple
                           onAdd={addEnvRow}

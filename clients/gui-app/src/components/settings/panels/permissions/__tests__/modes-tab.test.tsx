@@ -1,14 +1,18 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ModesTab } from "@/components/settings/panels/permissions/modes-tab";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+
+type PermissionCardId = "auto" | "full_access";
+
+const CARD_IDS: readonly PermissionCardId[] = ["auto", "full_access"];
+const CARD_NAMES: Record<PermissionCardId, string> = {
+  auto: "Auto",
+  full_access: "Full access",
+};
+const ARROW_KEYS = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"];
 
 function renderTab() {
   const queryClient = new QueryClient({
@@ -28,16 +32,62 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ModesTab", () => {
-  it("writes 'auto' when the Auto radio is picked", () => {
+  // Each card is found by its name, whatever control it is drawn with.
+  function cardControl(id: PermissionCardId) {
+    return within(
+      screen.getByTestId(`permission-mode-card-${id}`),
+    ).getByLabelText(CARD_NAMES[id]);
+  }
+
+  it.each(CARD_IDS)(
+    "saves nothing when arrow keys move over the cards from %s",
+    async (saved) => {
+      const user = userEvent.setup();
+      useSettingsStore.setState({ defaultPermission: saved });
+      const writes: string[] = [];
+      const unsubscribe = useSettingsStore.subscribe((state) => {
+        writes.push(state.defaultPermission);
+      });
+      renderTab();
+
+      for (const id of CARD_IDS) {
+        for (const key of ARROW_KEYS) {
+          act(() => cardControl(id).focus());
+          // Held, as a real press is: a radio saves on the focus move that
+          // lands while the key is still down.
+          await user.keyboard(`{${key}>}`);
+          await user.keyboard(`{/${key}}`);
+        }
+      }
+      unsubscribe();
+
+      expect(writes).toEqual([]);
+      expect(useSettingsStore.getState().defaultPermission).toBe(saved);
+    },
+  );
+
+  it.each(["{Enter}", " "])("saves the focused card on %j", async (key) => {
+    const user = userEvent.setup();
     renderTab();
 
-    const group = screen.getByRole("radiogroup", {
-      name: "New conversations start in",
-    });
+    act(() => cardControl("auto").focus());
+    expect(useSettingsStore.getState().defaultPermission).toBe("full_access");
+    await user.keyboard(key);
+
+    expect(useSettingsStore.getState().defaultPermission).toBe("auto");
     expect(
-      within(group).getByRole("radio", { name: "Full access", checked: true }),
+      screen.getByRole("button", { name: "Auto", pressed: true }),
     ).not.toBeNull();
-    fireEvent.click(within(group).getByRole("radio", { name: "Auto" }));
+    expect(
+      screen.getByRole("button", { name: "Full access", pressed: false }),
+    ).not.toBeNull();
+  });
+
+  it("saves the card that is clicked", async () => {
+    const user = userEvent.setup();
+    renderTab();
+
+    await user.click(cardControl("auto"));
 
     expect(useSettingsStore.getState().defaultPermission).toBe("auto");
   });
@@ -53,7 +103,7 @@ describe("ModesTab", () => {
 
     const expected = {
       auto: ["Reads, searches, edits", "Commands the judge approves"],
-      full_access: ["Everything, unreviewed"],
+      full_access: ["Reads, searches, edits", "Every command, with no review"],
     };
     for (const [id, items] of Object.entries(expected)) {
       const card = screen.getByTestId(`permission-mode-card-${id}`);

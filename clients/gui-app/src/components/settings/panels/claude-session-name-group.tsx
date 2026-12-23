@@ -216,9 +216,10 @@ function ClaudeSessionNameField(props: {
   return (
     <SettingsRow
       row={PROVIDERS.definitions.sessionNameTemplate}
-      status={
-        <div className="flex flex-col gap-1">
-          <p>{PROVIDERS.definitions.sessionNameTemplate.description}</p>
+      // Under the field rather than beside it: the field stays on the label's
+      // line however long the help is.
+      details={
+        <div className="flex max-w-[72ch] flex-col gap-1 text-ui-sm text-muted-foreground">
           <p>
             You can use:{" "}
             <span className="font-mono">
@@ -298,7 +299,6 @@ function ClaudeSessionNameField(props: {
         </div>
       }
       controlSpansLine
-      details={undefined}
     />
   );
 }

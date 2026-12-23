@@ -23,8 +23,12 @@ describe("<AppNotificationsSettingsPanel />", () => {
     );
 
     expect(screen.getByRole("heading", { name: "Music" })).toBeTruthy();
-    expect(screen.getByText("Music while you work.")).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Music" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "A soundtrack that plays while you work. Changes save automatically.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Play music" })).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: /sound$/ })).toBeNull();
     expect(screen.queryByTestId("notification-chime-section")).toBeNull();
   });
