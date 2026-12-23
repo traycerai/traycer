@@ -185,6 +185,8 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 
 const EMPTY_STRINGS: ReadonlyArray<string> = [];
+const THREAD_FOLDERS_NEED_UPDATE_HINT =
+  "Update Traycer on this computer to start a thread in other folders than its bot's.";
 /** What a thread's picker holds until its bot's folders are read. */
 const UNREAD_BOT_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
 const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
@@ -578,14 +580,17 @@ async function adoptChat(input: {
   }
 }
 
-/** The computer of a draft's bot; `null` for a new bot, or a bot unknown here. */
+/** The computer of a thread draft's bot; `null` for a new bot. */
 function useBotHostId(draft: ChatDraft): string | null {
   const botChatId = draft.thread?.botChatId ?? null;
-  return useEpicStore((s) =>
+  const listed = useEpicStore((s) =>
     botChatId !== null && Object.hasOwn(s.chats.byId, botChatId)
       ? s.chats.byId[botChatId].hostId
       : null,
   );
+  if (botChatId === null) return null;
+  // A thread draft starts on its bot's computer.
+  return listed ?? draft.botHostId ?? draft.hostId;
 }
 
 interface ThreadPlace {
@@ -1168,6 +1173,16 @@ function useChosenDraftWorkspace(input: {
   };
 }
 
+/** Whether `hostId` is known to run a Traycer that gives a thread only its bot's folders. */
+function useRefusesThreadFolders(hostId: string | null): boolean {
+  const hostIds = useMemo(
+    () => (hostId === null ? EMPTY_STRINGS : [hostId]),
+    [hostId],
+  );
+  const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
+  return hostId !== null && !placesThreads(versions.get(hostId) ?? null);
+}
+
 function useDraftWorkspace(input: {
   readonly draft: ChatDraft;
   readonly place: ThreadPlace;
@@ -1177,6 +1192,7 @@ function useDraftWorkspace(input: {
   readonly hostSwitchCount: number;
   readonly readHostSwitchSeq: () => number;
   readonly flushHostSwitch: () => Promise<void>;
+  readonly sending: boolean;
   readonly saveFailed: () => void;
 }) {
   const {
@@ -1188,6 +1204,7 @@ function useDraftWorkspace(input: {
     hostSwitchCount,
     readHostSwitchSeq,
     flushHostSwitch,
+    sending,
     saveFailed,
   } = input;
   const choosesPlace = draft.fork === null;
@@ -1232,6 +1249,9 @@ function useDraftWorkspace(input: {
       choosesPlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
     enabled: choosesPlace,
   });
+  const refusesFolders = useRefusesThreadFolders(
+    draft.thread !== null && ownsWorkspace ? activeHostId : null,
+  );
   const mentionRoots = useWorkspaceMentionRoots(
     ownsWorkspace ? chosenRoots : sourceRoots,
     false,
@@ -1239,7 +1259,7 @@ function useDraftWorkspace(input: {
   );
   const controls = choosesPlace ? (
     <ActiveHostWorkspaceControls
-      disabled={draft.submission !== null}
+      disabled={sending || draft.submission !== null}
       layout="inline"
       sandboxStaging={null}
       hostScope={hostScope}
@@ -1258,8 +1278,10 @@ function useDraftWorkspace(input: {
     baseWorkspaceSeed,
     seedIntent,
     ownsWorkspace,
-    workspaceCanStart,
-    workspaceDisabledHint,
+    workspaceCanStart: workspaceCanStart && !refusesFolders,
+    workspaceDisabledHint: refusesFolders
+      ? THREAD_FOLDERS_NEED_UPDATE_HINT
+      : workspaceDisabledHint,
     flushWorkspaceEdit,
     retryWorkspaceEdit,
   };
@@ -1481,20 +1503,20 @@ function useSourceSettings(input: {
 
 /** What a thread's toolbar starts from: its source's settings under the picks. */
 function useThreadSeed(
-  initial: ChatDraft,
   draft: ChatDraft,
   preview: ChatRunSettings | null,
+  away: boolean,
 ) {
   const { hostId } = draft;
   const [picked, setPicked] = useState<{
     readonly hostId: string;
     readonly settings: Partial<ChatRunSettings>;
   }>({ hostId, settings: {} });
+  // With no settings to read from the bot, the last picks stand in for them.
+  const unseeded = away ? draft.settings : null;
   const seedFor = (picks: Partial<ChatRunSettings>) =>
-    preview
-      ? { ...preview, ...explicitOverrides(draft, picks) }
-      : initial.settings;
-  const key = JSON.stringify([hostId, chatRunSettingsSeedKey(preview)]);
+    preview ? { ...preview, ...explicitOverrides(draft, picks) } : unseeded;
+  const key = JSON.stringify([hostId, chatRunSettingsSeedKey(preview), away]);
   const [seeded, setSeeded] = useState(() => ({ key, settings: seedFor({}) }));
   if (seeded.key !== key) {
     // On another computer the draft keeps what of the picks still holds.
@@ -1530,7 +1552,11 @@ function useDraftToolbar(input: {
     activeHostId,
     place,
   });
-  const { threadSeed, pickSettings } = useThreadSeed(initial, draft, preview);
+  const { threadSeed, pickSettings } = useThreadSeed(
+    draft,
+    preview,
+    place.away,
+  );
   const [pendingBotSettings, setPendingBotSettings] =
     useState<ChatRunSettings | null>(null);
   const [explicitBotPick, setExplicitBotPick] = useState<{
@@ -1788,6 +1814,8 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     flushHostSwitch,
   } = useDraftHostSelection(draft, saveFailed);
   const local = useLocalDocument(initial, saveFailed);
+  const slot = useWriteSlot<"send">();
+  const pending = slot.holder !== null;
   const {
     bindings,
     mentionRoots,
@@ -1809,6 +1837,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     hostSwitchCount,
     readHostSwitchSeq,
     flushHostSwitch,
+    sending: pending,
     saveFailed,
   });
   const { dictationControl, dictationPreparing } = useComposerDictation({
@@ -1873,9 +1902,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
     memoryOnly: true,
   });
   const create = useEpicSendChatDraft(hostClient, userId);
-  const slot = useWriteSlot<"send">();
   const takePress = useWritePress();
-  const pending = slot.holder !== null;
   const held = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(local.content),

@@ -55,6 +55,11 @@ interface DraftTarget {
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
+  /**
+   * The computer a thread's bot was on when the draft first left it, for when
+   * the bot's row does not say. `undefined` until then.
+   */
+  botHostId: string | undefined;
   windowId: string;
   id: string;
   chatId: string;
@@ -100,6 +105,7 @@ export async function createChatDraft(
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
+    botHostId: undefined,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
@@ -212,6 +218,8 @@ export async function recordDraftPick(
     return {
       ...current,
       revision: current.revision + 1,
+      // What the toolbar shows again when the bot has no settings to give.
+      settings,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
     };
@@ -221,17 +229,23 @@ export async function recordDraftPick(
 /** An account is one computer's, so a pick of one is not kept across a move. */
 function withoutAccountPick(
   draft: ChatDraft,
-): Pick<ChatDraft, "overrides" | "overrideMask"> {
+): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const settings =
+    draft.thread === null || draft.settings === null
+      ? draft.settings
+      : { ...draft.settings, profileId: null };
   const overrides = { ...draft.overrides };
   delete overrides.profileBinding;
   // Another provider's thread cannot take the bot's account in its place.
   if (draft.overrideMask.harnessId)
     return {
+      settings,
       overrides: { ...overrides, profileId: null },
       overrideMask: { ...draft.overrideMask, profileId: true },
     };
   delete overrides.profileId;
   return {
+    settings,
     overrides,
     overrideMask: { ...draft.overrideMask, profileId: false },
   };
@@ -254,6 +268,10 @@ export async function setChatDraftHost(
     return {
       ...current,
       ...withoutAccountPick(current),
+      botHostId:
+        current.thread === null
+          ? undefined
+          : (current.botHostId ?? current.hostId),
       hostId,
       workspace: null,
       revision: current.revision + 1,

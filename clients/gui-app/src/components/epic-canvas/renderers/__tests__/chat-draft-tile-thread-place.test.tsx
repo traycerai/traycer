@@ -34,6 +34,7 @@ import {
 import {
   changeChatDraft,
   editChatDraft,
+  recordDraftPick,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -145,7 +146,15 @@ function modelIsRead(): Promise<void> {
   });
 }
 
-async function mountThread(
+function mountThread(
+  prepareDraft: (created: ChatDraft) => Promise<void>,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+) {
+  return mountThreadOfBotOn(HOST, prepareDraft, handlers);
+}
+
+async function mountThreadOfBotOn(
+  botHostId: string | null,
   prepareDraft: (created: ChatDraft) => Promise<void>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<
@@ -163,7 +172,7 @@ async function mountThread(
     ],
     rows: [
       chatProjection(BOT, {
-        hostId: HOST,
+        hostId: botHostId,
         userId: USER,
         ownedByViewer: true,
         chatKind: "bot",
@@ -291,6 +300,67 @@ describe("ChatDraftTile thread computer and folders", () => {
     expect([...computerScope().refusalByHostId]).toEqual([
       [OTHER_HOST, CHAT_FORK_NEEDS_UPDATE_WORD],
     ]);
+  });
+
+  it("keeps a moved thread away from its bot when the bot's row names no computer", async () => {
+    const rig = await mountThreadOfBotOn(null, unchanged, {});
+    await pickComputer(rig.draft, OTHER_HOST);
+    rig.reload();
+    await modelIsRead();
+    await send();
+
+    const request = await rig.created;
+    expect(request).toMatchObject({
+      hostId: OTHER_HOST,
+      settings: CLAUDE_SETTINGS,
+    });
+    expect(request.overrideMask).toBeUndefined();
+  });
+
+  it("holds Send, with the draft still editable, when the bot's computer cannot take the folders picked", async () => {
+    const { draft } = await mountThread(() => {
+      recordNegotiatedHostManifest(HOST, {
+        "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+      });
+      return Promise.resolve();
+    }, {});
+    await untilClockless(() => bodySeam.latestProps?.canSubmit === true);
+
+    await pickFolder(draft, HOST);
+
+    await untilClockless(() => bodySeam.latestProps?.canSubmit === false);
+    expect(bodySeam.latestProps?.workspaceDisabledHint).toContain(
+      "Update Traycer",
+    );
+    expect(controls().disabled).toBe(false);
+  });
+
+  it("shows a pick again after a reload when the bot has no settings to give", async () => {
+    const rig = await mountThread(unchanged, {
+      "epic.getChatRunSettings": () => ({ settings: null }),
+    });
+    await pickComputer(rig.draft, OTHER_HOST);
+    await recordDraftPick(
+      rig.draft,
+      { permissionMode: "full_access" },
+      { ...CLAUDE_SETTINGS, permissionMode: "full_access" },
+    );
+    rig.reload();
+
+    await modelIsRead();
+    await send();
+    expect(await rig.created).toMatchObject({
+      settings: { permissionMode: "full_access" },
+    });
+  });
+
+  it("takes no computer or folder change once Send is pressed", async () => {
+    const { draft, created } = await mountThread(unchanged, {});
+    await send();
+
+    expect(useChatDrafts.getState().get(draft.id)?.submission).toBeNull();
+    expect(controls().disabled).toBe(true);
+    await created;
   });
 
   it("offers no computer or folder controls on a fork", async () => {
