@@ -104,6 +104,22 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks connectorChatMentionProviderSchema.safeParse (protocol/src/environment/connector-mentions.ts)",
+    {
+      count: 2,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; both calls sit in refine callbacks, so they run at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks connectorGitlabConnectedSchema.safeParse (protocol/src/environment/connector-mentions.ts)",
+    {
+      count: 1,
+      reason:
+        "the call parses only the schema's `state` member, a z.enum with no refine or transform callback; it sits in a refine callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
@@ -1428,7 +1444,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema and sha256HexSchema are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema and the two connector-mentions schemas are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1437,6 +1453,14 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/persistence/chat-sync/version.ts",
         name: "sha256HexSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-mentions.ts",
+        name: "connectorChatMentionProviderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-mentions.ts",
+        name: "connectorGitlabConnectedSchema",
       },
     ]) {
       const initializer = topLevelInitializer(file, name);
