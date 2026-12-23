@@ -1561,6 +1561,7 @@ function composerStandIn(
             topSpacing={layout.topSpacing}
             turn={model.turn}
             chat={noticeChatOf(model)}
+            workspace={null}
             onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
@@ -1770,6 +1771,7 @@ function ComposerSurface(props: {
             topSpacing="connected"
             turn={model.turn}
             chat={noticeChatOf(model)}
+            workspace={noticeWorkspaceOf(model)}
             onRetryAccess={model.access.onRetryAccess}
           />
         )}
@@ -1792,6 +1794,7 @@ function ComposerSurface(props: {
             topSpacing={belowSpacing}
             turn={model.turn}
             chat={noticeChatOf(model)}
+            workspace={null}
             onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
@@ -1846,6 +1849,7 @@ function ComposerSurface(props: {
           topSpacing={belowSpacing}
           turn={model.turn}
           chat={noticeChatOf(model)}
+          workspace={noticeWorkspaceOf(model)}
           onRetryAccess={model.access.onRetryAccess}
         />
       </>
@@ -1978,6 +1982,8 @@ function AgentChatNotice(props: {
   readonly turn: ChatLowerTurnState | null;
   /** The chat the notice stands for, which an older computer's Clone copies. */
   readonly chat: NoticeChat;
+  /** Where the chat runs, under the notice; `null` where a card follows it. */
+  readonly workspace: ReactNode;
   readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
   const { turn } = props;
@@ -1993,34 +1999,39 @@ function AgentChatNotice(props: {
   const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <ReadOnlyComposerNotice
-        notice={notice}
-        actions={
-          <>
-            {turn === null || status === null ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={turn.stopDisabled || turn.onStopTurn === null}
-                onClick={() => {
-                  turn.onStopTurn?.();
-                }}
-                data-testid="chat-stop-button"
-              >
-                {status === "stopping" ? "Stopping" : "Stop"}
-              </Button>
-            )}
-            <AgentChatReasonActions
-              migrationReason={migrationReason}
-              chatKind={chatKind}
-              chat={props.chat}
-              olderHostId={olderHostId}
-              onRetryAccess={props.onRetryAccess}
-            />
-          </>
-        }
-      />
+      <div className="flex flex-col gap-3">
+        <ReadOnlyComposerNotice
+          notice={notice}
+          actions={
+            <>
+              {turn === null || status === null ? null : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={turn.stopDisabled || turn.onStopTurn === null}
+                  onClick={() => {
+                    turn.onStopTurn?.();
+                  }}
+                  data-testid="chat-stop-button"
+                >
+                  {status === "stopping" ? "Stopping" : "Stop"}
+                </Button>
+              )}
+              <AgentChatReasonActions
+                migrationReason={migrationReason}
+                chatKind={chatKind}
+                chat={props.chat}
+                olderHostId={olderHostId}
+                onRetryAccess={props.onRetryAccess}
+              />
+            </>
+          }
+        />
+        {props.workspace === null ? null : (
+          <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
+        )}
+      </div>
     </ComposerSlotShell>
   );
 }
@@ -2121,6 +2132,14 @@ function AgentChatReasonActions(props: {
         </>
       );
   }
+}
+
+/**
+ * Where the chat runs, as its message box would say below it. The selector acts
+ * by chat id on the serving host, so a copy, whose id is its owner's, has none.
+ */
+function noticeWorkspaceOf(model: ComposerSurfaceModel): ReactNode {
+  return model.access.isCopy ? null : model.composer.workspaceControls;
 }
 
 /** The chat a composer surface's notice stands for. */
@@ -2295,6 +2314,7 @@ function ViewerComposerSurface(props: {
         topSpacing={layout.topSpacing}
         turn={null}
         chat={noticeChatOf(model)}
+        workspace={noticeWorkspaceOf(model)}
         onRetryAccess={model.access.onRetryAccess}
       />
     );

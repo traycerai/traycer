@@ -238,6 +238,8 @@ type BoundOwnerSurface = {
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
     | null;
   readonly onMoveToHost: ((targetHostId: string) => void) | null;
+  /** The chat takes no person's message, so its folders are shown, not changed. */
+  readonly readOnly: boolean;
 };
 
 /** The bound surface is always a chat's. */
@@ -3224,11 +3226,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ],
   );
 
-  // Only a queued message's edit is read-only until its line is known to take
+  // Of a chat that takes messages, only a queued message's edit is read-only until its line is known to take
   // its folders, and says to update the host only once that line is known older.
   const readOnly =
-    surface.queueEdit !== null &&
-    surface.queueEdit.carriesWorktreeIntent !== true;
+    surface.readOnly ||
+    (surface.queueEdit !== null &&
+      surface.queueEdit.carriesWorktreeIntent !== true);
   const readOnlyNote =
     surface.queueEdit?.carriesWorktreeIntent === false
       ? QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE
@@ -3250,7 +3253,13 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface="inline"
     />
   );
-  const hostSwitcherSlot = (
+  const hostSwitcherSlot = surface.readOnly ? (
+    // Plain text, at the tone of the folder beside it: a disabled picker is
+    // the faintest thing in the row and offers a choice there is none of.
+    <span className="block min-w-0 truncate px-1.5 py-1 text-ui-sm text-muted-foreground">
+      {props.hostLabel}
+    </span>
+  ) : (
     <span className="flex w-full min-w-0">
       {hostSwitcher}
       {chatStaging === null ? null : chatStaging.sheet}
