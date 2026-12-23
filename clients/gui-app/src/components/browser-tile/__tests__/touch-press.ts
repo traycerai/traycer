@@ -27,6 +27,10 @@ function dispatchTouch(target: Element, touch: TouchDispatch): boolean {
     cancelable: touch.cancelable,
   });
   Object.defineProperty(event, "touches", { value: touchList(touch.down) });
+  // Each helper's fingers are all on `target`, so those down are its own.
+  Object.defineProperty(event, "targetTouches", {
+    value: touchList(touch.down),
+  });
   Object.defineProperty(event, "changedTouches", {
     value: touchList([touch.changed]),
   });

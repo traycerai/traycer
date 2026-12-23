@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { LazyMotion, domMax } from "motion/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -24,6 +24,7 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import type { EpicCanvasDropPreview } from "@/components/epic-canvas/dnd/dnd";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Real-layout fixture for the epic canvas tile's VS Code-style tab strip
@@ -282,9 +283,7 @@ const epicHandle = openStoreForTest({
   writeCommand: null,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");

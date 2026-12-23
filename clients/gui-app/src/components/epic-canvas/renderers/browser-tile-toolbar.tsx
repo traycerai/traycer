@@ -107,7 +107,7 @@ export function BrowserTileToolbar({
     <div
       ref={rowRef}
       data-browser-toolbar-row
-      className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1"
+      className="flex min-h-0 min-w-0 items-center gap-2 border-b border-border px-2 py-1.5 text-ui-sm pointer-coarse:touch-chrome @max-[12rem]/native-tools:gap-1 @max-[12rem]/native-tools:px-1"
     >
       {showNav ? (
         <div
@@ -157,7 +157,7 @@ export function BrowserTileToolbarCompact(props: {
   const url = props.controller.url;
   return (
     <div
-      className="flex min-h-11 w-full shrink-0 items-center gap-1 border-b border-border px-2"
+      className="flex min-h-11 w-full shrink-0 items-center gap-1 border-b border-border px-2 pointer-coarse:touch-chrome"
       data-testid="browser-tile-toolbar-compact"
     >
       <BrowserTileToolbarNav
@@ -171,7 +171,7 @@ export function BrowserTileToolbarCompact(props: {
           external={null}
         />
       ) : (
-        <div className="min-w-0 flex-1 truncate px-1 text-ui-sm text-muted-foreground">
+        <div className="min-w-0 flex-1 truncate px-1 text-ui-sm text-muted-foreground select-text">
           {url === "" ? "New tab" : url}
         </div>
       )}

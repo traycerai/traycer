@@ -76,7 +76,7 @@ function defaultTestCandidate(
   );
 }
 
-const LOCAL_ACCOUNT = "local";
+const LOCAL_ACCOUNT = "computer";
 const ACCOUNT_PREFIX = "account:";
 
 function accountValue(profileId: string | null): string {

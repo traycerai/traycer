@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type {
   PrDetailCore,
   PrSourceNotice,
@@ -9,6 +9,7 @@ import { PrDetailHeader } from "@/components/epic-canvas/pr/pr-detail-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Real-layout fixture for `PrDetailHeader` inside `PrDetailBody`'s `px-6`
@@ -64,9 +65,7 @@ const CORE: PrDetailCore = {
   owners: [],
 };
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 export function PrDetailHeaderNarrowFixture(): ReactNode {
   return (

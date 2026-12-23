@@ -18,6 +18,10 @@ import {
 } from "@/components/browser-tile/browser-touch-labels";
 import {
   boxAround,
+  fingerLiftsOn,
+  secondFinger,
+  secondFingerStartOn,
+  touchCancelOn,
   touchEndOn,
   touchStartOn,
 } from "@/components/browser-tile/__tests__/touch-press";
@@ -607,6 +611,74 @@ describe("BrowserTouchLayer handle drag", () => {
       expect(screen.getByRole("toolbar")).not.toBeNull();
     },
   );
+
+  it.each([
+    ["touchend", touchEndOn],
+    ["touchcancel", touchCancelOn],
+  ] as const)(
+    "ends a hold iOS left without a pointer ending on a late %s with no finger on the handle",
+    (_event, lastTouch) => {
+      const { calls, container } = mount(selected(SELECTION), "ios");
+      const start = handle(container, "start");
+      const finger = { identifier: 1, clientX: 5, clientY: 6 };
+
+      fireEvent.pointerDown(start, { pointerId: 3, clientX: 5, clientY: 6 });
+      act(() => {
+        touchStartOn(start, finger);
+      });
+      expect(screen.queryByRole("toolbar")).toBeNull();
+
+      act(() => {
+        lastTouch(start, finger);
+      });
+      expect(calls.onEndHandle).toHaveBeenCalledExactlyOnceWith(3);
+      expect(screen.getByRole("toolbar")).not.toBeNull();
+
+      fireEvent.pointerDown(handle(container, "end"), {
+        pointerId: 4,
+        clientX: 50,
+        clientY: 60,
+      });
+      expect(calls.onBeginHandle).toHaveBeenLastCalledWith("end", 4, {
+        clientX: 50,
+        clientY: 60,
+      });
+    },
+  );
+
+  it("ends an ordinary lift once: the touchend after its pointerup adds nothing", () => {
+    const { calls, container } = mount(selected(SELECTION), "ios");
+    const start = handle(container, "start");
+    const finger = { identifier: 1, clientX: 5, clientY: 6 };
+
+    fireEvent.pointerDown(start, { pointerId: 3, clientX: 5, clientY: 6 });
+    act(() => {
+      touchStartOn(start, finger);
+    });
+    fireEvent.pointerUp(start, { pointerId: 3, clientX: 5, clientY: 6 });
+    act(() => {
+      touchEndOn(start, finger);
+    });
+
+    expect(calls.onEndHandle).toHaveBeenCalledExactlyOnceWith(3);
+  });
+
+  it("keeps the hold while one of two fingers lifts and the other stays on the handle", () => {
+    const { calls, container } = mount(selected(SELECTION), "ios");
+    const start = handle(container, "start");
+    const finger = { identifier: 1, clientX: 5, clientY: 6 };
+    const other = secondFinger(finger);
+
+    fireEvent.pointerDown(start, { pointerId: 3, clientX: 5, clientY: 6 });
+    act(() => {
+      touchStartOn(start, finger);
+      secondFingerStartOn(start, finger, other);
+      fingerLiftsOn(start, other, finger);
+    });
+
+    expect(calls.onEndHandle).not.toHaveBeenCalled();
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
 
   it("lets one finger hold one handle: a second finger on the other handle is ignored", () => {
     const { calls, container } = mount(selected(SELECTION), "android");

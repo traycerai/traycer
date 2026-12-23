@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { ToolCallMcpAppStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { McpAppRow } from "@/components/chat/segments/mcp-app-row";
@@ -30,6 +30,7 @@ import { McpAppRpcContext, type McpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A HOSTILE MCP App in the real row and the real sandbox frame: it asks for
@@ -390,7 +391,7 @@ document.addEventListener(
 
 Reflect.set(window, "blockingLayerClaimed", blockingLayerClaimed);
 
-const client = new QueryClient();
+const client = createPageQueryClient();
 
 function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();

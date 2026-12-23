@@ -591,6 +591,7 @@ test("an own bot dropped on the message box mentions it without saving", async (
   await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
   const target = await centreOf(page.getByTestId("message-box-here-field"));
   await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(page.getByText("Drop to attach")).toBeVisible();
   await page.mouse.up();
   await expect
     .poll(() =>

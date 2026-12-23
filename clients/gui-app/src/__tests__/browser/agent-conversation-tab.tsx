@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -32,6 +31,7 @@ import { usePairConversation } from "@/components/agent-conversation/use-pair-co
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 declare global {
   interface Window {
@@ -214,9 +214,7 @@ const SIDES = {
   a: new Set([LEAD_ID]),
   b: new Set([CHANGELOG_ID, CHANGELOG_THREAD_ID]),
 };
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const PAIR_METHOD = "host.communicationGraph.readPairPage";
 type PairRequest = RequestOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;
 type PairResponse = ResponseOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;

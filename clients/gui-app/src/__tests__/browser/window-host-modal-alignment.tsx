@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   MockRunnerHost,
   MockTraycerCli,
@@ -10,6 +10,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildHostProgressView } from "@/lib/host/host-progress-copy";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * Browser fixture for the local-bootstrap body's ALIGNMENT inside the real
@@ -137,9 +138,7 @@ function PlantedMisalignment(): React.ReactElement {
  * new client on every render, which throws away the cache the disclosure's
  * status query depends on.
  */
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 export function WindowHostModalAlignmentFixture(): React.ReactElement {
   // Built through the real shared copy table rather than hand-assembled, so the
