@@ -1,14 +1,17 @@
 import { useState, type ReactNode } from "react";
 import { GitlabProjectsRefusal } from "@traycer-clients/shared/environment/configuration-gitlab-projects";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
-import type {
-  GitlabProjectChoicesResponse,
-  GitlabProjectsResponse,
-  GitlabProjectsSaveBody,
+import {
+  unnamedGitlabProject,
+  type GitlabProjectChoicesResponse,
+  type GitlabProjectsInUse,
+  type GitlabProjectsResponse,
+  type GitlabProjectsSaveBody,
 } from "@traycer/protocol/environment/gitlab-projects";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   Dialog,
   DialogContent,
@@ -27,6 +30,7 @@ import {
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useCanEditConfigurationNow } from "./configuration-source";
 import { ConnectorCountButton } from "./connector-count-button";
+import { dropSecondPress } from "./drop-second-press";
 import { TeamReadFailed } from "./team-read-failed";
 
 const SEARCH_FROM = 11;
@@ -42,6 +46,13 @@ const COPY = {
   connect: "Connect GitLab again.",
   save: "Save",
   cancel: "Cancel",
+  remove: "Remove",
+  removeTitle: (names: readonly string[]) =>
+    names.length === 1
+      ? `Remove ${names[0]}?`
+      : `Remove ${names.length} projects?`,
+  removeEffect: ({ projectIds, bots }: GitlabProjectsInUse) =>
+    `${bots === 1 ? "1 bot stops" : `${bots} bots stop`} hearing ${projectIds.length === 1 ? "this project" : "them"}.`,
 };
 
 function countLabel(projects: GitlabProjectsResponse): string {
@@ -107,6 +118,17 @@ function ConnectedGitlabProjects(props: {
 
 type SaveIssue = "failed" | "changed" | "connect";
 
+/** What a save agrees to before the person was asked anything. */
+const NONE_IN_USE: GitlabProjectsInUse = { projectIds: [], bots: 0 };
+
+/** A save that waits for the person's answer. */
+interface RemovalQuestion {
+  readonly projects: GitlabProjectsSaveBody["projects"];
+  readonly inUse: GitlabProjectsInUse;
+  /** The button pressed, where focus returns. */
+  readonly opener: HTMLButtonElement;
+}
+
 function GitlabProjectsDialog(props: {
   readonly environmentId: string;
   readonly opener: HTMLButtonElement;
@@ -118,17 +140,33 @@ function GitlabProjectsDialog(props: {
   const save = useGitlabProjectsSave(mayEdit);
   const slot = useWriteSlot<"save">();
   const [issue, setIssue] = useState<SaveIssue | null>(null);
+  const [question, setQuestion] = useState<RemovalQuestion | null>(null);
+  const ask = (next: RemovalQuestion | null): void => {
+    // The second press of a double press must neither answer the question
+    // nor reach the list behind it.
+    dropSecondPress();
+    setQuestion(next);
+  };
   const saving = slot.holder !== null;
-  const submit = (projects: GitlabProjectsSaveBody["projects"]): void => {
+  const submit = (
+    projects: GitlabProjectsSaveBody["projects"],
+    agreed: GitlabProjectsInUse,
+    opener: HTMLButtonElement,
+  ): void => {
     const handle = choices.data?.handle;
     if (handle === undefined) return;
     const release = slot.take("save");
     if (release === null) return;
     setIssue(null);
     void save
-      .mutateAsync({ environmentId, body: { handle, projects } })
-      .then(() => {
-        if (mayEdit()) onClose();
+      .mutateAsync({
+        environmentId,
+        body: { handle, projects, agreed },
+      })
+      .then((answer) => {
+        if (!mayEdit()) return;
+        if ("inUse" in answer) ask({ projects, inUse: answer.inUse, opener });
+        else onClose();
       })
       .catch(async (error: unknown) => {
         if (!mayEdit()) return;
@@ -181,7 +219,7 @@ function GitlabProjectsDialog(props: {
         saving={saving}
         issue={issue}
         onCancel={onClose}
-        onSave={submit}
+        onSave={(projects, opener) => submit(projects, NONE_IN_USE, opener)}
       />
     );
   return (
@@ -200,6 +238,31 @@ function GitlabProjectsDialog(props: {
           <DialogTitle>{COPY.title}</DialogTitle>
         </DialogHeader>
         {body}
+        {question === null ? null : (
+          <ConfirmDestructiveDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) ask(null);
+            }}
+            returnFocusTo={question.opener}
+            title={COPY.removeTitle(
+              question.inUse.projectIds.map(
+                (id) =>
+                  choices.data?.projects.find((project) => project.id === id)
+                    ?.name ?? unnamedGitlabProject(id),
+              ),
+            )}
+            description={COPY.removeEffect(question.inUse)}
+            cascadeSummary={null}
+            actionLabel={COPY.remove}
+            isPending={false}
+            blockedReason={null}
+            onConfirm={() => {
+              ask(null);
+              submit(question.projects, question.inUse, question.opener);
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -227,7 +290,10 @@ function ProjectChoices(props: {
   readonly saving: boolean;
   readonly issue: SaveIssue | null;
   readonly onCancel: () => void;
-  readonly onSave: (projects: GitlabProjectsSaveBody["projects"]) => void;
+  readonly onSave: (
+    projects: GitlabProjectsSaveBody["projects"],
+    opener: HTMLButtonElement,
+  ) => void;
 }): ReactNode {
   const { projects } = props.choices;
   const { saving } = props;
@@ -323,7 +389,7 @@ function ProjectChoices(props: {
             (ticked.size === 0 && !all) ||
             (props.issue === "changed" && !changed)
           }
-          onClick={() =>
+          onClick={(event) =>
             props.onSave(
               all
                 ? { mode: "all" }
@@ -333,6 +399,7 @@ function ProjectChoices(props: {
                       .filter((project) => ticked.has(project.id))
                       .map((project) => project.id),
                   },
+              event.currentTarget,
             )
           }
         >
