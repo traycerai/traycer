@@ -410,6 +410,18 @@ describe("<GithubPersonSection />", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
+  it("comes before the signed-in sessions on the Sessions page", async () => {
+    const harness = mount(linkedCloud());
+    render(<DevicesSessionsPanel />, { wrapper: harness.Wrapper });
+    await screen.findByRole("region", { name: HEADING });
+
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual([HEADING, "Signed-in sessions"]);
+  });
+
   it("keeps the keyboard on Sessions once an Unlink removes the section", async () => {
     const held = Promise.withResolvers<EnvironmentTransportAnswer>();
     const cloud = linkedCloud();

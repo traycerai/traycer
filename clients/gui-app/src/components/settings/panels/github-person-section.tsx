@@ -125,7 +125,7 @@ function SectionFrame({ children }: { readonly children: ReactNode }) {
   return (
     <section
       aria-labelledby={heading}
-      className="flex flex-col gap-3 border-t border-border/60 px-5 py-4"
+      className="flex flex-col gap-3 border-b border-border/60 px-5 py-4"
     >
       <h2 id={heading} className="text-ui font-medium">
         GitHub for bots and sandboxes
