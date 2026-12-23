@@ -234,6 +234,21 @@ describe("courierBotDoing: the step in flight", () => {
       "working",
     ],
     ["a send to the person", [streamingSend("person")], "writingToYou"],
+    ...[
+      "traycer_reply",
+      "mcp__traycer_a2a__traycer_reply",
+      "traycer_a2a__traycer_reply",
+      "traycer_a2a/traycer_reply",
+      "traycer_a2a.traycer_reply",
+      "traycer_a2a_traycer_reply",
+    ].map(
+      (name) =>
+        [
+          `an unstamped open ${name}`,
+          [tool(name, {})],
+          "writingToYou",
+        ] as const,
+    ),
     ["Read", [tool("Read", {})], "reading"],
     ["Glob", [tool("Glob", {})], "reading"],
     ["Grep", [tool("Grep", {})], "searching"],
@@ -245,6 +260,16 @@ describe("courierBotDoing: the step in flight", () => {
       "browsing",
     ],
     ["an unknown mcp tool", [tool("mcp__other__thing", {})], "usingTool"],
+    [
+      "another server's reply tool",
+      [tool("mcp__other__traycer_reply", {})],
+      "usingTool",
+    ],
+    [
+      "a progress line naming Traycer's reply tool",
+      [tool("Running: @traycer_a2a/traycer_reply", {})],
+      "usingTool",
+    ],
     ["a hook", [tool("PreToolUse hook", {})], "usingTool"],
   ];
 
@@ -256,6 +281,35 @@ describe("courierBotDoing: the step in flight", () => {
 });
 
 describe("courierBotDoing: who a send goes to", () => {
+  it("recognizes a stamped person send even when its open tool name is unknown", () => {
+    const stampedUnknown = tool("future_reply_tool", {
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: "hello",
+        responseId: null,
+        expectReply: false,
+      },
+    });
+
+    expect(
+      courierBotDoing([running([stampedUnknown])], null, receiverIsAWorker),
+    ).toBe("writingToYou");
+  });
+
+  it("does not read a finished reply call as an active step", () => {
+    expect(
+      courierBotDoing(
+        [
+          running([
+            tool("traycer_reply", { status: "completed", isStreaming: false }),
+          ]),
+        ],
+        null,
+        receiverIsAWorker,
+      ),
+    ).toBe("working");
+  });
+
   it.each([
     ["agent", "messagingWorker"],
     ["bot", "messagingBot"],

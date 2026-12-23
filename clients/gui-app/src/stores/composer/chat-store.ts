@@ -1102,6 +1102,13 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  /**
+   * The bot's reactions of the row's whole turn, in the order they were
+   * saved, on every assistant row of a turn that made one inside a card, whose
+   * place in `segments` is the card's. Absent where the order of `segments` is
+   * the saved one.
+   */
+  savedReactions?: ReadonlyArray<ToolCallPersonReaction>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;
