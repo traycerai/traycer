@@ -197,8 +197,8 @@ function artifactPasteHandlers(
   editor: Editor | null,
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
-  // A pasted image file waits in the image hook until the server that holds
-  // the task can take it, so it is not stripped while the task moves.
+  // A pasted or dropped image file waits in the image hook until the server
+  // that holds the task can take it, so it is not stripped while the task moves.
   const waitsForMove = (data: DataTransfer): boolean =>
     paste !== null && containsImageFile(data);
   return {
@@ -225,7 +225,11 @@ function artifactPasteHandlers(
       }
     },
     onDropCapture: (event) => {
-      if (!canInsert() && containsImageTransfer(event.dataTransfer)) {
+      if (
+        !canInsert() &&
+        !waitsForMove(event.dataTransfer) &&
+        containsImageTransfer(event.dataTransfer)
+      ) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -235,7 +239,7 @@ function artifactPasteHandlers(
         paste?.onPaste(event);
     },
     onDrop: (event) => {
-      if (canInsert()) paste?.onDrop(event);
+      if (canInsert() || waitsForMove(event.dataTransfer)) paste?.onDrop(event);
     },
     onDragOver: (event) => {
       if (canInsert()) paste?.onDragOver(event);
