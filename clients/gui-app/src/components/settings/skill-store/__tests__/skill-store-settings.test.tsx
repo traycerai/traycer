@@ -474,6 +474,7 @@ describe("how new skills start", () => {
       lost: "may no longer write there",
       repository: (): RepositoryRow => ({
         ...writableRepository(),
+        isPublic: true,
         mayPropose: false,
       }),
     },
@@ -481,6 +482,7 @@ describe("how new skills start", () => {
       lost: "can no longer see it",
       repository: (): RepositoryRow => ({
         ...writableRepository(),
+        isPublic: true,
         mayPropose: false,
         failure: unreadableRepository().failure,
       }),
@@ -501,6 +503,7 @@ describe("how new skills start", () => {
           "Traycer can't write to acme/skills. New skills can't be saved.",
         ),
       ).toBeTruthy();
+      expect(screen.queryByText(/which is public/)).toBeNull();
       expect(queryChangeFolder()).toBeTruthy();
       expect(querySelect("From a followed repository")).toBeTruthy();
 
@@ -516,6 +519,43 @@ describe("how new skills start", () => {
         "Used at once",
         "Wait for approval",
       ]);
+    },
+  );
+
+  it.each([
+    {
+      goTo: "a public repository",
+      isPublic: true,
+      chosen: true,
+      says: ["New skills go to acme/skills, which is public."],
+    },
+    { goTo: "a private one", isPublic: false, chosen: true, says: [] },
+    {
+      goTo: "one not known to be either",
+      isPublic: null,
+      chosen: true,
+      says: [],
+    },
+    {
+      goTo: "Traycer, beside a public one",
+      isPublic: true,
+      chosen: false,
+      says: [],
+    },
+  ])(
+    "says that they are public only of new skills that go there: $goTo",
+    async ({ isPublic, chosen, says }) => {
+      const shell = new SkillStoreShell();
+      shell.repositories = [{ ...writableRepository(), isPublic }];
+      shell.newSkillsIn = chosen ? { sourceId: "repo-writable" } : null;
+
+      await openSettings(shell, "admin");
+
+      expect(
+        within(newSkillsBlock())
+          .queryAllByText(/which is public/)
+          .map((line) => line.textContent),
+      ).toEqual(says);
     },
   );
 
@@ -689,6 +729,29 @@ describe("how new skills start", () => {
       });
     },
   );
+});
+
+describe("Needs approval while new skills go to a repository", () => {
+  it("does not explain that new ones wait there, as they become pull requests", async () => {
+    const shell = shellRaisingIn(null);
+    shell.newSkillsMode = "supervised";
+    shell.skills = [
+      listedSkill({
+        skillId: "fresh",
+        mode: "supervised",
+        shared: null,
+        inUse: null,
+        waiting: [waitingChange({ version: "w-new", name: "fresh" })],
+      }),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+
+    const strip = await openNeedsApproval();
+
+    expect(needsApprovalRowButton(strip, "fresh", false)).toBeTruthy();
+    expect(within(strip).queryByText(/^New skills in Acme/)).toBeNull();
+    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  });
 });
 
 describe("the folder new skills go to", () => {
