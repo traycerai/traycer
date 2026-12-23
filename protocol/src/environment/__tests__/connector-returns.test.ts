@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectorReturnCapabilitiesReaderSchema,
   connectorReturnCapabilitiesSchema,
   connectorReturnChooseBodySchema,
   connectorReturnEnvelopeReaderSchema,
@@ -478,6 +479,154 @@ describe("connector return wire schemas", () => {
         connectorReturnChooseBodySchema.safeParse({ ...base, choice }).success,
       ).toBe(false);
     }
+  });
+});
+
+describe("connector return with a second approval", () => {
+  const tools = {
+    serverId: SERVER_ID,
+    updatedAt: "2026-12-23T00:00:00.000Z",
+  };
+  const toolsSelection = {
+    catalogueId: "atlassian",
+    part: "tools",
+    offer: { tools: "disconnected", events: "disconnected" },
+    actionSnapshot: { tools, install: null },
+    serverId: SERVER_ID,
+    continueTo: "events",
+  } as const;
+  const next = {
+    attemptId: ATTEMPT_ID,
+    provider: "jira",
+    selection: {
+      ...baseSelection,
+      catalogueId: "atlassian",
+      offer: { tools: "connected", events: "awaiting_approval" },
+    },
+  } as const;
+  const connected = {
+    kind: "connected",
+    actionSnapshot: { tools, install: null },
+    githubLink: null,
+  } as const;
+
+  it("reads the capability as absent when the server is older or says something unknown", () => {
+    const older = {
+      version: 1,
+      providers: ["mcp"],
+      fixedMcpCatalogueIds: [],
+    } as const;
+    expect(connectorReturnCapabilitiesSchema.parse(older)).toEqual(older);
+    for (const continuesToEvents of [undefined, false, "later", { v: 2 }]) {
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          continuesToEvents,
+        }),
+      ).toEqual(older);
+    }
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        continuesToEvents: true,
+      }).continuesToEvents,
+    ).toBe(true);
+  });
+
+  it("prepares a second approval only from the tools of a service that still needs its events", () => {
+    const accepts = (selection: unknown, purpose: string) =>
+      connectorReturnPrepareBodySchema.safeParse({
+        attemptId: ATTEMPT_ID,
+        challenge: PROOF,
+        scheme: null,
+        purpose,
+        selection,
+      }).success;
+    const offering = (catalogueId: string | null, events: string | null) => ({
+      ...toolsSelection,
+      catalogueId,
+      offer: { tools: "disconnected", events },
+    });
+    for (const catalogueId of ["linear", "gitlab", "atlassian"]) {
+      expect(accepts(offering(catalogueId, "disconnected"), "tools")).toBe(
+        true,
+      );
+      expect(accepts(offering(catalogueId, "awaiting_approval"), "tools")).toBe(
+        true,
+      );
+    }
+    expect(accepts(offering("sentry", "disconnected"), "tools")).toBe(true);
+    const { continueTo, ...withoutContinuation } = toolsSelection;
+    expect(accepts(withoutContinuation, "tools")).toBe(true);
+    for (const refused of [
+      offering("sentry", "awaiting_approval"),
+      offering("linear", "connected"),
+      offering("linear", null),
+      offering("notion", "disconnected"),
+      offering(null, "disconnected"),
+      { ...toolsSelection, continueTo: "tools" },
+    ])
+      expect(accepts(refused, "tools")).toBe(false);
+    expect(accepts({ ...baseSelection, continueTo }, "install")).toBe(false);
+  });
+
+  it("still reads a stored selection whose events moved on after it was prepared", () => {
+    for (const events of ["awaiting_approval", "connected"]) {
+      const stored = {
+        ...toolsSelection,
+        catalogueId: "sentry",
+        offer: { tools: "disconnected", events },
+      };
+      expect(connectorReturnSelectionSchema.parse(stored)).toEqual(stored);
+    }
+  });
+
+  it("carries the second attempt beside the committed tools, and still reads an answer without it", () => {
+    const answer = envelope({ ...connected, next });
+    expect(connectorReturnEnvelopeSchema.parse(answer)).toEqual(answer);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({
+          ...connected,
+          next: {
+            ...next,
+            receipt: PROOF,
+            selection: {
+              ...next.selection,
+              later: true,
+              offer: { ...next.selection.offer, later: true },
+            },
+          },
+        }),
+      ),
+    ).toEqual(answer);
+    expect(connectorReturnEnvelopeSchema.parse(envelope(connected))).toEqual(
+      envelope(connected),
+    );
+  });
+
+  it("refuses to write a malformed second attempt and drops it when reading", () => {
+    for (const malformed of [
+      { ...next, attemptId: "attempt-2" },
+      { ...next, provider: "slack" },
+      { ...next, provider: "linear" },
+      { ...next, selection: toolsSelection },
+      { ...next, selection: { ...next.selection, serverId: SERVER_ID } },
+      null,
+    ]) {
+      const answer = envelope({ ...connected, next: malformed });
+      expect(connectorReturnEnvelopeSchema.safeParse(answer).success).toBe(
+        false,
+      );
+      expect(connectorReturnEnvelopeReaderSchema.parse(answer)).toEqual(
+        envelope(connected),
+      );
+    }
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({ ...connected, actionSnapshot: SNAPSHOT, next }),
+      ).success,
+    ).toBe(false);
   });
 });
 
