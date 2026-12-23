@@ -1,7 +1,6 @@
-import {
-  environmentPick,
-  type SkillsPick,
-  type SkillsPickEnvironment,
+import type {
+  SkillsPick,
+  SkillsPickEnvironment,
 } from "@/lib/skill-store/skills-pick";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -80,8 +79,14 @@ export const HOTFIX_BOT: Place = {
   name: "Hotfix bot",
 };
 
-export const TEAM_PICK: SkillsPick = environmentPick(TEAM_ENVIRONMENT);
-export const PERSONAL_PICK: SkillsPick = environmentPick(PERSONAL_ENVIRONMENT);
+export const TEAM_PICK: SkillsPick = {
+  kind: "environment",
+  environment: TEAM_ENVIRONMENT,
+};
+export const PERSONAL_PICK: SkillsPick = {
+  kind: "environment",
+  environment: PERSONAL_ENVIRONMENT,
+};
 export const RELEASE_TASK_PICK: SkillsPick = {
   kind: "task",
   taskId: RELEASE_TASK_ID,

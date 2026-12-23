@@ -26,14 +26,8 @@ import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { BellReader } from "./bell-reader";
-import {
-  PERSONAL_OWNER,
-  TEAM_OWNER,
-  TEAM_PICK,
-  skillOn,
-} from "./skill-list-world";
+import { PERSONAL_OWNER, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
@@ -180,7 +174,6 @@ export function mountBell(
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: ENVIRONMENT_ID },
   });
-  useSkillsPickStore.setState({ pick: TEAM_PICK });
   const rootRoute = createRootRoute({ component: BellSurface });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
