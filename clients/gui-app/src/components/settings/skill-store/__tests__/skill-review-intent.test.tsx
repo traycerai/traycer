@@ -30,6 +30,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -310,7 +311,7 @@ async function decideDraftWhileNotesIsConfirmed(
   shell.addVersion("dv1", { "SKILL.md": "old draft\n" }, {});
   shell.addVersion("d1", { "SKILL.md": "new draft\n" }, { name: "draft" });
   const mounted = mountSkillsPage(shell, "team", "admin");
-  const strip = await screen.findByRole("region", { name: "Needs approval" });
+  const strip = await openNeedsApproval();
   const releaseWrite = shell.hold("write");
   await user.click(needsApprovalRowButton(strip, "draft", false));
   const review = await screen.findByRole("dialog", { name: "draft" });

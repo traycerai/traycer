@@ -22,6 +22,7 @@ import {
   mountSkillsPageForPick,
   unmountSkillsPage,
   type ShellCall,
+  openNeedsApproval,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -691,9 +692,7 @@ describe("the Activity tab", () => {
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
 
-    const waiting = await screen.findByRole("region", {
-      name: "Needs approval",
-    });
+    const waiting = await openNeedsApproval();
     expect(within(waiting).getByText("pending")).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: /^Activity/ }));
     const list = await findActivityList();
