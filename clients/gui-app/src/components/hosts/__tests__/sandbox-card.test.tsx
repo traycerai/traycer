@@ -559,7 +559,11 @@ describe("per state", () => {
   it.each([
     [
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "start:provider-timeout",
@@ -1681,7 +1685,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -1697,7 +1701,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });

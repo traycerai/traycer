@@ -578,9 +578,7 @@ describe("useSandboxWakeForOpenedTile", () => {
       await settleWake();
 
       expect(mocks.toastError.mock.calls).toEqual([
-        [
-          "No room to start this sandbox right now. Try again in a few minutes.",
-        ],
+        ["No room to start this sandbox right now. Its files are safe."],
       ]);
     });
 

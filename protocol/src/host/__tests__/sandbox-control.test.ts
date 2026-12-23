@@ -4,10 +4,13 @@ import {
   SANDBOX_FROZEN_RETENTION_DAYS,
   SANDBOX_NOT_CREATABLE_REASON_PLAN_MEMORY,
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_START_SLOT_UNAVAILABLE,
   sandboxAutomationResponseSchema,
   sandboxCatalogueSchema,
   sandboxCreateAcceptedSchema,
   sandboxListResponseSchema,
+  sandboxNoRoomMessage,
   sandboxPodSchema,
   sandboxCancelWakeRequestSchema,
   sandboxCancelWakeResponseSchema,
@@ -814,6 +817,24 @@ describe("refusal body message", () => {
       sandboxRefusalBodySchema.safeParse({ code: "sandbox_busy", message: 3 })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("sandboxNoRoomMessage", () => {
+  it.each([
+    [
+      SANDBOX_START_SLOT_UNAVAILABLE,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      SANDBOX_RESUME_SLOT_UNAVAILABLE,
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    ["start:provider-timeout", null],
+    [null, null],
+    [undefined, null],
+  ])("formats %s", (failureCode, expected) => {
+    expect(sandboxNoRoomMessage(failureCode)).toBe(expected);
   });
 });
 

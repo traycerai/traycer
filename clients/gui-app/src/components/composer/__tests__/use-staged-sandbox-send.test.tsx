@@ -1384,7 +1384,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     ];
     mount(vi.fn());
 
-    expect(screen.getByText("Waiting for room in this region")).toBeDefined();
+    expect(screen.getByText("Waiting for room")).toBeDefined();
     expect(
       screen.getByRole("button", { name: "Cancel and keep the draft" }),
     ).toBeDefined();
@@ -1739,7 +1739,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     mocks.sandboxes = [queued];
     mount(vi.fn());
 
-    expect(screen.getByText("Waiting for room in this region")).toBeDefined();
+    expect(screen.getByText("Waiting for room")).toBeDefined();
     const withdraw = screen.getByRole("button", {
       name: "Don’t open terminal",
     });
@@ -3152,16 +3152,14 @@ describe("openLandingStagedTerminal", () => {
       verb: "start",
       rowFailureCode: SANDBOX_START_SLOT_UNAVAILABLE,
       returnedFailureCode: SANDBOX_START_SLOT_UNAVAILABLE,
-      expected:
-        "No room to start this sandbox right now. Try again in a few minutes.",
+      expected: "No room to start this sandbox right now. Its files are safe.",
     },
     {
       state: "suspended",
       verb: "resume",
       rowFailureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
       returnedFailureCode: SANDBOX_RESUME_SLOT_UNAVAILABLE,
-      expected:
-        "No room to start this sandbox right now. Try again in a few minutes.",
+      expected: "No room to start this sandbox right now. Its files are safe.",
     },
     {
       state: "suspended",
@@ -3231,7 +3229,7 @@ describe("openLandingStagedTerminal", () => {
         expect(
           screen.getByTestId("sandbox-setup-line").textContent,
         ).not.toContain(
-          "No room to start this sandbox right now. Try again in a few minutes.",
+          "No room to start this sandbox right now. Its files are safe.",
         );
       }
     },
