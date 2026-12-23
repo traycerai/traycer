@@ -146,13 +146,11 @@ function projectionsIn(messages: readonly unknown[]): object[] {
 
 /** Encoder to decoder through the clone the worker boundary makes. */
 function createWire() {
-  const encode = createProjectionTableEncoder();
+  const { encode } = createProjectionTableEncoder();
   const decode = createProjectionTableDecoder();
   return (value: object) => {
     const encoded = encode(value);
-    const decoded = record(decode(structuredClone(encoded.value)));
-    encoded.sent();
-    return { encoded: encoded.value, decoded };
+    return { encoded, decoded: record(decode(structuredClone(encoded))) };
   };
 }
 
@@ -476,26 +474,6 @@ describe("projection table wire", () => {
     expect(rowsOf(third)["chat-7"]).toBe(changed);
   });
 
-  it("brings the decoder level after a publication that never left", () => {
-    const encode = createProjectionTableEncoder();
-    const decode = createProjectionTableDecoder();
-    const send = (chats: Table) => {
-      const encoded = encode({ chats });
-      const decoded = decode(structuredClone(encoded.value));
-      encoded.sent();
-      expect(decoded).toEqual({ chats: structuredClone(chats) });
-    };
-    const first = tableOf(MANY);
-    // The emit threw, so `sent` is never called: before anything was posted,
-    // and again between two patches.
-    encode({ chats: first });
-    const posted = retitled(first, "chat-6", "renamed");
-    send(posted);
-    const second = retitled(posted, "chat-7", "renamed");
-    encode({ chats: second });
-    send(retitled(second, "chat-8", "renamed"));
-  });
-
   it("hands the store whole tables across the real spawner and worker host", () => {
     const applied: object[] = [];
     const { pair, host } = openPipe(handlersInto(applied));
@@ -517,7 +495,25 @@ describe("projection table wire", () => {
     );
   });
 
-  it("counts a table as posted only once the worker host's emit got through", () => {
+  it("removes a row whose removal is published while main handles the row's arrival", () => {
+    const applied: object[] = [];
+    const without = tableOf(MANY);
+    const added = tableOf([...MANY, row("chat-added")]);
+    const { host } = openPipe({
+      ...handlersInto(applied),
+      apply: (value) => {
+        applied.push(value);
+        if (applied.length === 2) host.publishProjection({ chats: without });
+      },
+    });
+
+    host.publishProjection({ chats: without });
+    host.publishProjection({ chats: added });
+
+    expect(tablesOf(applied, "chats")).toEqual([without, added, without]);
+  });
+
+  it("brings main level after an emit that never left", () => {
     const applied: object[] = [];
     const { host } = openPipe(handlersInto(applied));
     const first = tableOf(MANY);
