@@ -210,6 +210,8 @@ function UsageReport(
       analyticsSource: "epic_dialog",
     });
 
+  if (props.embedded && !open) return null;
+
   const footer = (
     <>
       {/* `sm:mr-auto` splits the band: export actions lead, the

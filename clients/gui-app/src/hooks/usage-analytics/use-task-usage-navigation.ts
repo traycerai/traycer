@@ -29,9 +29,12 @@ export function useTaskUsageNavigation(epicId: string, active: boolean) {
     const unregister = registerOpenUsageMenuDialog(epicId);
     return () => {
       const current = ownedRequestRef.current;
+      const { request, openMenuDialogCounts } =
+        useSandboxUsageNavigation.getState();
       if (
+        openMenuDialogCounts[epicId] === 1 &&
         current !== null &&
-        useSandboxUsageNavigation.getState().request === current
+        request === current
       )
         clearSandboxUsage();
       unregister();

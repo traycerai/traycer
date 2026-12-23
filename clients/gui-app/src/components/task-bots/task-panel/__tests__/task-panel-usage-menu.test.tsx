@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -43,6 +44,7 @@ import {
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -477,6 +479,19 @@ describe("the task panel's More menu, Usage", () => {
     await waitFor(() => {
       expect(usageDialogs()).toHaveLength(1);
     });
+  });
+
+  it("keeps a sandbox open until the last Usage surface leaves the task", () => {
+    const tile = renderHook(() => useTaskUsageNavigation(EPIC_ID, true));
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    const dialog = renderHook(
+      (active: boolean) => useTaskUsageNavigation(EPIC_ID, active),
+      { initialProps: true },
+    );
+    dialog.rerender(false);
+    expect(tile.result.current.selectedSandboxId).toBe("sandbox-2");
+    tile.unmount();
+    expect(useSandboxUsageNavigation.getState().request).toBeNull();
   });
 
   it("shows a picked sandbox in the menu's Usage dialog: one dialog, and Overview returns to the overview", async () => {

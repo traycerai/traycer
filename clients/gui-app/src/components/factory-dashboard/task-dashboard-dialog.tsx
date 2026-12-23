@@ -251,7 +251,12 @@ function DashboardSurface({
       >
         <div className="max-[28rem]:pb-safe-bottom">{content}</div>
       </TabsContent>
-      <TabsContent value="usage" className="@container min-h-0 overflow-y-auto">
+      <TabsContent
+        value="usage"
+        forceMount
+        hidden={!usage}
+        className="@container min-h-0 overflow-y-auto"
+      >
         <div className="max-[28rem]:pb-safe-bottom">
           <TaskUsageTab
             epicId={epicId}
