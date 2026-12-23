@@ -3157,3 +3157,188 @@ describe("eligibility key watches the title projected by the records lane", () =
     expect(emitCount).toBe(0);
   });
 });
+
+describe("releaseAfterTabClose keeps a dirty session warm, then retains its unsynced body carry", () => {
+  const CLOSED = "epic-after-tab-close";
+  const GRACE_MS = 30_000;
+  const IDENTITY_A = { hostStamp: "host-a", ownerIdentityKey: "key-a" };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function mountedDirty(registry: OpenEpicSessionRegistry, queueSize: number) {
+    const live = buildRetentionHandle(CLOSED, true, queueSize);
+    registry.acquireMounted(CLOSED, () => live.handle);
+    return live;
+  }
+
+  it("takes a clean session away at once", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = buildRetentionHandle(CLOSED, false, 0);
+    registry.acquireMounted(CLOSED, () => live.handle);
+
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+
+    expect(registry.get(CLOSED)).toBeNull();
+    expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+    expect(registry.getUnsyncedEdits()).toHaveLength(0);
+  });
+
+  it("leaves a dirty live session warm and still transported, with nothing retained yet", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 3);
+
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+    vi.advanceTimersByTime(GRACE_MS - 1);
+
+    expect(registry.get(CLOSED)).not.toBeNull();
+    expect(live.closed()).toBe(false);
+    expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+    expect(registry.getUnsyncedEdits()).toHaveLength(1);
+  });
+
+  it("releases a session as soon as its last edit is acknowledged", async () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 3);
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+
+    live.handle.store.setState({ isDirty: false, unsyncedQueueSize: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(registry.get(CLOSED)).toBeNull();
+    expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+    expect(registry.getUnsyncedEdits()).toHaveLength(0);
+  });
+
+  it("after 30 seconds still dirty, retains the unsynced body carry with its transport detached", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 4);
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+
+    vi.advanceTimersByTime(GRACE_MS);
+
+    expect(registry.get(CLOSED)).toBeNull();
+    expect(live.closed()).toBe(true);
+    expect(registry.retainedCountForTests(CLOSED)).toBe(1);
+    expect(registry.bodyCarrySources(CLOSED)).toEqual([live.handle]);
+    expect(registry.getUnsyncedEdits()).toMatchObject([{ queueSize: 4 }]);
+  });
+
+  it("a second close with no identity mid-grace keeps the first close's timer and retention", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 2);
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+    vi.advanceTimersByTime(GRACE_MS - 10_000);
+
+    registry.releaseAfterTabClose(CLOSED, null, false);
+    vi.advanceTimersByTime(9_999);
+
+    expect(registry.get(CLOSED)).not.toBeNull();
+    expect(live.closed()).toBe(false);
+
+    vi.advanceTimersByTime(1);
+
+    expect(registry.get(CLOSED)).toBeNull();
+    expect(registry.retainedCountForTests(CLOSED)).toBe(1);
+    expect(registry.bodyCarrySources(CLOSED)).toEqual([live.handle]);
+  });
+
+  it.each([
+    { label: "only a command", dirty: false, queueSize: 0, retained: 0 },
+    {
+      label: "a command and body edits",
+      dirty: true,
+      queueSize: 2,
+      retained: 1,
+    },
+  ])(
+    "keeps the live session past 30 seconds while it owes $label, and releases it once the command settles",
+    async ({ dirty, queueSize, retained }) => {
+      const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+      const live = buildRetentionHandle(CLOSED, dirty, queueSize);
+      const pending: CommandRecord<EpicWriteCommandIntent> = {
+        commandId: "cmd-close",
+        intent: { kind: "update-epic-title", title: "Closing", updatedAt: 0 },
+        state: "pending",
+        delivery: "queued",
+        issuedAtMs: 0,
+        attempts: 0,
+        expectedEntityVersion: null,
+        resolution: null,
+      };
+      live.handle.store.setState({ writeCommands: [pending] });
+      registry.acquireMounted(CLOSED, () => live.handle);
+
+      registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+
+      expect(registry.peek(CLOSED)).toBe(live.handle);
+      expect(live.closed()).toBe(false);
+      expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+
+      live.handle.store.setState({
+        writeCommands: [
+          {
+            ...pending,
+            state: "committed",
+            delivery: "settled",
+            resolution: {
+              kind: "committed",
+              hostId: "pool",
+              entityVersion: null,
+            },
+          },
+        ],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(registry.peek(CLOSED)).toBeNull();
+      expect(live.closed()).toBe(true);
+      expect(registry.retainedCountForTests(CLOSED)).toBe(retained);
+    },
+  );
+
+  it("reacquiring through acquireMounted before 30 seconds cancels the timer and keeps the same live session", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 2);
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, true);
+    vi.advanceTimersByTime(GRACE_MS - 1);
+
+    const factory = vi.fn(() => live.handle);
+    const again = registry.acquireMounted(CLOSED, factory);
+    vi.advanceTimersByTime(GRACE_MS * 2);
+
+    expect(again).toBe(live.handle);
+    expect(factory).not.toHaveBeenCalled();
+    expect(registry.get(CLOSED)).not.toBeNull();
+    expect(live.closed()).toBe(false);
+    expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+  });
+
+  it("does not retain for a caller that names no identity", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    mountedDirty(registry, 2);
+
+    registry.releaseAfterTabClose(CLOSED, null, true);
+    vi.advanceTimersByTime(GRACE_MS);
+
+    expect(registry.retainedCountForTests(CLOSED)).toBe(0);
+    expect(registry.getUnsyncedEdits()).toHaveLength(0);
+  });
+
+  it("with mounted false drops no mount reference of its own: the surface that still holds one keeps the session", () => {
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    const live = mountedDirty(registry, 2);
+
+    registry.releaseAfterTabClose(CLOSED, IDENTITY_A, false);
+    live.handle.store.setState({ isDirty: false, unsyncedQueueSize: 0 });
+    vi.advanceTimersByTime(GRACE_MS * 2);
+
+    // The mount reference was never released, so a clean session is not pruned.
+    expect(registry.get(CLOSED)).not.toBeNull();
+  });
+});

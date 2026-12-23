@@ -1666,9 +1666,6 @@ function createEpicSessionController(): EpicSessionController {
     entries.delete(entry.epicId);
     detachWriteThroughs(entry);
     stopUnservedLifts(entry);
-    // Decided from the tabs that are leaving NOW, not remembered on the entry:
-    // a denial of one tab must not turn a later, confirmed close of another
-    // into a "keep".
     const departing = Array.from(entry.tabs.values());
     const involuntary =
       departing.length > 0 &&
@@ -1682,15 +1679,26 @@ function createEpicSessionController(): EpicSessionController {
       releaseTabClaim(tabId, membership);
     }
     entry.tabs.clear();
+    const session = entry.session;
+    const mounted = entry.demandHeld;
     entry.unsubscribeSessionReplacement?.();
     entry.session = null;
     entry.published = null;
     entry.demandHeld = false;
-    // Tab close is the one release path where a decision was offered: the
-    // close confirmation reads `epicHasUnsyncedEdits`, which covers retained
-    // buffers, so a user-driven leave discards them too. The involuntary
-    // path (a denied ownership claim) keeps them.
-    registry.release(entry.epicId, involuntary ? "keep" : "discard", null);
+    if (involuntary) {
+      registry.release(entry.epicId, "keep", null);
+    } else {
+      registry.releaseAfterTabClose(
+        entry.epicId,
+        session !== null && registry.peek(entry.epicId) === session.handle
+          ? {
+              hostStamp: session.hostId,
+              ownerIdentityKey: session.ownerIdentityKey,
+            }
+          : null,
+        mounted,
+      );
+    }
     publishSnapshots(entry);
   }
 

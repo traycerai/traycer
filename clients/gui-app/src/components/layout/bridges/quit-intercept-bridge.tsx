@@ -378,7 +378,6 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return (
       <UnsyncedCloseDialog
         open
-        epicId={null}
         mode="close-window"
         onWait={handleCancel}
         onDiscard={handleDiscard}
