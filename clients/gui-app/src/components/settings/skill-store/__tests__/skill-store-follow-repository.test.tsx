@@ -257,10 +257,7 @@ describe("Follow or Import", () => {
   });
 
   it("offers nothing to add when every skill found is here already", async () => {
-    const shell = shellFinding(
-      [scanned("notes", { alreadyHere: true })],
-      true,
-    );
+    const shell = shellFinding([scanned("notes", { alreadyHere: true })], true);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
@@ -362,7 +359,8 @@ describe("Follow or Import", () => {
         status: 400,
         body: {
           code: "skill_repository_too_many_skills",
-          error: "acme/skills has more than 500 skills. Follow a smaller folder.",
+          error:
+            "acme/skills has more than 500 skills. Follow a smaller folder.",
         },
       },
       cause: "acme/skills has more than 500 skills. Follow a smaller folder.",
@@ -481,9 +479,7 @@ describe("the one setting and who gets the skills", () => {
       expect.stringMatching(/^Auto-update(?!, agents)/),
       expect.stringMatching(/^Frozen/),
     ]);
-    expect(
-      within(dialog).queryByRole("checkbox", { name: TICK }),
-    ).toBeNull();
+    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
   });
 
   it("sends who gets them as chosen, to Follow and to Import", async () => {
@@ -544,9 +540,7 @@ describe("the one setting and who gets the skills", () => {
 
     expect(choice(dialog, "Follow").hasAttribute("disabled")).toBe(true);
     expect(checked(choice(dialog, "Import"))).toBe(true);
-    expect(
-      within(dialog).queryByRole("checkbox", { name: TICK }),
-    ).toBeNull();
+    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
     expect(
       within(dialog).getByRole("checkbox", { name: "deploy" }),
     ).toBeTruthy();
@@ -564,13 +558,11 @@ describe("New skills become pull requests here", () => {
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
 
-    expect(
-      checked(within(dialog).getByRole("checkbox", { name: TICK })),
-    ).toBe(false);
+    expect(checked(within(dialog).getByRole("checkbox", { name: TICK }))).toBe(
+      false,
+    );
     await user.click(choice(dialog, "Import"));
-    expect(
-      within(dialog).queryByRole("checkbox", { name: TICK }),
-    ).toBeNull();
+    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
     await user.click(choice(dialog, "Follow"));
     await user.click(addButton(dialog, 1));
 
@@ -674,9 +666,7 @@ describe("Add skill opened to import more of a repository", () => {
 
   it("looks the repository up itself and starts on it, Import with no choice, the rest ticked", async () => {
     const shell = shellFinding(
-      NAMES.map((name, index) =>
-        scanned(name, { alreadyHere: index < HERE }),
-      ),
+      NAMES.map((name, index) => scanned(name, { alreadyHere: index < HERE })),
       true,
     );
     const releaseScan = shell.hold("repository/scan");
@@ -701,9 +691,7 @@ describe("Add skill opened to import more of a repository", () => {
       within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
     ).toBeNull();
     const boxes = within(found).getAllByRole("checkbox");
-    expect(boxes.map(checked)).toEqual(
-      NAMES.map((_, index) => index >= HERE),
-    );
+    expect(boxes.map(checked)).toEqual(NAMES.map((_, index) => index >= HERE));
     expect(within(found).getAllByText("Already here")).toHaveLength(HERE);
     expect(shell.callsTo("repository/scan").map((call) => call.body)).toEqual([
       {
@@ -716,9 +704,7 @@ describe("Add skill opened to import more of a repository", () => {
     await waitFor(() => {
       expect(
         shell.callsTo("repository/import").map((call) => call.body),
-      ).toMatchObject([
-        { skillNames: NAMES.slice(HERE), mode: "auto_update" },
-      ]);
+      ).toMatchObject([{ skillNames: NAMES.slice(HERE), mode: "auto_update" }]);
     });
     expect(shell.callsTo("repository/follow")).toEqual([]);
   });

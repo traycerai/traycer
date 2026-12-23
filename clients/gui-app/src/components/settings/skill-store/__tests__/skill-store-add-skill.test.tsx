@@ -671,9 +671,7 @@ describe("Add skill while new skills become pull requests", () => {
         name: "Open pull request",
       });
       expect(waiting.hasAttribute("disabled")).toBe(true);
-      expect(
-        within(dialog).queryByRole("button", { name: "Add" }),
-      ).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
       expect(
         within(dialog).queryByRole("combobox", { name: "Skill setting" }),
       ).toBeNull();
