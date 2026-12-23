@@ -39,6 +39,7 @@ import {
   type MigrationJournal,
   type MigrationPhase,
 } from "../data-migration-contracts";
+import { __setBeforeRecordOpenHookForTest } from "../host-update-attempt-fs";
 import {
   resolveDataRoot,
   type DataLocationRecord,
@@ -1829,6 +1830,37 @@ describe("activation evidence beyond adjacency", () => {
 });
 
 describe("captureStartupGateEvidence", () => {
+  it("is unstable when a record changes between the two reads around an open gate", async () => {
+    const f = bootstrapFixture();
+    await initializeLocationRecord({
+      bootstrapDir: f.bootstrapDir,
+      held: new FakeHeld(),
+      platform: "posix",
+      root: f.rootA,
+    });
+    const location = join(f.bootstrapDir, LOCATION_FILE);
+    const bytes = readFileSync(location, "utf8");
+    let opens = 0;
+    __setBeforeRecordOpenHookForTest(async () => {
+      opens += 1;
+      // The second open is the read after the gate decided.
+      if (opens === 2) writeFileSync(location, `${bytes}\n`);
+    });
+    try {
+      expect(
+        await captureStartupGateEvidence({
+          homeDir: f.homeDir,
+          platform: "posix",
+          processResolution: null,
+        }),
+      ).toEqual({ kind: "unstable" });
+    } finally {
+      __setBeforeRecordOpenHookForTest(null);
+    }
+    expect(opens).toBe(2);
+    expect(gateOf(f)).toMatchObject({ kind: "open" });
+  });
+
   it("lists exactly the location and migration records' bytes when the gate is open", async () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
@@ -1851,13 +1883,14 @@ describe("captureStartupGateEvidence", () => {
     );
     expect(existsSync(journalPrevPath(f, planned))).toBe(true);
 
-    const evidence = captureStartupGateEvidence({
+    const capture = await captureStartupGateEvidence({
       homeDir: f.homeDir,
       platform: "posix",
       processResolution: null,
     });
-    if (evidence === null)
+    if (capture.kind !== "open")
       throw new Error("the gate is open, evidence expected");
+    const { evidence } = capture;
     expect(evidence.bootstrapDir).toBe(f.bootstrapDir);
     expect(evidence.namePattern).toBe(STARTUP_GATE_EVIDENCE_FILE.source);
     const expectedNames = [
@@ -1878,65 +1911,72 @@ describe("captureStartupGateEvidence", () => {
     }
   });
 
-  it("carries an empty list when there is no bootstrap folder", () => {
+  it("carries an empty list when there is no bootstrap folder", async () => {
     const f = makeFixture();
-    const evidence = captureStartupGateEvidence({
+    const capture = await captureStartupGateEvidence({
       homeDir: f.homeDir,
       platform: "posix",
       processResolution: null,
     });
-    expect(evidence).toEqual({
-      bootstrapDir: f.bootstrapDir,
-      namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
-      files: [],
+    expect(capture).toEqual({
+      kind: "open",
+      evidence: {
+        bootstrapDir: f.bootstrapDir,
+        namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
+        files: [],
+      },
     });
     expect(existsSync(f.bootstrapDir)).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")(
-    "is null for a symlinked bootstrap folder",
-    () => {
+    "is blocked for a symlinked bootstrap folder",
+    async () => {
       const f = makeFixture();
       const real = join(f.homeDir, "real-bootstrap");
       mkdirSync(real);
       symlinkSync(real, f.bootstrapDir);
       expect(
-        captureStartupGateEvidence({
+        await captureStartupGateEvidence({
           homeDir: f.homeDir,
           platform: "posix",
           processResolution: null,
         }),
-      ).toBeNull();
+      ).toMatchObject({ kind: "blocked", code: "location-unreadable" });
     },
   );
 
-  it("is null when a migration record is a directory", () => {
+  it("is unstable when a migration record is a directory", async () => {
     const f = bootstrapFixture();
     mkdirSync(join(f.bootstrapDir, `migration-${newMigrationId()}.json`));
     expect(
-      captureStartupGateEvidence({
+      await captureStartupGateEvidence({
         homeDir: f.homeDir,
         platform: "posix",
         processResolution: null,
       }),
-    ).toBeNull();
+    ).toEqual({ kind: "unstable" });
   });
 
-  it("is null when the gate is blocked", async () => {
+  it("is the gate's own decision when it is blocked", async () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
     const planned = await startMigration(f, held, null, 1);
     await advance(f, held, planned, "quiescing");
     expect(
-      captureStartupGateEvidence({
+      await captureStartupGateEvidence({
         homeDir: f.homeDir,
         platform: "posix",
         processResolution: null,
       }),
-    ).toBeNull();
+    ).toEqual(gateOf(f));
+    expect(gateOf(f)).toMatchObject({
+      kind: "blocked",
+      code: "migration-in-progress",
+    });
   });
 
-  it("is null when the location changed under the process", async () => {
+  it("is blocked when the location changed under the process", async () => {
     const f = bootstrapFixture();
     const atStart = resolveDataRoot(f.homeDir, "posix");
     await initializeLocationRecord({
@@ -1946,12 +1986,12 @@ describe("captureStartupGateEvidence", () => {
       root: f.rootA,
     });
     expect(
-      captureStartupGateEvidence({
+      await captureStartupGateEvidence({
         homeDir: f.homeDir,
         platform: "posix",
         processResolution: atStart,
       }),
-    ).toBeNull();
+    ).toMatchObject({ kind: "blocked", code: "location-changed" });
   });
 });
 

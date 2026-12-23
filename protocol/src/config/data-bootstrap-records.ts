@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, readdirSync } from "node:fs";
-import { open, rm } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { lstat, open, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { renameWithWindowsRetry } from "./credentials-fs";
 import {
+  readRegularFileBytesNoFollow,
   readRegularFileBytesNoFollowSync,
   type RegularFileBytesRead,
 } from "./host-update-attempt-fs";
@@ -969,8 +970,7 @@ export function evaluateStartupGate(
  * for another realm: a launch boundary that cannot import this module (the
  * spawn broker's worker loads with node builtins only) re-reads these files
  * and refuses on ANY difference - a barrier cannot go up without changing
- * one of them. Null when the gate is not open, or the records changed while
- * being captured.
+ * one of them.
  */
 export type StartupGateEvidence = {
   readonly bootstrapDir: string;
@@ -985,21 +985,39 @@ export type StartupGateEvidence = {
 export const STARTUP_GATE_EVIDENCE_FILE =
   /^(?:location|migration(?:-m-[a-z0-9-]+)?)\.json$/u;
 
-export function captureStartupGateEvidence(
+export type StartupGateCapture =
+  | { readonly kind: "open"; readonly evidence: StartupGateEvidence }
+  | Extract<StartupGateDecision, { readonly kind: "blocked" }>
+  /** The records could not be read, or changed while being captured. */
+  | { readonly kind: "unstable" };
+
+/**
+ * Evaluates the gate between two reads of the evidence, so a record that
+ * changes around the decision is `unstable`, never evidence of an open gate.
+ * The folder also holds one admission entry per process and can be large, so
+ * it is listed off the calling thread; only the gate's own few record reads
+ * are synchronous.
+ */
+export async function captureStartupGateEvidence(
   input: StartupGateInput,
-): StartupGateEvidence | null {
+): Promise<StartupGateCapture> {
   const bootstrapDir = dataBootstrapDirOf(input);
-  const before = readEvidenceFiles(bootstrapDir);
-  if (before === null || evaluateStartupGate(input).kind !== "open")
-    return null;
-  const after = readEvidenceFiles(bootstrapDir);
-  return after !== null && canonicalJson(before) === canonicalJson(after)
-    ? {
-        bootstrapDir,
-        namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
-        files: after,
-      }
-    : null;
+  const before = await readEvidenceFiles(bootstrapDir);
+  const decision = evaluateStartupGate(input);
+  if (decision.kind === "blocked") return decision;
+  if (before === null) return { kind: "unstable" };
+  const after = await readEvidenceFiles(bootstrapDir);
+  if (after === null || canonicalJson(before) !== canonicalJson(after)) {
+    return { kind: "unstable" };
+  }
+  return {
+    kind: "open",
+    evidence: {
+      bootstrapDir,
+      namePattern: STARTUP_GATE_EVIDENCE_FILE.source,
+      files: after,
+    },
+  };
 }
 
 function dataBootstrapDirOf(input: StartupGateInput): string {
@@ -1015,23 +1033,22 @@ function dataBootstrapDirOf(input: StartupGateInput): string {
  * regular file, or any read failure - including an entry vanishing between
  * listing and reading - is null: nothing can be vouched for.
  */
-function readEvidenceFiles(
+async function readEvidenceFiles(
   bootstrapDir: string,
-): StartupGateEvidence["files"] | null {
+): Promise<StartupGateEvidence["files"] | null> {
   try {
-    const stats = lstatSync(bootstrapDir);
+    const stats = await lstat(bootstrapDir);
     if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
   } catch (error) {
     return errorCode(error) === "ENOENT" ? [] : null;
   }
   const files: { name: string; content: string }[] = [];
   try {
-    for (const name of readdirSync(bootstrapDir).sort()) {
-      if (!STARTUP_GATE_EVIDENCE_FILE.test(name)) continue;
-      const read = readRegularFileBytesNoFollowSync(
-        join(bootstrapDir, name),
-        undefined,
-      );
+    const names = (await readdir(bootstrapDir))
+      .filter((name) => STARTUP_GATE_EVIDENCE_FILE.test(name))
+      .sort();
+    for (const name of names) {
+      const read = await readRegularFileBytesNoFollow(join(bootstrapDir, name));
       if (read.kind !== "bytes") return null;
       files.push({ name, content: read.bytes.toString("utf8") });
     }
