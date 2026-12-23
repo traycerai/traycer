@@ -174,11 +174,13 @@ export function sourceToTileRef(
     );
   }
   if (source.kind === TERMINAL_TILE_DND_TYPE) return source.tile;
-  if (source.kind === BROWSER_TILE_DND_TYPE) return source.tile;
   if (source.kind === SIMULATOR_TILE_DND_TYPE) return source.tile;
   // A control carries one ref for as long as it is mounted, and its next drop
-  // may open in another header tab, so a diff's and a file's instance id is
-  // fresh per call (constraint C2).
+  // may open in another header tab, so a browser's, a diff's and a file's
+  // instance id is fresh per call (constraint C2).
+  if (source.kind === BROWSER_TILE_DND_TYPE) {
+    return { ...source.tile, instanceId: uuidv4() };
+  }
   if (source.kind === DIFF_TILE_DND_TYPE) {
     return { ...source.tile, instanceId: uuidv4() };
   }

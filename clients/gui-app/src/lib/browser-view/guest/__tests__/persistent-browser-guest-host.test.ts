@@ -262,7 +262,7 @@ function expectParkedPosture(wrapper: HTMLElement): void {
   expect(wrapper.style.insetInlineStart).toBe("-10000px");
   expect(wrapper.style.insetBlockStart).toBe("0px");
   expect(wrapper.style.width).toBe("1280px");
-  expect(wrapper.style.height).toBe("800px");
+  expect(wrapper.style.height).toBe("720px");
   expect(wrapper.style.opacity).toBe("0");
   expect(wrapper.style.transform).toBe("");
   expect(wrapper.style.filter).toBe("");
@@ -2357,6 +2357,24 @@ describe("persistent browser guest host", () => {
       expect(wrapper.style.height).toBe("800px");
       expect(wrapper.style.transform).toContain("100vw - 1px) - 1 / 1280");
       expect(wrapper.style.transform).toContain("100vh - 1px) - 1 / 800");
+
+      setMeasuredGuestSize(webview, 390, 844);
+      bridge.emitGuestViewportRequested({
+        requestId: "held-remote-resize",
+        registrationId: REGISTRATION_A,
+        revision: 2,
+        width: 390,
+        height: 844,
+        intent: { mode: "fixed", width: 390, height: 844 },
+        zoom: 1,
+        remoteHolder: true,
+      });
+      expect(webview.style.width).toBe("390px");
+      expect(webview.style.height).toBe("844px");
+      expect(wrapper.style.width).toBe("390px");
+      expect(wrapper.style.height).toBe("844px");
+      expect(wrapper.style.transform).toContain("100vw - 1px) - 1 / 390");
+      expect(wrapper.style.transform).toContain("100vh - 1px) - 1 / 844");
 
       bridge.emitGuestDrawHoldReleased({
         holdId: "hold-1",

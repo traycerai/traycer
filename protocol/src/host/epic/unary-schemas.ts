@@ -3499,7 +3499,7 @@ export type SearchArtifactsResponse = z.infer<
   typeof searchArtifactsResponseSchema
 >;
 
-// ─── epic.continueSubagent@1.0 ───────────────────────────────────────────────
+// ─── epic.continueSubagent@1.0 / @1.1 ────────────────────────────────────────
 //
 // Carries a native subagent's conversation on as a chat of its own. The GUI
 // names the subagent by the CARD it is looking at - the parent chat and the
@@ -3526,8 +3526,9 @@ export type ContinueSubagentRequest = z.infer<
 /**
  * Why a subagent could not be continued. Closed, so the GUI can word each:
  *
- * - `unsupported_harness`  - this version continues Codex and Claude
- *                            subagents only;
+ * - `unsupported_harness`  - this version does not continue subagents of that
+ *                            harness (1.0 continues Codex and Claude; 1.1 adds
+ *                            Antigravity);
  * - `block_not_subagent`   - the block is not a subagent card the host holds;
  * - `still_running`        - the subagent has not finished; its conversation
  *                            is still being written;

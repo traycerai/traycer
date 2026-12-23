@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
@@ -14,8 +20,15 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 
 const openConversation = vi.hoisted(() => vi.fn());
+const onDrag = vi.hoisted(() =>
+  vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
+);
 
 vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat: vi.fn(),
@@ -86,13 +99,19 @@ function mountWithTitles(
     />
   );
   return render(
-    <EpicSessionContext value={handle}>
-      {scopePresence === "present" ? (
-        <CourierChatScopeContext value={scope}>{line}</CourierChatScopeContext>
-      ) : (
-        line
-      )}
-    </EpicSessionContext>,
+    <DragSurface onDrag={onDrag}>
+      <EpicSessionContext value={handle}>
+        <EpicViewTabContext value="view-tab">
+          {scopePresence === "present" ? (
+            <CourierChatScopeContext value={scope}>
+              {line}
+            </CourierChatScopeContext>
+          ) : (
+            line
+          )}
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </DragSurface>,
   );
 }
 
@@ -319,5 +338,68 @@ describe("CourierBotExchangeLine", () => {
         name: "Read these messages, 2 not delivered to Peer 1 and Peer 2",
       }),
     ).toBeTruthy();
+  });
+});
+
+describe("dragging a name in a line", () => {
+  it("carries the named chat, opening neither it nor the conversation", () => {
+    mount(["peer-thread"], "sent", 1);
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag.mock.calls).toMatchObject([
+      [
+        {
+          kind: "sidebar-node",
+          epicId: TASK,
+          viewTabId: "view-tab",
+          hostId: "host-a",
+          nodeId: "peer-thread",
+          chatRow: true,
+          rowKind: null,
+        },
+      ],
+    ]);
+    expect(openTaskChat).not.toHaveBeenCalled();
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it("does not drag a chat being moved", () => {
+    mount(["peer-1"], "sent", 1);
+    const handle = __getOpenEpicRegistryForTests().peek(TASK);
+    if (handle === null) throw new Error("task missing");
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "peer-1": { ...state.chats.byId["peer-1"], pendingMove: true },
+          },
+        },
+      }));
+    });
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(name.classList).not.toContain("cursor-grab");
+  });
+
+  it("does not drag where there is no courier scope and a click opens nothing", () => {
+    mountWithTitles(["peer-1"], "sent", new Map(), {
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      scope: "absent",
+    });
+    const name = screen.getByRole("button", { name: /Peer 1/ });
+
+    dragWithMouse(name, document.body);
+
+    expect(onDrag).not.toHaveBeenCalled();
+    expect(name.classList).not.toContain("cursor-grab");
   });
 });

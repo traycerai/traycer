@@ -18,6 +18,7 @@ import type {
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
+import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import { applyEntryZoom } from "./browser-view-entry-factory";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 
@@ -73,6 +74,7 @@ export class BrowserViewViewport {
   constructor(
     private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>,
     private readonly annotations: BrowserViewAnnotationHost,
+    private readonly drawHolds: BrowserViewDrawHolds,
     private readonly send: BrowserViewSend,
     private readonly isScreenLocked: () => boolean,
     private readonly isWindowHeldDrawing: (windowId: string) => boolean,
@@ -376,7 +378,7 @@ export class BrowserViewViewport {
           state.unconfirmedAfterFailure = true;
           throw error;
         }
-        if (this.entries.isCurrent(entry)) {
+        if (this.entries.isCurrent(entry) && this.states.get(entry) === state) {
           try {
             await this.land(entry, state, {
               ...before,
@@ -686,23 +688,34 @@ export class BrowserViewViewport {
       signal.throwIfAborted();
       if (!this.entries.isCurrent(entry))
         throw new Error("The browser tab closed during resize.");
-      await this.present(entry, {
-        revision: input.revision,
-        intent: input.intent,
-        zoom,
-        width: Math.max(1, Math.round(target.width * densityScale)),
-        height: Math.max(1, Math.round(target.height * densityScale)),
-        remoteHolder: input.remoteHolder,
-        densityScale,
-      });
-      signal.throwIfAborted();
-      return this.readLaidOutDensityGeometry(
-        entry,
-        target,
-        densityScale,
-        targetDpr,
-        signal,
-      );
+      // Held drawn like the plain path below: a phone can open a tab that the
+      // desktop does not show.
+      const guestDrawing = this.drawHolds.hold(entry);
+      try {
+        await this.present(
+          entry,
+          {
+            revision: input.revision,
+            intent: input.intent,
+            zoom,
+            width: Math.max(1, Math.round(target.width * densityScale)),
+            height: Math.max(1, Math.round(target.height * densityScale)),
+            remoteHolder: input.remoteHolder,
+            densityScale,
+          },
+          signal,
+        );
+        signal.throwIfAborted();
+        return await this.readLaidOutDensityGeometry(
+          entry,
+          target,
+          densityScale,
+          targetDpr,
+          signal,
+        );
+      } finally {
+        guestDrawing.release();
+      }
     }
 
     const hadDensity =
@@ -722,41 +735,68 @@ export class BrowserViewViewport {
 
     let width = Math.max(1, Math.round(target.width * zoom));
     let height = Math.max(1, Math.round(target.height * zoom));
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      await this.present(entry, {
-        revision: input.revision,
-        intent: input.intent,
-        zoom,
-        width,
-        height,
-        remoteHolder: input.remoteHolder,
-      });
-      signal.throwIfAborted();
-      if (densityToClear !== null) {
-        const held = densityToClear;
-        densityToClear = null;
-        await held.setViewportDensityOverride(null);
+    const windowId = entry.identity.lifecycleWindowId;
+    // Local placement waits for a frame; a remote holder checks the guest's
+    // own geometry after the renderer applies its intrinsic size instead.
+    // An unshown guest is parked off-viewport where Chromium suppresses layout
+    // synchronization to the guest process, so hold the guest drawn across
+    // presentation and readback just as pixel reads do.
+    const windowDrawing = input.remoteHolder
+      ? null
+      : this.holdWindowDrawing(windowId);
+    const screenLockedWithoutHold =
+      !input.remoteHolder &&
+      this.isScreenLocked() &&
+      !this.isWindowHeldDrawing(windowId);
+    const guestDrawing = screenLockedWithoutHold
+      ? null
+      : this.drawHolds.hold(entry);
+    try {
+      // Chromium takes whole native pixels. Try the adjacent pixel if rounding
+      // misses; below 100% some CSS widths have no exact native representation.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await this.present(
+          entry,
+          {
+            revision: input.revision,
+            intent: input.intent,
+            zoom,
+            width,
+            height,
+            remoteHolder: input.remoteHolder,
+          },
+          signal,
+        );
         signal.throwIfAborted();
+        if (densityToClear !== null) {
+          const held = densityToClear;
+          densityToClear = null;
+          await held.setViewportDensityOverride(null);
+          signal.throwIfAborted();
+        }
+        const applied = await this.readLaidOutGeometry(
+          entry,
+          target,
+          zoom,
+          signal,
+        );
+        signal.throwIfAborted();
+        if (input.intent.mode === "fit") return applied;
+        if (
+          applied.width === input.intent.width &&
+          applied.height === input.intent.height
+        )
+          return applied;
+        width += Math.sign(input.intent.width - applied.width);
+        height += Math.sign(input.intent.height - applied.height);
       }
-      const applied = await this.readLaidOutGeometry(
-        entry,
-        target,
-        zoom,
-        signal,
+      throw new UnrepresentableViewportError(
+        "This viewport cannot be represented exactly at the current page zoom. Change page zoom and try again.",
       );
-      signal.throwIfAborted();
-      if (input.intent.mode === "fit") return applied;
-      if (
-        applied.width === input.intent.width &&
-        applied.height === input.intent.height
-      )
-        return applied;
-      width += Math.sign(input.intent.width - applied.width);
-      height += Math.sign(input.intent.height - applied.height);
+    } finally {
+      guestDrawing?.release();
+      windowDrawing?.release();
     }
-    throw new UnrepresentableViewportError(
-      "This viewport cannot be represented exactly at the current page zoom. Change page zoom and try again.",
-    );
   }
 
   private async readLaidOutGeometry(
@@ -855,13 +895,12 @@ export class BrowserViewViewport {
       BrowserViewGuestViewportRequested,
       "requestId" | "registrationId"
     >,
+    signal: AbortSignal,
   ): Promise<void> {
     const requestId = randomUUID();
     const { revision } = presentation;
     const windowId = entry.identity.lifecycleWindowId;
-    const drawing = presentation.remoteHolder
-      ? null
-      : this.holdWindowDrawing(windowId);
+    let onAbort: (() => void) | null = null;
     const acknowledged = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
@@ -871,6 +910,29 @@ export class BrowserViewViewport {
           ),
         );
       }, 4_000);
+      onAbort = (): void => {
+        if (!this.pending.delete(requestId)) return;
+        clearTimeout(timer);
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new ViewportNotDrawnError(
+                "The browser did not confirm its viewport in time.",
+              ),
+        );
+      };
+      if (signal.aborted) {
+        clearTimeout(timer);
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new ViewportNotDrawnError(
+                "The browser did not confirm its viewport in time.",
+              ),
+        );
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
       this.pending.set(requestId, { entry, revision, resolve, reject, timer });
       const sent = this.send(
         windowId,
@@ -900,7 +962,9 @@ export class BrowserViewViewport {
         );
       }
     });
-    return acknowledged.finally(() => drawing?.release());
+    return acknowledged.finally(() => {
+      if (onAbort !== null) signal.removeEventListener("abort", onAbort);
+    });
   }
 }
 

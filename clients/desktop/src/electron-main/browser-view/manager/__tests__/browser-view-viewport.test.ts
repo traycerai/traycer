@@ -196,37 +196,38 @@ function createAcknowledgingViewport(
   isWindowHeldDrawing: (windowId: string) => boolean,
   holdWindowDrawing: (windowId: string) => { release(): void },
 ): BrowserViewViewport {
-  let viewport: BrowserViewViewport;
-  viewport = new BrowserViewViewport(
+  const send: BrowserViewSend = (windowId, channel, payload) => {
+    if (channel !== RunnerHostEvent.browserViewGuestViewportRequested)
+      return true;
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      !("requestId" in payload) ||
+      typeof payload.requestId !== "string" ||
+      !("registrationId" in payload) ||
+      typeof payload.registrationId !== "string" ||
+      !("revision" in payload) ||
+      typeof payload.revision !== "number"
+    )
+      return false;
+    order.push("presentation");
+    const { requestId, registrationId, revision } = payload;
+    // The renderer answers after a drawn frame, never inside the send.
+    queueMicrotask(() => {
+      viewport.reportPresentation(windowId, {
+        requestId,
+        registrationId,
+        revision,
+        applied: true,
+      });
+    });
+    return true;
+  };
+  const viewport = new BrowserViewViewport(
     entries,
     annotations,
-    (windowId, channel, payload) => {
-      if (channel !== RunnerHostEvent.browserViewGuestViewportRequested)
-        return true;
-      if (
-        typeof payload !== "object" ||
-        payload === null ||
-        !("requestId" in payload) ||
-        typeof payload.requestId !== "string" ||
-        !("registrationId" in payload) ||
-        typeof payload.registrationId !== "string" ||
-        !("revision" in payload) ||
-        typeof payload.revision !== "number"
-      )
-        return false;
-      order.push("presentation");
-      const { requestId, registrationId, revision } = payload;
-      // The renderer answers after a drawn frame, never inside the send.
-      queueMicrotask(() => {
-        viewport.reportPresentation(windowId, {
-          requestId,
-          registrationId,
-          revision,
-          applied: true,
-        });
-      });
-      return true;
-    },
+    new BrowserViewDrawHolds(send),
+    send,
     isScreenLocked,
     isWindowHeldDrawing,
     holdWindowDrawing,
@@ -249,8 +250,66 @@ function createUnacknowledgedViewport(
   readonly presentedIntents: unknown[];
   readonly drawingHolds: string[];
   readonly releases: string[];
+  readonly guestDrawEvents: string[];
+  readonly isGuestHeldDrawn: () => boolean;
 } {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const presentedIntents: unknown[] = [];
+  const drawingHolds: string[] = [];
+  const releases: string[] = [];
+  const guestDrawEvents: string[] = [];
+  let activeGuestHolds = 0;
+  const send: BrowserViewSend = (windowId, channel, payload) => {
+    if (channel === RunnerHostEvent.browserViewGuestDrawHoldRequested) {
+      activeGuestHolds += 1;
+      guestDrawEvents.push("guest-hold");
+      return true;
+    }
+    if (channel === RunnerHostEvent.browserViewGuestDrawHoldReleased) {
+      activeGuestHolds = Math.max(0, activeGuestHolds - 1);
+      guestDrawEvents.push("guest-release");
+      return true;
+    }
+    if (
+      channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+      typeof payload === "object" &&
+      payload !== null &&
+      "intent" in payload
+    ) {
+      if (
+        customWebContents instanceof ZoomScaledReadbackWebContents &&
+        "width" in payload &&
+        typeof payload.width === "number" &&
+        "height" in payload &&
+        typeof payload.height === "number"
+      )
+        customWebContents.present(payload.width, payload.height);
+      presentedIntents.push(payload.intent);
+      if (
+        acknowledgePresentations &&
+        "requestId" in payload &&
+        typeof payload.requestId === "string" &&
+        "registrationId" in payload &&
+        typeof payload.registrationId === "string" &&
+        "revision" in payload &&
+        typeof payload.revision === "number"
+      ) {
+        const requestId = payload.requestId;
+        const registrationId = payload.registrationId;
+        const revision = payload.revision;
+        queueMicrotask(() => {
+          viewport.reportPresentation(windowId, {
+            requestId,
+            registrationId,
+            revision,
+            applied: true,
+          });
+        });
+      }
+    }
+    return true;
+  };
+  const drawHolds = new BrowserViewDrawHolds(send);
   const annotations = new BrowserViewAnnotationHost({
     entries,
     debugSessions: new BrowserViewDebugSessions({
@@ -258,54 +317,13 @@ function createUnacknowledgedViewport(
       isOnScreen: () => false,
     }),
     send: () => false,
-    drawHolds: new BrowserViewDrawHolds(() => false),
+    drawHolds,
   });
-  const presentedIntents: unknown[] = [];
-  const drawingHolds: string[] = [];
-  const releases: string[] = [];
   const viewport = new BrowserViewViewport(
     entries,
     annotations,
-    (windowId, channel, payload) => {
-      if (
-        channel === RunnerHostEvent.browserViewGuestViewportRequested &&
-        typeof payload === "object" &&
-        payload !== null &&
-        "intent" in payload
-      ) {
-        if (
-          customWebContents instanceof ZoomScaledReadbackWebContents &&
-          "width" in payload &&
-          typeof payload.width === "number" &&
-          "height" in payload &&
-          typeof payload.height === "number"
-        )
-          customWebContents.present(payload.width, payload.height);
-        presentedIntents.push(payload.intent);
-        if (
-          acknowledgePresentations &&
-          "requestId" in payload &&
-          typeof payload.requestId === "string" &&
-          "registrationId" in payload &&
-          typeof payload.registrationId === "string" &&
-          "revision" in payload &&
-          typeof payload.revision === "number"
-        ) {
-          const requestId = payload.requestId;
-          const registrationId = payload.registrationId;
-          const revision = payload.revision;
-          queueMicrotask(() => {
-            viewport.reportPresentation(windowId, {
-              requestId,
-              registrationId,
-              revision,
-              applied: true,
-            });
-          });
-        }
-      }
-      return true;
-    },
+    drawHolds,
+    send,
     isScreenLocked,
     () => false,
     (windowId) => {
@@ -317,7 +335,15 @@ function createUnacknowledgedViewport(
     customWebContents ?? new ReadbackWebContents(readback, undefined),
   );
   entries.register(entry);
-  return { entry, viewport, presentedIntents, drawingHolds, releases };
+  return {
+    entry,
+    viewport,
+    presentedIntents,
+    drawingHolds,
+    releases,
+    guestDrawEvents,
+    isGuestHeldDrawn: () => activeGuestHolds > 0,
+  };
 }
 
 /** Acknowledges every presentation, refusing a Fit and applying a fixed size. */
@@ -327,6 +353,7 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
   readonly presentedIntents: unknown[];
 } {
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const drawHolds = new BrowserViewDrawHolds(() => false);
   const annotations = new BrowserViewAnnotationHost({
     entries,
     debugSessions: new BrowserViewDebugSessions({
@@ -334,13 +361,14 @@ function createFitRefusingViewport(readback: BrowserViewportGeometry): {
       isOnScreen: () => false,
     }),
     send: () => false,
-    drawHolds: new BrowserViewDrawHolds(() => false),
+    drawHolds,
   });
   const presentedIntents: unknown[] = [];
   let viewport: BrowserViewViewport;
   viewport = new BrowserViewViewport(
     entries,
     annotations,
+    drawHolds,
     (windowId, channel, payload) => {
       if (channel !== RunnerHostEvent.browserViewGuestViewportRequested)
         return true;
@@ -388,15 +416,17 @@ describe("BrowserViewViewport", () => {
       onDetached: () => undefined,
       isOnScreen: () => false,
     });
+    const drawHolds = new BrowserViewDrawHolds(() => false);
     const annotations = new BrowserViewAnnotationHost({
       entries,
       debugSessions,
       send: () => false,
-      drawHolds: new BrowserViewDrawHolds(() => false),
+      drawHolds,
     });
     const viewport = new BrowserViewViewport(
       entries,
       annotations,
+      drawHolds,
       () => false,
       () => false,
       () => false,
@@ -680,6 +710,7 @@ describe("BrowserViewViewport", () => {
 
   it("holds window drawing until a presentation is acknowledged", async () => {
     const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const drawHolds = new BrowserViewDrawHolds(() => false);
     const annotations = new BrowserViewAnnotationHost({
       entries,
       debugSessions: new BrowserViewDebugSessions({
@@ -687,7 +718,7 @@ describe("BrowserViewViewport", () => {
         isOnScreen: () => false,
       }),
       send: () => false,
-      drawHolds: new BrowserViewDrawHolds(() => false),
+      drawHolds,
     });
     const entry = createEntry(
       new ReadbackWebContents(viewportInput().geometry, undefined),
@@ -698,6 +729,7 @@ describe("BrowserViewViewport", () => {
     viewport = new BrowserViewViewport(
       entries,
       annotations,
+      drawHolds,
       (windowId, channel, payload) => {
         if (channel === RunnerHostEvent.browserViewGuestViewportRequested) {
           operations.push("presentation");
@@ -748,6 +780,7 @@ describe("BrowserViewViewport", () => {
   it("releases window drawing when a pending presentation times out", async () => {
     vi.useFakeTimers();
     const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const drawHolds = new BrowserViewDrawHolds(() => false);
     const annotations = new BrowserViewAnnotationHost({
       entries,
       debugSessions: new BrowserViewDebugSessions({
@@ -755,7 +788,7 @@ describe("BrowserViewViewport", () => {
         isOnScreen: () => false,
       }),
       send: () => false,
-      drawHolds: new BrowserViewDrawHolds(() => false),
+      drawHolds,
     });
     const entry = createEntry(
       new ReadbackWebContents(viewportInput().geometry, undefined),
@@ -765,6 +798,7 @@ describe("BrowserViewViewport", () => {
     const viewport = new BrowserViewViewport(
       entries,
       annotations,
+      drawHolds,
       () => true,
       () => false,
       () => false,
@@ -786,6 +820,7 @@ describe("BrowserViewViewport", () => {
 
   it("releases window drawing when the entry is forgotten during a presentation", async () => {
     const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+    const drawHolds = new BrowserViewDrawHolds(() => false);
     const annotations = new BrowserViewAnnotationHost({
       entries,
       debugSessions: new BrowserViewDebugSessions({
@@ -793,7 +828,7 @@ describe("BrowserViewViewport", () => {
         isOnScreen: () => false,
       }),
       send: () => false,
-      drawHolds: new BrowserViewDrawHolds(() => false),
+      drawHolds,
     });
     const entry = createEntry(
       new ReadbackWebContents(viewportInput().geometry, undefined),
@@ -805,6 +840,7 @@ describe("BrowserViewViewport", () => {
     viewport = new BrowserViewViewport(
       entries,
       annotations,
+      drawHolds,
       (_windowId, channel) => {
         if (channel === RunnerHostEvent.browserViewGuestViewportRequested)
           presentationSent.resolve();
@@ -1006,11 +1042,12 @@ describe("BrowserViewViewport", () => {
       dpr: 1,
     };
     let presentedIntents: readonly unknown[] = [];
+    let isGuestHeldDrawn = (): boolean => false;
     const webContents = new DelayedLayoutWebContents(
       starting,
       pane,
       2,
-      () => presentedIntents.length > 0,
+      () => presentedIntents.length > 0 && isGuestHeldDrawn(),
     );
     const setup = createUnacknowledgedViewport(
       starting,
@@ -1019,6 +1056,7 @@ describe("BrowserViewViewport", () => {
       webContents,
     );
     presentedIntents = setup.presentedIntents;
+    isGuestHeldDrawn = setup.isGuestHeldDrawn;
 
     let settled = false;
     const applying = setup.viewport.apply(setup.entry, {
@@ -1038,12 +1076,14 @@ describe("BrowserViewViewport", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(webContents.prePresentationReads).toBe(1);
     expect(webContents.postPresentationReads).toBe(1);
+    expect(setup.guestDrawEvents).toEqual(["guest-hold"]);
     expect(settled).toBe(false);
 
     await vi.advanceTimersByTimeAsync(25);
     await expect(applying).resolves.toEqual(pane);
     expect(webContents.postPresentationReads).toBe(2);
     expect(setup.presentedIntents).toEqual([{ mode: "fit" }]);
+    expect(setup.guestDrawEvents).toEqual(["guest-hold", "guest-release"]);
   });
 
   it("times out a local Fit whose guest stays at its starting size without rolling it back", async () => {
@@ -1058,12 +1098,8 @@ describe("BrowserViewViewport", () => {
       height: 666,
       dpr: 1,
     };
-    const { entry, viewport, presentedIntents } = createUnacknowledgedViewport(
-      starting,
-      () => false,
-      true,
-      null,
-    );
+    const { entry, viewport, presentedIntents, guestDrawEvents } =
+      createUnacknowledgedViewport(starting, () => false, true, null);
 
     let settled = false;
     const applying = viewport.apply(entry, {
@@ -1089,6 +1125,7 @@ describe("BrowserViewViewport", () => {
     await rejection;
 
     expect(presentedIntents).toEqual([{ mode: "fit" }]);
+    expect(guestDrawEvents).toEqual(["guest-hold", "guest-release"]);
   });
 });
 
@@ -1290,15 +1327,17 @@ function createAnnotatedViewportHarness(
     return true;
   };
 
+  const drawHolds = new BrowserViewDrawHolds(() => false);
   annotations = new BrowserViewAnnotationHost({
     entries,
     debugSessions,
     send,
-    drawHolds: new BrowserViewDrawHolds(() => false),
+    drawHolds,
   });
   viewport = new BrowserViewViewport(
     entries,
     annotations,
+    drawHolds,
     send,
     () => screenLocked,
     () => false,
@@ -1968,7 +2007,10 @@ function createPhoneDensityViewportHarness(input: {
   readonly onPresentation: (
     callback: ((presentation: PhoneDensityPresentation) => void) | null,
   ) => void;
+  /** Guest draw holds, releases and presentations, in order. */
+  readonly events: string[];
 } {
+  const events: string[] = [];
   let displayScale = input.initialDisplayScale;
   const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   const debugSessions = new BrowserViewDebugSessions({
@@ -1993,6 +2035,13 @@ function createPhoneDensityViewportHarness(input: {
   viewport = new BrowserViewViewport(
     entries,
     annotations,
+    new BrowserViewDrawHolds((_windowId, channel) => {
+      if (channel === RunnerHostEvent.browserViewGuestDrawHoldRequested)
+        events.push("guest-hold");
+      if (channel === RunnerHostEvent.browserViewGuestDrawHoldReleased)
+        events.push("guest-release");
+      return true;
+    }),
     (windowId, channel, payload) => {
       if (
         channel !== RunnerHostEvent.browserViewGuestViewportRequested ||
@@ -2021,6 +2070,7 @@ function createPhoneDensityViewportHarness(input: {
       };
       webContents.present(presentation.width, presentation.height);
       presentations.push(presentation);
+      events.push("present");
       presentationCallback?.(presentation);
       queueMicrotask(() => {
         viewport.reportPresentation(windowId, {
@@ -2053,6 +2103,7 @@ function createPhoneDensityViewportHarness(input: {
     onPresentation: (callback) => {
       presentationCallback = callback;
     },
+    events,
   };
 }
 
@@ -2375,6 +2426,62 @@ describe("BrowserViewViewport phone density", () => {
   );
 
   /** A confirmed phone-density tab, and the release that lays it out without. */
+  it("holds the guest drawn while a phone-density box is presented and read back, then releases it once", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 1,
+      pageKind: "responsive",
+    });
+    const read = harness.webContents.executeJavaScript.bind(
+      harness.webContents,
+    );
+    vi.spyOn(harness.webContents, "executeJavaScript").mockImplementation(
+      (script, userGesture) => {
+        // The read before the first box only measures the starting size.
+        if (harness.events.includes("present")) harness.events.push("readback");
+        return read(script, userGesture);
+      },
+    );
+
+    await harness.viewport.apply(harness.entry, PHONE_INPUT);
+
+    expect(harness.events).toEqual([
+      "guest-hold",
+      "present",
+      "readback",
+      "guest-release",
+    ]);
+  });
+
+  it("releases a phone-density resize's draw hold when the density never reads back", async () => {
+    vi.useFakeTimers();
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 1,
+      pageKind: "responsive",
+    });
+    vi.spyOn(harness.webContents, "executeJavaScript").mockResolvedValue({
+      width: 800,
+      height: 600,
+      dpr: 1,
+    });
+
+    const rejected = expect(
+      harness.viewport.apply(harness.entry, PHONE_INPUT),
+    ).rejects.toThrow("The browser did not apply its viewport in time.");
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(harness.events).toEqual(["guest-hold", "present"]);
+
+    // The limit, then the readback's own 25 ms wait, which sees it passed.
+    await vi.advanceTimersByTimeAsync(26);
+    await rejected;
+    // The second box is the rollback to the earlier size.
+    expect(harness.events).toEqual([
+      "guest-hold",
+      "present",
+      "present",
+      "guest-release",
+    ]);
+  });
+
   async function phoneDensityTabBeingReleased() {
     const harness = createPhoneDensityViewportHarness({
       initialDisplayScale: 1,
@@ -2417,6 +2524,26 @@ describe("BrowserViewViewport phone density", () => {
     expect(atRequest).toEqual([[]]);
     expect(atAcknowledgement).toEqual([[]]);
     expect(metricsSent()).toEqual(["Emulation.clearDeviceMetricsOverride"]);
+  });
+
+  it("clears a handed-back tab's density while the guest is still held drawn for its first box", async () => {
+    const { harness, release } = await phoneDensityTabBeingReleased();
+    const respond = harness.webContents.debugger.onSendCommand;
+    harness.webContents.debugger.onSendCommand = (command) => {
+      if (command.method === "Emulation.clearDeviceMetricsOverride")
+        harness.events.push("clear");
+      respond?.(command);
+    };
+    harness.events.splice(0);
+
+    await release();
+
+    expect(harness.events).toEqual([
+      "guest-hold",
+      "present",
+      "clear",
+      "guest-release",
+    ]);
   });
 
   it("never clears the density override when the window refuses the smaller box", async () => {

@@ -7,6 +7,7 @@ import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -80,6 +81,11 @@ function ThreadChip(props: {
   const inFront = useThreadInFront(scope.taskId, thread.id);
   const count = summary?.count ?? null;
   const side = CHIP_ALIGN[props.align];
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag({
+    chatId: thread.id,
+    hostId: thread.hostId,
+    jump: null,
+  });
   return (
     <div className={cn("flex w-full min-w-0 items-start", side.row)}>
       <span
@@ -90,10 +96,12 @@ function ThreadChip(props: {
         )}
       />
       <Button
+        ref={setNodeRef}
+        onPointerDown={onPointerDown}
         type="button"
         variant="card-row"
         size="thread-chip"
-        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
+        className={cn("w-fit max-w-lg min-w-0 shrink", side.chip, cursorClass)}
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {

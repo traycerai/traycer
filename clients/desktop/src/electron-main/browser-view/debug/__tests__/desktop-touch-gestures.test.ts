@@ -993,6 +993,7 @@ function createViewportHarness(initialGeometry: BrowserViewportGeometry) {
   viewport = new BrowserViewViewport(
     entries,
     annotations,
+    new BrowserViewDrawHolds(() => false),
     (windowId, channel, payload) => {
       if (
         channel === RunnerHostEvent.browserViewGuestViewportRequested &&

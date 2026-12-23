@@ -478,6 +478,7 @@ import {
   agentGuiListModelsV12,
   agentGuiListModelsUpgradeV10ToV11,
   agentGuiListModelsUpgradeV11ToV12,
+  agentGuiListProviderModelsV10,
   chatSubscribeV10,
   chatSubscribeV11,
   chatSubscribeV12,
@@ -924,6 +925,8 @@ import {
   epicCreateChatV12,
   epicCreateChatV13,
   epicContinueSubagentV10,
+  epicContinueSubagentV11,
+  epicContinueSubagentUpgradeV10ToV11,
   epicCreateCommentThreadV10,
   epicCreateCommentThreadV11,
   epicCreateCommentThreadV12,
@@ -9248,6 +9251,21 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Optional (non-floor): the Model routing page falls back to the local
+  // sign-in's own list on a computer without it.
+  "agent.gui.listProviderModels": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: agentGuiListProviderModelsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "agent.gui.listCommands": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10176,11 +10194,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   },
   "epic.continueSubagent": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicContinueSubagentV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicContinueSubagentV11,
+          upgradeFromPreviousVersion: epicContinueSubagentUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

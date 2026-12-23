@@ -541,6 +541,7 @@ export class BrowserViewManager {
     this.viewport = new BrowserViewViewport(
       this.entries,
       this.annotations,
+      this.drawHolds,
       options.send,
       options.isScreenLocked,
       options.isWindowHeldDrawing,

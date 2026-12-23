@@ -63,6 +63,7 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorMentionChoice,
+  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -258,6 +259,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
+      /** Null when this server cannot connect a project from here. */
+      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
     }
   | { readonly op: "mentions.update"; readonly mention: ConnectorMentionChoice }
   | {
@@ -662,10 +665,10 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions } = parsed.data;
+      const { mentions, gitlabProjects } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
-        ? { op: request.op, mentions }
+        ? { op: request.op, mentions, gitlabProjects: gitlabProjects ?? null }
         : null;
     }
     case "mentions.update": {

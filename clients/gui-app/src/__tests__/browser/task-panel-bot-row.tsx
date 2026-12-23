@@ -972,7 +972,10 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
-      return { kind: "ok", answer: { op: request.op, mentions } };
+      return {
+        kind: "ok",
+        answer: { op: request.op, mentions, gitlabProjects: null },
+      };
     }
     case "mentions.update":
       return {
