@@ -90,9 +90,8 @@ function sweepTold(variables: SweepWorktreesVariables): boolean {
  * where that press may still be told, and the caches refresh either way.
  *
  * Runs in the BACKGROUND (matching Settings worktree deletion): the dialog
- * closes at confirm, the kickoff is acknowledged once the host-connection
- * guard has passed, and the outcome lands as a summary toast when every
- * stream settles.
+ * acknowledges the sweep and closes at the click, and the outcome lands as a
+ * summary toast when every stream settles.
  */
 export function useEpicSweepWorktrees(): UseMutationResult<
   SweepWorktreesResult,
@@ -114,15 +113,6 @@ export function useEpicSweepWorktrees(): UseMutationResult<
     onMutate: captureAccountWriteLifetime,
     mutationFn: async (variables, write) => {
       sweepPresses.set(variables, write);
-      // Acknowledged here rather than in `onMutate`: the proof's host identity
-      // is already frozen in the variables, so the command cannot move onto
-      // whichever host happens to be active now.
-      const count = variables.worktrees.length;
-      if (writePressTold(write)) {
-        toast.info(
-          `Sweeping ${count} worktree${count === 1 ? "" : "s"} in the background…`,
-        );
-      }
       const stopOwnersPaths = new Set(
         variables.worktrees.flatMap((target) =>
           target.stopOwners ? [target.worktreePath] : [],
