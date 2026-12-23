@@ -1,6 +1,10 @@
-import { describeReviewReasons } from "@traycer-clients/shared/worktree/classify-worktree";
+import {
+  classifyWorktreeTier,
+  describeReviewReasons,
+} from "@traycer-clients/shared/worktree/classify-worktree";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
+import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
 import { formatUnknownHolderConsequence } from "@/lib/worktree/teardown-holder-copy";
 
 /**
@@ -107,7 +111,7 @@ export function sharedRowHint(
 }
 
 export function unprovenRowHint(row: EpicSweepWorktreeRow): string {
-  const reasons = describeReviewReasons(row.entry);
+  const reasons = describeReviewReasons({ ...row.entry, inUse: false });
   if (reasons.length === 0) {
     return "Not proven landed — work here may be lost.";
   }
@@ -117,34 +121,43 @@ export function unprovenRowHint(row: EpicSweepWorktreeRow): string {
 }
 
 /**
+ * Whether removing this worktree may lose work. A row carries one note, and
+ * `in-use` and `shared` come before `not-landed`, so the note alone does not
+ * say; this reads the facts the note is not showing.
+ */
+function mayLoseWork(row: EpicSweepWorktreeRow): boolean {
+  return !sweepEligibleTier(
+    classifyWorktreeTier({ ...row.entry, inUse: false }),
+  );
+}
+
+/**
  * Whether what the person agreed to for a worktree still covers what a fresh
  * check found there. Agreeing to stop work in an in-use worktree covers
- * whatever is running when the delete runs, so its holders are not compared;
- * a loss or an affected Task the person was not shown is never covered.
+ * whatever is running when the delete runs, and more of the unlanded work the
+ * review already warned about. A loss or an affected Task the person was not
+ * shown is never covered.
  */
 export function consentCoversRow(
   consented: EpicSweepWorktreeRow,
   fresh: EpicSweepWorktreeRow,
   selectedEpicIds: ReadonlySet<string>,
 ): boolean {
-  if (fresh.note === null) return true;
-  if (fresh.note !== consented.note) return false;
-  switch (fresh.note) {
-    case "in-use":
-      return true;
-    case "not-landed":
-      return unprovenRowHint(fresh) === unprovenRowHint(consented);
-    case "shared": {
-      const shown = new Set(
-        distinctExternalEpicIds([consented], selectedEpicIds),
-      );
-      return distinctExternalEpicIds([fresh], selectedEpicIds).every((epicId) =>
-        shown.has(epicId),
-      );
-    }
-    case "checking":
-      return false;
+  if (fresh.note === "in-use" && consented.note !== "in-use") return false;
+  const shown = new Set(distinctExternalEpicIds([consented], selectedEpicIds));
+  if (
+    distinctExternalEpicIds([fresh], selectedEpicIds).some(
+      (epicId) => !shown.has(epicId),
+    )
+  ) {
+    return false;
   }
+  if (!mayLoseWork(fresh)) return true;
+  if (!mayLoseWork(consented)) return false;
+  return (
+    consented.note === "in-use" ||
+    unprovenRowHint(fresh) === unprovenRowHint(consented)
+  );
 }
 
 export function selectAllCountCopy(input: {
@@ -212,6 +225,7 @@ export interface SweepReviewSnapshot {
 
 export function captureReviewSnapshot(
   rows: ReadonlyArray<EpicSweepWorktreeRow>,
+  selectedEpicIds: ReadonlySet<string>,
   deferred:
     | {
         readonly pendingUncertain: readonly string[];
@@ -224,9 +238,9 @@ export function captureReviewSnapshot(
   );
   return {
     paths: rows.map((row) => row.entry.worktreePath),
-    unproven: rows.filter((row) => row.note === "not-landed"),
+    unproven: rows.filter(mayLoseWork),
     inUse: rows.filter((row) => row.note === "in-use"),
-    shared: rows.filter((row) => row.note === "shared"),
+    shared: rows.filter((row) => externalOwnerCount(row, selectedEpicIds) > 0),
     all: rows,
     disclosedHolders,
     branchNames: rows.flatMap((row) =>

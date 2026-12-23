@@ -11,6 +11,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, Paintbrush } from "lucide-react";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   WORKTREE_TIER_LABEL,
@@ -60,6 +61,11 @@ import { openWorktreeAutoCleanupSettings } from "@/lib/worktree/open-auto-cleanu
 import { useWorktreeTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
+import {
+  isSilentHostError,
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -99,6 +105,8 @@ import {
 } from "@/stores/auth/auth-store";
 
 const SWEEP_WORKTREES_REFRESH_TIMEOUT_MS = 20_000;
+const SWEEP_UNCHECKED_COPY =
+  "Nothing was removed — the selected worktrees couldn't be checked.";
 
 interface SweepWorktreesDialogProps {
   /**
@@ -424,6 +432,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     setReviewSnapshot(
       captureReviewSnapshot(
         checkedRows,
+        selectedEpicIds,
         bannersFromSessionOutcomes(sessionOutcomes),
       ),
     );
@@ -823,13 +832,17 @@ function startBackgroundSweep(input: {
         freshRows,
       );
       input.setSessionOutcomes(nextOutcomes);
-      const selected = freshRows.filter(
-        (row) => !row.disabled && consentedByPath.has(row.entry.worktreePath),
+      const selected = freshRows.filter((row) =>
+        consentedByPath.has(row.entry.worktreePath),
       );
       if (selected.length === 0) {
         toast.info(
           "Nothing was removed — the selected worktrees changed while they were being checked.",
         );
+        return;
+      }
+      if (selected.some((row) => row.disabled)) {
+        toast.error(SWEEP_UNCHECKED_COPY);
         return;
       }
       const covered = selected.every((row) => {
@@ -846,6 +859,7 @@ function startBackgroundSweep(input: {
       useSweepSessionStore.getState().park(sessionKey, {
         snapshot: captureReviewSnapshot(
           selected,
+          input.selectedEpicIds,
           bannersFromSessionOutcomes(nextOutcomes),
         ),
         outcomes: nextOutcomes,
@@ -859,10 +873,18 @@ function startBackgroundSweep(input: {
         );
       }
     })
-    .catch(() => {
-      toast.error(
-        "Nothing was removed — the selected worktrees couldn't be checked.",
-      );
+    .catch((error: unknown) => {
+      // A dropped or cancelled read has its own shared notice, or none, but
+      // neither says that this sweep ended without removing anything.
+      if (
+        error instanceof HostRpcError &&
+        !isSilentHostError(error) &&
+        !isUnknownOutcomeTransportFailure(error)
+      ) {
+        toastFromHostError(error, SWEEP_UNCHECKED_COPY);
+        return;
+      }
+      toast.error(SWEEP_UNCHECKED_COPY);
     })
     .finally(() => {
       useSweepSessionStore.getState().endProving(sessionKey);

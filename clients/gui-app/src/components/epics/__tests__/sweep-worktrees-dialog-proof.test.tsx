@@ -328,6 +328,26 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     ).toBe(false);
   });
 
+  it("removes nothing when the check could not settle one of the selected worktrees", async () => {
+    testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
+    testState.prove.mockImplementation(() =>
+      Promise.resolve([
+        safeRow("/wt/a", "feat-a"),
+        { ...safeRow("/wt/b", "feat-b"), disabled: true, note: "checking" },
+      ]),
+    );
+    renderDialog(["epic-1"], vi.fn());
+
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Nothing was removed — the selected worktrees couldn't be checked.",
+      );
+    });
+    expect(testState.mutate).not.toHaveBeenCalled();
+  });
+
   it("never blocks on the dialog: an all-safe proof still mutates after unmount", async () => {
     testState.rows = [safeRow("/wt/a", "feat-a")];
     const deferred = deferredProve();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  captureReviewSnapshot,
   consentCoversRow,
   distinctExternalEpicIds,
   finalSweepButtonLabel,
@@ -190,11 +191,56 @@ describe("consentCoversRow", () => {
       },
     });
 
+  const inUse = (fresh: EpicSweepWorktreeRow): EpicSweepWorktreeRow =>
+    row({ note: "in-use", entry: { ...fresh.entry, inUse: true } });
+
+  it("shows the loss and the other Tasks behind an in-use worktree", () => {
+    const lossy = inUse(unlanded(1));
+    const shared = inUse(sharedWith("epic-1", "epic-2"));
+
+    const snapshot = captureReviewSnapshot(
+      [lossy, shared],
+      selected,
+      undefined,
+    );
+
+    expect(snapshot.unproven).toEqual([lossy]);
+    expect(snapshot.shared).toEqual([shared]);
+    expect(snapshot.inUse).toEqual([lossy, shared]);
+  });
+
   it.each([
     ["in use, now safe", row({ note: "in-use" }), row({ note: null }), true],
     ["still in use", row({ note: "in-use" }), row({ note: "in-use" }), true],
     ["safe, now in use", row({ note: null }), row({ note: "in-use" }), false],
     ["in use, now unlanded", row({ note: "in-use" }), unlanded(1), false],
+    [
+      "in use, gained unlanded work",
+      inUse(row({ note: null })),
+      inUse(unlanded(1)),
+      false,
+    ],
+    [
+      "in use, more unlanded work",
+      inUse(unlanded(1)),
+      inUse(unlanded(2)),
+      true,
+    ],
+    [
+      "in use, gained a Task",
+      inUse(sharedWith("epic-1")),
+      inUse(sharedWith("epic-1", "epic-2")),
+      false,
+    ],
+    [
+      "shared, gained unlanded work",
+      sharedWith("epic-1", "epic-2"),
+      row({
+        note: "shared",
+        entry: { ...sharedWith("epic-1", "epic-2").entry, uncommittedCount: 1 },
+      }),
+      false,
+    ],
     ["the same unlanded work", unlanded(1), unlanded(1), true],
     ["more unlanded work", unlanded(1), unlanded(2), false],
     [
