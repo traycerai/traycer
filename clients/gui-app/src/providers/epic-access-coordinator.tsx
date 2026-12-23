@@ -7,7 +7,11 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
+import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   markCloudEpicTasksResettingInvalidationForScope,
@@ -24,7 +28,8 @@ import {
   clearDeletedEpicRunSettings,
   epicIdsLostInWindow,
 } from "@/lib/epics/deleted-epic-scope";
-import { activeHostIdOrNull } from "@/lib/host/runtime";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -44,7 +49,10 @@ import {
   epicTabName,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
@@ -59,7 +67,9 @@ import type {
  * one being viewed. It is the single reactor to three "this epic is gone"
  * signals:
  *
- *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session.
+ *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session. A
+ *    team computer also says so of a task its team cannot open, so there the
+ *    toast first asks whether the person can.
  *  - **Delete** - a remote `epicDeleted` frame → `epicDeleted` on the session.
  *  - **Unavailable on open** - a `snapshotFetchError` with the `NOT_FOUND`
  *    protocol code (deleted/removed room discovered when the
@@ -223,9 +233,18 @@ export function EpicAccessCoordinator() {
             : `${subject} was deleted`,
         );
       } else if (reason.kind === "revoked") {
-        channel.info(
-          `You no longer have access to ${objectEpicSubject(epicId)}`,
-        );
+        const lost = `You no longer have access to ${objectEpicSubject(epicId)}`;
+        const handle = registry.peek(epicId);
+        if (handle === null || !isServedByTeamComputer(handle)) {
+          channel.info(lost);
+          return;
+        }
+        const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
+        void viewerCanOpenTask(epicId).then((canOpen) => {
+          const current = useAuthStore.getState().profile?.userId ?? null;
+          if (current !== viewerUserId) return;
+          channel.info(canOpen ? NOT_SHARED_WITH_COMPUTERS_TEAM : lost);
+        });
       } else {
         channel.info(`${sentenceEpicSubject(epicId)} is no longer available`);
       }
@@ -537,6 +556,34 @@ export function EpicAccessCoordinator() {
   }, [navigate, queryClient]);
 
   return null;
+}
+
+const NOT_SHARED_WITH_COMPUTERS_TEAM =
+  "This task isn't shared with the team this computer belongs to.";
+
+function isServedByTeamComputer(handle: OpenEpicStoreHandle): boolean {
+  const hostId = getEpicSessionHandleHostId(handle);
+  const entry = hostId === null ? null : readHostDirectoryEntry(hostId);
+  return entry !== null && isTeamComputer(entry);
+}
+
+/**
+ * Whether the signed-in person can open the task themselves, asked of Traycer
+ * cloud now. A team computer serves only what its team can open, so its refusal
+ * does not say. `false` when the cloud does not confirm it, unanswered included.
+ */
+async function viewerCanOpenTask(epicId: string): Promise<boolean> {
+  if (!authorizesCloudCapability(useAuthStore.getState().status)) return false;
+  const cloud = resolveNamedHostClient(getHostBindingSnapshot(), POOL_HOST_ID);
+  if (cloud === null) return false;
+  try {
+    const { tasks } = await cloud.request("epic.getTaskContexts", {
+      taskIds: [epicId],
+    });
+    return isFoundTaskContext(tasks[epicId]);
+  } catch {
+    return false;
+  }
 }
 
 const EMAIL_SHAPED = /^\S+@\S+$/;
