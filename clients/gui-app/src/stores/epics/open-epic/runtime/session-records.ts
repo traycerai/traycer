@@ -94,6 +94,22 @@ export function askedDocuments(
     .slice(-MAX_ARTIFACT_SESSION_RECORDS);
 }
 
+/**
+ * `documents` with those of the held edits last, which is where a question
+ * that cannot name them all still names them.
+ */
+export function heldLast(
+  documents: Iterable<string>,
+  held: Iterable<string>,
+): Set<string> {
+  const ordered = new Set(documents);
+  for (const docGuid of held) {
+    ordered.delete(docGuid);
+    ordered.add(docGuid);
+  }
+  return ordered;
+}
+
 /** The records, and the one a seed frame brought with it. */
 export function withReceipt(
   records: SessionRecords,

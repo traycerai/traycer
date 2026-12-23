@@ -4,6 +4,7 @@ import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
+  heldLast,
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_WAIT_MS,
@@ -4695,15 +4696,15 @@ export function createOpenEpicStore(
             !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
         );
       if (cuts.length === 0 && acknowledged.length === 0) return new Set();
-      const sessions = heldContext.work.placedDocuments();
+      const held = new Set<string>();
       const add = (docGuid: string | undefined) => {
-        if (docGuid !== undefined) sessions.add(docGuid);
+        if (docGuid !== undefined) held.add(docGuid);
       };
       for (const { source } of acknowledged) add(source.sourceDocGuid);
       for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
-      return sessions;
+      return heldLast(heldContext.work.placedDocuments(), held);
     }
 
     /**
@@ -6079,7 +6080,7 @@ export function createOpenEpicStore(
       const records = await readOpeningRecords({
         artifactId,
         docGuid: body.docGuid,
-        sessions: [...(placed ?? []), ...sessions],
+        sessions: heldLast(placed ?? [], sessions),
       });
       return { ...body, records };
     },
