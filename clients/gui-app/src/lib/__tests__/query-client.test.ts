@@ -1,8 +1,16 @@
-import { MutationObserver, onlineManager } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  onlineManager,
+  QueryCache,
+  QueryClient,
+  type QueryFilters,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RpcErrorCode } from "@traycer/protocol/framework";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 // Regression coverage for the wake-from-sleep freeze: Chromium can report
 // `navigator.onLine === false` indefinitely after an OS sleep/wake in the
@@ -218,5 +226,135 @@ describe("createAppQueryClient retry of a host read", () => {
 
   it("still asks a second time when the host answers RPC_ERROR", async () => {
     expect(await requestsFor("RPC_ERROR")).toBe(2);
+  });
+});
+
+describe("createAppQueryClient exact lookups", () => {
+  /** Asks for the last of `size` cached rows and counts reads of the asked key. */
+  async function askForLastRow(size: number) {
+    const client = createAppQueryClient();
+    for (let id = 0; id < size; id += 1) {
+      client.setQueryData(["row", { id }], id);
+    }
+    let reads = 0;
+    const queryKey = [
+      "row",
+      {
+        // The cached keys are other objects, so only hashing this one counts.
+        get id(): number {
+          reads += 1;
+          return size - 1;
+        },
+      },
+    ];
+    const found = client.getQueryCache().find({ queryKey })?.state.data;
+    const findReads = reads;
+    await client.invalidateQueries({ queryKey, exact: true });
+    const invalidated = client
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.isInvalidated)
+      .map((query) => query.state.data);
+    client.clear();
+    return {
+      found,
+      invalidated,
+      findReads,
+      invalidateReads: reads - findReads,
+    };
+  }
+
+  it("reaches one entry without hashing the asked key once per cached query", async () => {
+    const few = await askForLastRow(2);
+    const many = await askForLastRow(500);
+    expect(many).toEqual({
+      found: 499,
+      invalidated: [499],
+      findReads: few.findReads,
+      invalidateReads: few.invalidateReads,
+    });
+  });
+
+  /** One answered, one never answered and one observed, in-flight entry. */
+  function seedRows(client: QueryClient): void {
+    client.setQueryData(["row", { kind: "box", id: "answered" }], 1);
+    client.getQueryCache().build(client, {
+      queryKey: ["row", { kind: "box", id: "unanswered" }],
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: ["row", { kind: "box", id: "busy" }],
+      queryFn: () => Promise.withResolvers<number>().promise,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    onTestFinished(() => {
+      unsubscribe();
+      client.clear();
+    });
+  }
+
+  type OtherFilters = Pick<
+    QueryFilters,
+    "type" | "stale" | "fetchStatus" | "predicate"
+  >;
+
+  /** What `find` and an exact `findAll` answer for each asked key. */
+  function lookups(client: QueryClient, filter: OtherFilters) {
+    const cache = client.getQueryCache();
+    return ["answered", "unanswered", "busy", "absent"].map((id) => {
+      // The properties are in the other order from the cached keys.
+      const queryKey = ["row", { id, kind: "box" }];
+      return {
+        id,
+        found: cache.find({ ...filter, queryKey })?.queryHash,
+        all: cache
+          .findAll({ ...filter, queryKey, exact: true })
+          .map((query) => query.queryHash),
+      };
+    });
+  }
+
+  it.each<{ name: string; filter: OtherFilters }>([
+    { name: "no other filter", filter: {} },
+    { name: "type active", filter: { type: "active" } },
+    { name: "type inactive", filter: { type: "inactive" } },
+    { name: "stale", filter: { stale: true } },
+    { name: "fresh", filter: { stale: false } },
+    { name: "fetching", filter: { fetchStatus: "fetching" } },
+    { name: "idle", filter: { fetchStatus: "idle" } },
+    {
+      name: "predicate",
+      filter: { predicate: (query) => query.state.data !== undefined },
+    },
+  ])("answers an exact key as TanStack does: $name", ({ filter }) => {
+    const app = createAppQueryClient();
+    const stock = new QueryClient({
+      queryCache: new QueryCache(),
+      defaultOptions: { queries: { queryKeyHashFn: hashAppQueryKey } },
+    });
+    seedRows(app);
+    seedRows(stock);
+    expect(lookups(app, filter)).toEqual(lookups(stock, filter));
+  });
+
+  it("still matches by prefix when the key is not exact", async () => {
+    const client = createAppQueryClient();
+    onTestFinished(() => client.clear());
+    client.setQueryData(["other"], 0);
+    client.setQueryData(["row", "a"], 1);
+    client.setQueryData(["row", "b"], 2);
+    const cache = client.getQueryCache();
+    const first = cache.find({ queryKey: ["row"], exact: false });
+    expect(first?.queryKey).toEqual(["row", "a"]);
+
+    await client.invalidateQueries({ queryKey: ["row"] });
+    expect(
+      cache
+        .getAll()
+        .filter((query) => query.state.isInvalidated)
+        .map((query) => query.queryKey),
+    ).toEqual([
+      ["row", "a"],
+      ["row", "b"],
+    ]);
   });
 });
