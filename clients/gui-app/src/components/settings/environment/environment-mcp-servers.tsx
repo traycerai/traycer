@@ -2062,7 +2062,9 @@ function ServiceOnlyActions(props: {
         <AddToTeamButton
           url={addUrl}
           disabled={held}
+          size="sm"
           variant={connected ? "outline" : "default"}
+          className={undefined}
           onOpen={props.onAddToTeam}
         />
       )}
