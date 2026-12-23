@@ -27,6 +27,7 @@ import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useConnectorReconnect } from "@/components/settings/environment/use-connector-reconnect";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorKey,
@@ -2747,6 +2748,52 @@ describe("GitHub servers beside the generic sign-in", () => {
 });
 
 describe("a Connect visit that reconnects Slack", () => {
+  /** Holds the visit as Settings does, over a page that can come down. */
+  function SlackVisit(props: {
+    readonly reconnect: boolean;
+    readonly onReturn: (connected: boolean) => void;
+  }) {
+    const reconnect = useConnectorReconnect(props.reconnect);
+    return (
+      <EnvironmentMcpServersPage
+        visit={{
+          environmentId: "env-a",
+          catalogueId: "slack",
+          ...(reconnect === undefined ? {} : { reconnect }),
+          onReturn: props.onReturn,
+        }}
+      />
+    );
+  }
+
+  /** The connectors page comes down on a failed read, and back on Retry. */
+  async function failThenRetry(
+    harness: TeamPageHarness,
+    meanwhile: () => Promise<void>,
+  ): Promise<void> {
+    const list = `GET ${BASE}/mcp-servers`;
+    harness.cloudResponses.set(list, () => ({
+      status: 500,
+      text: JSON.stringify({}),
+    }));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.mcpServers.list"),
+      });
+    });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(
+      screen.queryByRole("button", { name: "Continue in browser" }),
+    ).toBeNull();
+    await meanwhile();
+    harness.cloudResponses.set(list, () => ({
+      status: 200,
+      text: JSON.stringify({ servers: [] }),
+    }));
+    await userEvent.click(retry);
+  }
+
   /** Slack connected in env-a, on the credential `revision` names. */
   function slackAt(revision: number) {
     const service = slackConnectorService(true);
@@ -2805,14 +2852,7 @@ describe("a Connect visit that reconnects Slack", () => {
     });
     const onReturn = vi.fn<(connected: boolean) => void>();
     const page = () => (
-      <EnvironmentMcpServersPage
-        visit={{
-          environmentId: "env-a",
-          catalogueId: "slack",
-          reconnect: options.reconnect,
-          onReturn,
-        }}
-      />
+      <SlackVisit reconnect={options.reconnect} onReturn={onReturn} />
     );
     const view = render(page(), { wrapper: harness.Wrapper });
     return {
@@ -2945,5 +2985,52 @@ describe("a Connect visit that reconnects Slack", () => {
 
     await waitFor(() => expect(visit.runtime.opened).toHaveLength(2));
     expect(visit.wire.prepares()).toHaveLength(2);
+  });
+
+  it("does not start again by itself when a failed read is retried after a cancel", async () => {
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: true,
+      prepare: null,
+    });
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(cancel);
+    await continueButton();
+
+    await failThenRetry(visit.harness, () => Promise.resolve());
+
+    await continueButton();
+    expect(visit.wire.prepares()).toHaveLength(1);
+    expect(visit.onReturn).not.toHaveBeenCalled();
+  });
+
+  it("returns after a failed read when Slack was authorized while the page was down", async () => {
+    const visit = await mountSlackVisit({
+      connected: true,
+      reconnect: true,
+      prepare: null,
+    });
+    await waitFor(() =>
+      expect(visit.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
+    );
+
+    await failThenRetry(visit.harness, async () => {
+      visit.slack.authorized = true;
+      act(() => {
+        refreshConnectorReturns();
+      });
+      await waitFor(() =>
+        expect(returnView(connectorKey("env-a", "slack", null))).toBeNull(),
+      );
+    });
+
+    await waitFor(() =>
+      expect(visit.onReturn).toHaveBeenCalledExactlyOnceWith(true),
+    );
+    expect(visit.runtime.opened).toHaveLength(1);
   });
 });

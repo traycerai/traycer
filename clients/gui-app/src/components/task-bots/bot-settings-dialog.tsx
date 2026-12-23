@@ -644,6 +644,7 @@ function ConnectorSections(props: {
           }
         >
           <ConnectorSettingsVisit
+            key={JSON.stringify(visit.intent)}
             intent={visit.intent}
             reconnect={visit.reconnect}
             onReturn={visit.onReturn}

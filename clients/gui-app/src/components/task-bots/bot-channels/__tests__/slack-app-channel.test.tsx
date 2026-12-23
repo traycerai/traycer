@@ -39,6 +39,7 @@ const OPEN_URL = "https://slack.com/app_redirect?app=A1&team=T1";
 const INSTALL_URL = "https://slack.com/oauth/v2/authorize?client_id=1";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
+const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 const NONE: SlackAppState = { state: "none", refusal: null };
 const SIGN_IN: SlackAppState = { state: "sign_in" };
 const CONNECTED: SlackAppState = {
@@ -521,6 +522,40 @@ describe("a Connect still running", () => {
   });
 });
 
+describe("a Cancel that fails", () => {
+  it.each<SlackAppState>([
+    { state: "creating", installKey: INSTALL_KEY },
+    { state: "waiting", installKey: INSTALL_KEY },
+    { state: "install", installKey: INSTALL_KEY, url: INSTALL_URL },
+  ])("says so while $state, and the next press cancels", async (slackApp) => {
+    vi.useFakeTimers();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp,
+      onSlackAppDisconnect: () => ({ kind: "unavailable" }),
+    });
+    mount(server, EDITABLE);
+    await advance(10);
+
+    act(() => {
+      fireEvent.click(buttonNamed("Cancel"));
+    });
+    // Past the next read of an app still being made, which changes nothing.
+    await advance(3_100);
+
+    expect(screen.getByRole("alert").textContent).toBe(DISCONNECT_FAILED);
+    expect(buttonNamed("Cancel").disabled).toBe(false);
+
+    server.state.onSlackAppDisconnect = null;
+    act(() => {
+      fireEvent.click(buttonNamed("Cancel"));
+    });
+    await advance(10);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(isChecked(slackSwitch())).toBe(false);
+  });
+});
+
 describe("a bot with its own Slack app connected", () => {
   function connectedServer(init: Partial<Server["state"]>): Server {
     // The list names the app as a connected handle, for older apps.
@@ -592,7 +627,7 @@ describe("a bot with its own Slack app connected", () => {
     await user.click(await screen.findByRole("button", { name: "Disconnect" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't disconnect. Try again.",
+      DISCONNECT_FAILED,
     );
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();

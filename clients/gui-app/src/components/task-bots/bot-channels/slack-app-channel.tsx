@@ -155,15 +155,7 @@ function SlackAppSwitch(props: {
   const refused = refusal === null ? null : REFUSAL_COPY[refusal];
   const line =
     slackApp.failed === null ? refused : FAILED_COPY[slackApp.failed];
-  const alert =
-    line === null ? null : (
-      <p
-        role="alert"
-        className="min-w-0 text-right text-ui-xs text-destructive"
-      >
-        {line}
-      </p>
-    );
+  const alert = line === null ? null : <SlackAppAlert line={line} />;
   return (
     <>
       {connected === null ? (
@@ -199,6 +191,14 @@ function SlackAppSwitch(props: {
         }}
       />
     </>
+  );
+}
+
+function SlackAppAlert(props: { readonly line: string }): ReactNode {
+  return (
+    <p role="alert" className="min-w-0 text-right text-ui-xs text-destructive">
+      {props.line}
+    </p>
   );
 }
 
@@ -265,24 +265,30 @@ function CancelConnect(props: {
   const { slackApp, installKey, locked } = props;
   const canceling = slackApp.holder === "disconnect";
   return (
-    <Button
-      type="button"
-      size="xs"
-      variant="outline"
-      disabled={locked || installKey === null || canceling}
-      onClick={() => {
-        if (installKey !== null) void slackApp.disconnect(installKey);
-      }}
-    >
-      Cancel
-      {canceling ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-        />
+    // On a narrow phone Cancel goes under the line.
+    <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+      {slackApp.failed === "disconnect" ? (
+        <SlackAppAlert line={FAILED_COPY.disconnect} />
       ) : null}
-    </Button>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={locked || installKey === null || canceling}
+        onClick={() => {
+          if (installKey !== null) void slackApp.disconnect(installKey);
+        }}
+      >
+        Cancel
+        {canceling ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+      </Button>
+    </div>
   );
 }
 

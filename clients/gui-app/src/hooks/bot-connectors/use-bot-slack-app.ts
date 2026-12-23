@@ -438,7 +438,9 @@ export function useBotSlackApp(args: {
       botConnectorQueryKeys.slackApp(viewer, bot),
     );
     if (left === undefined) return;
-    if ((left.state === "connected") !== (op === "disconnect")) return;
+    const landed =
+      op === "connect" ? left.state === "connected" : !("installKey" in left);
+    if (landed) return;
     setFailed({ op, left });
   };
   const send = async (

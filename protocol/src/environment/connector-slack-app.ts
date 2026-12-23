@@ -27,17 +27,7 @@ export const slackAppRefusalSchema = lazySchema(() =>
 export type SlackAppRefusal = z.infer<typeof slackAppRefusalSchema>;
 
 const slackUrl = lazySchema(() =>
-  z
-    .string()
-    .url()
-    .max(2048)
-    .refine((value) => {
-      const { protocol, hostname } = new URL(value);
-      return (
-        protocol === "https:" &&
-        (hostname === "slack.com" || hostname.endsWith(".slack.com"))
-      );
-    }, "not a Slack page"),
+  z.url({ protocol: /^https$/, hostname: /^(?:.+\.)?slack\.com$/ }).max(2048),
 );
 const installKey = lazySchema(() => z.string().uuid());
 

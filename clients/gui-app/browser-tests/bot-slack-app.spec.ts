@@ -140,6 +140,26 @@ for (const form of [
       });
     }
 
+    // The page's server does not answer this write either.
+    for (const from of ["creating", "waiting", "install"]) {
+      test(`fits its row after a Cancel fails from ${from}`, async ({
+        page,
+      }, testInfo) => {
+        const dialog = await openChannels(page, from);
+        const cancel = lastControl(dialog, "cancel");
+        await cancel.click();
+        await expect(
+          dialog.getByText("Couldn't disconnect. Try again."),
+        ).toBeVisible();
+        await expect(cancel).toBeEnabled();
+        await nextFrames(page, 6);
+        await page.screenshot({
+          path: testInfo.outputPath(`${form.label}-${from}-cancel_failed.png`),
+        });
+        await expectRowFits(cancel, form.rowLimit);
+      });
+    }
+
     test("asks before it disconnects, and stays on", async ({
       page,
     }, testInfo) => {
@@ -157,6 +177,26 @@ for (const form of [
     });
   });
 }
+
+test("a failed Cancel beside Install fits a 360-wide phone", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const dialog = await openChannels(page, "install");
+  const cancel = lastControl(dialog, "cancel");
+  await cancel.click();
+  const line = dialog.getByText("Couldn't disconnect. Try again.");
+  await expect(line).toBeVisible();
+  await nextFrames(page, 6);
+  await page.screenshot({
+    path: testInfo.outputPath("sheet-360-cancel_failed.png"),
+  });
+  const cut = await line.evaluate(
+    (element) => element.scrollWidth - element.clientWidth,
+  );
+  expect(cut).toBeLessThanOrEqual(0);
+  await expectRowFits(cancel, 88);
+});
 
 test("a 35-letter name is whole on a 360-wide phone", async ({
   page,

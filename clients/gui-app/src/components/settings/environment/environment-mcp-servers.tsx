@@ -55,6 +55,7 @@ import {
   unifiedConnectStep,
 } from "./connector-selection";
 import { connectFromSettings } from "./unified-connector-connect";
+import type { ConnectorReconnect } from "./use-connector-reconnect";
 import { useConnectorReturn } from "./use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -91,7 +92,6 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   GITHUB_ACCOUNT_COPY,
-  type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
@@ -182,7 +182,7 @@ const UNCHANGED_CREDENTIAL = { kind: "unchanged" } as const;
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
-  readonly reconnect?: boolean;
+  readonly reconnect?: ConnectorReconnect;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -3246,20 +3246,24 @@ function useReconnected(
   ready: boolean,
   service: EnvironmentConnectorSummary | undefined,
 ): boolean {
-  const [before, setBefore] = useState<
-    ConnectorServiceActionSnapshot["install"] | "unconnected" | "unset"
-  >("unset");
-  if (ready && before === "unset") {
-    setBefore(
-      service !== undefined && connectorServiceConnected(service)
-        ? service.actionSnapshot.install
-        : "unconnected",
-    );
-  }
-  if (visit.reconnect !== true || before === "unconnected") return true;
+  const { reconnect } = visit;
+  const unread = ready && reconnect?.before === "unread";
+  const keepInstall = useEffectEvent(() => {
+    reconnect?.update({
+      before:
+        service !== undefined && connectorServiceConnected(service)
+          ? service.actionSnapshot.install
+          : "unconnected",
+    });
+  });
+  useLayoutEffect(() => {
+    if (unread) keepInstall();
+  }, [unread]);
+  if (reconnect === undefined || reconnect.before === "unconnected")
+    return true;
   return (
-    before !== "unset" &&
-    !sameInstallSnapshot(service?.actionSnapshot.install, before)
+    reconnect.before !== "unread" &&
+    !sameInstallSnapshot(service?.actionSnapshot.install, reconnect.before)
   );
 }
 
@@ -3272,14 +3276,15 @@ function useOpenedByReconnect(
   state: { readonly active: boolean; readonly continueDisabled: boolean },
   open: () => void,
 ): void {
-  const opened = useRef(false);
+  const { reconnect } = visit;
   const mayOpen =
-    visit.reconnect === true && !state.active && !state.continueDisabled;
-  const openPage = useEffectEvent(open);
+    reconnect?.opened === false && !state.active && !state.continueDisabled;
+  const openPage = useEffectEvent(() => {
+    reconnect?.update({ opened: true });
+    open();
+  });
   useEffect(() => {
-    if (!mayOpen || opened.current) return;
-    opened.current = true;
-    openPage();
+    if (mayOpen) openPage();
   }, [mayOpen]);
 }
 
