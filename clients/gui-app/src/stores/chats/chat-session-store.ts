@@ -200,6 +200,7 @@ import {
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
+  currentRangePart,
   EAGER_TAIL_ROW_COUNT,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
@@ -10443,9 +10444,49 @@ export function createChatSessionStoreWithNotificationDependencies(
         : null;
     };
 
+    /**
+     * The rows of a rejected answer that nothing rules out, or `null`.
+     *
+     * Read while the request is still tracked. A reindex, a lost request and a
+     * partial index leave no row to judge by, so those keep the whole verdict.
+     */
+    const currentPartOfRejected = (
+      response: OpenChatRangeResponse,
+      reason: string,
+    ): OpenChatRangeResponse | null => {
+      if (
+        reason !== "updated" &&
+        reason !== "indexed-record" &&
+        reason !== "finished-turn"
+      )
+        return null;
+      const { requestId } = response;
+      const rewritten = recovery.range(requestId)?.superseded;
+      const mark = hydrationRequestMarks.get(requestId);
+      if (
+        rewritten === undefined ||
+        rewritten === "all" ||
+        mark === undefined ||
+        mark.partialRewrites !== null
+      )
+        return null;
+      const writing = writingTurnId();
+      return currentRangePart(get().transcriptWindow, response, {
+        rewritten,
+        mayPredateWrite: (message) =>
+          recovery.rangeRecordBodiesAreStale(requestId, [message]) ||
+          (message.role === "assistant" &&
+            assistantTurnKey(message) !== writing &&
+            mark.writtenTurns?.has(assistantTurnKey(message)) === true),
+        writingTurnId: writing,
+      });
+    };
+
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
       const reason = rangeRejection(response);
+      const current =
+        reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
       const sentAt =
         sentUnderMark?.sentAt ??
@@ -10453,7 +10494,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       retiredRangeTimes.delete(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, sentUnderMark, sendToAnswerMs };
+      return { reason, current, sentUnderMark, sendToAnswerMs };
     };
 
     const rememberRangePrefix = (
@@ -14413,7 +14454,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, sentUnderMark, sendToAnswerMs } =
+          const { reason, current, sentUnderMark, sendToAnswerMs } =
             retireRangeAnswerMark(frame.range);
           // This request is answered: it can neither be superseded nor seat
           // anything again, whichever way the staleness check just went.
@@ -14433,13 +14474,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
-          if (reason !== null) {
+          if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
               frame.range,
               answered,
               sentUnderMark,
             );
+          }
+          if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
             appLogger.warn("[transcript] discarded a range answer as stale", {
@@ -14462,8 +14505,19 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
+          if (current !== frame.range) {
+            appLogger.info(
+              "[transcript] kept the current part of a range answer",
+              {
+                ...rangeAnswerLogFields(current),
+                served: frame.range.rowIds.length,
+                reason,
+                sendToAnswerMs,
+              },
+            );
+          }
           const seated = seatAroundJoinedRewrites(
-            frame.range,
+            current,
             sentUnderMark,
             (range) =>
               seatRangeAnswer(
@@ -14474,15 +14528,20 @@ export function createChatSessionStoreWithNotificationDependencies(
               ),
           );
           setObservedInterviewEpoch(seated.epoch);
-          settlePassiveFollowReply({
-            request: answered,
-            response: frame.range,
-            window: seated,
-            sentUnderMark: sentUnderMark?.body,
-            unconfirmedInterviewRows,
-          });
+          // A passive read vouches for the row it started from.
+          if (current.fromOrdinal === frame.range.fromOrdinal) {
+            settlePassiveFollowReply({
+              request: answered,
+              response: current,
+              window: seated,
+              sentUnderMark: sentUnderMark?.body,
+              unconfirmedInterviewRows,
+            });
+          } else {
+            reconsiderPassiveRead(answered);
+          }
           rememberSeatedInterviewProgress(
-            frame.range,
+            current,
             seated,
             beforeClock,
             undefined,
@@ -14499,7 +14558,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // no viewport to scroll away from and would loop hardest of all.
             requiredHydrationOrdinalsOf(get()).protectedOrdinals,
           );
-          waitingTriggers.observe(frame.range.messages, false);
+          waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           // Rides the same `set` as the rows it describes, so no consumer can
           // observe the rows without the fact that a range delivered them.
