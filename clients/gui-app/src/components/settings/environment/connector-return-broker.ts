@@ -139,6 +139,8 @@ export interface ReturnView {
   readonly line: string | null;
   /** The workspace the typed code verified for a second approval. */
   readonly workspace: string | null;
+  /** Whether the open browser trip asks for the bot's approval. */
+  readonly asksForEvents: boolean;
   /**
    * GitHub refused this Connect's claim because the person's own sign-in,
    * no longer linked, is another GitHub user. Only an explicit Link my
@@ -617,9 +619,9 @@ class Connection {
   private relink = false;
   private relinkWithdrawn = false;
   private launched = false;
-  /** Whether this trip asked for the events approval too. */
+  /** Whether the browser trip under way asks for the events approval. */
   private askedForEvents = false;
-  /** What claimed this attempt. The second approval of its trip takes the same. */
+  /** What claimed this tools attempt. The second approval of its trip takes the same. */
   private proof: Proof | null = null;
   /** The first approval's proof, until this attempt has spent it. */
   private inherited: Proof | null = null;
@@ -646,6 +648,7 @@ class Connection {
       busy: true,
       line: null,
       workspace: null,
+      asksForEvents: false,
       relink: false,
     };
   }
@@ -664,6 +667,7 @@ class Connection {
       busy,
       line,
       catalogueId: this.attempt?.selection.catalogueId ?? null,
+      asksForEvents: this.askedForEvents,
       relink: state.kind === "failed" && this.relink,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
@@ -827,7 +831,8 @@ class Connection {
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
     const { continueTo, ...saved } = selection;
-    this.askedForEvents = continueTo !== undefined;
+    this.askedForEvents =
+      continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {
       environmentId,
       provider,
@@ -999,6 +1004,7 @@ class Connection {
     this.queuedReceipt = null;
     this.retain(attempt);
     this.inherited = proof;
+    this.askedForEvents = false;
     this.epoch++;
     this.view = { ...this.view, phase: ++sequence };
     this.update({ kind: "pending" }, true, null);
@@ -1009,7 +1015,7 @@ class Connection {
 
   /** A typed code is previewed for each approval before it can claim it. */
   private claimCode(code: string): void {
-    this.preview(
+    const previewing = this.preview(
       code,
       () => true,
       (result) => {
@@ -1017,10 +1023,12 @@ class Connection {
           this.update(this.view.state, false, result.line);
           return;
         }
-        this.view = { ...this.view, workspace: result.label };
+        this.view = { ...this.view, busy: false, workspace: result.label };
         this.submit({ kind: "code", code });
       },
     );
+    // Another press would start a new claim and drop this one.
+    if (previewing !== null) this.update(this.view.state, true, null);
   }
 
   private async verifyGithub(
@@ -1396,6 +1404,7 @@ class Connection {
     this.withdrawn = null;
     this.cancelling = true;
     this.claimingReceipt = null;
+    this.proof = null;
     this.inherited = null;
     this.epoch++;
     this.queuedReceipt = null;
@@ -1572,6 +1581,7 @@ class Connection {
   }
 
   private exhaust(): void {
+    this.proof = null;
     this.view = { ...this.view, exhausted: true };
     this.update({ kind: "waiting", copied: false }, false, EXHAUSTED);
   }
@@ -1648,7 +1658,10 @@ class Connection {
     }
     const epoch = ++this.epoch;
     this.claimingReceipt = action.kind === "receipt" ? action.receipt : null;
-    if (action.kind === "receipt" || action.kind === "code")
+    if (
+      attempt.selection.part === "tools" &&
+      (action.kind === "receipt" || action.kind === "code")
+    )
       this.proof = action;
     const copy = action.kind === "copy" ? requestCopy(this.app) : null;
     this.update(state, true, null);
@@ -1674,6 +1687,7 @@ class Connection {
             return;
           }
           if (error.reason === "wrong_code") {
+            this.proof = null;
             this.update(state, false, WRONG_CODE);
             return;
           }

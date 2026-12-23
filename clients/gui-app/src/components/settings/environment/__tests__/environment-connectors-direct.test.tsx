@@ -461,11 +461,15 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText("Waiting for Linear"),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        within(serverRow("Linear")).getByRole("button", { name: "Copy link" }),
+      ).toHaveProperty("disabled", false),
+    );
+    // Only the bot's approval needs an admin.
     expect(
-      await within(serverRow("Linear")).findByText(
-        "Not a Linear admin? Cancel, then connect again.",
-      ),
-    ).toBeTruthy();
+      within(serverRow("Linear")).queryByText(/Not a Linear admin/u),
+    ).toBeNull();
     const [saved] = runtime.saved();
     expect(saved).toMatchObject({
       attemptId: prepared?.attemptId,

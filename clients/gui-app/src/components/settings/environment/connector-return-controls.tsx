@@ -212,6 +212,7 @@ function PickerFooter({
 function LinearAdminHint({ view }: { view: ReturnView }) {
   if (
     view.catalogueId !== "linear" ||
+    !view.asksForEvents ||
     view.state.kind !== "waiting" ||
     view.busy
   )

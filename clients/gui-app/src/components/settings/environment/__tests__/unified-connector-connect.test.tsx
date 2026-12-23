@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -1923,9 +1924,10 @@ describe("unified connector return broker", () => {
     });
 
     it("previews and claims the second approval with the typed code, naming its workspace", async () => {
+      const preview = Promise.withResolvers<void>();
       const test = trip(
         { readbackRow: toolsOnly, second: new Promise<never>(() => undefined) },
-        {},
+        { previewGate: preview.promise },
       );
       await beginConnector({ ...test.press, name: "Jira" }, test.runtime);
       render(<ReturnPanel catalogueId="atlassian" />);
@@ -1934,6 +1936,16 @@ describe("unified connector return broker", () => {
       act(() =>
         returnActions(waiting).submit({ kind: "code", code: "ABCDEFGH" }),
       );
+      await waitFor(() =>
+        expect(
+          test.requests.some(({ path }) =>
+            path.endsWith(`/${NEXT_ID}/preview`),
+          ),
+        ).toBe(true),
+      );
+      // A copied link would start a new phase and drop the claim.
+      fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+      preview.resolve();
 
       expect(
         await screen.findByText("Waiting for Jira · Northstar"),
@@ -2005,6 +2017,91 @@ describe("unified connector return broker", () => {
         expect(returnView(jiraKey)?.state.kind).toBe("cancel-retry"),
       );
       expect(redemptions(test).map(({ id }) => id)).toEqual([first.attemptId]);
+    });
+
+    it("does not claim the second approval when the first claim lands after a lost cancel", async () => {
+      const statusResults = new Map<string, unknown>();
+      const test = trip(
+        { readbackRow: toolsOnly, second: new Promise<never>(() => undefined) },
+        {
+          cancelFails: true,
+          redemptionGate: new Promise<never>(() => undefined),
+          statusResults,
+        },
+      );
+      await beginConnector({ ...test.press, name: "Jira" }, test.runtime);
+      render(<ReturnPanel catalogueId="atlassian" />);
+      const [first] = [...test.store.records.values()];
+      act(() => {
+        deliverConnectorReturn({
+          attemptId: first.attemptId,
+          receipt: RECEIPT_PROOF,
+        });
+      });
+      await waitFor(() => expect(redemptions(test)).toHaveLength(1));
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Copy link" }),
+        ).toHaveProperty("disabled", false),
+      );
+      statusResults.set(first.attemptId, { ...toolsConnected, next });
+      act(() => refreshConnectorReturns());
+      await waitFor(() => expect(returnView(jiraKey)).toBeNull());
+
+      expect(test.requests.some(({ path }) => path.includes(NEXT_ID))).toBe(
+        false,
+      );
+      expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual([
+        `open:${LAUNCH_NONCE}`,
+      ]);
+    });
+
+    it("tells a Linear member who is not an admin what to do until both approvals are given", async () => {
+      const hint = "Not a Linear admin? Cancel, then connect again.";
+      const linear = { ...toolsOnly, catalogueId: "linear" };
+      const test = trip(
+        { readbackRow: linear, second: null },
+        {
+          row: { ...offered, catalogueId: "linear" },
+          capabilities: {
+            version: 1,
+            providers: ["mcp", "linear"],
+            fixedMcpCatalogueIds: [],
+            continuesToEvents: true,
+          },
+          redeemResult: {
+            ...toolsConnected,
+            next: {
+              ...next,
+              provider: "linear",
+              selection: { ...next.selection, catalogueId: "linear" },
+            },
+          },
+          previewError: {
+            statusCode: 409,
+            code: "connector_return_invalid",
+            reason: "wrong_code",
+          },
+        },
+      );
+      await beginConnector({ ...test.press, name: "Linear" }, test.runtime);
+      render(<ReturnPanel catalogueId="linear" />);
+      expect(screen.getByText(hint)).toBeTruthy();
+
+      const waiting = returnView(connectorKey(ENVIRONMENT_ID, "linear", null));
+      if (waiting === null) throw new Error("the attempt has no view");
+      act(() =>
+        returnActions(waiting).submit({ kind: "code", code: "ABCDEFGH" }),
+      );
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(ownedAttempts()).toEqual([NEXT_ID]);
+      expect(screen.getByRole("button", { name: "Copy link" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+      expect(screen.queryByText(hint)).toBeNull();
     });
 
     it("leaves the second approval alone after a restart that lost the proof", async () => {
@@ -2141,7 +2238,7 @@ describe("unified connector return broker", () => {
       ]);
     });
 
-    it("resumes the second approval after a restart that lost its claim", async () => {
+    it("restores the second approval as waiting after a restart that lost its claim", async () => {
       const test = trip(
         {
           readbackRow: toolsOnly,

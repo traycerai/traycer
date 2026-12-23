@@ -1000,6 +1000,7 @@ describe("GithubFeedback", () => {
     exhausted: false,
     copyLimit: false,
     workspace: null,
+    asksForEvents: false,
     line: FAILED_LINE,
     relink: true,
   };
