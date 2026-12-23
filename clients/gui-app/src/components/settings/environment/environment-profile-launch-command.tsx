@@ -14,10 +14,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { isMac } from "@/lib/keybindings/platform";
 import {
   computerProviderState,
   matchedHostProfileForRow,
 } from "./environment-provider-accounts";
+import { thisComputerLabel } from "./environment-host-controls-model";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 interface LaunchCommandHost {
@@ -139,7 +141,7 @@ function LaunchCommandHostNote(props: {
   if (props.connected && !props.local) return null;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground">
-      {props.connected ? "This computer" : "Not connected"}
+      {props.connected ? thisComputerLabel(isMac()) : "Not connected"}
     </span>
   );
 }
