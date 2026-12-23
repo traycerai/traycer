@@ -89,9 +89,8 @@ const MORE_CLASS_NAME =
 
 /**
  * Home's Current tasks. Beside the side task list it lists only the tasks that
- * list has no row for, such as one running with no tab open, and draws nothing
- * when there are none: the list, its History button and the shortcut are all
- * on screen already.
+ * list has no row for, such as one running with no tab open; when there are
+ * none it draws the way to History alone.
  */
 export function CurrentTasksSection(props: {
   /** Whether the side task list is on screen, expanded. */
@@ -113,8 +112,39 @@ export function CurrentTasksSection(props: {
   useLayoutEffect(() => {
     onHasTasksChange(hasTasks);
   }, [hasTasks, onHasTasksChange]);
-  if (besideTaskList && !hasTasks) return null;
+  if (besideTaskList && !hasTasks)
+    return (
+      <TooltipProvider>
+        <div className="mt-3 flex justify-end px-3.75">
+          <ViewHistoryButton buttonRef={null} />
+        </div>
+      </TooltipProvider>
+    );
   return <CurrentTasksList tasks={tasks} groups={groups} />;
+}
+
+function ViewHistoryButton({
+  buttonRef,
+}: {
+  readonly buttonRef: RefObject<HTMLButtonElement | null> | null;
+}): ReactNode {
+  const { openHistory } = useSystemTabModalActions();
+  const chord = useShownChord("app.history.open");
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={openHistory}
+      className="-mr-2 inline-flex min-h-7 items-center gap-2 rounded-sm px-2 py-1 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/6 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+    >
+      View history
+      {chord === null ? null : (
+        <ShortcutHint>
+          <Kbd size="xs">{formatChordForDisplay(chord)}</Kbd>
+        </ShortcutHint>
+      )}
+    </button>
+  );
 }
 
 function CurrentTasksList(props: {
@@ -188,7 +218,6 @@ function CurrentTasksList(props: {
       hostId: rowPeer,
     });
   };
-  const chord = useShownChord("app.history.open");
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);
@@ -240,19 +269,7 @@ function CurrentTasksList(props: {
             >
               Current tasks
             </h2>
-            <button
-              ref={historyRef}
-              type="button"
-              onClick={openHistory}
-              className="-mr-2 inline-flex min-h-7 items-center gap-2 rounded-sm px-2 py-1 text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/6 hover:text-foreground active:press-scrim focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
-            >
-              View history
-              {chord === null ? null : (
-                <ShortcutHint>
-                  <Kbd size="xs">{formatChordForDisplay(chord)}</Kbd>
-                </ShortcutHint>
-              )}
-            </button>
+            <ViewHistoryButton buttonRef={historyRef} />
           </div>
           <div
             ref={listRef}

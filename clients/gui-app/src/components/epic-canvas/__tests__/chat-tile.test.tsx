@@ -1388,6 +1388,7 @@ import {
   type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -2105,13 +2106,9 @@ function emitChatSnapshotWithMessages(input: {
   });
 }
 
-/** Opens the dock's Sandboxes row, which starts collapsed. */
+/** Opens the list behind the dock's Sandboxes chip. */
 async function expandDockSandboxes(): Promise<void> {
-  fireEvent.click(
-    within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
-      expanded: false,
-    }),
-  );
+  fireEvent.click(await screen.findByTestId("chat-dock-chip-sandboxes"));
 }
 
 function testWorktreeBinding(): WorktreeBinding {
@@ -4182,6 +4179,7 @@ function expectPoolActionsAbsent(): void {
 
 describe("<ChatTile />", () => {
   beforeEach(() => {
+    useChatDockOpenStore.setState(useChatDockOpenStore.getInitialState());
     // The person made the fixture chat in this window, so it is open before
     // its host states a kind.
     noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -19571,11 +19569,7 @@ describe("<ChatTile />", () => {
           { id: "todo-b", text: "Ship the fix", status: "pending" },
         ],
       });
-      const panel = () => screen.getByTestId("pinned-todo-panel");
-      await waitFor(() => {
-        expect(panel()).not.toBeNull();
-      });
-      const toggle = () => within(panel()).getByRole("button");
+      const chip = await screen.findByTestId("chat-dock-chip-todo");
       const streamOneDelta = async (
         delta: string,
         timestamp: number,
@@ -19606,7 +19600,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryByTestId("pinned-todo-list")).toBeNull();
       const transcriptOnly = await streamOneDelta(" First thought.", 5);
 
-      fireEvent.click(toggle());
+      fireEvent.click(chip);
       await waitFor(() => {
         expect(
           screen.getByText("Ship the fix", { selector: "span" }),

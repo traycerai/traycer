@@ -386,33 +386,31 @@ test.describe("the Goal pill in a narrow desktop pane", () => {
     pane: "560",
   } as const;
 
-  /** Every pill on the line but the Goal's, by test id, at its drawn width. */
-  async function otherPillWidths(page: Page): Promise<Record<string, number>> {
+  /** Every pill on the line but the Goal's, by test id: whether it is whole. */
+  async function otherPillsWhole(page: Page): Promise<Record<string, boolean>> {
     return page.evaluate((pillSelector) => {
-      const widths: Record<string, number> = {};
+      const whole: Record<string, boolean> = {};
       for (const chip of document.querySelectorAll(
         `${pillSelector} [data-chat-dock-chip]`,
       )) {
         const id = chip.getAttribute("data-testid") ?? "";
         if (id === "chat-dock-chip-goal") continue;
-        widths[id] = chip.getBoundingClientRect().width;
+        whole[id] = chip.scrollWidth <= chip.clientWidth;
       }
-      return widths;
+      return whole;
     }, PILL);
   }
 
   async function assertGoalNarrowPane(page: Page, pane: string): Promise<void> {
     const base = { ...NARROW_PANE, pane };
     await openDock(page, base);
-    const without = await otherPillWidths(page);
+    const without = await otherPillsWhole(page);
 
     await openDock(page, { ...base, goal: "1" });
-    const beside = await otherPillWidths(page);
+    const beside = await otherPillsWhole(page);
 
-    expect(Object.keys(beside).sort()).toEqual(Object.keys(without).sort());
-    for (const [id, width] of Object.entries(without)) {
-      expect(Math.abs((beside[id] ?? 0) - width), id).toBeLessThanOrEqual(0.5);
-    }
+    expect(beside).toEqual(without);
+    expect(Object.values(beside)).not.toContain(false);
 
     const goal = page.getByTestId("chat-dock-chip-goal");
     await expect(goal.locator("[data-chip-count]")).toHaveText("Active");
@@ -452,7 +450,7 @@ test.describe("the Goal pill in a narrow desktop pane", () => {
     expect(line.height).toBeLessThanOrEqual(pill.height + 1);
   }
 
-  test("truncates a long objective while every other pill keeps its width", async ({
+  test("truncates a long objective while every other pill is drawn whole", async ({
     page,
   }) => {
     await assertGoalNarrowPane(page, NARROW_PANE.pane);

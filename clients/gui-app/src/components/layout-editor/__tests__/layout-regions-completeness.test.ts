@@ -363,7 +363,7 @@ describe("state words", () => {
     expect(
       regionStateWord(
         "runningAgents",
-        PRESET_VALUES.default,
+        PRESET_VALUES.detailed,
         DEFAULT_ARRANGEMENT,
         FACTS,
       ),

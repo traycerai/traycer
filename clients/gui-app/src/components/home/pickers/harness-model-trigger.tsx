@@ -103,7 +103,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     ...rest
   } = props;
   // Applied to the label and the chevron together: the pill shows its
-  // content, or the family name alone, or shrinks to the harness glyph.
+  // content or shrinks to the harness glyph, never part of a name.
   const collapseWhenNarrow = labelDisplay === "responsive";
   const narrowHidden = cn(collapseWhenNarrow && "@max-md:hidden");
   const showsReasoning = collapseWhenNarrow && reasoningLabel !== null;
@@ -136,7 +136,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         "max-w-[min(50cqw,18rem)] min-w-0 justify-start",
         collapseWhenNarrow &&
           ultracode === null &&
-          "@max-xs:size-7 @max-xs:justify-center @max-xs:px-0",
+          "@max-md:size-7 @max-md:justify-center @max-md:px-0",
       )}
       {...rest}
     >
@@ -177,7 +177,9 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
           />
         )}
       </span>
-      <ModelName label={label} collapseWhenNarrow={collapseWhenNarrow} />
+      <span className={cn("min-w-0 truncate whitespace-nowrap", narrowHidden)}>
+        {label}
+      </span>
       {!showsReasoning ? null : (
         <span
           aria-hidden="true"
@@ -212,46 +214,6 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
       />
     </ToolbarPillButton>
   );
-}
-
-/** The model's name: whole, then its family alone, then gone as it narrows. */
-function ModelName(props: {
-  readonly label: string;
-  readonly collapseWhenNarrow: boolean;
-}) {
-  const { label, collapseWhenNarrow } = props;
-  const family = modelFamilyLabel(label);
-  return (
-    <>
-      <span
-        className={cn(
-          "min-w-0 truncate whitespace-nowrap",
-          collapseWhenNarrow &&
-            (family === null ? "@max-xs:hidden" : "@max-md:hidden"),
-        )}
-      >
-        {label}
-      </span>
-      {collapseWhenNarrow && family !== null ? (
-        <span
-          aria-hidden="true"
-          className="hidden min-w-0 truncate whitespace-nowrap @max-md:inline @max-xs:hidden"
-        >
-          {family}
-        </span>
-      ) : null}
-    </>
-  );
-}
-
-/**
- * A model's name without its version, as a narrow chip shows it: "Haiku 5.5"
- * is "Haiku", "GPT-5.5" is "GPT". `null` for a name with no separate version,
- * which a narrow chip shows whole.
- */
-function modelFamilyLabel(label: string): string | null {
-  const family = /^(.+?)[\s-]+\d/.exec(label)?.[1].trim() ?? "";
-  return family.length < 2 ? null : family;
 }
 
 /**

@@ -299,7 +299,7 @@ describe("<FileTreeWorkspacePicker />", () => {
     expect(screen.getByText("Choose a folder")).toBeTruthy();
   });
 
-  it("left-truncates the selected workspace path in the trigger", () => {
+  it("names the selected workspace path whole in the trigger", () => {
     renderWithClient(
       <FileTreeWorkspacePicker
         epicId="epic-1"
@@ -310,11 +310,11 @@ describe("<FileTreeWorkspacePicker />", () => {
       />,
     );
 
-    const pathText = within(
-      screen.getByTestId("file-tree-workspace-picker-trigger"),
-    ).getByText("/work/traycer");
-    expect(pathText.parentElement?.style.direction).toBe("rtl");
-    expect(pathText.getAttribute("dir")).toBe("ltr");
+    expect(
+      within(
+        screen.getByTestId("file-tree-workspace-picker-trigger"),
+      ).getByText("/work/traycer"),
+    ).toBeTruthy();
   });
 
   it("marks the row matching selectedPath as checked", () => {

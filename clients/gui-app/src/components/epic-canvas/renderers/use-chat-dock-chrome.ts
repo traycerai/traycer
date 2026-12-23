@@ -42,6 +42,7 @@ import {
 } from "@/lib/chat/background-item-tree";
 import {
   chatAgentSandboxCounts,
+  chatAgentSandboxStateCounts,
   chatAgentSandboxSummary,
 } from "@/lib/sandboxes/chat-agent-sandboxes";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -326,6 +327,12 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     awake: sandboxesAwake,
     moving: sandboxesMoving,
   } = chatAgentSandboxCounts(input.sandboxes);
+  // The first state only: awake ones lead, and the tooltip has the rest.
+  const sandboxState = chatAgentSandboxStateCounts(input.sandboxes).at(0);
+  const sandboxWords =
+    sandboxState === undefined
+      ? `${sandboxTotal}`
+      : `${sandboxState.count} ${sandboxState.pill.word.toLowerCase()}`;
   const sandboxesHaveContent = sandboxTotal > 0;
   const sandboxesChip = dockMemberFolded({
     values: sandboxesValues,
@@ -460,8 +467,9 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // words it - the chip draws it, the sentence says it.
         working: agentsWorking,
         lineDeltas: null,
-        awake: false,
+        awake: agentsWorking,
         text: `${workersWorkingCount}`,
+        words: `${workersWorkingCount}`,
         // The roster is the panel's row list folded into the sentence: the
         // chip is the only door to that list while the row is away, so its
         // tooltip has to say WHO is running, not just how many.
@@ -491,10 +499,11 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // panel's header dot reads the same `working`.
         working: backgroundWorking,
         lineDeltas: null,
-        awake: false,
+        awake: backgroundWorking,
         // Everything the panel lists, not just the running part: a chip that
         // said `0` over a pending wake read as an empty section.
         text: `${backgroundTotal}`,
+        words: `${backgroundTotal}`,
         // The header's own summary names which parts make up that number.
         label: `Background. ${backgroundSummary}.`,
         detail: backgroundSummary,
@@ -522,6 +531,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         lineDeltas: null,
         awake: sandboxesAwake > 0,
         text: `${sandboxTotal}`,
+        words: sandboxWords,
         label: `Sandboxes. ${summary}.`,
         detail: summary,
         // The first sandbox arriving is the news; one more, or one coming to
@@ -540,6 +550,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // `done/total`, the same measurement the full row prints at its right
         // edge, in the same order.
         text: `${todoCounts.done}/${todoCounts.total}`,
+        words: `${todoCounts.done}/${todoCounts.total}`,
         label: `Todo. ${todoCounts.done} of ${todoCounts.total} done.`,
         detail: `${todoCounts.done} of ${todoCounts.total} done`,
         // Constant: the list arriving is the news, and a pill that flicked on
@@ -560,6 +571,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
         // The status always shows; the objective takes what width the line
         // has left and truncates there, so the other pills keep theirs.
         text: status,
+        words: status,
         caption: objective,
         label: `Goal. ${status}. ${objective}.`,
         detail: `${status} · ${objective}`,
@@ -605,6 +617,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     sandboxTotal,
     sandboxesAwake,
     sandboxesMoving,
+    sandboxWords,
     todoChip,
     todoCounts,
     goalChip,

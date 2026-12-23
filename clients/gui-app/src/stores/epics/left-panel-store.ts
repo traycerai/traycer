@@ -42,6 +42,11 @@ import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
+  panelIsFolded,
+  steerPanelFold,
+  useRailFoldStore,
+} from "@/stores/layout/rail-fold-store";
+import {
   currentMaxRailNaturalWidthPx,
   useMaxRailNaturalWidthPx,
 } from "@/stores/epics/sidebar-rail-width-store";
@@ -453,6 +458,17 @@ function mainCollapsedOf(
   return mainCollapsedByTabId[tabId] ?? defaultMainCollapsed();
 }
 
+/** Whether a tab's panel is drawn collapsed: by choice, or folded for room. */
+function mainDrawnCollapsed(
+  mainCollapsedByTabId: Readonly<Record<string, boolean>>,
+  tabId: string,
+): boolean {
+  return (
+    mainCollapsedOf(mainCollapsedByTabId, tabId) ||
+    panelIsFolded(useRailFoldStore.getState(), tabId)
+  );
+}
+
 /** `byTabId` with `targetTabId`'s record set to `record`, or removed for `null`. */
 function copiedActivePanel(
   byTabId: Readonly<Record<string, RailPanelId>>,
@@ -602,6 +618,8 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         // decision, and its own reveal path (`revealCommentsPanel`) makes it
         // visible in the same turn.
         const switchedOff = isLeftPanelSwitchedOff(panelId);
+        if (mainDrawnCollapsed(get().mainCollapsedByTabId, tabId))
+          steerPanelFold(tabId, true);
         set((state) => {
           const currentPanelId = activePanel(state, tabId);
           const currentCollapsed = mainCollapsedOf(
@@ -717,9 +735,14 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       isMainCollapsed: (tabId) =>
-        mainCollapsedOf(get().mainCollapsedByTabId, tabId),
+        mainDrawnCollapsed(get().mainCollapsedByTabId, tabId),
 
       setMainCollapsed: (tabId, collapsed) => {
+        if (mainDrawnCollapsed(get().mainCollapsedByTabId, tabId) === collapsed)
+          return;
+        // An answer to a fold is not a choice to save, except that opening a
+        // panel saved as collapsed saves it open.
+        if (steerPanelFold(tabId, !collapsed) && collapsed) return;
         set((state) => {
           const current = mainCollapsedOf(state.mainCollapsedByTabId, tabId);
           if (current === collapsed) return state;
@@ -733,12 +756,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       toggleMainCollapsed: (tabId) => {
-        set((state) => ({
-          mainCollapsedByTabId: {
-            ...state.mainCollapsedByTabId,
-            [tabId]: !mainCollapsedOf(state.mainCollapsedByTabId, tabId),
-          },
-        }));
+        get().setMainCollapsed(tabId, !get().isMainCollapsed(tabId));
       },
 
       setSidebarWidthPx: (widthPx) => {
@@ -1270,7 +1288,8 @@ export function useMainPanelCollapsed(tabId: string): boolean {
   const startCollapsed = useLayoutStore(
     (s) => s.arrangement.sidebarStartCollapsed,
   );
-  return own ?? startCollapsed;
+  const folded = useRailFoldStore((s) => panelIsFolded(s, tabId));
+  return (own ?? startCollapsed) || folded;
 }
 
 export function useSidebarWidthPx(): number {

@@ -1841,7 +1841,7 @@ describe("<HomeFocusView /> row vocabulary", () => {
 
     const [chat, unknown] = screen.getAllByTestId("home-focus-agent-glyph");
     // `--swatch`, not `color`: the tint travels as a custom property that the
-    // `text-[var(--swatch)]` class reads, so an inline colour literal still
+    // tint class reads, so an inline colour literal still
     // trips `no-inline-styles`.
     expect(chat.style.getPropertyValue("--swatch")).toBe("#ff0000");
     expect(chat.classList.contains("text-muted-foreground")).toBe(false);

@@ -15,10 +15,10 @@ const SWITCHER = '[data-testid="chat-dock-switcher"]';
 
 /**
  * Narrow desktop split-pane width where `root=18` with `failed=1`, `agents=3`,
- * `chips=many`, `requests=3` overflows with the words ("3 need you", pill ~428px)
- * and fits without scrolling once it falls back to dot + "3" (~363px <= ~387px).
+ * `chips=many`, `requests=3` overflows with the words ("3 need you", pill ~455px)
+ * and fits without scrolling once it falls back to dot + "3" (~390px <= ~417px).
  */
-const NARROW_PANE_WIDTH = 540;
+const NARROW_PANE_WIDTH = 570;
 const NARROW_PANE_PARAMS = {
   working: "agents",
   agents: "3",
@@ -435,7 +435,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
   test.describe("B1: 1px pane sweep across the words/count threshold never crashes or flaps", () => {
     test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-    test("B1: 582->581, and 700->400->700 stepping one pixel across the threshold, produce zero errors and at most one flip each way", async ({
+    test("B1: 609->608, and 700->400->700 stepping one pixel across the threshold, produce zero errors and at most one flip each way", async ({
       page,
     }) => {
       const pageErrors: string[] = [];
@@ -460,25 +460,25 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       });
       await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
 
-      // Exact repro from the review: wide -> 582 -> 581.
+      // Exact repro from the review: wide -> 609 -> 608.
       await page.evaluate(() => {
-        window.__lowerDock?.set({ pane: 582 });
+        window.__lowerDock?.set({ pane: 609 });
       });
       await nextFrames(page, 4);
       await page.evaluate(() => {
-        window.__lowerDock?.set({ pane: 581 });
+        window.__lowerDock?.set({ pane: 608 });
       });
       await nextFrames(page, 4);
       await expect(page.locator(PILL)).toBeVisible();
 
       // 700 -> 400 -> 700: one pixel at a time across the threshold (about
-      // 582 here), in both directions, where a flap would show; coarse steps
+      // 609 here), in both directions, where a flap would show; coarse steps
       // for the rest of the way.
       const sweep = await page.evaluate(async (pillSelector) => {
-        const coarseDown = [700, 670, 640, 616];
-        const coarseLow = [520, 480, 440, 400];
+        const coarseDown = [700, 670, 641];
+        const coarseLow = [540, 480, 440, 400];
         const fineDown: number[] = [];
-        for (let width = 615; width >= 550; width -= 1) fineDown.push(width);
+        for (let width = 640; width >= 575; width -= 1) fineDown.push(width);
         const downWidths = [...coarseDown, ...fineDown, ...coarseLow];
         const upWidths = [...downWidths].reverse();
         const raf = (): Promise<void> =>
@@ -551,8 +551,8 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       };
       for (const width of [flipWidth(sweep.down), flipWidth(sweep.up)]) {
         expect(width).not.toBeNull();
-        expect(width).toBeGreaterThanOrEqual(550);
-        expect(width).toBeLessThanOrEqual(615);
+        expect(width).toBeGreaterThanOrEqual(575);
+        expect(width).toBeLessThanOrEqual(640);
       }
     });
   });

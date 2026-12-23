@@ -1421,10 +1421,10 @@ html[data-chips-as-twins]
   background: color-mix(in oklch, currentColor 10%, transparent);
   border: 1px solid color-mix(in oklch, currentColor 16%, transparent);
   border-radius: 0.25rem;
-  padding: 0.1em 0.3em;
+  padding: 0 0.3em;
   font-family: var(--font-mono);
-  font-size: 0.875em;
-  font-weight: 500;
+  font-size: 0.92em;
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 
@@ -2282,10 +2282,10 @@ html[data-chips-as-twins]
     background: color-mix(in oklch, currentColor 10%, transparent);
     border: 1px solid color-mix(in oklch, currentColor 16%, transparent);
     border-radius: 0.25rem;
-    padding: 0.1em 0.3em;
+    padding: 0 0.3em;
     font-family: var(--font-mono);
-    font-size: 0.875em;
-    font-weight: 500;
+    font-size: 0.92em;
+    font-weight: 400;
     overflow-wrap: anywhere;
   }
   [data-composer-editor] pre {

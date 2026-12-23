@@ -49,6 +49,8 @@ import {
   ChatDockCompactStripContext,
   ChatDockPhoneLineContext,
   chatDockPillClass,
+  CHIP_NOUN_ROW_CLASS,
+  chipTextClass,
   useChatDockCompactStrip,
   type ChatDockPhoneLine,
   type ChatDockCompactChipGlyph,
@@ -164,17 +166,11 @@ function ShimmeringGlyph(props: { readonly icon: LucideIcon }) {
  * icon is the only thing saying which section a chip stands for, and swapping
  * it for a spinner made two busy chips read as one repeated thing.
  *
- * And it is carried by the icon ALONE, now that the chip prints no word for it:
- * a chip is `[icon] N` at every width. The glyph says it twice over -
- * `text-primary` displacing the chip's muted inherit, and a shimmer sweeping
- * that tone - and the count beside it turns `primary` too, in
- * `ChatDockCompactChip`, since it is text.
- *
- * It says it in those two channels and no more. A filled dot at the glyph's
- * top-right corner, throwing the app's ping ring, was the third; at this size
- * it landed ON the icon rather than beside it, so a terminal running under a
- * mark obscuring its own corner read as neither. One mark, one meaning: the
- * icon is the section AND the state, and nothing overlaps it.
+ * The glyph says it twice over - `text-primary` displacing the chip's muted
+ * inherit, and a shimmer sweeping that tone. The text beside it turns
+ * `primary` too, in `ChatDockCompactChip`.
+ * Nothing is drawn ON the glyph: at this size a mark over its corner hides
+ * which section it is.
  *
  * The shimmer is clock-driven rather than a CSS `animation` - the always-on
  * indicator rule `status-animation-clock.ts` and `index.css` both record. It
@@ -243,6 +239,7 @@ const PILL_ENTER_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
  */
 function ChatDockCompactPill(props: {
   readonly chip: ChatDockCompactChipModel;
+  readonly wordsShown: boolean;
   readonly editing: boolean;
   readonly expanded: boolean;
   readonly controls: string | null;
@@ -250,7 +247,9 @@ function ChatDockCompactPill(props: {
 }): ReactNode {
   // Destructured before it reaches a `ref=`: `react-hooks/refs` reads a ref
   // callback taken off a props BAG as a ref access during render.
-  const { hotspotRef } = props.chip;
+  const { hotspotRef, text, words } = props.chip;
+  const name = CHAT_DOCK_SECTION_NAME[props.chip.section];
+  const noun = props.wordsShown && words !== undefined ? name : null;
   return (
     <span
       // `contents` at rest, a real box while a session is live: the hotspot
@@ -266,7 +265,8 @@ function ChatDockCompactPill(props: {
         icon={
           <ChipGlyph glyph={props.chip.glyph} working={props.chip.working} />
         }
-        text={props.chip.text}
+        noun={noun}
+        text={noun === null ? text : (words ?? text)}
         caption={props.chip.caption ?? null}
         working={props.chip.working}
         lineDeltas={props.chip.lineDeltas}
@@ -287,6 +287,44 @@ function ChatDockCompactPill(props: {
         controls={props.controls}
         testId={`chat-dock-chip-${props.chip.section}`}
         onClick={props.onToggle}
+      />
+      {words === undefined ? null : (
+        <ChipTextTwin
+          noun={noun === null ? name : null}
+          text={noun === null ? words : text}
+        />
+      )}
+    </span>
+  );
+}
+
+/**
+ * The form of a chip's text that is not drawn, laid out but never seen, so the
+ * pill can tell what the chip would take in it (`chipWordsNeeded`). The text
+ * is generated content: it is neither read out nor found in the page.
+ */
+function ChipTextTwin(props: {
+  readonly noun: string | null;
+  readonly text: string;
+}): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none invisible absolute size-0 overflow-hidden"
+    >
+      <span
+        data-chip-text-twin={props.text}
+        data-chip-noun-twin={props.noun ?? undefined}
+        className={cn(
+          props.noun === null
+            ? cn(chipTextClass(props.text), "block")
+            : cn(
+                CHIP_NOUN_ROW_CLASS,
+                "before:font-medium before:content-[attr(data-chip-noun-twin)] after:content-[attr(data-chip-text-twin)]",
+              ),
+          props.noun === null && "before:content-[attr(data-chip-text-twin)]",
+          "w-max whitespace-nowrap",
+        )}
       />
     </span>
   );
@@ -323,6 +361,7 @@ function useEscapeClosesOpen(
 
 function ChatDockCompactPillItem(props: {
   readonly chip: ChatDockCompactChipModel;
+  readonly wordsShown: boolean;
   readonly editing: boolean;
   readonly expanded: boolean;
   readonly controls: string | null;
@@ -352,6 +391,7 @@ function ChatDockCompactPillItem(props: {
     >
       <ChatDockCompactPill
         chip={chip}
+        wordsShown={props.wordsShown}
         editing={props.editing}
         expanded={expanded}
         controls={props.controls}
@@ -425,16 +465,18 @@ function lineSectionChip(
               // The words, laid out but never seen, so the pill can tell what
               // they would take without drawing them (`useWordsFit`).
               <span
-                data-words-twin=""
                 aria-hidden
-                className="pointer-events-none invisible absolute start-0 top-0 inline-flex"
+                className="pointer-events-none invisible absolute size-0 overflow-hidden"
               >
-                {words}
+                <span data-words-twin="" className="inline-flex w-max">
+                  {words}
+                </span>
               </span>
             )}
           </>
         )
       }
+      noun={null}
       text={shown ? "" : section.text}
       caption={shown ? null : section.caption}
       working={section.working}
@@ -1130,18 +1172,73 @@ function pillNaturalWidth(pill: HTMLElement): number {
 }
 
 /**
+ * What drawing the other form of the folded members' text would add to the
+ * pill: their words over their counts, or, while the words are drawn, the
+ * (negative) other way round.
+ */
+function chipTextSwapWidth(pill: HTMLElement): number {
+  let width = 0;
+  for (const twin of pill.querySelectorAll<HTMLElement>(
+    "[data-chip-text-twin]",
+  )) {
+    const drawn = twin
+      .closest<HTMLElement>("[data-dock-focus-key]")
+      ?.querySelector<HTMLElement>("[data-chip-count]");
+    width += twin.offsetWidth - (drawn?.offsetWidth ?? 0);
+  }
+  return width;
+}
+
+/** Whether the folded members' words are drawn rather than their counts. */
+function chipWordsDrawn(pill: HTMLElement): boolean {
+  return pill.matches("[data-chip-words-shown]");
+}
+
+/**
+ * The least of a caption, in ems of its own text, that the folded members'
+ * words leave it: past that the words go before the caption shrinks further.
+ */
+const CAPTION_FLOOR_EM = 7;
+
+/**
+ * The width the pill needs with every folded member's words in place of its
+ * count, from what is drawn now, whichever form that is. A caption counts for
+ * its floor, since it shrinks to whatever the line leaves it.
+ */
+function chipWordsNeeded(pill: HTMLElement): number | null {
+  let needed = pillNaturalWidth(pill);
+  if (!chipWordsDrawn(pill)) needed += chipTextSwapWidth(pill);
+  const view = pill.ownerDocument.defaultView;
+  for (const caption of pill.querySelectorAll<HTMLElement>(
+    "[data-chip-caption]",
+  )) {
+    const em =
+      view === null
+        ? 0
+        : Number.parseFloat(view.getComputedStyle(caption).fontSize);
+    needed +=
+      Math.min(caption.scrollWidth, em * CAPTION_FLOOR_EM) -
+      caption.clientWidth;
+  }
+  return needed;
+}
+
+/**
  * The width the pill needs with its words in place of its count, from what is
  * drawn now: its natural width, and, while the count is drawn, the words'
  * twin in place of the count. The same number whichever form is drawn, so the
- * choice it settles cannot unsettle it. `null` while there is no chip with
- * words.
+ * choice it settles cannot unsettle it. The folded members count at their
+ * short form, so their words give way to these. `null` while there is no chip
+ * with words.
  */
 function wordsNeeded(pill: HTMLElement): number | null {
   const chip = pill.querySelector<HTMLElement>(
     "[data-pill-pinned], [data-dock-phone-chip]",
   );
   if (chip === null) return null;
-  const natural = pillNaturalWidth(pill);
+  const natural =
+    pillNaturalWidth(pill) +
+    (chipWordsDrawn(pill) ? chipTextSwapWidth(pill) : 0);
   if (chip.querySelector("[data-segment-words]") !== null) return natural;
   const twin = chip.querySelector<HTMLElement>("[data-words-twin]");
   const count = chip.querySelector<HTMLElement>("[data-chip-count]");
@@ -1162,24 +1259,33 @@ const WORDS_KEEP_SLACK_PX = 1;
 const WORDS_TAKE_SPARE_PX = 4;
 
 /**
- * Whether the pill prints its chip's words in place of its count: while it
- * fits on the line with them, measured. The words go first when the pill
- * would otherwise scroll its segments or push the status text below its
- * minimum, and come back once there is room for them again. Both sides of
- * the comparison are independent of which form is drawn (`wordsNeeded`,
- * `pillRoom`), and the spare it asks for before taking the words back keeps
- * a width from settling on both. Measured after every commit, when the line
- * resizes and when fonts load.
+ * Whether the pill prints words in place of counts: while it fits on the line
+ * with them, measured. The words go first when the pill would otherwise scroll
+ * its segments or push the status text below its minimum, and come back once
+ * there is room for them again. Both sides of the comparison are independent
+ * of which form is drawn (`neededWidth`, `pillRoom`), and the spare it asks
+ * for before taking the words back keeps a width from settling on both.
+ * Measured after every commit, when the line resizes and when fonts load.
  *
  * "Measured against the line" is the one fact a render cannot compute, which
  * is why this sets state from a layout effect (see the latch below).
  */
-function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
-  const [shown, setShown] = useState(true);
+function useWordsFit(
+  pill: HTMLDivElement | null,
+  hasWords: boolean,
+  words: {
+    /** The pill's width with these words drawn; `null` with none to draw. */
+    readonly neededWidth: (pill: HTMLElement) => number | null;
+    /** Which form the first commit draws, before anything is measured. */
+    readonly shownFirst: boolean;
+  },
+): boolean {
+  const { neededWidth, shownFirst } = words;
+  const [shown, setShown] = useState(shownFirst);
   const line = pill === null ? null : pill.parentElement;
   const measure = useCallback(() => {
     if (pill === null || line === null) return;
-    const needed = wordsNeeded(pill);
+    const needed = neededWidth(pill);
     if (needed === null) return;
     const room = pillRoom(line);
     setShown((was) =>
@@ -1187,7 +1293,7 @@ function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
         ? needed <= room + WORDS_KEEP_SLACK_PX
         : needed + WORDS_TAKE_SPARE_PX <= room,
     );
-  }, [pill, line]);
+  }, [pill, line, neededWidth]);
   useLayoutEffect(() => {
     if (hasWords) measure();
   });
@@ -1207,6 +1313,9 @@ function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
   }, [line, hasWords, measure]);
   return shown;
 }
+
+const SECTION_WORDS = { neededWidth: wordsNeeded, shownFirst: true };
+const CHIP_WORDS = { neededWidth: chipWordsNeeded, shownFirst: false };
 
 /**
  * The dock's ONE pill, at the right end of the line above the composer, with
@@ -1310,6 +1419,14 @@ export function ChatDockCompactStrip(props: {
     (phoneLine === null ? pinned : phoneLine.sections.slice(0, 1)).some(
       (section) => section.words !== null,
     ),
+    SECTION_WORDS,
+  );
+  const chipWordsShown = useWordsFit(
+    pill,
+    phoneLine === null &&
+      value !== null &&
+      value.chips.some((chip) => chip.words !== undefined),
+    CHIP_WORDS,
   );
   const empty =
     phoneLine === null
@@ -1322,6 +1439,7 @@ export function ChatDockCompactStrip(props: {
         ref={setPill}
         data-testid="chat-dock-compact-strip"
         data-words-shown={wordsShown ? "" : undefined}
+        data-chip-words-shown={chipWordsShown ? "" : undefined}
         data-dock-pill={props.join}
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
         // The pill takes the pointer, hairlines included, in the bots view
@@ -1382,6 +1500,7 @@ export function ChatDockCompactStrip(props: {
                       <ChatDockCompactPillItem
                         key={chip.section}
                         chip={chip}
+                        wordsShown={chipWordsShown}
                         editing={editing}
                         expanded={value.openSection === chip.section}
                         controls={

@@ -426,8 +426,8 @@ function expandedFill(
 
 /**
  * The collapsed tile fills like an expanded row: the active fill, else a hover
- * fill, and an idle task's tile in the Activity view dims to half until it is
- * hovered or focused, so its focus ring is never faint. The colour lives on the
+ * fill. In the Activity view an idle task's letters are muted, and those of one
+ * that needs the person or is at work are not. The colour lives on the
  * monogram chip inside it. A tile a drop would split with is outlined in info
  * blue: the rail has no room to draw the pair it would become.
  */
@@ -444,9 +444,9 @@ function collapsedFill(props: SideTabRowProps): string {
   return cn(
     SIDE_TAB_TILE_HOVER_CLASS,
     props.pairPreview !== null && SIDE_SPLIT_PREVIEW_TILE_CLASS,
-    "text-muted-foreground hover:text-foreground",
-    props.section?.title === "muted" &&
-      "opacity-50 hover:opacity-100 focus-visible:opacity-100",
+    props.section?.title === "normal"
+      ? "text-foreground"
+      : "text-foreground/70 hover:text-foreground",
   );
 }
 

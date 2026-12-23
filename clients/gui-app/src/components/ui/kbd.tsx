@@ -23,7 +23,7 @@ const kbdVariants = cva(
     variants: {
       variant: {
         default: "",
-        mono: "font-mono",
+        mono: "font-mono font-normal",
         inherit: "border-current bg-transparent text-current",
       },
       size: {

@@ -22,7 +22,7 @@ export function PanelTaskHeaderBody(props: {
   return (
     <div
       data-testid={props.testId ?? undefined}
-      className="group/task-header flex min-w-0 shrink-0 items-center gap-2 px-3 pt-2 pb-1.5"
+      className="group/task-header flex min-w-0 shrink-0 items-center gap-1.5 ps-3 pe-1 pt-2 pb-1.5"
     >
       {props.chip}
       {props.titleEditor ?? (
@@ -37,7 +37,7 @@ export function PanelTaskHeaderBody(props: {
           </span>
           {props.teamChip}
           {props.titleAction === null ? null : (
-            <span className="flex shrink-0 opacity-0 transition-opacity pointer-coarse:opacity-100 group-hover/task-header:opacity-100 focus-within:opacity-100">
+            <span className="flex w-0 shrink-0 overflow-hidden opacity-0 transition-opacity pointer-coarse:w-auto pointer-coarse:opacity-100 group-hover/task-header:w-auto group-hover/task-header:opacity-100 focus-within:w-auto focus-within:opacity-100">
               {props.titleAction}
             </span>
           )}

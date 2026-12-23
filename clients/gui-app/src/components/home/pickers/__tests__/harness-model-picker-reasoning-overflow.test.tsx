@@ -183,10 +183,10 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning overflow", () => {
     fireEvent.scroll(scroller);
 
     expect(scroller.className).toContain(
-      "linear-gradient(to_right,black_calc(100%-1.5rem),transparent)",
+      "linear-gradient(to_right,black_calc(100%-var(--scroll-fade,1.5rem)),transparent)",
     );
     expect(scroller.className).not.toContain(
-      "linear-gradient(to_right,transparent,black_1.5rem)",
+      "linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem))",
     );
   });
 
@@ -207,10 +207,10 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning overflow", () => {
     fireEvent.scroll(scroller);
 
     expect(scroller.className).toContain(
-      "linear-gradient(to_right,transparent,black_1.5rem)",
+      "linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem))",
     );
     expect(scroller.className).not.toContain(
-      "linear-gradient(to_right,black_calc(100%-1.5rem),transparent)",
+      "linear-gradient(to_right,black_calc(100%-var(--scroll-fade,1.5rem)),transparent)",
     );
   });
 
@@ -231,7 +231,7 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning overflow", () => {
     fireEvent.scroll(scroller);
 
     expect(scroller.className).toContain(
-      "linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)",
+      "linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem),black_calc(100%-var(--scroll-fade,1.5rem)),transparent)",
     );
   });
 
@@ -278,7 +278,7 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning overflow", () => {
     fireEvent.scroll(scroller);
 
     expect(scroller.className).toContain(
-      "linear-gradient(to_right,black_calc(100%-1.5rem),transparent)",
+      "linear-gradient(to_right,black_calc(100%-var(--scroll-fade,1.5rem)),transparent)",
     );
   });
 

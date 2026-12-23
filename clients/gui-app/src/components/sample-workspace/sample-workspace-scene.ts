@@ -806,6 +806,7 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
+const SAMPLE_TODO_DONE = `${SAMPLE_TODO.items.filter((item) => item.status === "completed").length}/${SAMPLE_TODO.items.length}`;
 export const SAMPLE_DOCK = [
   {
     section: "filesChanged",
@@ -823,8 +824,9 @@ export const SAMPLE_DOCK = [
     glyph: "activeAgents",
     working: true,
     text: `${SAMPLE_AGENT_DESCENDANTS.length}`,
+    words: `${SAMPLE_AGENT_DESCENDANTS.length}`,
     lineDeltas: null,
-    awake: false,
+    awake: true,
     label: "Sample: one worker",
     detail: "1 working",
     pulseToken: null,
@@ -834,8 +836,9 @@ export const SAMPLE_DOCK = [
     glyph: "background",
     working: true,
     text: `${SAMPLE_BACKGROUND_ITEMS.length}`,
+    words: `${SAMPLE_BACKGROUND_ITEMS.length}`,
     lineDeltas: null,
-    awake: false,
+    awake: true,
     label: "Sample: two background shells",
     detail: "2 running",
     pulseToken: null,
@@ -844,7 +847,8 @@ export const SAMPLE_DOCK = [
     section: "todo",
     glyph: "todo",
     working: false,
-    text: `${SAMPLE_TODO.items.filter((item) => item.status === "completed").length}/${SAMPLE_TODO.items.length}`,
+    text: SAMPLE_TODO_DONE,
+    words: SAMPLE_TODO_DONE,
     lineDeltas: null,
     awake: false,
     label: "Sample: one of three tasks done",
@@ -854,8 +858,9 @@ export const SAMPLE_DOCK = [
   {
     section: "goal",
     glyph: "goal",
-    working: false,
+    working: true,
     text: "Active",
+    words: "Active",
     caption: SAMPLE_GOAL.objective,
     lineDeltas: null,
     awake: false,
@@ -868,6 +873,7 @@ export const SAMPLE_DOCK = [
     glyph: "sandboxes",
     working: false,
     text: `${SAMPLE_SANDBOXES.length}`,
+    words: "1 awake",
     lineDeltas: null,
     awake: true,
     label: "Sample: two sandboxes, one awake",

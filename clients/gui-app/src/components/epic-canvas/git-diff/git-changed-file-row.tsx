@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { GitStatusBadge } from "./git-status-badge";
 import { HighlightedText } from "./highlighted-text";
 
+import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 export type GitChangedFileRowDensity = "panel" | "tile";
 
@@ -44,7 +45,7 @@ interface RowStatsProps {
 export function GitChangedFileStats(props: RowStatsProps): ReactNode {
   return (
     <span
-      className={cn("shrink-0 items-center gap-1", props.className)}
+      className={cn("shrink-0 items-center gap-1.5", props.className)}
       data-testid="git-changed-file-stats"
     >
       <span className="shrink-0 text-ui-xs font-medium tabular-nums text-success">
@@ -159,11 +160,20 @@ function PanelRowContent(props: {
         className={hasDirectory ? "shrink" : "flex-1"}
       />
       {hasDirectory ? (
-        <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
-          <HighlightedText
-            text={metadata.directoryName}
-            ranges={directoryRanges}
+        // Never narrower than its own text, up to five rem: a long file name
+        // gives up its middle before the folder that tells it apart is gone.
+        <span className="block min-w-min flex-1 text-ui-xs text-muted-foreground">
+          <span
+            aria-hidden
+            data-directory={metadata.directoryName}
+            className="block h-0 w-max max-w-20 overflow-hidden whitespace-nowrap before:content-[attr(data-directory)]"
           />
+          <StartTruncatedText className="block w-0 min-w-full">
+            <HighlightedText
+              text={metadata.directoryName}
+              ranges={directoryRanges}
+            />
+          </StartTruncatedText>
         </span>
       ) : null}
       {props.trailing}

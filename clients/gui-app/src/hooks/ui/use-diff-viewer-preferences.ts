@@ -7,7 +7,7 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /** Below this much of its own width a tile has no room for two columns. */
-const COMPACT_DIFF_TILE_WIDTH_PX = 900;
+export const COMPACT_DIFF_TILE_WIDTH_PX = 1100;
 
 const NO_PICK: DiffViewerPreferencesPatch = {};
 

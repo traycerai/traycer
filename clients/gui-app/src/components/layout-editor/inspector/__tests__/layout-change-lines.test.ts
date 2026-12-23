@@ -93,12 +93,12 @@ describe("a non-`style`-keyed style row (Model's Reasoning control)", () => {
 describe("a dock member's Chip+Hidden is one setting, not two", () => {
   it("folds shown and size into one line, reverted as one step", () => {
     const snapshot = snapshotWithOverrides({
-      runningAgents: { shown: "hidden", size: "chip" },
+      changedFiles: { shown: "hidden", size: "chip" },
     });
 
     const result = lines(snapshot);
     expect(result).toHaveLength(1);
-    expect(result[0].label).toBe("Workers");
+    expect(result[0].label).toBe("Changed files");
     expect(result[0].current).toBe("Hidden");
     expect(result[0].changes.map(changeKey).sort()).toEqual(["shown", "size"]);
   });
@@ -526,20 +526,20 @@ describe("revertSessionLine", () => {
       const current = sessionSnapshot(
         "default",
         {
-          runningAgents: { shown: "hidden", size: "chip" },
+          changedFiles: { shown: "hidden", size: "chip" },
           mic: { shown: "hidden" },
         },
         DEFAULT_ARRANGEMENT,
       );
       const lines = sessionChangeLines(entry, current);
       const line = lines.styles.find(
-        (entry) => entry.key === "runningAgents.display",
+        (entry) => entry.key === "changedFiles.display",
       );
       if (line === undefined) throw new Error("expected a display line");
 
       const result = revertSessionLine(current, entry, line.revert);
 
-      expect(result.overrides.runningAgents).toBeUndefined();
+      expect(result.overrides.changedFiles).toBeUndefined();
       expect(styleKeys(result, entry)).toEqual(["mic.display"]);
     });
   });
@@ -567,7 +567,7 @@ describe("revertSessionLine", () => {
       // The preset switch itself, and the other value it visibly moved,
       // survive this one line's revert untouched.
       expect(afterKeys).toContain("preset");
-      expect(afterKeys).toContain("runningAgents.display");
+      expect(afterKeys).toContain("changedFiles.display");
     });
   });
 

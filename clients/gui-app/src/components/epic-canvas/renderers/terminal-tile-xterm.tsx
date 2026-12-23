@@ -327,7 +327,7 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     fontFamily,
     fontSize: effectiveFontSize,
     letterSpacing: 0,
-    lineHeight: 1.2,
+    lineHeight: terminalLineHeight(fontFamily),
     theme,
     // The host never answers OSC 10/11 background queries (the terminal is
     // viewed from multiple clients whose themes can disagree, so there is no
@@ -1503,6 +1503,21 @@ function useHostGridReconcile(
   }, [controlsRef, effectiveCols, effectiveRows]);
 }
 
+/**
+ * The row height xterm draws a font at, as a multiple of that font's own box.
+ * A font whose box already holds its leading, as the bundled one's does (1.3
+ * of its size), is drawn at its box; adding to it leaves the rows far apart.
+ * Never under 1, which would cut glyphs and break joined box drawing.
+ */
+function terminalLineHeight(fontFamily: string): number {
+  const context = document.createElement("canvas").getContext("2d");
+  if (context === null) return 1.2;
+  context.font = `100px ${fontFamily}`;
+  const { fontBoundingBoxAscent, fontBoundingBoxDescent } =
+    context.measureText("M");
+  return fontBoundingBoxAscent + fontBoundingBoxDescent > 125 ? 1 : 1.2;
+}
+
 interface TerminalAppearanceSyncInput {
   readonly termRef: RefObject<Terminal | null>;
   readonly controlsRef: RefObject<XtermHostControls | null>;
@@ -1550,6 +1565,7 @@ function useTerminalAppearanceSync(input: TerminalAppearanceSyncInput): void {
     if (term === null) return;
     term.options.fontSize = fontSize;
     term.options.fontFamily = fontFamily;
+    term.options.lineHeight = terminalLineHeight(fontFamily);
     scheduleAtlasClear(term, rendererRef.current?.currentCanvas() ?? null);
     // A font/size change changes the cell box, so the grid must refit. Route it
     // through the engine's guarded path (not a raw `fitAddon.fit()`) so the new

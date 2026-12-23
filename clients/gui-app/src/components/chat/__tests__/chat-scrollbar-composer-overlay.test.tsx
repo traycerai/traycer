@@ -486,7 +486,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
         "pointer-events-none",
         "absolute",
         "inset-x-0",
-        "bottom-0",
+        "-bottom-px",
         "overflow-hidden",
         "[scrollbar-gutter:stable]",
       ];

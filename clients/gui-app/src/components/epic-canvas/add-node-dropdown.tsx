@@ -1,3 +1,4 @@
+import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
 import type { CSSProperties, ReactNode } from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
@@ -118,7 +119,7 @@ export function AddNodeDropdown(props: AddArtifactDropdownProps) {
               <OptionIcon
                 className={cn(
                   "size-3.5",
-                  artifactIconColorMode === "byType" && "text-[var(--swatch)]",
+                  artifactIconColorMode === "byType" && NODE_TINT_CLASS,
                   artifactIconColorMode === "none" && "text-muted-foreground",
                 )}
                 style={iconStyle}

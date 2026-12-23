@@ -728,6 +728,9 @@ function withoutShippedDefaults(overrides: LayoutOverrides): LayoutOverrides {
   const defaults: Record<string, unknown> = {
     ...SHIPPED_DEFAULT_VALUES,
     contextUsage: V140_DEFAULT_CONTEXT_USAGE,
+    // v1.4.0 drew both as rows; Default draws them as chips.
+    runningAgents: { size: "full" },
+    background: { size: "full" },
   };
   const kept: Record<string, unknown> = {};
   for (const [region, patch] of Object.entries(overrides)) {

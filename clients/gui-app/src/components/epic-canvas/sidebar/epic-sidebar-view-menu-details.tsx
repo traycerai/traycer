@@ -14,6 +14,7 @@
  * the same persisted view state, so callers compose these rather than
  * re-declaring them.
  */
+import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
 import type { CSSProperties } from "react";
 import {
   ArrowDownWideNarrow,
@@ -314,7 +315,7 @@ function ArtifactTypeDetail(props: {
         <TypeIcon
           className={cn(
             "size-3.5",
-            artifactIconColorMode === "byType" && "text-[var(--swatch)]",
+            artifactIconColorMode === "byType" && NODE_TINT_CLASS,
             artifactIconColorMode === "none" && "text-muted-foreground",
           )}
           style={iconStyle}

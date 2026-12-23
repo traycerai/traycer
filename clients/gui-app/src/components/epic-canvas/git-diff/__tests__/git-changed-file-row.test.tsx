@@ -121,7 +121,8 @@ describe("GitChangedFileRow panel density", () => {
       "clients/gui-app/src/components/epic-canvas/git-diff",
     );
     expect(extension.className).toContain("shrink-0");
-    expect(directory.className).toContain("truncate");
+    // The folder gives up its start, so its last part stays in view.
+    expect(directory.parentElement?.style.direction).toBe("rtl");
   });
 
   it("uses semantic Git status tone classes", () => {

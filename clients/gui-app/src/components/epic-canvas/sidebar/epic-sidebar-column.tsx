@@ -20,7 +20,9 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  * resize handle mutates `style.width` per frame (zero React renders during
  * the drag) and commits once on pointer-up. The render-time `max-w-[50vw]`
  * cap matches the drag-time cap of half the layout row, so a persisted
- * width never starves the canvas on a small window.
+ * width never starves the canvas on a small window. A window that has no room
+ * for it folds the panel to its strip (`useDesktopRailFold`); one opened again
+ * there leaves the canvas a pane's width and scrolls its icons.
  */
 import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -93,11 +95,13 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   DEFAULT_SIDEBAR_WIDTH_PX,
   MAX_SIDEBAR_WIDTH_PX,
+  MIN_SIDEBAR_WIDTH_PX,
   useLeftPanelStore,
   useMainPanelCollapsed,
   useMinSidebarWidthPx,
   useSidebarWidthPx,
 } from "@/stores/epics/left-panel-store";
+import { steerPanelFold } from "@/stores/layout/rail-fold-store";
 import { cn } from "@/lib/utils";
 
 /**
@@ -106,6 +110,11 @@ import { cn } from "@/lib/utils";
  * spans the viewport under the header).
  */
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
+/**
+ * What the panel leaves the canvas, a pane's width, down to its own minimum.
+ * The render-time cap spells the same two numbers.
+ */
+const CANVAS_LEAST_PX = 360;
 const KEYBOARD_RESIZE_STEP_PX = 24;
 /**
  * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
@@ -189,7 +198,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
       data-collapsed={mainCollapsed ? "true" : "false"}
       data-session-ready={sessionReady ? "true" : "false"}
       className={cn(
-        "flex h-full min-h-0 max-w-[50vw] shrink-0 flex-col overflow-hidden bg-background",
+        "flex h-full min-h-0 max-w-[min(50vw,max(200px,calc(100%-360px)))] shrink-0 flex-col overflow-hidden bg-background",
         mainCollapsed && "hidden",
       )}
       style={{ width: effectiveWidthPx }}
@@ -596,6 +605,7 @@ export function SidebarWidthResizeHandle(props: {
         maxWidth: Math.min(
           MAX_SIDEBAR_WIDTH_PX,
           containerWidth * MAX_SIDEBAR_DRAG_FRACTION,
+          Math.max(MIN_SIDEBAR_WIDTH_PX, containerWidth - CANVAS_LEAST_PX),
         ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
@@ -623,6 +633,7 @@ export function SidebarWidthResizeHandle(props: {
         setMainCollapsed(tabId, true);
         return;
       }
+      steerPanelFold(tabId, true);
       setSidebarWidthPx(drag.latestWidth);
     },
     onDragCancel: () => {
@@ -633,9 +644,11 @@ export function SidebarWidthResizeHandle(props: {
       drag.panelElement.style.width = drag.initialStyleWidth;
     },
     onReset: () => {
+      steerPanelFold(tabId, true);
       setSidebarWidthPx(DEFAULT_SIDEBAR_WIDTH_PX);
     },
     onKeyNudge: (nudgeDirection) => {
+      steerPanelFold(tabId, true);
       setSidebarWidthPx(
         sidebarWidthPx + nudgeDirection * sign * KEYBOARD_RESIZE_STEP_PX,
       );

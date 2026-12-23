@@ -13,7 +13,9 @@ import {
 } from "@/components/epic-canvas/canvas/use-pointer-drag-commit";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
+import { steerStripFold } from "@/stores/layout/rail-fold-store";
 import {
+  sideStripCollapsedAtRest,
   useSideStripCollapsed,
   useSideTabStripStore,
 } from "@/stores/layout/side-tab-strip-store";
@@ -37,7 +39,7 @@ interface StripDragState {
   readonly strip: HTMLElement;
   readonly startWidth: number;
   latestWidth: number;
-  /** The layout the strip draws for `latestWidth`: the stored one until a crossing. */
+  /** The layout the strip draws for `latestWidth`: the one at rest until a crossing. */
   drawnCollapsed: boolean;
 }
 
@@ -86,7 +88,7 @@ export function SideStripResizeHandle(props: {
         strip,
         startWidth,
         latestWidth: startWidth,
-        drawnCollapsed: useSideTabStripStore.getState().collapsed,
+        drawnCollapsed: sideStripCollapsedAtRest(),
       };
       return true;
     },
@@ -103,7 +105,7 @@ export function SideStripResizeHandle(props: {
         // write of the strip's width for the new layout, in the same frame.
         flushSync(() => {
           state.setDragCollapsed(
-            nextCollapsed === state.collapsed ? null : nextCollapsed,
+            nextCollapsed === sideStripCollapsedAtRest() ? null : nextCollapsed,
           );
           easeWidth();
         });
@@ -200,14 +202,16 @@ function commitReleasedWidth(
 }
 
 /**
- * Leaves the strip at the width its stored state renders. React skips a style
+ * Leaves the strip at the width its state at rest renders. React skips a style
  * write whose value it rendered last, and after a crossing that is the drag's
  * layout's width, not the DOM's; so the width is written here rather than
  * handed back to an inline value React may never rewrite.
  */
 function settleStripWidth(strip: HTMLElement): void {
-  const { collapsed, widthPx } = useSideTabStripStore.getState();
-  strip.style.width = `${collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx}px`;
+  const width = sideStripCollapsedAtRest()
+    ? SIDE_STRIP_RAIL_WIDTH_PX
+    : useSideTabStripStore.getState().widthPx;
+  strip.style.width = `${width}px`;
 }
 
 /**
@@ -257,7 +261,7 @@ function useExpandedFloor(
  */
 function nudgeWidth(grow: 1 | -1, strip: HTMLElement | null): void {
   const state = useSideTabStripStore.getState();
-  if (state.collapsed) {
+  if (sideStripCollapsedAtRest()) {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
@@ -268,5 +272,6 @@ function nudgeWidth(grow: 1 | -1, strip: HTMLElement | null): void {
     state.setCollapsed(true);
     return;
   }
+  steerStripFold(true);
   state.setWidthPx(next);
 }

@@ -34,6 +34,7 @@ import {
 } from "@/stores/tabs/use-header-tabs";
 import { useDraftTaskReservations } from "@/stores/home/pending-task";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useDesktopRailFold } from "@/hooks/ui/use-desktop-rail-fold";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
@@ -142,6 +143,7 @@ export function TopLevelTabHost() {
   const hostBoundsRef = useRef<HTMLDivElement | null>(null);
   const [previewRatio, setPreviewRatio] = useState<number | null>(null);
   const activeItem = items.find((item) => item.id === activeItemId) ?? null;
+  useDesktopRailFold(hostBoundsRef, activeItem);
   const renderedActiveItem = useMemo(
     () =>
       activeItem?.kind === "split" && previewRatio !== null

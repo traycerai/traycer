@@ -712,6 +712,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={null}
         variant="segment"
         more={0}
@@ -742,6 +743,7 @@ function depictChangedFiles(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={null}
         variant="segment"
         more={0}
@@ -787,6 +789,7 @@ function depictBackground(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={null}
         variant="segment"
         more={0}
@@ -823,6 +826,7 @@ function depictSandboxes(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={null}
         variant="segment"
         more={0}
@@ -861,6 +865,7 @@ function depictTodo(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={null}
         variant="segment"
         more={0}
@@ -899,11 +904,12 @@ function depictGoal(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
       <ChatDockCompactChip
+        noun={null}
         caption={SAMPLE_GOAL.objective}
         variant="segment"
         more={0}
         tone="default"
-        icon={<Target className="size-3.5" />}
+        icon={<Target className="size-3.5 shrink-0" />}
         text="Active"
         working={false}
         lineDeltas={null}

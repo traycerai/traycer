@@ -311,6 +311,7 @@ function LiveDockChips(): ReactNode {
   const chips = SAMPLE_DOCK.map((chip) => ({
     ...chip,
     working: false,
+    awake: chip.section === "sandboxes",
     hotspotRef: refs[chip.section],
   }));
   return (

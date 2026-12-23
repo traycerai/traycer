@@ -17,6 +17,7 @@ import {
 
 interface ChipProps {
   readonly icon: ReactElement;
+  readonly noun: string | null;
   readonly text: string;
   readonly caption: string | null;
   readonly working: boolean;
@@ -37,6 +38,7 @@ interface ChipProps {
 function baseProps(): ChipProps {
   return {
     icon: <span data-testid="chip-icon" />,
+    noun: null,
     text: "3",
     caption: null,
     working: false,
@@ -249,33 +251,28 @@ describe("<ChatDockCompactChip />", () => {
     );
   });
 
-  // The word that used to follow the number (`1 running`) is gone: a chip is
-  // `[icon] N` at every width, so nothing here may be width-conditional and
-  // there is no container query left to fold. The state is the icon's job, and
-  // `label`'s.
-  it("prints no working word, and no width-gated node, at any width", () => {
+  // The strip measures which form of the text fits and passes that one, so
+  // nothing here may be width-conditional.
+  it("marks what runs with a dot, and holds no width-gated node", () => {
     const { rerender } = renderChip({
       ...baseProps(),
       text: "1",
       working: true,
+      awake: true,
       label: "Background. 1 running.",
     });
 
     const chip = screen.getByTestId("chip");
-    expect(chip.querySelector("[data-chip-working-word]")).toBeNull();
     expect(chip.textContent).toBe("1");
-    expect(chip.childElementCount).toBe(2);
+    expect(chip.querySelector("[data-chip-running]")).not.toBeNull();
     for (const element of [chip, ...chip.querySelectorAll("*")]) {
       expect(element.getAttribute("class") ?? "").not.toMatch(/@(min|max)-/);
     }
-    // The sentence is unchanged - it is the one channel that still says it.
     expect(chip.getAttribute("aria-label")).toBe("Background. 1 running.");
 
-    // ...and an idle chip is the same shape, one tone lighter.
     rerenderChip(rerender, { ...baseProps(), text: "1", working: false });
-    expect(chip.querySelector("[data-chip-working-word]")).toBeNull();
     expect(chip.textContent).toBe("1");
-    expect(chip.childElementCount).toBe(2);
+    expect(chip.querySelector("[data-chip-running]")).toBeNull();
   });
 
   it("uses the whole sentence as the accessible name", () => {

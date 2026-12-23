@@ -47,15 +47,16 @@ export function useHorizontalScrollEdges(
 }
 
 const FADE_BOTH =
-  "[-webkit-mask-image:linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)] [mask-image:linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)]";
+  "[-webkit-mask-image:linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem),black_calc(100%-var(--scroll-fade,1.5rem)),transparent)] [mask-image:linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem),black_calc(100%-var(--scroll-fade,1.5rem)),transparent)]";
 const FADE_LEFT =
-  "[-webkit-mask-image:linear-gradient(to_right,transparent,black_1.5rem)] [mask-image:linear-gradient(to_right,transparent,black_1.5rem)]";
+  "[-webkit-mask-image:linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem))] [mask-image:linear-gradient(to_right,transparent,black_var(--scroll-fade,1.5rem))]";
 const FADE_RIGHT =
-  "[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]";
+  "[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-var(--scroll-fade,1.5rem)),transparent)] [mask-image:linear-gradient(to_right,black_calc(100%-var(--scroll-fade,1.5rem)),transparent)]";
 
 /**
  * The mask utilities that fade whichever edges of a horizontal scroller still
- * hide content, or `null` when nothing is cut off.
+ * hide content, or `null` when nothing is cut off. A scroller sets
+ * `--scroll-fade` for a wider fade than the 1.5rem.
  */
 export function horizontalScrollFadeClass(
   edges: HorizontalScrollEdges,

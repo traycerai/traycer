@@ -24,7 +24,7 @@ interface ToolbarButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
  * reads as a chip that is lying about itself.
  */
 const TOOLBAR_CHIP_BASE_CLASS =
-  "inline-flex items-center rounded-md text-muted-foreground outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-97 data-[state=open]:bg-accent data-[state=open]:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-muted-foreground disabled:active:scale-100 motion-reduce:transition-none motion-reduce:active:scale-100";
+  "inline-flex items-center rounded-md text-muted-foreground outline-none transition-[background-color,border-color,color,transform] duration-120 ease-out hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-97 data-[state=open]:bg-accent data-[state=open]:text-foreground disabled:cursor-not-allowed disabled:opacity-75 disabled:hover:text-muted-foreground disabled:active:scale-100 motion-reduce:transition-none motion-reduce:active:scale-100";
 
 const TOOLBAR_CHIP_CLASS_BY_STYLE: Record<ToolbarStyle, string> = {
   // No border/background of its own: the hover, focus-visible and open

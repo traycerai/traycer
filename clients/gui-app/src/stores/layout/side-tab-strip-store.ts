@@ -11,6 +11,11 @@ import {
   type TaskListGroupBy,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import {
+  steerStripFold,
+  stripIsFolded,
+  useRailFoldStore,
+} from "@/stores/layout/rail-fold-store";
+import {
   basePersistOptions,
   installCrossWindowRehydrate,
   persistKey,
@@ -39,6 +44,11 @@ export interface SideTabStripState {
   readonly foldedSectionKeys: readonly string[];
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
+  /**
+   * The person's collapse or expand. While the window folds the strip for room
+   * it answers that fold and leaves the saved choice alone, except that opening
+   * a strip saved as collapsed saves it open.
+   */
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
@@ -87,7 +97,7 @@ function persistedGroupBy(value: unknown): TaskListGroupBy {
 
 export const useSideTabStripStore = create<SideTabStripState>()(
   persistRouted(
-    (set) => ({
+    (set, get) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       groupBy: "none",
@@ -96,6 +106,8 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         set({ widthPx: clampSideStripWidth(widthPx) });
       },
       setCollapsed: (collapsed) => {
+        const answersFold = steerStripFold(!collapsed);
+        if (answersFold && (collapsed || !get().collapsed)) return;
         set({ collapsed });
       },
       setGroupBy: (groupBy) => {
@@ -169,11 +181,20 @@ installCrossWindowRehydrate(useSideTabStripStore, SIDE_TAB_STRIP_PERSIST_KEY);
 
 /**
  * Whether the strip is drawn collapsed: a live handle drag's layout, else the
- * stored flag. Everything that draws the strip reads this, so its parts switch
- * together at the crossing.
+ * stored flag or a fold for room. Everything that draws the strip reads this,
+ * so its parts switch together at the crossing.
  */
 export function useSideStripCollapsed(): boolean {
+  const folded = useRailFoldStore(stripIsFolded);
   return useSideTabStripStore(
-    (state) => state.dragCollapsed ?? state.collapsed,
+    (state) => state.dragCollapsed ?? (state.collapsed || folded),
+  );
+}
+
+/** {@link useSideStripCollapsed} at rest, for a handler that acts on it. */
+export function sideStripCollapsedAtRest(): boolean {
+  return (
+    useSideTabStripStore.getState().collapsed ||
+    stripIsFolded(useRailFoldStore.getState())
   );
 }

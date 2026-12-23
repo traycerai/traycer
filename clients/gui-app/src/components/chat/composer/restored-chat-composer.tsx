@@ -479,7 +479,7 @@ function ComposerDockPane(props: {
       <div
         ref={onDock}
         data-restored-chat-composer={binding.tile.chatId}
-        className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
+        className="group/lower-surfaces pointer-events-none absolute inset-x-0 -bottom-px overflow-hidden [scrollbar-gutter:stable]"
         data-chat-lower-surfaces-overlay=""
         inert={dockInert}
       >
@@ -697,11 +697,13 @@ export function ChatLowerDock(props: {
   return (
     <div
       ref={onElement}
+      // One pixel past the pane, which clips it: a pane that ends between two
+      // device pixels would show a line of the transcript under the box.
       // Reserve the transcript's scrollbar gutter in both dock layouts so
       // the message box shares its column. Overflow enables the gutter. The
       // group is where the dock's pill reads the box's focus from: the one
       // element holding both, live or restored.
-      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
+      className="group/lower-surfaces pointer-events-none absolute inset-x-0 -bottom-px z-10 overflow-hidden [scrollbar-gutter:stable]"
       data-chat-lower-surfaces-overlay=""
     >
       <RestoredComposerContext value={null}>{children}</RestoredComposerContext>

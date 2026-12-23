@@ -3,6 +3,13 @@ import type { EpicNodeKind } from "@/lib/artifacts/node-display";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
+ * A node glyph's colour from `--swatch`. The colours are picked for dark
+ * grounds; on a light one each keeps its hue at a lightness that reads.
+ */
+export const NODE_TINT_CLASS =
+  "text-[color:light-dark(oklch(from_var(--swatch)_min(l,0.64)_c_h),var(--swatch))]";
+
+/**
  * The tint Settings ▸ Appearance gives a node kind's static glyph: the
  * per-type colour under `byType`, the muted class under `none`.
  *
@@ -37,7 +44,7 @@ export function useEpicNodeIconTone(type: EpicNodeKind | null): {
     return { className: "text-muted-foreground", style: undefined };
   }
   return {
-    className: "text-[var(--swatch)]",
+    className: NODE_TINT_CLASS,
     style: { "--swatch": color } as CSSProperties,
   };
 }

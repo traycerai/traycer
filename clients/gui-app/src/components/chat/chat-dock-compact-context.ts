@@ -137,21 +137,19 @@ export interface ChatDockCompactChipModel {
   /**
    * True while something in this section is in flight.
    *
-   * A pill is `[icon] N` and nothing else, so the state is carried by the icon:
-   * the glyph in `primary`, shimmering on the shared status clock, and the
-   * count in `primary` beside it. It never changes WHICH icon - the glyph is
-   * the only thing saying which section a pill stands for.
-   *
-   * The pill used to print the word for it too (`1 running`), on a container
-   * query against the composer row. That word is gone: it said what three
-   * channels of the icon already say, in the one place the composer has least
-   * room, and it gave the two pills two vocabularies for one state. The
-   * sentence in `label` still carries it, which is the channel that cannot show
-   * a tone or a pulse.
+   * The glyph goes `primary` and shimmers on the shared status clock, and the
+   * text beside it goes `primary`. It never changes WHICH icon - the glyph is what says which section a pill stands for when
+   * there is no room for `words`.
    */
   readonly working: boolean;
   /** The short form the pill prints: `+395 −12`, `3`, `2 · 1`, `2/5`. */
   readonly text: string;
+  /**
+   * What the pill prints after its section's name, in place of `text` alone,
+   * while the line has room for every pill's name (`Workers 1`,
+   * `Sandboxes 1 awake`). Absent on a pill that never prints its name.
+   */
+  readonly words?: string;
   /**
    * Line counts to draw after the number, in the tones the panel uses - the
    * Files changed pill, and nothing else so far. `null` is a pill with no
@@ -161,10 +159,11 @@ export interface ChatDockCompactChipModel {
    */
   readonly lineDeltas: DiffLineCounts | null;
   /**
-   * A steady dot after the count while something the pill counts is awake -
-   * the Sandboxes pill, and nothing else so far. It is not `working`: an awake
-   * sandbox is a state that lasts, and a glyph that shimmered for as long as
-   * one stayed up would stop meaning that something is in flight.
+   * The running dot: workers, background commands and awake sandboxes, which
+   * run and use something up. A todo or a goal in progress has none. It is not
+   * `working`: an awake sandbox is a state that lasts, and a glyph that
+   * shimmered for as long as one stayed up would stop meaning that something
+   * is in flight.
    */
   readonly awake: boolean;
   /** The whole sentence it stands for - the pill's accessible name. */
@@ -270,3 +269,17 @@ export function chatDockPillClass(join: ChatDockPillJoin): string {
     join === "frame" && "bg-linear-to-b from-foreground/3 to-foreground/3",
   );
 }
+
+/**
+ * The type a chip prints its text in: a bare count in the mono face, words in
+ * the interface's own.
+ */
+export function chipTextClass(text: string): string {
+  return /[a-z]/i.test(text)
+    ? "text-ui-xs font-medium tabular-nums"
+    : "font-mono text-code-xs tabular-nums";
+}
+
+/** A chip's section name and its count, side by side. */
+export const CHIP_NOUN_ROW_CLASS =
+  "inline-flex shrink-0 items-baseline gap-1.5 text-ui-xs text-muted-foreground tabular-nums";

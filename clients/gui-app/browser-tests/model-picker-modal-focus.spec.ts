@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { centreOf, fixture } from "./support/fixtures.ts";
 
+// Tall enough for the picker to open below the prompt it is clicked back to.
+test.use({ viewport: { width: 1280, height: 1000 } });
+
 for (const setting of ["model", "reasoning", "fast mode"] as const) {
   test(`the new-agent prompt receives the next click after changing ${setting}`, async ({
     page,

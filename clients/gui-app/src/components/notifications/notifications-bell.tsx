@@ -117,44 +117,46 @@ export function NotificationsBell() {
               className="size-4 text-muted-foreground group-hover/button:text-foreground"
               aria-hidden
             />
-            {/* A count sits on the bell's upper right, clear of its body, and
-                ends before History. */}
-            <AnimatePresence initial={false}>
-              {mark === "needsYou" ? (
-                <m.span
-                  key="needs-you-badge"
-                  data-testid="notifications-needs-you-badge"
-                  aria-hidden
-                  initial={badgeInitial}
-                  animate={BADGE_PRESENT}
-                  exit={badgeExit}
-                  transition={BADGE_TRANSITION}
-                  className="absolute -top-1.5 left-3 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-warning px-0.5 text-micro font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
-                >
-                  <BellCount
-                    count={needsYouCount}
-                    testId="notifications-needs-you-count"
-                  />
-                </m.span>
-              ) : null}
-              {mark === "attention" && bellState.kind === "attention" ? (
-                <m.span
-                  key="attention-badge"
-                  data-testid="notifications-attention-badge"
-                  aria-hidden
-                  initial={badgeInitial}
-                  animate={BADGE_PRESENT}
-                  exit={badgeExit}
-                  transition={BADGE_TRANSITION}
-                  className="absolute -top-1.5 left-3 flex h-3.5 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-destructive px-0.5 text-micro font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
-                >
-                  <BellCount
-                    count={bellState.count}
-                    testId="notifications-attention-count"
-                  />
-                </m.span>
-              ) : null}
-            </AnimatePresence>
+            {/* A count sits on the bell's upper right, clear of its body. One
+                too wide for the room before History grows back over the bell. */}
+            <span className="pointer-events-none absolute -top-1.5 -right-0.5 left-3 flex justify-end">
+              <AnimatePresence initial={false}>
+                {mark === "needsYou" ? (
+                  <m.span
+                    key="needs-you-badge"
+                    data-testid="notifications-needs-you-badge"
+                    aria-hidden
+                    initial={badgeInitial}
+                    animate={BADGE_PRESENT}
+                    exit={badgeExit}
+                    transition={BADGE_TRANSITION}
+                    className="mr-auto flex h-3.5 shrink-0 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-warning px-0.5 text-micro font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
+                  >
+                    <BellCount
+                      count={needsYouCount}
+                      testId="notifications-needs-you-count"
+                    />
+                  </m.span>
+                ) : null}
+                {mark === "attention" && bellState.kind === "attention" ? (
+                  <m.span
+                    key="attention-badge"
+                    data-testid="notifications-attention-badge"
+                    aria-hidden
+                    initial={badgeInitial}
+                    animate={BADGE_PRESENT}
+                    exit={badgeExit}
+                    transition={BADGE_TRANSITION}
+                    className="mr-auto flex h-3.5 shrink-0 min-w-3.5 origin-bottom-left items-center justify-center rounded-full bg-destructive px-0.5 text-micro font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+                  >
+                    <BellCount
+                      count={bellState.count}
+                      testId="notifications-attention-count"
+                    />
+                  </m.span>
+                ) : null}
+              </AnimatePresence>
+            </span>
             {mark === "quietDot" && (
               <span
                 data-testid="notifications-quiet-dot"

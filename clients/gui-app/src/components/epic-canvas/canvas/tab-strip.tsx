@@ -42,6 +42,10 @@ import { LayoutGroup, useReducedMotion, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { runTileStripCommitHandoff } from "@/components/epic-canvas/dnd/tile-strip-commit-handoff";
 import { useTileTabDisplacement } from "@/components/epic-canvas/dnd/use-tile-tab-displacement";
+import {
+  horizontalScrollFadeClass,
+  useHorizontalScrollEdges,
+} from "@/hooks/ui/use-horizontal-scroll-edges";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -302,11 +306,19 @@ export function TabStrip(props: TabStripProps) {
     }),
     [groupId, tabId, tabs.length],
   );
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const scrollEdges = useHorizontalScrollEdges(scrollerRef, rowRef);
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
     disabled: readOnly,
   });
+
+  const scrollerNodeRef = useMemo(
+    () => mergeRefs<HTMLDivElement>(stripEndDropRef, scrollerRef),
+    [stripEndDropRef],
+  );
 
   // Auto-scroll active tab into view when it changes.
   useEffect(() => {
@@ -389,41 +401,47 @@ export function TabStrip(props: TabStripProps) {
       >
         <div className="relative flex min-w-0 flex-1 items-stretch">
           <div
-            ref={stripEndDropRef}
+            ref={scrollerNodeRef}
             data-testid="tab-strip-end"
             onWheel={handleWheel}
             onDoubleClick={handleStripEndDoubleClick}
-            className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
+            className={cn(
+              "no-scrollbar flex min-w-0 flex-1 touch-pan-x scroll-px-8 items-stretch overflow-x-auto overscroll-x-contain",
+              "[--scroll-fade:2rem]",
+              horizontalScrollFadeClass(scrollEdges),
+            )}
           >
-            <LayoutGroup id={`epic-tab-strip-${groupId}`}>
-              {tabs.map((tab, index) => {
-                return (
-                  <TabItem
-                    key={tab.instanceId}
-                    setTabRef={setTabRef}
-                    tab={tab}
-                    epicId={epicId}
-                    tabId={tabId}
-                    groupId={groupId}
-                    offsetX={tileOffsets.get(tab.instanceId) ?? 0}
-                    showDropIndicatorBefore={dndDropIndicator === index}
-                    index={index}
-                    onSelect={onSelectTab}
-                    onClose={onCloseTab}
-                    onPromotePreview={onPromotePreview}
-                    canRenameTabs={canRenameTabs}
-                    taskPane={taskPane}
-                    menuHandlers={menuHandlers}
-                    canCloseRight={index < tabs.length - 1}
-                  />
-                );
-              })}
-              <TabStripEndDropIndicator
-                visible={
-                  dndDropIndicator !== null && dndDropIndicator >= tabs.length
-                }
-              />
-            </LayoutGroup>
+            <div ref={rowRef} className="flex shrink-0 items-stretch">
+              <LayoutGroup id={`epic-tab-strip-${groupId}`}>
+                {tabs.map((tab, index) => {
+                  return (
+                    <TabItem
+                      key={tab.instanceId}
+                      setTabRef={setTabRef}
+                      tab={tab}
+                      epicId={epicId}
+                      tabId={tabId}
+                      groupId={groupId}
+                      offsetX={tileOffsets.get(tab.instanceId) ?? 0}
+                      showDropIndicatorBefore={dndDropIndicator === index}
+                      index={index}
+                      onSelect={onSelectTab}
+                      onClose={onCloseTab}
+                      onPromotePreview={onPromotePreview}
+                      canRenameTabs={canRenameTabs}
+                      taskPane={taskPane}
+                      menuHandlers={menuHandlers}
+                      canCloseRight={index < tabs.length - 1}
+                    />
+                  );
+                })}
+                <TabStripEndDropIndicator
+                  visible={
+                    dndDropIndicator !== null && dndDropIndicator >= tabs.length
+                  }
+                />
+              </LayoutGroup>
+            </div>
           </div>
         </div>
         <div

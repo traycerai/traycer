@@ -3,6 +3,7 @@
  * Extracted from the original monolithic epic-sidebar.tsx to eliminate duplication.
  */
 
+import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
 import type { CSSProperties } from "react";
 import type { TicketStatus } from "@traycer/protocol/common/registry";
 import type { EpicNodeKind } from "@/lib/artifacts/node-display";
@@ -161,7 +162,7 @@ export function useNodeIconDisplay(artifactType: EpicNodeKind): {
       // concept is how a setting ends up half-applied; a literal colour in
       // `--swatch` also still fails `no-inline-styles`, where a literal in
       // `color` would not.
-      colorMode === "byType" && "text-[var(--swatch)]",
+      colorMode === "byType" && NODE_TINT_CLASS,
       colorMode === "none" && "text-muted-foreground/70",
     ),
     style:

@@ -154,7 +154,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
       "pointer-events-none",
       "absolute",
       "inset-x-0",
-      "bottom-0",
+      "-bottom-px",
       "z-10",
       "overflow-hidden",
       "[scrollbar-gutter:stable]",

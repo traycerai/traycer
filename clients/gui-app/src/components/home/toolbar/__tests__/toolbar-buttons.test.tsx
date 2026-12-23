@@ -151,7 +151,7 @@ describe("composer toolbar chips (L-88)", () => {
       ).toBe(true);
     }
     expect(trigger.hasAttribute("disabled")).toBe(true);
-    expect(classes).toContain("disabled:opacity-50");
+    expect(classes).toContain("disabled:opacity-75");
     expect(classes).toContain("disabled:hover:bg-transparent");
     expect(classes).toContain("disabled:hover:text-muted-foreground");
   });
@@ -194,8 +194,8 @@ describe("composer toolbar chips (L-88)", () => {
       expect(classes).not.toContain("bg-background");
       expect(classes).toContain("h-7");
       // The narrow collapse is the chip's own height, not the old 32px circle.
-      expect(classes).toContain("@max-xs:size-7");
-      expect(classes).not.toContain("@max-xs:size-8");
+      expect(classes).toContain("@max-md:size-7");
+      expect(classes).not.toContain("@max-md:size-8");
       cleanup();
     }
   });

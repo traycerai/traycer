@@ -38,7 +38,7 @@ export function DiffTabShell({ measureTile, ...props }: DiffTabShellProps) {
     <DiffTabHeaderAccessoryContext.Provider value={headerAccessoryTarget}>
       <div
         ref={measureTile}
-        className="flex h-full min-h-0 w-full flex-col bg-background"
+        className="flex h-full min-h-0 w-full flex-col bg-background [--diff-tile-sign-add:'+'] [--diff-tile-sign-delete:'−']"
       >
         <div
           data-mobile-shell-touch-scope={isMobileViewport ? "" : undefined}
@@ -102,7 +102,7 @@ export function GitSectionStatsSummary(props: {
 }): ReactNode {
   if (props.insertions === 0 && props.deletions === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-0.5 whitespace-nowrap px-1 py-0.5 text-ui-xs tabular-nums">
+    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1 py-0.5 text-ui-xs tabular-nums">
       <span className="font-medium text-success-foreground">
         +{props.insertions}
       </span>

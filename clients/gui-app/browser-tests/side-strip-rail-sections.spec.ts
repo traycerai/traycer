@@ -337,27 +337,24 @@ test("signed out, keeps Sign in inside the rail, a 32px nav tile on the rail's a
   );
 });
 
-test("dims an Idle tile to half and leaves every other tile whole, the current task's filled", async ({
+test("mutes an Idle tile's letters and no other tile's, the current task's filled", async ({
   page,
 }) => {
   await openRail(page, RAIL);
-  const opacity = (id: string): Promise<string> =>
-    tile(page, id).evaluate((node) => getComputedStyle(node).opacity);
+  const letters = (id: string): Promise<string> =>
+    tile(page, id).evaluate((node) => getComputedStyle(node).color);
 
+  const lit = await letters("cookie");
+  for (const id of ["staging", "release"]) {
+    expect(await letters(id)).toBe(lit);
+  }
   for (const id of ["layout", "launch", "react"]) {
-    expect(await opacity(id)).toBe("0.5");
+    expect(await letters(id)).not.toBe(lit);
+    // Never faded: the focus ring and the counts on it read at full strength.
+    await expect(tile(page, id)).toHaveCSS("opacity", "1");
   }
-  for (const id of ["staging", "release", "cookie", "gui"]) {
-    expect(await opacity(id)).toBe("1");
-  }
-  // Under the pointer, or keyboard focus, an Idle tile is whole, so its
-  // hover fill and focus ring read at full strength.
   await tile(page, "layout").hover();
-  await expect.poll(() => opacity("layout")).toBe("1");
-  await page.mouse.move(700, 450);
-  await tile(page, "launch").focus();
-  await page.keyboard.press("Shift");
-  await expect.poll(() => opacity("launch")).toBe("1");
+  await expect.poll(() => letters("layout")).toBe(lit);
   // The current task is Working here; its fill is the active one, where a
   // tile at rest has none.
   const fill = (id: string): Promise<string> =>

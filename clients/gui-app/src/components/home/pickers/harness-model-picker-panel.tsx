@@ -47,6 +47,7 @@ import type { HarnessModelRow } from "@/components/home/data/harness-model-searc
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
+  use,
   useCallback,
   useRef,
   useState,
@@ -55,6 +56,8 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { InsideDialogContext } from "@/components/ui/inside-dialog-context";
+import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   HarnessModelPickerModelSettingsFooter,
@@ -194,6 +197,16 @@ interface HarnessModelPickerPanelProps extends HarnessModelPickerPanelBodyProps 
 const PICKER_BODY_HEIGHT =
   "h-[min(var(--radix-popover-content-available-height),23rem)]";
 
+/**
+ * Six models' room. The box takes the height its side has, so without a least
+ * height it always fits there, however little of the list is left.
+ */
+const PICKER_LEAST_HEIGHT = "min-h-[min(19rem,40dvh)]";
+
+/** What the picker keeps from the window's edges, and from the status bar. */
+const PICKER_EDGE_PX = 12;
+const STATUS_BAR_PX = 25;
+
 /** The picker's popover: the body in its Radix surface. */
 export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   const composerSurfaceId = useComposerFocusSurfaceId();
@@ -208,14 +221,23 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
     footer,
     ...body
   } = props;
+  const statusBarShown = useStatusBarVisible();
+  const insideDialog = use(InsideDialogContext);
 
   return (
     <PickerPopoverContent
       sheetTitle="Model"
-      side="bottom"
+      // Above the composer, clear of the rows under it. A dialog's prompt has
+      // nothing under it to cover, and would be covered itself.
+      side={insideDialog ? "bottom" : "top"}
       align="end"
       sideOffset={8}
-      collisionPadding={12}
+      collisionPadding={{
+        top: PICKER_EDGE_PX,
+        left: PICKER_EDGE_PX,
+        right: PICKER_EDGE_PX,
+        bottom: PICKER_EDGE_PX + (statusBarShown ? STATUS_BAR_PX : 0),
+      }}
       role="dialog"
       aria-label="Select model"
       // Opts this popover out of the keybinding provider's dialog block so the
@@ -225,7 +247,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       layout="panel"
       className={cn(
         footer === null && sandboxPicker === null
-          ? PICKER_BODY_HEIGHT
+          ? cn(PICKER_BODY_HEIGHT, PICKER_LEAST_HEIGHT)
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
       )}

@@ -17,6 +17,7 @@ import {
   type FileContents,
   type FileDiffContentsLoader,
   type FileDiffMetadata,
+  type PostRenderPhase,
 } from "@pierre/diffs";
 import type { EditorOptions } from "@pierre/diffs/edit";
 import {
@@ -264,6 +265,31 @@ export function DiffContentPrimitive(
   );
 }
 
+/** Columns a deep indent may take from a wrapped line's later rows. */
+const MAX_HANG_INDENT = 16;
+
+/**
+ * Gives each drawn line its own indent, in columns, for the hanging indent
+ * `DIFF_PANEL_UNSAFE_CSS` wraps it with. A tab is the library's two columns.
+ */
+function hangWrappedLines(
+  container: HTMLElement,
+  _instance: unknown,
+  phase: PostRenderPhase,
+): void {
+  if (phase === "unmount") return;
+  for (const line of container.shadowRoot?.querySelectorAll<HTMLElement>(
+    "[data-line]",
+  ) ?? []) {
+    const indent = /^[ \t]*/.exec(line.textContent)?.[0] ?? "";
+    const columns = indent.replaceAll("\t", "  ").length;
+    line.style.setProperty(
+      "--diff-line-indent",
+      `${Math.min(columns, MAX_HANG_INDENT)}`,
+    );
+  }
+}
+
 function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
   return wordWrap ? "wrap" : "scroll";
 }
@@ -362,6 +388,7 @@ function renderDiffContentBody(args: {
         lineDiffType: "none",
         useTokenTransformer: true,
         overflow: args.pierreOverflow,
+        onPostRender: props.wordWrap ? hangWrappedLines : undefined,
         theme: args.themeName,
         themeType: args.resolvedTheme,
         unsafeCSS: diffUnsafeCSS,

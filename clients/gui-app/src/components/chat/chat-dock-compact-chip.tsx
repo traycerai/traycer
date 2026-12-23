@@ -6,6 +6,10 @@ import {
   type ReactNode,
 } from "react";
 import { DiffLineDeltas } from "@/components/chat/diff-line-deltas";
+import {
+  CHIP_NOUN_ROW_CLASS,
+  chipTextClass,
+} from "@/components/chat/chat-dock-compact-context";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { DiffLineCounts } from "@/lib/file-change-diff-hunks";
@@ -109,15 +113,16 @@ export interface ChatDockChipTooltipLines {
 }
 
 /**
- * The short forms whose numbers roll: one count (`3`), or two with a fixed
- * separator between them (`2 · 1`, `2/5`).
+ * The forms whose numbers roll: one count (`3`), or two with a fixed separator
+ * between them (`2 · 1`, `2/5`), with or without words after them
+ * (`1 working`, `1/3 done`).
  *
  * Anything else is printed exactly as it stands. A roll is only correct when
  * the thing that changed IS the number and the rest of the string is
  * furniture, so `99+` and `+1 −2` fall through to plain text rather than being
  * parsed into pieces the caller never meant to expose.
  */
-const CHIP_COUNTS = /^(\d+)(?:( · |\/)(\d+))?$/;
+const CHIP_COUNTS = /^(\d+)(?:( · |\/)(\d+))?( .+)?$/;
 
 /**
  * The pill's count, rolling on a change, with the separator static between two
@@ -131,6 +136,7 @@ function ChipCounts(props: { readonly text: string }): ReactNode {
   // is typed as always present, which is exactly what is not true here.
   const separator = match.at(2);
   const second = match.at(3);
+  const words = match.at(4);
   return (
     <>
       <RollingNumber
@@ -148,6 +154,7 @@ function ChipCounts(props: { readonly text: string }): ReactNode {
           />
         </>
       )}
+      {words}
     </>
   );
 }
@@ -190,8 +197,14 @@ interface ChatDockCompactChipProps {
   /** Icon only - the sentence a screen reader gets is `label`. */
   readonly icon: ReactNode;
   /**
-   * The short form: `3`, `2 · 1`. Never a sentence. Empty for a chip whose
-   * `icon` already carries its words in place of the count.
+   * What the chip counts, drawn ahead of `text` ("Workers"); `null` for a chip
+   * whose icon stands alone.
+   */
+  readonly noun: string | null;
+  /**
+   * The count (`3`, `2 · 1`), or a short state (`Active`, `1 awake`). Never a
+   * sentence. Empty for a chip whose `icon` already carries its words
+   * in place of the count.
    */
   readonly text: string;
   /**
@@ -200,13 +213,8 @@ interface ChatDockCompactChipProps {
    */
   readonly caption: string | null;
   /**
-   * True while this section has something in flight. Here it tones the number
+   * True while this section has something in flight. Here it tones the text
    * `primary`; the rest of the live treatment belongs to `icon`.
-   *
-   * Nothing is printed for it. A chip is `[icon] N` at every width - the word
-   * that used to follow the number (`1 running`) is gone, along with the
-   * container query that folded it away on a narrow composer. `label` is where
-   * the state is still said in words.
    */
   readonly working: boolean;
   /**
@@ -223,9 +231,8 @@ interface ChatDockCompactChipProps {
    */
   readonly lineDeltas: DiffLineCounts | null;
   /**
-   * True while something this chip counts is awake: a steady dot in the
-   * success tone after the count. Steady because awake is a state that lasts
-   * for hours, where `working` is something in flight.
+   * True while something this chip counts is running and using something up:
+   * a worker, a background command, an awake sandbox. Draws the running dot.
    */
   readonly awake: boolean;
   /**
@@ -315,10 +322,52 @@ function ChipCaption(props: { readonly caption: string | null }): ReactNode {
     <span className="inline-grid items-center grid-cols-[minmax(0,1fr)]">
       <span
         data-chip-caption
-        className="min-w-0 truncate text-ui-xs text-muted-foreground"
+        className="min-w-0 truncate text-ui-xs text-muted-foreground before:content-['·_']"
       >
         {props.caption}
       </span>
+    </span>
+  );
+}
+
+function ChipText(
+  props: Pick<ChatDockCompactChipProps, "noun" | "text" | "working" | "tone">,
+): ReactNode {
+  if (props.text === "") return null;
+  if (props.noun !== null) {
+    return (
+      <span data-chip-count className={CHIP_NOUN_ROW_CLASS}>
+        <span className="font-medium text-foreground">{props.noun}</span>
+        {/* Beside its name a count is the quiet half; a state in words, a
+            goal's "Active", keeps the tone it is drawn in alone. */}
+        <span
+          className={cn(
+            props.working && !/^\d/.test(props.text) && "text-primary",
+          )}
+        >
+          <ChipCounts text={props.text} />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span
+      data-chip-count
+      className={cn(
+        "shrink-0",
+        chipTextClass(props.text),
+        // The text is the chip's content, so it takes the foreground while
+        // the glyph and the frame stay muted (`.dc-n`, A.1).
+        "text-foreground",
+        props.working && "text-primary",
+        props.tone === "failure" && "text-destructive",
+        props.tone === "attention" && "text-warning-foreground",
+      )}
+    >
+      {/* The tone is on this span and never on the rolling number, which
+        carries no colour of its own: `color` inherits, and it inherits across
+        the shadow boundary the animated element draws inside. */}
+      <ChipCounts text={props.text} />
     </span>
   );
 }
@@ -461,25 +510,12 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         )}
       >
         {props.icon}
-        {props.text === "" ? null : (
-          <span
-            data-chip-count
-            className={cn(
-              "shrink-0",
-              // The number is the chip's content, so it takes the foreground
-              // while the glyph and the frame stay muted (`.dc-n`, A.1).
-              "font-mono text-code-xs tabular-nums text-foreground",
-              props.working && "text-primary",
-              props.tone === "failure" && "text-destructive",
-              props.tone === "attention" && "text-warning-foreground",
-            )}
-          >
-            {/* The tone is on this span and never on the rolling number, which
-              carries no colour of its own: `color` inherits, and it inherits
-              across the shadow boundary the animated element draws inside. */}
-            <ChipCounts text={props.text} />
-          </span>
-        )}
+        <ChipText
+          noun={props.noun}
+          text={props.text}
+          working={props.working}
+          tone={props.tone}
+        />
         <ChipCaption caption={props.caption} />
         {/* Gated here rather than inside the component: the panel's header
             and rows keep an empty counts span so their row geometry does not
@@ -496,7 +532,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         )}
         {props.awake ? (
           <span
-            data-chip-awake
+            data-chip-running
             aria-hidden
             className="size-1.5 shrink-0 rounded-full bg-success"
           />

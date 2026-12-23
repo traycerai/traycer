@@ -213,7 +213,8 @@ for (const { width, reserve } of ZOOMED_WINDOWS_CASES) {
         const label = nameOf(control);
         const [left, right] = drawnSpan(control);
         visibleWidths[label] = right - left;
-        if (right - left <= 0) continue;
+        // A sliver under a pixel wide shows nothing to press.
+        if (right - left < 1) continue;
         const own = control.getBoundingClientRect();
         const hit = document.elementFromPoint(
           (left + right) / 2,
@@ -830,7 +831,7 @@ for (const topCase of TOP_CASES) {
           await expect(badge).toHaveText("99+");
         } else {
           // The digits roll inside a shadow root, so the number shows as the
-          // badge's width: one digit first, then each added digit widens it.
+          // badge's width: one digit at its least width, then a wider pill.
           await page.evaluate(() =>
             window.__appColumnTopProbe?.setNeedsYouCount(5),
           );
@@ -841,7 +842,7 @@ for (const topCase of TOP_CASES) {
           );
           await expect
             .poll(async () => (await boxOf(badge)).width)
-            .toBeGreaterThan(oneDigit + (String(count).length - 1) * 3);
+            .toBeGreaterThan(oneDigit + (String(count).length - 1) * 2);
         }
         const box = await settledBox(badge);
         const viewport = page.viewportSize();

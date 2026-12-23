@@ -1,9 +1,10 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import { TreeChevron, TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { FingerChevron } from "./tree-node-chevron";
 import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
+import { NODE_TINT_CLASS } from "@/components/epic-canvas/use-epic-node-icon-tone";
 import { cn } from "@/lib/utils";
 
 export type ArtifactUnreadMarkerVariant = "self" | "descendant";
@@ -92,8 +93,13 @@ export function ArtifactNodeIcon(props: {
       className={cn(
         "size-3.5 shrink-0",
         props.artifactIconColorMode === "none" && "text-muted-foreground/70",
+        props.iconStyle !== undefined && NODE_TINT_CLASS,
       )}
-      style={props.iconStyle}
+      style={
+        props.iconStyle === undefined
+          ? undefined
+          : ({ "--swatch": props.iconStyle.color } as CSSProperties)
+      }
     />
   );
 }

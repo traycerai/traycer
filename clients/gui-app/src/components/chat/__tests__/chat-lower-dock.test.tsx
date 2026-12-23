@@ -820,12 +820,12 @@ describe("<ChatLowerDock />", () => {
       expect(
         screen
           .getByTestId("chat-dock-chip-sandboxes")
-          .querySelector("[data-chip-awake]"),
+          .querySelector("[data-chip-running]"),
       ).not.toBeNull();
       expect(
         screen
           .getByTestId("chat-dock-chip-background")
-          .querySelector("[data-chip-awake]"),
+          .querySelector("[data-chip-running]"),
       ).toBeNull();
     });
   });

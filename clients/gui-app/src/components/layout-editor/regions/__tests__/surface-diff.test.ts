@@ -123,7 +123,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "composer: a value change on Todo's size",
     surface: "composer",
-    snapshot: withOverrides({ todo: { size: "chip" } }),
+    snapshot: withOverrides({ todo: { size: "full" } }),
   },
   {
     name: "composer: reordering the dock (a Position move)",

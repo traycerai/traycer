@@ -24,7 +24,10 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useStatusBarVisible } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  sideStripCollapsedAtRest,
+  useSideTabStripStore,
+} from "@/stores/layout/side-tab-strip-store";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
@@ -112,8 +115,7 @@ export function SideTabStrip(props: {
     if (!collapseOffered) return undefined;
     return registerDynamicActionHandler("app.tabs.vertical.collapse", () => {
       stopWidthEasing();
-      const { collapsed, setCollapsed } = useSideTabStripStore.getState();
-      setCollapsed(!collapsed);
+      useSideTabStripStore.getState().setCollapsed(!sideStripCollapsedAtRest());
     });
   }, [collapseOffered, stopWidthEasing]);
   const dragClass = useStripDragClass();
@@ -323,9 +325,8 @@ function useCollapseWidthEasing(stripRef: RefObject<HTMLElement | null>): {
     setEasing(motionEnabled);
   };
   const toggle = (): void => {
-    const { collapsed, setCollapsed } = useSideTabStripStore.getState();
     ease();
-    setCollapsed(!collapsed);
+    useSideTabStripStore.getState().setCollapsed(!sideStripCollapsedAtRest());
   };
   const stop = useCallback((): void => {
     flushSync(() => {
