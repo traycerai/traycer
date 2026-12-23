@@ -13,6 +13,7 @@ import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
+import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
@@ -35,7 +36,6 @@ import {
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
-  traycerSkill,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 
@@ -185,12 +185,9 @@ describe("Add skill dialog", () => {
     ]);
   });
 
-  it("blocks adding a name the environment already uses, one of Traycer's skills removed here included", async () => {
+  it("blocks adding a name the environment already uses", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "existing-skill" })];
-    shell.traycerSkills = [
-      traycerSkill({ name: "traycer-plan", off: { by: "Dana", at: 1 } }),
-    ];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
@@ -210,24 +207,40 @@ describe("Add skill dialog", () => {
         .getByRole("button", { name: "Add" })
         .hasAttribute("disabled"),
     ).toBe(true);
-
-    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
-    dropFiles(dialog, [
-      makeFile(
-        "SKILL.md",
-        encoder.encode(skillMarkdown("traycer-plan", "Duplicate Traycer's.")),
-      ),
-    ]);
-
-    expect(
-      await within(dialog).findByText("Already here. Rename it in the file."),
-    ).toBeTruthy();
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Add" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
   });
+
+  it.each([
+    { name: "traycer-review", held: "a bot's own copy has" },
+    { name: "traycer-browser", held: "no row has" },
+  ])(
+    "says $name is one of Traycer's names, which $held, and blocks adding it",
+    async ({ name }) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [skillOn(TEAM_OWNER, "traycer-review", [RELEASE_BOT])];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await findListRow("traycer-review");
+
+      const dialog = await openAddDialog(user);
+      dropFiles(dialog, [
+        makeFile("SKILL.md", encoder.encode(skillMarkdown(name, "Mine."))),
+      ]);
+
+      expect(
+        await within(dialog).findByText(
+          "Names that start with traycer- are Traycer's. Rename it in the file.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByText("Already here. Rename it in the file."),
+      ).toBeNull();
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Add" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    },
+  );
 
   it("keeps Add disabled and shows no Already here until the environment's skill list is read, then enables Add for a free name", async () => {
     const shell = new SkillStoreShell();
