@@ -67,7 +67,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
         : undefined,
   }),
 }));
-vi.mock("@/hooks/host/use-host-supports-method", () => ({
+vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-supports-method")
+  >()),
   useHostSupportsMethod: () => false,
   useHostMethodSupport: () => true,
 }));
@@ -615,9 +618,38 @@ describe("<ProfileEditDialog /> Switch account on Antigravity", () => {
   it.each([
     ["the computer's account while signed out", "ambient", "unauthenticated"],
     ["an added profile", "managed", "authenticated"],
-  ] as const)("signs in on %s itself", (_label, kind, status) => {
-    renderSwitchAccountDialog(antigravityState(kind, status), true, null);
-
+  ] as const)("signs in on %s itself", async (_label, kind, status) => {
+    const messenger = installClient({
+      "providers.startLogin": () => ({
+        url: null,
+        started: false,
+        profileId: null,
+        userCode: null,
+        failure: null,
+        pending: null,
+        pack: null,
+        targetRefusal: null,
+        acceptsCode: null,
+      }),
+    });
+    const state = antigravityState(kind, status);
+    renderSwitchAccountDialog(state, true, null);
     expect(screen.getByText(OWN_ACCOUNT_HINT)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+
+    await waitFor(() =>
+      expect(messenger.calls).toEqual([
+        expect.objectContaining({
+          method: "providers.startLogin",
+          params: expect.objectContaining({
+            providerId: "antigravity",
+            profileId: state.profiles[0].profileId,
+            createProfile: null,
+          }),
+        }),
+      ]),
+    );
+    expect(useProviderProfileAddFlowStore.getState().harnessId).toBeNull();
   });
 });
