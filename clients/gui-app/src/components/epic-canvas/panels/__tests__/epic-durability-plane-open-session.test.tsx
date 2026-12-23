@@ -2059,6 +2059,13 @@ describe("open-session durability status in the connection pill", () => {
         advanceClock(LINK_DOWN_ESCALATION_MS);
         expect(shown()).toBe("Still connecting…");
 
+        // What the last connection said of the cloud says nothing of this one.
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          rig.callbacks.onConnectionStatus("open", null, null, null);
+        });
+        expect(shown()).toBe("Connected");
+
         act(() => {
           rig.callbacks.onSnapshot(migrating("disconnected"), false);
         });

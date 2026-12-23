@@ -619,6 +619,7 @@ function pillTransportStatus(
 ): StreamConnectionStatus {
   if (s.migration.status !== "idle")
     return s.controlTransportStatus === "open" &&
+      s.hasFreshCloudSyncStatus &&
       s.cloudSyncStatus === "reconnecting"
       ? "reconnecting"
       : s.controlTransportStatus;
