@@ -47,7 +47,9 @@ type SettingsRequest = HostRequestSpec<
 >;
 type ModelsRequest = HostRequestSpec<HostRpcRegistry, "agent.gui.listModels">;
 
-const NO_LABELS: ReadonlyMap<string, string> = new Map();
+type WorkerLabels = ReadonlyMap<string, string | null>;
+
+const NO_LABELS: WorkerLabels = new Map();
 
 interface HostWorkerChunks {
   readonly hostId: string;
@@ -328,12 +330,12 @@ function HostWorkerModelsReader(props: {
  */
 function settledSettings(
   reads: ReadonlyArray<HostQueryResult<SettingsBatch>>,
-): ReadonlyMap<string, ChatRunSettings> {
-  const settings = new Map<string, ChatRunSettings>();
+): ReadonlyMap<string, ChatRunSettings | null> {
+  const settings = new Map<string, ChatRunSettings | null>();
   for (const read of reads) {
     if (read.status !== "success") continue;
     for (const entry of read.data.entries) {
-      if (entry.settings !== null) settings.set(entry.chatId, entry.settings);
+      settings.set(entry.chatId, entry.settings);
     }
   }
   return settings;
@@ -344,10 +346,11 @@ function settledSettings(
  * identity while that set of lists is the same.
  */
 function useModelsRequests(
-  settings: ReadonlyMap<string, ChatRunSettings>,
+  settings: ReadonlyMap<string, ChatRunSettings | null>,
 ): ReadonlyArray<ModelsRequest> {
   const requests = new Map<string, ModelsRequest>();
   for (const tuple of settings.values()) {
+    if (tuple === null) continue;
     requests.set(modelsSlot(tuple), {
       method: "agent.gui.listModels",
       params: {
@@ -380,15 +383,15 @@ function modelsSlot(settings: ChatRunSettings): string {
 }
 
 /**
- * Each worker's model name as the composer's model picker shows it, where its
- * settings and its harness and account's model list were both read and the
- * list has the model.
+ * Each worker's model name as the composer's model picker shows it, once its
+ * settings and its harness and account's model list were both read; `null`
+ * where they name no model.
  */
 function modelLabels(
-  settings: ReadonlyMap<string, ChatRunSettings>,
+  settings: ReadonlyMap<string, ChatRunSettings | null>,
   requests: ReadonlyArray<ModelsRequest>,
   reads: ReadonlyArray<HostQueryResult<ModelList>>,
-): ReadonlyMap<string, string> {
+): WorkerLabels {
   const lists = new Map<string, ModelList["models"]>();
   requests.forEach((request, index) => {
     const read = reads.at(index);
@@ -396,8 +399,12 @@ function modelLabels(
     const { harnessId, profileId } = request.params;
     lists.set(`${harnessId} ${profileId ?? ""}`, read.data.models);
   });
-  const labels = new Map<string, string>();
+  const labels = new Map<string, string | null>();
   for (const [chatId, tuple] of settings) {
+    if (tuple === null) {
+      labels.set(chatId, null);
+      continue;
+    }
     const models = lists.get(modelsSlot(tuple));
     if (models === undefined) continue;
     const selection = {
@@ -406,8 +413,12 @@ function modelLabels(
       profileId: tuple.profileId,
     };
     const model = findSelectedModel(models, selection);
-    if (model !== null)
-      labels.set(chatId, modelPickerLabel(selection, modelDisplayLabel(model)));
+    labels.set(
+      chatId,
+      model === null
+        ? null
+        : modelPickerLabel(selection, modelDisplayLabel(model)),
+    );
   }
   return labels;
 }
@@ -429,7 +440,7 @@ function chunks(
 function withHostModels(
   models: WorkerModels,
   host: HostWorkerChunks,
-  labels: ReadonlyMap<string, string>,
+  labels: WorkerLabels,
 ): WorkerModels {
   const { hostId, chunkIndexByChatId } = host;
   const current = models.get(hostId) ?? NO_LABELS;
@@ -444,10 +455,7 @@ function withHostModels(
   return next;
 }
 
-function sameLabels(
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>,
-): boolean {
+function sameLabels(left: WorkerLabels, right: WorkerLabels): boolean {
   if (left === right) return true;
   if (left.size !== right.size) return false;
   for (const [chatId, label] of left) {

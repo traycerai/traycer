@@ -527,7 +527,7 @@ describe("worker model names read before the list opens", () => {
     coolAllEpics();
   });
 
-  it("shows them as the list opens, and asks for a joining worker alone", async () => {
+  it("shows them as the list opens until a fresh read finds none, and asks for a joining worker alone", async () => {
     const one = worker("one", "codex", {});
     const two = worker("two", "claude", {});
     const view = fixture({
@@ -578,6 +578,22 @@ describe("worker model names read before the list opens", () => {
     expect(
       within(row("one")).getByTestId("courier-worker-model").textContent,
     ).toBe("GPT-6.3-Astra");
+
+    view.setSettings(() => null);
+    act(() => {
+      setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+    });
+    act(() => {
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    });
+    expect(within(row("one")).queryByTestId("courier-worker-model")).not.toBe(
+      null,
+    );
+    await waitFor(() => {
+      expect(within(row("one")).queryByTestId("courier-worker-model")).toBe(
+        null,
+      );
+    });
 
     act(() => {
       setWorkerListOpen(EPIC_ID, CHAT_ID, null);
