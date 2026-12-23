@@ -110,6 +110,41 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
   });
 
+  it("says after a minute that it takes longer than usual, across its steps", () => {
+    vi.useFakeTimers();
+    const running = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+    } as const;
+    const usual = "This usually takes under a minute.";
+    const longer =
+      "This is taking longer than usual. You can work in other tasks meanwhile.";
+    epicSelectorsMockState.migration = running;
+    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+
+    act(() => {
+      vi.advanceTimersByTime(59_999);
+    });
+    expect(screen.getByText(usual)).toBeTruthy();
+    epicSelectorsMockState.migration = { ...running, phase: "upload" };
+    rerender(<EpicMigrationModal tabId="tab-a" />);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(longer)).toBeTruthy();
+    expect(screen.queryByText(usual)).toBeNull();
+
+    epicSelectorsMockState.migration = {
+      ...running,
+      waitingForConnection: true,
+    };
+    rerender(<EpicMigrationModal tabId="tab-a" />);
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.queryByText(longer)).toBeNull();
+  });
+
   it.each([
     ["OBJECT", "One of this task's files couldn't be loaded. Try again."],
     ["SOURCE", "This task couldn't be read. Try again."],

@@ -1245,6 +1245,21 @@ export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
 export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
   "resume:firecracker-node-slot-unavailable";
+
+/**
+ * The sentence for a wake refused for lack of room, or null for another
+ * failure. It names the files only: a refused Resume can have given up the
+ * memory.
+ */
+export function sandboxNoRoomMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
 export const SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT =
   "sandbox_transition_conflict";
 export const SANDBOX_REFUSAL_CODE_BUSY = "sandbox_busy";

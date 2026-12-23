@@ -28,6 +28,7 @@ const faults = vi.hoisted(() => ({
   tempOpens: 0,
   reads: 0,
   holdRead: null as Promise<void> | null,
+  syncDirectory: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -43,6 +44,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         );
       }
     }
+    // The state file's directory is opened only to sync a finished rename.
+    if (faults.syncDirectory !== null && !String(path).endsWith(".tmp"))
+      return faults.syncDirectory().then(() => actual.open(path, ...rest));
     return actual.open(path, ...rest);
   };
   const readFileWithFaults = ((path: string, options: "utf8") => {
@@ -142,6 +146,7 @@ beforeEach(async () => {
   faults.tempOpens = 0;
   faults.reads = 0;
   faults.holdRead = null;
+  faults.syncDirectory = null;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
@@ -204,7 +209,8 @@ describe("DesktopStateStore writes", () => {
     }
   });
 
-  it("answers for a landing draft during a save only when no save can change the answer", async () => {
+  // The account mounts with the row already in its saved section.
+  const storeWithSentDraft = async () => {
     const alice = credentialAccountHash("alice");
     const ledger = unreadLedger();
     ledger.read({ generation: 0, cutoff: 0 });
@@ -230,7 +236,6 @@ describe("DesktopStateStore writes", () => {
     await afterBatch(seed.setWindowSnapshots({ a: holding }, [], null));
     await seed.flush();
 
-    // The account mounts with the row already in its saved section.
     const store = await mounted();
     const lookup = () => store.lookupPendingLandingReturn("alice", row.id);
     const saved = { kind: "saved", windowId: "a", saved: row, live: row };
@@ -238,6 +243,12 @@ describe("DesktopStateStore writes", () => {
     const save = (entries: Readonly<Record<string, PerWindowSnapshot>>) => {
       saves.push(store.setWindowSnapshots(entries, [], null));
     };
+    return { store, lookup, saved, saves, save, holding, without, elsewhere };
+  };
+
+  it("answers for a landing draft during a save only when no save can change the answer", async () => {
+    const { store, lookup, saved, saves, save, holding, without, elsewhere } =
+      await storeWithSentDraft();
     save(elsewhere("Beta"));
     expect(lookup()).toEqual(saved);
     let writing = store.flush();
@@ -264,6 +275,43 @@ describe("DesktopStateStore writes", () => {
     await Promise.all(saves);
     expect(lookup()).toEqual(saved);
   });
+
+  // Windows has no directory sync to hold or fail.
+  it.skipIf(process.platform === "win32")(
+    "answers for a landing draft between a save's rename and its sync, not after a failed sync",
+    async () => {
+      const { store, lookup, saved, saves, save, elsewhere } =
+        await storeWithSentDraft();
+      // Renamed but not yet synced: the file holds this batch or the last one.
+      const syncing = Promise.withResolvers<void>();
+      const synced = Promise.withResolvers<void>();
+      faults.syncDirectory = () => {
+        syncing.resolve();
+        return synced.promise;
+      };
+      save(elsewhere("Delta"));
+      const writing = store.flush();
+      await syncing.promise;
+      expect(store.durableWindowSnapshots()).toBeNull();
+      expect(lookup()).toEqual(saved);
+      expect(store.lookupPendingLandingReturn("alice", "removed")).toEqual({
+        kind: "absent",
+      });
+      synced.resolve();
+      await writing;
+
+      // A failed sync leaves the file open until a later write succeeds.
+      faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
+      save(elsewhere("Epsilon"));
+      await expect(
+        Promise.all([store.flush(), saves.at(-1)]),
+      ).rejects.toThrow();
+      expect(lookup().kind).toBe("held");
+      faults.syncDirectory = null;
+      await store.flush();
+      expect(lookup()).toEqual(saved);
+    },
+  );
 
   it("keeps a legacy recovery offer undecided until its owner is durably known", async () => {
     const seed = new DesktopStateStore({ filePath, logger });
