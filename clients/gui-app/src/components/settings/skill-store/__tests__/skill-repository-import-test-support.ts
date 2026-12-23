@@ -1,0 +1,38 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { expect } from "vitest";
+
+export const BRANCH_COMMIT = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+
+export const BRANCH_SCAN_SOURCE = {
+  label: "acme/skills",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch" as const,
+  ref: "main",
+  commitSha: BRANCH_COMMIT,
+  subpath: "",
+};
+
+export async function openAddSkillDialog(
+  user: UserEvent,
+): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "Add skill" });
+  await waitFor(() => {
+    expect(button.hasAttribute("disabled")).toBe(false);
+  });
+  await user.click(button);
+  return screen.findByRole("dialog", { name: "Add skill" });
+}
+
+export async function submitRepoInput(
+  user: UserEvent,
+  dialog: HTMLElement,
+  value: string,
+): Promise<void> {
+  const input = within(dialog).getByLabelText("From a repository");
+  // Pasted: typed, every letter would render the whole page again.
+  await user.clear(input);
+  await user.paste(value);
+  await user.click(within(dialog).getByRole("button", { name: "Find skills" }));
+}

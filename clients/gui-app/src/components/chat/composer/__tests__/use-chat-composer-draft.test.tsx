@@ -1,3 +1,9 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { Profiler, useMemo, useRef, useState } from "react";
 import {
   act,
@@ -8,7 +14,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Editor } from "@tiptap/core";
 
@@ -164,9 +171,27 @@ vi.mock("@/lib/composer/tiptap-json-content", async (importOriginal) => {
   };
 });
 
+beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+});
+
 afterEach(() => {
   cleanup();
   useComposerDraftStore.setState({ drafts: {} });
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   resetPrimaryFocusCoordinatorForTests();
 });
 
@@ -232,6 +257,68 @@ function renderBridgeHook(initial: BridgeHookProps) {
 }
 
 describe("useChatComposerDraft bridge", () => {
+  it("opens a migrated phase empty and saves and clears a new draft without touching the old row", async () => {
+    const locks = installFakeWebLocks();
+    const old = epic1Chat(
+      "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90-phase-conversation",
+    );
+    const current = epic1Chat(cloudChatIdOf(old.chatId));
+    const stored = (address: typeof old) =>
+      window.localStorage.getItem(
+        phoneDraftRowKey(
+          "traycer-gui-app:composer-drafts-by-task",
+          "user-1",
+          "drafts",
+          stampDraftKey("user-1", chatDraftKey(address)),
+        ),
+      );
+    const reopen = async () => {
+      await useComposerDraftStore.persist.rehydrate();
+      await withAccountStorageLock(() => undefined);
+      return renderBridgeHook({
+        chatId: current.chatId,
+        editorRef: { current: null },
+        editorReadyTick: 0,
+      });
+    };
+
+    try {
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(old, doc("before migration"), null);
+      await withAccountStorageLock(() => undefined);
+      const original = stored(old);
+      expect(original).toContain("before migration");
+
+      const opened = await reopen();
+      expect(opened.result.current.initialContent).toEqual(EMPTY_DOC);
+      act(() => {
+        opened.result.current.handleDocumentChange(
+          doc("new text"),
+          EMPTY_SELECTION,
+        );
+      });
+      opened.unmount();
+      await withAccountStorageLock(() => undefined);
+      expect(stored(current)).toContain("new text");
+      expect(stored(old)).toBe(original);
+
+      const edited = await reopen();
+      expect(edited.result.current.initialContent).toEqual(doc("new text"));
+      act(() => {
+        useComposerDraftStore.getState().clearDraft(current);
+      });
+      edited.unmount();
+      await withAccountStorageLock(() => undefined);
+      const cleared = await reopen();
+      expect(cleared.result.current.initialContent).toEqual(EMPTY_DOC);
+      expect(stored(current) ?? "").not.toContain("new text");
+      expect(stored(old)).toBe(original);
+    } finally {
+      locks.restore();
+    }
+  });
+
   it("applies a resetEpoch bump immediately when the handle is already ready (normal epoch-change path)", () => {
     const taskId = "task-1";
     const { handle, syncContent } = fakeHandle(true);
@@ -1445,6 +1532,34 @@ describe("useChatComposerDraft facts across chats", () => {
     );
     expect(b.result.current.draftHasText).toBe(true);
     expect(b.result.current.draftHasImages).toBe(false);
+  });
+});
+
+describe("several files picked at once into a box with no draft yet", () => {
+  it("attaches every one of them", async () => {
+    const put = okPut();
+    const { container } = render(
+      <ChatDraftWithAttachHarness chatId="task-first-pick" put={put} />,
+    );
+    const editor = editorOf(
+      await screen.findByRole("textbox", { name: "test" }),
+    );
+    const fileInput =
+      container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (fileInput === null) throw new Error("toolbar file picker missing");
+    const names = ["a.mp3", "b.m4a", "c.mov", "d.pdf"];
+
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.change(fileInput, {
+      target: { files: names.map((name) => new File([name], name)) },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("attaching-file").textContent).toBe("false");
+    });
+    const content = JSON.stringify(editor.getJSON());
+    expect(names.filter((name) => content.includes(name))).toEqual(names);
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(names.length));
   });
 });
 

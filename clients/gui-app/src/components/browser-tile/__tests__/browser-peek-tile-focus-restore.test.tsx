@@ -1,4 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
+import { presentLiveFrame } from "./browser-peek-tile-live-frame";
+
 import { getMobileAppPlatform, setMobileAppPlatform } from "@/lib/mobile-app";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
@@ -71,7 +73,7 @@ function peekSessions(): BrowserSessionsState {
     sessionId: PEEK_NODE.sessionId,
     tabId: PEEK_NODE.tabId,
     intent: { mode: "fit" },
-    applied: null,
+    applied: { width: 800, height: 600, dpr: 1 },
     revision: 1,
     source: "user",
     fitOwnerId: null,
@@ -225,8 +227,12 @@ function armThenRelease(): {
   readonly stream: FakeStreamSession;
   readonly ime: HTMLElement;
 } {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   renderTile();
   const stream = liveStream();
+  presentLiveFrame(stream);
+  focus.mockRestore();
+
   const ime = focusImeThroughOverlay();
   revokeArm(stream);
   reportViewport.mockClear();

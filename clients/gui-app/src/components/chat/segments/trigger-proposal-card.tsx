@@ -2,13 +2,14 @@ import type { ReactNode } from "react";
 import type { RenderProposalRequest } from "./request-shell";
 import { Zap } from "lucide-react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
-import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  DeferredTriggerProposalStamp,
+  TriggerProposalStamp,
+} from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
-
-function filterName(key: string): string {
-  const words = key === "levels" ? "level" : key.replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
+import { Button } from "@/components/ui/button";
+import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import { REQUEST_END_TARGET } from "./request-look";
 
 function renderTriggerStatus(status: string | null, name: string) {
   if (status === null) return null;
@@ -24,17 +25,35 @@ function renderTriggerStatus(status: string | null, name: string) {
   );
 }
 
+function proposalDetails(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  actions: ReactNode,
+) {
+  return "state" in proposal
+    ? {
+        dismissed: proposal.state === "dismissed",
+        scope: proposal.scopeKey,
+        readOnly: proposal.state === "waiting" || actions === null,
+      }
+    : {
+        dismissed: proposal.dismissed,
+        scope: proposal.scopeLabel,
+        readOnly: actions === null,
+      };
+}
+
 export function TriggerProposalCard(props: {
   readonly verdict?: string | null;
   readonly renderRequest?: RenderProposalRequest | undefined;
-  readonly proposal: TriggerProposalStamp;
+  readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
   readonly status: string | null;
   readonly actions: ReactNode;
 }) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
-  if (proposal.dismissed && props.renderRequest === undefined) return null;
+  const { dismissed, scope, readOnly } = proposalDetails(proposal, actions);
+  if (dismissed && props.renderRequest === undefined) return null;
   const name =
     connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId;
   const details = (
@@ -43,9 +62,7 @@ export function TriggerProposalCard(props: {
         <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
         <div className="min-w-0 flex-1 wrap-anywhere">
           <div className="font-medium">{name}</div>
-          <div className="text-ui-xs text-muted-foreground">
-            {proposal.scopeLabel}
-          </div>
+          <div className="text-ui-xs text-muted-foreground">{scope}</div>
         </div>
         {disconnected ? (
           <span className="text-ui-xs text-muted-foreground">
@@ -57,7 +74,7 @@ export function TriggerProposalCard(props: {
         <span className="rounded bg-foreground/6 px-2 py-1">{eventLabel}</span>
         {Object.entries(proposal.filters).map(([key, value]) => (
           <span key={key} className="min-w-0 rounded bg-foreground/6 px-2 py-1">
-            {filterName(key)} ·{" "}
+            {triggerParameterLabel(key)} ·{" "}
             {Array.isArray(value) ? value.join(", ") : String(value)}
           </span>
         ))}
@@ -66,11 +83,11 @@ export function TriggerProposalCard(props: {
   );
   const statusLine = renderTriggerStatus(status, name);
   if (props.renderRequest !== undefined) {
-    const verdict = proposal.dismissed ? "Dismissed" : (props.verdict ?? null);
+    const verdict = dismissed ? "Dismissed" : (props.verdict ?? null);
     return props.renderRequest({
       kind: "Trigger",
-      readOnly: actions === null,
-      subject: [name, proposal.scopeLabel, eventLabel].join(" · "),
+      readOnly,
+      subject: [name, scope, eventLabel].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (
@@ -112,5 +129,24 @@ export function TriggerProposalCard(props: {
         </div>
       ) : null}
     </div>
+  );
+}
+
+export function DeclineProposal(props: {
+  readonly focused: boolean;
+  readonly canPress: boolean;
+  readonly decline: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className={props.focused ? REQUEST_END_TARGET : undefined}
+      disabled={!props.canPress}
+      onClick={props.decline}
+    >
+      {props.focused ? "Dismiss" : "Not now"}
+    </Button>
   );
 }

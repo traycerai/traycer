@@ -1,6 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -21,6 +21,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import {
+  ChatDockWorkspaceControls,
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
@@ -30,6 +31,7 @@ import {
   SAMPLE_RESTORE,
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
+import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -47,6 +49,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A CHAT WHOSE STATED KIND IS AGENT, as its live tile draws it: the tile's own
@@ -132,6 +135,54 @@ const PENDING_APPROVAL: ChatApprovalState = chatApprovalStateSchema.parse({
   reason: null,
   reviewing: null,
 });
+
+/** The row the tile builds for its message box, over a worktree of the repo. */
+const WORKSPACE_CONTROLS = (
+  <ChatDockWorkspaceControls
+    hostWorkspaceSelector={
+      <HostWorkspaceSelector
+        disabled={false}
+        surface={{
+          kind: "chat",
+          hostId: HOST_ID,
+          epicId: EPIC_ID,
+          tabId: "view-tab",
+          ownerId: CHAT_ID,
+          binding: {
+            entries: [
+              {
+                workspacePath: "/repo/web-app",
+                mode: "worktree",
+                repoIdentifier: { owner: "acme", repo: "web-app" },
+                worktreePath: "/worktrees/web-app/fix-login",
+                branch: "fix/login",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+              },
+            ],
+          },
+          isOwnerActive: true,
+          hasActiveTurn: true,
+          ownerLabel: "Fix the login redirect",
+          inFlightWorktreeIntent: null,
+          failedWorktreePaths: [],
+          queueEdit: null,
+          missingWorktreePaths: [],
+          bindingResolved: true,
+          onBindingCommitted: null,
+          onMoveToHost: null,
+          readOnly: true,
+        }}
+      />
+    }
+    usageChip={null}
+  />
+);
 
 interface AgentChatProbe {
   ready: boolean;
@@ -245,7 +296,7 @@ function surfaceProps(
       onSubmitMessage: () => false,
       onSideChat: () => false,
       onSettingsChange: null,
-      workspaceControls: null,
+      workspaceControls: WORKSPACE_CONTROLS,
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
@@ -287,14 +338,20 @@ export function AgentChatReadOnlyFixture(): ReactElement {
   );
 }
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/agent-chat-read-only",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "agent-chat-read-only",
+    displayName: "Ada's MacBook Pro",
+    availability: "available",
+  },
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,

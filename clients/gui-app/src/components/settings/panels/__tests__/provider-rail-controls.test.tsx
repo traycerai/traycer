@@ -36,6 +36,7 @@ function Harness(props: {
           props.onViewChange(next);
         }}
         resultCount={props.resultCount}
+        statusFilter
       />
     </TooltipProvider>
   );
@@ -91,6 +92,22 @@ describe("<ProviderRailControls />", () => {
     renderControls({ initial: DEFAULT_PROVIDER_RAIL_VIEW, resultCount: 18 });
     expect(
       screen.queryByRole("button", { name: "Clear provider search" }),
+    ).toBeNull();
+  });
+
+  it("omits the enabled-state filter when all host rows are enabled", () => {
+    render(
+      <TooltipProvider>
+        <ProviderRailControls
+          view={DEFAULT_PROVIDER_RAIL_VIEW}
+          onViewChange={() => undefined}
+          resultCount={3}
+          statusFilter={false}
+        />
+      </TooltipProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /^Filter providers/ }),
     ).toBeNull();
   });
 

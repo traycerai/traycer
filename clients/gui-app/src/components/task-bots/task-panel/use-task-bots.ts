@@ -26,15 +26,23 @@ import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
-import { censusOf, taskArtifactIds } from "@/lib/bots-in-tasks";
+import {
+  censusOf,
+  taskArtifactIds,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
   type ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -52,6 +60,7 @@ import {
   summarizeTaskBots,
   taskAgentsOutsideBots,
   taskBotAgents,
+  summariesWithRow,
   taskChatRowOf,
   type ArchivedTaskBot,
   type BotGroup,
@@ -73,6 +82,35 @@ const rowsByChats = new WeakMap<
   {
     readonly starters: Readonly<Record<string, string>>;
     readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
+/** Each chat's row, the same one while the chat and the starters are. */
+const rowByChat = new WeakMap<
+  ChatProjection,
+  {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly row: TaskChatRow;
+  }
+>();
+/**
+ * The last rows read for each list of chat ids, which stays the same list
+ * until a chat comes or goes: a change to one chat replaces its row alone.
+ */
+const lastRowsByIds = new WeakMap<
+  readonly string[],
+  {
+    readonly byId: ChatsSlice["byId"];
+    readonly starters: Readonly<Record<string, string>>;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
+/** The last bots derived for each census, which a changed chat leaves as it is. */
+const lastSummariesByCensus = new WeakMap<
+  TaskChatCensus,
+  {
+    readonly rows: ReadonlyArray<TaskChatRow>;
+    readonly inputs: readonly unknown[];
+    readonly bots: ReadonlyArray<TaskBotSummary>;
   }
 >();
 const entitiesByRows = new WeakMap<
@@ -107,7 +145,7 @@ function sameNeedsYou(
  * Keeping an equal map per consumer would carry separate empty maps into
  * the first render with chats.
  */
-function useTaskNeedsYou(
+export function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
@@ -206,19 +244,141 @@ export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
     (state) => state.chatRecordStarters,
     EMPTY_CHAT_RECORD_STARTERS,
   );
-  return useMemo(() => {
-    const cached = rowsByChats.get(chats);
-    if (cached !== undefined && cached.starters === starters) {
-      return cached.rows;
-    }
-    const rows: TaskChatRow[] = [];
-    for (const id of chats.allIds) {
-      if (!Object.hasOwn(chats.byId, id)) continue;
-      rows.push(taskChatRowOf(chats.byId[id], starters));
-    }
-    rowsByChats.set(chats, { starters, rows });
-    return rows;
-  }, [chats, starters]);
+  return useMemo(() => taskChatRows(chats, starters), [chats, starters]);
+}
+
+/**
+ * A task's `chats` as rows, its starters read from `starters`: the same rows
+ * for the same slices, whoever reads them.
+ */
+export function taskChatRows(
+  chats: ChatsSlice,
+  starters: Readonly<Record<string, string>>,
+): ReadonlyArray<TaskChatRow> {
+  const cached = rowsByChats.get(chats);
+  if (cached !== undefined && cached.starters === starters) {
+    return cached.rows;
+  }
+  const { allIds, byId } = chats;
+  const last = lastRowsByIds.get(allIds);
+  const changed =
+    last !== undefined && last.starters === starters
+      ? changedRows(last.byId, byId)
+      : null;
+  const rows =
+    last === undefined || changed === null
+      ? allIds.flatMap((id) =>
+          Object.hasOwn(byId, id) ? [heldChatRow(byId[id], starters)] : [],
+        )
+      : rowsWithChanges(last.rows, changed, (id) =>
+          heldChatRow(byId[id], starters),
+        );
+  lastRowsByIds.set(allIds, { byId, starters, rows });
+  rowsByChats.set(chats, { starters, rows });
+  return rows;
+}
+
+function heldChatRow(
+  chat: ChatProjection,
+  starters: Readonly<Record<string, string>>,
+): TaskChatRow {
+  const held = rowByChat.get(chat);
+  if (held !== undefined && held.starters === starters) return held.row;
+  const row = taskChatRowOf(chat, starters);
+  rowByChat.set(chat, { starters, row });
+  return row;
+}
+
+/** `held` with the rows of `changed` read again; `held` itself if all read the same. */
+function rowsWithChanges(
+  held: ReadonlyArray<TaskChatRow>,
+  changed: ReadonlyArray<string>,
+  read: (id: string) => TaskChatRow,
+): ReadonlyArray<TaskChatRow> {
+  const ids = new Set(changed);
+  const rows = held.map((row) =>
+    ids.has(row.id) ? keepHeldValues(row, read(row.id)) : row,
+  );
+  if (rows.every((row, index) => row === held[index])) return held;
+  const sameEntities = rows.every((row, index) =>
+    sameFailureEntity(held[index], row),
+  );
+  const entities = entitiesByRows.get(held);
+  if (sameEntities && entities !== undefined)
+    entitiesByRows.set(rows, entities);
+  return rows;
+}
+
+/** Whether two rows of a chat are read for a failure alike, or both not at all. */
+function sameFailureEntity(left: TaskChatRow, right: TaskChatRow): boolean {
+  return (
+    left.hostId === right.hostId &&
+    (left.archivedAt === null) === (right.archivedAt === null)
+  );
+}
+
+/** How many changed chats are worth carrying over one by one. */
+const FEW_CHANGED_ROWS = 16;
+
+/**
+ * The task's bots, derived again only when a change can move more than a
+ * chat's own line: a new title replaces that chat's row in the last answer. A
+ * bot that reads as it did before stays the same object either way.
+ */
+function heldSummaries(
+  census: TaskChatCensus,
+  rows: ReadonlyArray<TaskChatRow>,
+  inputs: readonly unknown[],
+  derive: () => ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  const last = lastSummariesByCensus.get(census);
+  const sameInputs =
+    last !== undefined &&
+    inputs.every((input, index) => Object.is(input, last.inputs[index]));
+  const bots =
+    (sameInputs ? carriedSummaries(last.bots, last.rows, rows) : null) ??
+    keepHeldValues(last?.bots, derive());
+  lastSummariesByCensus.set(census, { rows, inputs, bots });
+  return bots;
+}
+
+function carriedSummaries(
+  bots: ReadonlyArray<TaskBotSummary>,
+  held: ReadonlyArray<TaskChatRow>,
+  rows: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<TaskBotSummary> | null {
+  if (held.length !== rows.length) return null;
+  const moved = rows.flatMap((row, index) =>
+    row === held[index] ? [] : [index],
+  );
+  if (moved.length > FEW_CHANGED_ROWS) return null;
+  let carried: ReadonlyArray<TaskBotSummary> | null = bots;
+  for (const index of moved) {
+    if (carried === null) return null;
+    carried = summariesWithRow(carried, held[index], rows[index]);
+  }
+  return carried;
+}
+
+/**
+ * What a reading of the open task's chats needs beside their rows: its
+ * artifacts, and the chats not checked yet. None of either before the task's
+ * session opens.
+ */
+export function useOpenTaskHoldings(): Pick<
+  OpenEpicState,
+  "artifacts" | "deletedArtifacts"
+> & { readonly uncheckedChatIds: ReadonlyArray<string> } {
+  const artifacts = useMaybeEpicStore(
+    (state) => state.artifacts,
+    EMPTY_PROJECTED_SLICES.artifacts,
+  );
+  const deletedArtifacts = useMaybeEpicStore(
+    (state) => state.deletedArtifacts,
+    EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  );
+  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  return { artifacts, deletedArtifacts, uncheckedChatIds };
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */
@@ -360,14 +520,20 @@ export function useOpenTaskBotSummaries(
         rows,
         [activity, census, epicId, failures, needsYou],
         () =>
-          writtenThreadsOnly(
-            summarizeTaskBots({
-              chats: rows,
-              census,
-              activity,
-              needsYou,
-              failures,
-            }),
+          heldSummaries(
+            census,
+            rows,
+            [activity, epicId, failures, needsYou],
+            () =>
+              writtenThreadsOnly(
+                summarizeTaskBots({
+                  chats: rows,
+                  census,
+                  activity,
+                  needsYou,
+                  failures,
+                }),
+              ),
           ),
       ),
     [activity, census, epicId, failures, needsYou, rows],
@@ -490,15 +656,8 @@ export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
-  const artifacts = useMaybeEpicStore(
-    (state) => state.artifacts,
-    EMPTY_PROJECTED_SLICES.artifacts,
-  );
-  const deletedArtifacts = useMaybeEpicStore(
-    (state) => state.deletedArtifacts,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts,
-  );
-  const uncheckedChatIds = useMaybeEpicStore(uncheckedTaskChatIds, NO_CHAT_IDS);
+  const { artifacts, deletedArtifacts, uncheckedChatIds } =
+    useOpenTaskHoldings();
   return useMemo(
     () =>
       enabled

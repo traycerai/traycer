@@ -58,6 +58,7 @@ function openTask(): void {
 
 function draft(): ChatDraft {
   return {
+    botHostId: undefined,
     windowId: "window-1",
     id: DRAFT_ID,
     chatId: "draft-chat",
@@ -72,12 +73,14 @@ function draft(): ChatDraft {
     thread: null,
     fork: null,
     anchorTitle: null,
+    anchorText: null,
     content: { type: "doc", content: [{ type: "paragraph" }] },
     selection: null,
     browserAnnotations: [],
     crops: [],
     files: [],
     settings: null,
+    workspace: null,
     overrides: {},
     overrideMask: {
       harnessId: false,

@@ -218,10 +218,6 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     try {
-      const search = await screen.findByRole("searchbox", {
-        name: "Search connectors",
-      });
-      await userEvent.type(search, "no-such-connector");
       await waitFor(() => {
         expect(
           harness.cloudRequests.some(
@@ -234,7 +230,14 @@ describe("The MCP servers page", () => {
       });
       expect(screen.queryByText("No matches", { exact: true })).toBeNull();
 
+      expect(
+        screen.queryByRole("searchbox", { name: "Search connectors" }),
+      ).toBeNull();
       releaseServices();
+      const search = await screen.findByRole("searchbox", {
+        name: "Search connectors",
+      });
+      await userEvent.type(search, "no-such-connector");
       expect(
         await screen.findByText("No matches", { exact: true }),
       ).toBeTruthy();
@@ -609,6 +612,65 @@ describe("The MCP servers page", () => {
     expect(
       await screen.findByText("http · disabled · no provider uses it"),
     ).toBeTruthy();
+  });
+
+  it("removes a server that was switched off with only the server DELETE, after the switch's PATCH and item DELETE", async () => {
+    negotiateMethods(ALL_METHODS);
+    let enabled = true;
+    let removed = false;
+    const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () =>
+          removed
+            ? []
+            : [
+                declaredServer({
+                  serverId: "srv-1",
+                  name: "github",
+                  item: enabled ? item : null,
+                }),
+              ],
+        hostServers: [],
+      }),
+      "environment.configuration.items.delete": () => {
+        enabled = false;
+        return { outcome: "saved", revision: null };
+      },
+      "environment.configuration.mcpServers.delete": () => {
+        removed = true;
+        return { outcome: "saved", reason: null };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText("Enabled · http · all providers");
+    const fetchStart = harness.cloudRequests.length;
+
+    await userEvent.click(screen.getByRole("switch", { name: "github" }));
+    expect(
+      await screen.findByText("http · disabled · no provider uses it"),
+    ).toBeTruthy();
+    await openRemoveForGithub();
+    const remove = within(await screen.findByRole("dialog")).getByRole(
+      "button",
+      { name: "Remove server" },
+    );
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    await userEvent.click(remove);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "github" })).toBeNull(),
+    );
+    expect(
+      authnWritesSince(harness, fetchStart).map(({ method, path }) => [
+        method,
+        path,
+      ]),
+    ).toEqual([
+      ["PATCH", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+      ["DELETE", "/api/v3/environments/env-a/items/mcp_server"],
+      ["DELETE", "/api/v3/environments/env-a/mcp-servers/srv-1"],
+    ]);
   });
 
   it("keeps the server enabled when authn refuses its revision-guarded item DELETE", async () => {
@@ -1486,13 +1548,22 @@ describe("The MCP servers page", () => {
       });
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
+      const previews = () =>
+        harness.cloudRequests
+          .map((request) => new URL(request.url))
+          .filter((url) => url.pathname.endsWith("/secrets"));
+      await screen.findByRole("button", { name: "Remove github" });
+      expect(previews()).toHaveLength(0);
       await openRemoveForGithub();
       const dialog = await screen.findByRole("dialog");
 
       expect(within(dialog).getByText("Remove github?")).toBeTruthy();
       for (const line of lines) {
-        expect(within(dialog).getByText(line)).toBeTruthy();
+        expect(await within(dialog).findByText(line)).toBeTruthy();
       }
+      expect(previews().map((url) => url.searchParams.get("secretId"))).toEqual(
+        credential.kind === "none" ? [] : ["sec-1"],
+      );
       expect(within(dialog).queryByText(/Its secret/) === null).toBe(
         credential.kind === "none",
       );
@@ -1501,6 +1572,46 @@ describe("The MCP servers page", () => {
       ).toHaveLength(0);
     },
   );
+
+  it("blocks removal until a failed credential preview is retried", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(personalPoolSource(), {
+      ...handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "github",
+            credential: {
+              kind: "secret",
+              secretId: "sec-1",
+              secretName: null,
+              owned: false,
+            },
+          }),
+        ],
+        hostServers: [],
+      }),
+      "environment.secrets.list": () => ({
+        secrets: [OWNED_MCP_SECRET],
+        removed: [],
+      }),
+    });
+    const key = "GET /api/v3/environments/env-personal/secrets";
+    harness.cloudResponses.set(key, () => ({ status: 500, text: "{}" }));
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await openRemoveForGithub();
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByText("Couldn't check this connector's credential.");
+    const remove = dialog.getByRole("button", { name: "Remove server" });
+    expect(remove).toHaveProperty("disabled", true);
+    harness.cloudResponses.delete(key);
+    await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+    await dialog.findByText(/was added with this server/);
+    expect(remove).toHaveProperty("disabled", false);
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.delete"),
+    ).toHaveLength(0);
+  });
 
   it("removes an owned credential with its server id and no separate secret delete", async () => {
     negotiateMethods(ALL_METHODS);
@@ -1530,7 +1641,7 @@ describe("The MCP servers page", () => {
     await openRemoveForGithub();
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(
+      await within(dialog).findByText(
         "Its secret, MCP_SRV1_GitHub token, was added with this server and is deleted with it.",
       ),
     ).toBeTruthy();

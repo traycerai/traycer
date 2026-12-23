@@ -88,8 +88,11 @@ import {
   listEpicCollaboratorsResponseSchemaPre11,
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
+  getTaskContextsResponseSchemaPre16,
+  getTaskContextsResponseSchemaPre17,
   listTasksRequestSchema,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre112,
   prepareArtifactImageRequestSchema,
   prepareArtifactImageResponseSchema,
   removeEpicRepoRequestSchema,
@@ -108,6 +111,7 @@ import {
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
   reparentChatRequestSchema,
+  reparentChatRequestSchemaV10,
   reparentChatResponseSchema,
   replyToCommentThreadRequestSchema,
   replyToCommentThreadRequestSchemaPreHtml,
@@ -177,7 +181,9 @@ import {
   listCloudChatsResponseV13Schema,
   listCloudChatsResponseV14Schema,
   listCloudChatsResponseV15Schema,
+  listCloudChatsResponseV16Schema,
   resolveCloudChatHeadResponseV13Schema,
+  setCloudChatVisibilityResponseV12Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   listChatPublicationTargetsRequestSchema,
@@ -261,6 +267,10 @@ import {
   keptFilesRestoreResponseSchema,
 } from "@traycer/protocol/host/epic/kept-files";
 import {
+  refusedChangesDismissRequestSchema,
+  refusedChangesDismissResponseSchema,
+} from "@traycer/protocol/host/epic/refused-changes";
+import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-attachment";
@@ -273,6 +283,7 @@ import {
 import {
   localHistoryReadRequestSchema,
   localHistoryReadResponseSchema,
+  localHistoryReadResponseSchemaPre11,
 } from "@traycer/protocol/host/epic/local-history";
 
 // The History page. The line starts at 1.11, the minor every peer that passes
@@ -281,7 +292,24 @@ export const epicListTasksV111 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 11 } as const,
   requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchemaPre112,
+});
+
+export const epicListTasksV112 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: listTasksRequestSchema,
   responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListTasksV111,
+  typeof epicListTasksV112
+>({
+  from: epicListTasksV111.schemaVersion,
+  to: epicListTasksV112.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Personal cloud preference. Optional/non-floor so clients retain the released
@@ -361,7 +389,45 @@ export const epicGetTaskContextsV15 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 5 } as const,
   requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre16,
+});
+
+// `@1.6` adds the `ownerEnvironmentIdByTaskId` sibling map beside the frozen
+// `tasks` record so context-resolved tasks carry authoritative ownership.
+export const epicGetTaskContextsV16 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchemaPre17,
+});
+
+// `@1.7` adds `syncPendingTaskIds`: the found tasks whose first upload from the
+// answering computer has not finished.
+export const epicGetTaskContextsV17 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: getTaskContextsRequestSchema,
   responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicGetTaskContextsV15,
+  typeof epicGetTaskContextsV16
+>({
+  from: epicGetTaskContextsV15.schemaVersion,
+  to: epicGetTaskContextsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicGetTaskContextsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicGetTaskContextsV16,
+  typeof epicGetTaskContextsV17
+>({
+  from: epicGetTaskContextsV16.schemaVersion,
+  to: epicGetTaskContextsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // `epic.create@1.0` - host-side entry point for the CloudData epic create
@@ -900,8 +966,26 @@ export const epicDeleteChatUpgradeV11ToV12 = defineUpgradePath<
 export const epicReparentChatV10 = defineRpcContract({
   method: "epic.reparentChat",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: reparentChatRequestSchemaV10,
+  responseSchema: reparentChatResponseSchema,
+});
+
+// Older hosts must never interpret promotion as a generic parent clear.
+export const epicReparentChatV11 = defineRpcContract({
+  method: "epic.reparentChat",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: reparentChatRequestSchema,
   responseSchema: reparentChatResponseSchema,
+});
+
+export const epicReparentChatUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReparentChatV10,
+  typeof epicReparentChatV11
+>({
+  from: epicReparentChatV10.schemaVersion,
+  to: epicReparentChatV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Optional (non-floor) capability: durable host-backed archive toggle for a
@@ -1002,7 +1086,24 @@ export const epicLocalHistoryReadV10 = defineRpcContract({
   method: "epic.localHistory.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: localHistoryReadRequestSchema,
+  responseSchema: localHistoryReadResponseSchemaPre11,
+});
+
+export const epicLocalHistoryReadV11 = defineRpcContract({
+  method: "epic.localHistory.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: localHistoryReadRequestSchema,
   responseSchema: localHistoryReadResponseSchema,
+});
+
+export const epicLocalHistoryReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicLocalHistoryReadV10,
+  typeof epicLocalHistoryReadV11
+>({
+  from: epicLocalHistoryReadV10.schemaVersion,
+  to: epicLocalHistoryReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicPrepareArtifactImageV10 = defineRpcContract({
@@ -1480,6 +1581,30 @@ export const epicListCloudChatsUpgradeV14ToV15 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// `@1.6` adds `ownVisibility` to each row and the viewer's `sharingDefault`
+// beside them, optional keys a `@1.5` peer's schema strips. Request unchanged.
+export const epicListCloudChatsV16 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV16Schema,
+});
+
+/**
+ * A `@1.5` peer's answer does not say what each chat chose for itself or what
+ * the viewer's default is, so it upgrades with `ownVisibility` and
+ * `sharingDefault` ABSENT: a server that does not say.
+ */
+export const epicListCloudChatsUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicListCloudChatsV15,
+  typeof epicListCloudChatsV16
+>({
+  from: epicListCloudChatsV15.schemaVersion,
+  to: epicListCloudChatsV16.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -1546,6 +1671,32 @@ export const epicSetCloudChatVisibilityV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: setCloudChatVisibilityRequestSchema,
   responseSchema: setCloudChatVisibilityResponseSchema,
+});
+
+// `@1.2` answers the flipped chat as a `@1.5` list row and adds
+// `changedChats`, every chat whose effective visibility the flip moved (a
+// private bot takes its threads and workers with it). A `@1.1` peer's schema
+// strips both. Request unchanged.
+export const epicSetCloudChatVisibilityV12 = defineRpcContract({
+  method: "epic.setCloudChatVisibility",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: setCloudChatVisibilityRequestSchema,
+  responseSchema: setCloudChatVisibilityResponseV12Schema,
+});
+
+/**
+ * A `@1.1` host's answer upgrades with `changedChats` ABSENT, a host that
+ * does not report what else moved, and with the `chat` row's newer keys
+ * absent.
+ */
+export const epicSetCloudChatVisibilityUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicSetCloudChatVisibilityV11,
+  typeof epicSetCloudChatVisibilityV12
+>({
+  from: epicSetCloudChatVisibilityV11.schemaVersion,
+  to: epicSetCloudChatVisibilityV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicSetChatSharingDefaultV10 = defineRpcContract({
@@ -2008,6 +2159,13 @@ export const epicKeptFilesRemoveV10 = defineRpcContract({
   responseSchema: keptFilesRemoveResponseSchema,
 });
 
+export const epicRefusedChangesDismissV10 = defineRpcContract({
+  method: "epic.refusedChanges.dismiss",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: refusedChangesDismissRequestSchema,
+  responseSchema: refusedChangesDismissResponseSchema,
+});
+
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({
   method: "epic.artifactVersionSettings.get",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -2077,6 +2235,27 @@ export const epicContinueSubagentV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: continueSubagentRequestSchema,
   responseSchema: continueSubagentResponseSchema,
+});
+
+// `epic.continueSubagent@1.1` adds Antigravity CLI subagents (forked first so
+// the original child session is never modified) with the same wire request and
+// response schemas as 1.0. Clients gate the control on @1.1 for Antigravity
+// cards so a 1.0 host is never asked to continue one.
+export const epicContinueSubagentV11 = defineRpcContract({
+  method: "epic.continueSubagent",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: continueSubagentRequestSchema,
+  responseSchema: continueSubagentResponseSchema,
+});
+
+export const epicContinueSubagentUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicContinueSubagentV10,
+  typeof epicContinueSubagentV11
+>({
+  from: epicContinueSubagentV10.schemaVersion,
+  to: epicContinueSubagentV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export {
@@ -2238,6 +2417,21 @@ export const epicCreateChatUpgradeV17ToV18 = defineUpgradePath<
 >({
   from: epicCreateChatV17.schemaVersion,
   to: epicCreateChatV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+export const epicCreateChatV19 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: createChatRequestSchemaV18,
+  responseSchema: createChatResponseSchemaV18,
+});
+export const epicCreateChatUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicCreateChatV18,
+  typeof epicCreateChatV19
+>({
+  from: epicCreateChatV18.schemaVersion,
+  to: epicCreateChatV19.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

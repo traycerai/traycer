@@ -23,6 +23,7 @@ import type {
 } from "@traycer-clients/shared/environment/host-overrides";
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
+import { envOverrideVarNameForHarness } from "@traycer/protocol/host/environment/env-override-key";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -58,6 +59,10 @@ import {
   writeLocksScope,
 } from "./use-host-form-scope";
 import { projectEnvItemsForHost } from "./use-host-live-readiness";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -376,13 +381,12 @@ function stripPrefix(key: string, prefix: string): string {
 
 function HostInheritedEnvRow(props: {
   readonly varName: string;
-  readonly fullKey: string;
   readonly providerId: ProviderId;
-  readonly providerName: string;
   readonly hostDisplayName: string;
   readonly environmentName: string;
   readonly overrideRow: HostOverrideRow | null;
   readonly effectiveValue: string;
+  readonly environmentValue: string;
   readonly currentValue: string;
   readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
@@ -410,11 +414,11 @@ function HostInheritedEnvRow(props: {
       data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5",
-        overrideRow !== null && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
+        overrideRow !== null && "pl-5",
       )}
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -439,12 +443,13 @@ function HostInheritedEnvRow(props: {
             }
           }}
         />
-        <div className="flex items-center gap-1.5">
+        <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
             <>
               <Button
                 type="button"
                 size="sm"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -452,7 +457,9 @@ function HostInheritedEnvRow(props: {
                 }}
               >
                 {props.saving ? <MutedAgentSpinner /> : null}
-                Save
+                <span className="truncate">
+                  Save for {props.hostDisplayName}
+                </span>
               </Button>
               <SaveAndNextButton
                 field={field}
@@ -467,24 +474,25 @@ function HostInheritedEnvRow(props: {
         </div>
       </div>
       <HostOverrideWriteNotice failure={props.failure} />
-      {overrideRow !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span data-host-override-only-tag="">
-            {props.providerName} on {props.hostDisplayName} only
-          </span>
-          {canEdit ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => props.onReset(overrideRow.revision)}
-            >
-              Use {props.environmentName}&apos;s value
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <HostValueSource
+          kind={overrideRow === null ? "inherited" : "overridden"}
+          environmentName={props.environmentName}
+          className={undefined}
+        />
+        {canEdit && overrideRow !== null ? (
+          <UseDefaultButton
+            hostName={props.hostDisplayName}
+            environmentName={props.environmentName}
+            settingName={props.varName}
+            current={{ text: effectiveValue, mono: true }}
+            fallback={{ text: props.environmentValue, mono: true }}
+            confirmLabel={`Use ${props.environmentName}’s value on ${props.hostDisplayName}`}
+            disabled={pending}
+            onConfirm={() => props.onReset(overrideRow.revision)}
+          />
+        ) : null}
+      </div>
     </li>
   );
 }
@@ -493,7 +501,6 @@ function HostAddedEnvRow(props: {
   readonly varName: string;
   readonly row: HostOverrideRow;
   readonly providerId: ProviderId;
-  readonly providerName: string;
   readonly hostDisplayName: string;
   readonly effectiveValue: string;
   readonly currentValue: string;
@@ -522,9 +529,9 @@ function HostAddedEnvRow(props: {
     <li
       data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex flex-col gap-1.5 py-2.5 pr-3 pl-4"
+      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -549,12 +556,13 @@ function HostAddedEnvRow(props: {
             }
           }}
         />
-        <div className="flex items-center gap-1.5">
+        <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
             <>
               <Button
                 type="button"
                 size="sm"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -562,7 +570,9 @@ function HostAddedEnvRow(props: {
                 }}
               >
                 {props.saving ? <MutedAgentSpinner /> : null}
-                Save
+                <span className="truncate">
+                  Save for {props.hostDisplayName}
+                </span>
               </Button>
               <SaveAndNextButton
                 field={field}
@@ -578,9 +588,11 @@ function HostAddedEnvRow(props: {
       </div>
       <HostOverrideWriteNotice failure={props.failure} />
       <div className="flex flex-wrap items-center gap-2">
-        <span data-host-override-only-tag="">
-          {props.providerName} on {props.hostDisplayName} only
-        </span>
+        <HostValueSource
+          kind="host-only"
+          environmentName=""
+          className={undefined}
+        />
         {canEdit ? (
           <Button
             type="button"
@@ -607,6 +619,17 @@ export interface HostOverrideDraft {
 export type HostOverrideDrafts = Readonly<
   Partial<Record<string, HostOverrideDraft>>
 >;
+
+function inheritedEnvVarName(
+  itemKey: string,
+  harnessId: string,
+  prefix: string,
+): string {
+  return (
+    envOverrideVarNameForHarness(itemKey, harnessId) ??
+    stripPrefix(itemKey, prefix)
+  );
+}
 
 export function HostEnvSegment(props: {
   readonly environmentId: string;
@@ -713,7 +736,7 @@ export function HostEnvSegment(props: {
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
   const lastFocusedSignatureRef = useRef<string | null>(null);
   const targetFocusName =
-    focusKey === null ? null : stripPrefix(focusKey, prefix);
+    focusKey === null ? null : inheritedEnvVarName(focusKey, harnessId, prefix);
 
   useEffect(() => {
     if (targetFocusName === null) {
@@ -958,28 +981,28 @@ export function HostEnvSegment(props: {
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-border/60">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
           <span>Name</span>
           <span>Value</span>
-          <span className="sr-only">Actions</span>
         </div>
 
         {totalCount === 0 && !adding ? (
-          <p className="px-3 py-4 text-ui-xs text-muted-foreground">
+          <p className="px-4 py-4 text-ui-xs text-muted-foreground">
             No variables for {providerName}.
           </p>
         ) : null}
 
-        <ul className="divide-y divide-border/60">
+        <ul className="divide-y divide-border/50">
           {envRows.map((item) => {
-            const varName = stripPrefix(item.key, prefix);
-            const overrideRow = overrideByKey.get(item.key) ?? null;
+            const varName = inheritedEnvVarName(item.key, harnessId, prefix);
+            const canonicalKey = `${prefix}${varName}`;
+            const overrideRow = overrideByKey.get(canonicalKey) ?? null;
             const effectiveValue =
               overrideRow !== null
                 ? readTextValue(overrideRow.value)
                 : readTextValue(item.value);
-            const draftKey = `env_override:${item.key}`;
+            const draftKey = `env_override:${canonicalKey}`;
             const effective = {
               value: effectiveValue,
               revision: overrideRow?.revision ?? null,
@@ -987,15 +1010,14 @@ export function HostEnvSegment(props: {
             const draft = drafts[draftKey] ?? effective;
             return (
               <HostInheritedEnvRow
-                key={item.key}
+                key={canonicalKey}
                 varName={varName}
-                fullKey={item.key}
                 providerId={providerId}
-                providerName={providerName}
                 hostDisplayName={hostDisplayName}
                 environmentName={environmentName}
                 overrideRow={overrideRow}
                 effectiveValue={effectiveValue}
+                environmentValue={readTextValue(item.value)}
                 currentValue={draft.value}
                 savedHostLabel={savedLabelFor(draftKey)}
                 failure={failures[draftKey] ?? null}
@@ -1009,7 +1031,7 @@ export function HostEnvSegment(props: {
                 onSave={(action) =>
                   saveOverride({
                     kind: "env_override",
-                    fullKey: item.key,
+                    fullKey: canonicalKey,
                     varName,
                     ...draft,
                     issueKey: draftKey,
@@ -1018,7 +1040,7 @@ export function HostEnvSegment(props: {
                   })
                 }
                 onReset={(revision) => {
-                  void removeOverride("env_override", item.key, revision);
+                  void removeOverride("env_override", canonicalKey, revision);
                 }}
               />
             );
@@ -1039,7 +1061,6 @@ export function HostEnvSegment(props: {
                 varName={varName}
                 row={row}
                 providerId={providerId}
-                providerName={providerName}
                 hostDisplayName={hostDisplayName}
                 effectiveValue={effectiveValue}
                 currentValue={draft.value}
@@ -1076,8 +1097,8 @@ export function HostEnvSegment(props: {
         </ul>
 
         {adding ? (
-          <div className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
-            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+          <div className="flex flex-col gap-1.5 border-t border-border/50 px-4 py-2.5">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_fit-content(40%)] items-center gap-2">
               <Input
                 ref={addNameRef}
                 value={newName}
@@ -1151,7 +1172,7 @@ export function HostEnvSegment(props: {
             <HostOverrideWriteNotice failure={failures["add"] ?? null} />
           </div>
         ) : (
-          <div className="border-t border-border/60 px-3 py-2">
+          <div className="border-t border-border/50 px-4 py-2">
             <Button
               type="button"
               variant="outline"

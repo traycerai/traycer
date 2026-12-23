@@ -33,6 +33,10 @@ import {
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   useComposerDropScope,
   useComposerDropScopeTarget,
@@ -132,7 +136,6 @@ const attachmentMocks = vi.hoisted(() => {
     // returning a fresh object each render re-runs that effect forever.
     epicFetcher: { scopeKey: "test-epic-scope", fetch },
     chatFetcher: { scopeKey: "test-chat-scope", fetch },
-    hasBytes: vi.fn(() => true),
     readChatBytes: vi.fn(
       (_hash: string): Promise<Uint8Array<ArrayBuffer> | null> =>
         Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -151,30 +154,17 @@ const fileDropMocks = vi.hoisted(() => ({
 }));
 /** This renderer's own host id: `null` is the real answer with no host runtime. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
-const openEpicHandleMocks = vi.hoisted(() => {
-  const hasAttachmentBytes = vi.fn((_hash: string) => false);
-  const readAttachmentBytes = vi.fn(
-    (_hash: string, _signal: AbortSignal): Promise<Uint8Array | null> =>
-      Promise.resolve(null),
-  );
-  return {
-    hasAttachmentBytes,
-    readAttachmentBytes,
-    /** A real open task's session, which wins over `handle` while set. */
-    warm: null as OpenEpicStoreHandle | null,
-    handle: null as {
-      store: {
-        getState: () => {
-          hasAttachmentBytes: (hash: string) => boolean;
-          readAttachmentBytes: (
-            hash: string,
-            signal: AbortSignal,
-          ) => Promise<Uint8Array | null>;
-        };
+const openEpicHandleMocks = vi.hoisted(() => ({
+  /** A real open task's session, which wins over `handle` while set. */
+  warm: null as OpenEpicStoreHandle | null,
+  handle: null as {
+    store: {
+      getState: () => {
+        chats: { byId: Record<string, never>; allIds: string[] };
       };
-    } | null,
-  };
-});
+    };
+  } | null,
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: reportableErrorToastMock,
@@ -271,8 +261,9 @@ vi.mock("@/hooks/host/use-host-query", async () => {
 // The same-task peer's title, which a case may set to a reserved one.
 const selectorMocks = vi.hoisted(() => ({ localTitle: "Review Agent" }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  // Read from the open task's session, as a name's drag reads its chat.
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentReference: (artifactId: string | null) => {
     if (artifactId === "agent-sender-1") {
       return {
@@ -303,7 +294,7 @@ const peerMocks = vi.hoisted(() => ({
       agentId: string;
       hostId: string;
       title: string | null;
-      surface: "gui";
+      surface: "gui" | "tui";
       bot: { botId: string; title: string } | null;
     } | null
   >,
@@ -348,7 +339,6 @@ vi.mock(
     return {
       ...actual,
       useEpicImageFetcher: () => attachmentMocks.epicFetcher,
-      useEpicAttachmentBytesPresence: () => attachmentMocks.hasBytes,
     };
   },
 );
@@ -485,8 +475,6 @@ describe("<UserMessageBody /> agent messages", () => {
     attachmentMocks.fetch.mockImplementation((_hash, _signal) =>
       Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mediaType: null }),
     );
-    attachmentMocks.hasBytes.mockReset();
-    attachmentMocks.hasBytes.mockReturnValue(true);
     attachmentMocks.readChatBytes.mockReset();
     attachmentMocks.readChatBytes.mockImplementation((_hash) =>
       Promise.resolve(new Uint8Array([1, 2, 3])),
@@ -1333,7 +1321,6 @@ describe("<UserMessageBody /> agent messages", () => {
       },
     });
 
-    expect(attachmentMocks.hasBytes).toHaveBeenCalledWith("same-epic-hash");
     const readySend = screen.getByRole("button", { name: "Send edit" });
     expect(readySend.getAttribute("disabled")).toBeNull();
     fireEvent.click(readySend);
@@ -1560,6 +1547,87 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(state.requestsByChatId[key]?.target).toEqual({
       kind: "receipt",
       messageId: message.id,
+    });
+  });
+
+  describe("the sender's name as a drag source", () => {
+    const SENDER = "agent-sender-1";
+
+    afterEach(() => {
+      openEpicHandleMocks.warm = null;
+      coolAllEpics();
+      peerMocks.byId = {};
+    });
+
+    /** The card in a chat tab of the task, which holds the sender's chat. */
+    function renderInTab(message: ChatMessageModel) {
+      warmEpic("epic-1", [chatProjection(SENDER, { hostId: "host-1" })]);
+      openEpicHandleMocks.warm = __getOpenEpicRegistryForTests().peek("epic-1");
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          <EpicViewTabContext value="view-tab">
+            <UserMessageBody actions={null} message={message} />
+          </EpicViewTabContext>
+        </DragSurface>,
+      );
+      return onDrag;
+    }
+
+    it.each([
+      {
+        sender: "a chat sender",
+        surface: "gui" as const,
+        place: "at the card that sent it",
+        jump: { kind: "receipt", messageId: "message-1" },
+      },
+      {
+        sender: "a terminal sender",
+        surface: "tui" as const,
+        place: "with no place in it",
+        jump: undefined,
+      },
+    ])("drags $sender's tile $place", ({ surface, jump }) => {
+      peerMocks.byId[SENDER] = {
+        epicId: "epic-1",
+        agentId: SENDER,
+        hostId: "host-1",
+        title: "Review Agent",
+        surface,
+        bot: null,
+      };
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      dragWithMouse(
+        screen.getByRole("button", { name: "Review Agent" }),
+        document.body,
+      );
+
+      expect(onDrag.mock.calls).toMatchObject([
+        [
+          {
+            kind: "sidebar-node",
+            epicId: "epic-1",
+            viewTabId: "view-tab",
+            hostId: "host-1",
+            nodeId: SENDER,
+            chatRow: true,
+            rowKind: null,
+            jump,
+          },
+        ],
+      ]);
+      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("opens the chat on a click and leaves the card folded", () => {
+      const onDrag = renderInTab(agentMessage("Investigate this failure."));
+
+      fireEvent.click(screen.getByRole("button", { name: "Review Agent" }));
+
+      expect(tileNavigationMocks.openTile).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();
+      expect(onDrag).not.toHaveBeenCalled();
     });
   });
 
@@ -3300,8 +3368,6 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     openEpicHandleMocks.handle = {
       store: createStore(() => ({
         chats: { byId: {}, allIds: [] },
-        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
-        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
       })),
     };
   });

@@ -176,12 +176,6 @@ function buildParkableEpicHandle(epicId: string, dirty: boolean) {
   return {
     handle: {
       ...base,
-      get doc() {
-        return base.doc;
-      },
-      get awareness() {
-        return base.awareness;
-      },
       get store() {
         return base.store;
       },
@@ -335,10 +329,9 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-/** An outbound frame these tests read; `attention` and `retryHistoryBackfill` carry no action id. */
-type ChatOwnerFrame = Exclude<
+type ChatOwnerFrame = Extract<
   ChatSubscribeClientFrame,
-  { readonly kind: "attention" } | { readonly kind: "retryHistoryBackfill" }
+  { readonly clientActionId: string } | { readonly kind: "ping" }
 >;
 
 /**
@@ -371,12 +364,8 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (
-            frame.kind !== "attention" &&
-            frame.kind !== "retryHistoryBackfill"
-          ) {
+          if ("clientActionId" in frame || frame.kind === "ping")
             sent.push(frame);
-          }
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,

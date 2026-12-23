@@ -86,6 +86,7 @@ const {
   resolveTabIdForEpic,
   useDraggableSpy,
   setNodeRefSpy,
+  pointerDownSpy,
 } = vi.hoisted(() => ({
   openTile: vi.fn(),
   resolveTargetTabForEpic: vi.fn(() => "tab-for-open-epic"),
@@ -107,6 +108,8 @@ const {
   // assert the drag surface is actually attached to the rendered button (not
   // just that `useDraggable` was called with the right input).
   setNodeRefSpy: vi.fn<(element: HTMLElement | null) => void>(),
+  // The listener dnd-kit starts a drag from, to assert it reaches the button.
+  pointerDownSpy: vi.fn(),
 }));
 
 // `useEpicCanvasStore` is used as a selector hook by the chip's drag source, so
@@ -138,11 +141,7 @@ vi.mock("@dnd-kit/core", () => ({
   useDraggable: (args: { id: string; disabled: boolean; data: unknown }) => {
     useDraggableSpy(args);
     return {
-      // A marker attribute the chip spreads onto its button - lets a test assert
-      // the drag surface is wired to the DOM (a broken `ref`/spread would drop
-      // it) rather than only asserting the `useDraggable` input.
-      attributes: { "data-dnd-attached": "true" },
-      listeners: {},
+      listeners: { onPointerDown: pointerDownSpy },
       setNodeRef: setNodeRefSpy,
       isDragging: false,
     };
@@ -214,6 +213,7 @@ beforeEach(() => {
   openOrFocusEpicIntent.mockClear();
   useDraggableSpy.mockClear();
   setNodeRefSpy.mockClear();
+  pointerDownSpy.mockClear();
 });
 
 afterEach(() => {
@@ -451,9 +451,9 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
       },
     });
     // The drag surface is actually attached to the rendered button (ref +
-    // attributes), not merely requested from `useDraggable`.
-    const button = screen.getByRole("button", { name: "Spec One" });
-    expect(button.getAttribute("data-dnd-attached")).toBe("true");
+    // listeners), not merely requested from `useDraggable`.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Spec One" }));
+    expect(pointerDownSpy).toHaveBeenCalledOnce();
     expect(setNodeRefSpy).toHaveBeenCalled();
     expect(
       setNodeRefSpy.mock.calls.some(
@@ -489,8 +489,8 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
         hostId: "active-host-1",
       },
     });
-    const button = screen.getByRole("button", { name: "Ticket One" });
-    expect(button.getAttribute("data-dnd-attached")).toBe("true");
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Ticket One" }));
+    expect(pointerDownSpy).toHaveBeenCalledOnce();
     expect(setNodeRefSpy).toHaveBeenCalled();
   });
 
@@ -506,8 +506,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
 
     // A click-only chip never touches the canvas store or dnd-kit.
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Ticket Nine" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
     // Click semantics are unchanged - it still navigates.
     clickRef("Ticket Nine");
     expect(navigateToTabIntent).toHaveBeenCalledTimes(1);
@@ -537,8 +535,6 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     );
 
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Chat One" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
     // Click still opens the same-epic chat tile.
     clickRef("Chat One");
     expect(openTile).toHaveBeenCalledTimes(1);
@@ -552,8 +548,7 @@ describe("same-epic spec/ticket chips are canvas drag sources", () => {
     );
 
     expect(useDraggableSpy).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Some Epic" });
-    expect(button.getAttribute("data-dnd-attached")).toBeNull();
+    expect(screen.getByRole("button", { name: "Some Epic" })).toBeTruthy();
   });
 });
 

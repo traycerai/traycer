@@ -469,14 +469,27 @@ export async function rereadEpicTitlesFromHost(
 }
 
 /**
- * Whether `filters` ask for a server-side organization filter (labels or task
- * kind). Such lists use `organization.history`, and a label catalog or
- * task-label change alters which rows belong on every page.
+ * Whether `filters` ask for a server-side organization filter (labels, task
+ * kind, or environment). Such lists route through `organization.history`,
+ * suppress unprovable local rows, and reset retained pages on refresh.
  */
 export function hasOrganizationFilters(
   filters: CloudTaskFilters | null,
 ): boolean {
-  return Boolean(filters?.labelNames?.length || filters?.taskKinds?.length);
+  return Boolean(
+    filters?.labelNames?.length ||
+    filters?.taskKinds?.length ||
+    filters?.environmentIds?.length,
+  );
+}
+
+/**
+ * Narrower subset of {@link hasOrganizationFilters}: whether `filters` depend
+ * on task labels. Label catalog and task-label edits invalidate only queries
+ * matching this predicate so environment-only or type-only lists stay cached.
+ */
+export function hasLabelFilters(filters: CloudTaskFilters | null): boolean {
+  return Boolean(filters?.labelNames?.length);
 }
 
 /**
@@ -749,6 +762,41 @@ export function followUpUncoveredHistoryInvalidation(
 }
 
 /**
+ * Restarts in-flight FIRST `epic.getTaskContexts` fetches whose key `matches`,
+ * so a response requested before a change cannot become the cached answer after
+ * it: those entries hold no data yet, and the stale time would keep the late
+ * answer.
+ *
+ * `refetchQueries({ cancelRefetch: true })` alone is NOT enough: TanStack only
+ * cancels a running fetch on refetch when the query already has data, and
+ * otherwise hands back the running promise - the very read being replaced.
+ * Cancelling on its own would strand the entry pending and idle, so a fresh
+ * fetch always follows. The entries themselves are kept, so their observers
+ * receive the replacement. A query with no observer is skipped by
+ * `refetchQueries` and left pending, which is harmless: the next observer to
+ * mount fetches it from scratch.
+ */
+export async function restartInFlightFirstTaskContextsReads(
+  queryClient: QueryClient,
+  matches: (queryKey: readonly unknown[]) => boolean,
+): Promise<void> {
+  const firstReads = new Set(
+    queryClient.getQueryCache().findAll({
+      fetchStatus: "fetching",
+      predicate: (query) =>
+        query.state.data === undefined && matches(query.queryKey),
+    }),
+  );
+  if (firstReads.size === 0) return;
+  const restarted = { predicate: (query: Query) => firstReads.has(query) };
+  // `revert: true`: with no data to keep, reverting returns the entry to
+  // pending-idle quietly, where `revert: false` would dispatch the
+  // cancellation as a query ERROR (and log it).
+  await queryClient.cancelQueries(restarted, { revert: true });
+  void queryClient.refetchQueries(restarted);
+}
+
+/**
  * Refreshes every cached `cloud.listTasks` query in `scope` when an account
  * History invalidation marker moves:
  * - Active kept-pages-eligible queries refetch in place while keeping retained
@@ -766,6 +814,12 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
 ): void {
+  const isTaskContexts = (queryKey: readonly unknown[]): boolean =>
+    epicTaskContextsQueryKeyMatchesScope(queryKey, scope);
+  void queryClient.invalidateQueries({
+    predicate: (query) => isTaskContexts(query.queryKey),
+  });
+  void restartInFlightFirstTaskContextsReads(queryClient, isTaskContexts);
   const queries = queryClient.getQueryCache().findAll({
     predicate: (query) =>
       cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope),
@@ -776,9 +830,9 @@ export function refreshCloudEpicTasksOnHistoryInvalidation(
 }
 
 /**
- * Invalidates only organization-filtered `cloud.listTasks` queries in `scope`
- * when label catalog or task labels change. Unfiltered lists overlay labels
- * client-side and do not need a refetch.
+ * Invalidates only label-filtered `cloud.listTasks` queries in `scope` when
+ * label catalog or task labels change. Unfiltered, type-only, and
+ * environment-only lists overlay labels client-side and do not need a refetch.
  */
 export function invalidateOrganizationFilteredCloudEpicTasks(
   queryClient: QueryClient,
@@ -790,7 +844,7 @@ export function invalidateOrganizationFilteredCloudEpicTasks(
         return false;
       }
       const request = cloudEpicTasksRequestFromQueryKey(query.queryKey);
-      return request !== null && hasOrganizationFilters(request.filters);
+      return request !== null && hasLabelFilters(request.filters);
     },
   });
 }

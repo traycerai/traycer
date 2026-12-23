@@ -24,6 +24,7 @@ export type LandingSendStop =
   | "record-unissued-held"
   | "epic-access-lost"
   | "driver-proof-null"
+  | "dispatch-not-current"
   | "boundary-held";
 
 /** Enum strings, booleans, check numbers and the pending id: never an account, host, token or message text. */

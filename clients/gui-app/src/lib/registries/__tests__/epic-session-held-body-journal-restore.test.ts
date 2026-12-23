@@ -8,6 +8,7 @@
  * `held-body-journal-suite.ts`.
  */
 import * as Y from "yjs";
+import { openCanvasLayout } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   FIRST_ACCOUNT,
   line,
@@ -40,6 +41,7 @@ async function storeMarkerForNextOpen(name: string): Promise<void> {
   const unsubscribe = journal.heldBodyJournal.observe({
     writerReleased: (_account, _epic) => undefined,
     stored: () => stored.resolve(),
+    faulted: () => undefined,
     cleared: () => undefined,
   });
   try {
@@ -106,6 +108,62 @@ describe("words kept on the device and restored where they were typed", () => {
     await waitFor(async () => expect(await journalKeys()).toEqual([]));
   }, 20_000);
 
+  it("A stored canvas edit stays on the device and neither holds back nor repeats the words stored beside it", async () => {
+    const name = nextName();
+    const companionParagraphs = line();
+    const first = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+    });
+    const canvas = first.companionArtifactId;
+    if (canvas === null) throw new Error("expected the second artifact");
+    await first.rig.type(first.edits.append(0, WORDS));
+    await first.rig.typeCompanion((fragment) => {
+      if (fragment.doc === null) throw new Error("expected its document");
+      openCanvasLayout(fragment.doc, canvas).root.set("title", "Kept title");
+    });
+    const storedArtifacts = async () =>
+      (await journalKeys()).map((key) => key[2]);
+    await waitFor(async () =>
+      expect(new Set(await storedArtifacts())).toEqual(
+        new Set([first.artifactId, canvas]),
+      ),
+    );
+    endProcess();
+
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+    await waitFor(async () =>
+      expect(await storedArtifacts()).toEqual([canvas]),
+    );
+    const saved = second.paragraphBodyDoc(second.artifactId, line(), 3001);
+    Y.applyUpdate(saved, sentToPool(second.rig));
+    endProcess();
+
+    const third = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs,
+      makeBody: second.makeBodyFromUpdate(Y.encodeStateAsUpdate(saved)),
+    });
+    await waitFor(() =>
+      expect(third.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await third.rig.drive();
+    expect(third.rig.snapshot().shown).toEqual(line(WORDS));
+    expect(writesToServers(third.rig)).toBe(0);
+    expect(await storedArtifacts()).toEqual([canvas]);
+  }, 20_000);
+
   it("Typing before the restored words are placed cannot split the paragraph", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -149,52 +207,6 @@ describe("words kept on the device and restored where they were typed", () => {
     const together = line(WORDS, MORE);
     expect(second.rig.snapshot().shown).toEqual(together);
     expect(second.rig.snapshot().pool).toEqual(together);
-  }, 20_000);
-
-  it("excludes journaled edits from the timeout while another task has an unplaced claim", async () => {
-    const previous = await startWorld({
-      name: nextName(),
-      userId: FIRST_ACCOUNT,
-    });
-    await typeAndNeverConfirm(previous);
-    endProcess();
-
-    const active = await startWorld({
-      name: nextName(),
-      userId: FIRST_ACCOUNT,
-    });
-    await typeAndNeverConfirm(active);
-    const registry = active.registry.__getOpenEpicRegistryForTests();
-    await waitFor(() =>
-      expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
-    );
-
-    // Open the other task in this window. Composition holds the install after
-    // the journal has given the registry the previous session's words.
-    const { openStoreForTest } =
-      await import("@/stores/epics/open-epic/test-support/open-store-for-test");
-    const { silentLaneFactories } =
-      await import("@/stores/epics/open-epic/test-support/lane-session-fixture");
-    const waitForBodyInput = vi.fn(() => () => undefined);
-    registry.acquireMounted(previous.epicId, (epicId) => ({
-      ...openStoreForTest({
-        epicId,
-        userId: FIRST_ACCOUNT,
-        factories: silentLaneFactories(),
-        writeCommand: null,
-      }),
-      waitForBodyInput,
-    }));
-    await registry.waitForHeldBodyReads();
-    expect(waitForBodyInput).toHaveBeenCalledOnce();
-    expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
-    expect(
-      registry
-        .getUnsyncedQuitSnapshot()
-        .map((row) => row.epicId)
-        .sort(),
-    ).toEqual([active.epicId, previous.epicId].sort());
-    expect(registry.countJournaledCutsAwaitingSync()).toBe(0);
   }, 20_000);
 
   it("a readable seed whose first placement misses the deadline stays editable and restores on reopen", async () => {
@@ -245,11 +257,10 @@ describe("words kept on the device and restored where they were typed", () => {
       const second = await opening;
       await waitFor(() => expect(second.rig.snapshot().shown).toEqual(line()));
 
-      // Quit still protects these words while they await placement.
+      // The words remain stored in the device journal, so exit reads stay clean
+      // and reopen restores them cleanly.
       const registry = second.registry.__getOpenEpicRegistryForTests();
-      expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
-      expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
-      expect(registry.countJournaledCutsAwaitingSync()).toBe(0);
+      expect(registry.getUnsyncedEdits()).toEqual([]);
 
       await second.rig.type(second.edits.append(0, MORE));
       expect(second.rig.snapshot().shown).toEqual(line(MORE));
@@ -373,6 +384,7 @@ describe("words kept on the device and restored where they were typed", () => {
     const stopObservingLaterStore = currentJournal.heldBodyJournal.observe({
       writerReleased: (_account, _epic) => undefined,
       stored: () => laterStored.resolve(),
+      faulted: () => undefined,
       cleared: () => undefined,
     });
 

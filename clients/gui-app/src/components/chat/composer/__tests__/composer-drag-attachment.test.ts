@@ -3,7 +3,7 @@ import {
   ACTIVE_AGENT_DND_TYPE,
   ARTIFACT_TAB_DND_TYPE,
   CHAT_ARTIFACT_DND_TYPE,
-  GIT_DIFF_TILE_DND_TYPE,
+  DIFF_TILE_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
@@ -26,6 +26,18 @@ import {
 import type { MentionAttachment } from "@/lib/composer/types";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
+import type {
+  GitDiffTileRef,
+  SnapshotDiffTileRef,
+} from "@/stores/epics/canvas/types";
+import {
+  makeSnapshotCumulativeBundleDiffTile,
+  makeSnapshotCumulativeDiffTile,
+  makeSnapshotHashDiffTile,
+  makeSnapshotSegmentDiffTile,
+  withSnapshotDiffChatHost,
+} from "@/lib/chat/snapshot-diff-tile";
+import { makePrDiffTile } from "@/lib/pr/pr-diff-tile";
 import {
   chatMentionRefusal,
   isOwnChatTab,
@@ -77,10 +89,15 @@ const NO_CHATS = { allIds: [], byId: {} };
 
 const SCOPE = { epicId: "epic-1", viewTabId: "view-1" } as const;
 const TARGET_HOST_ID = "host-1";
-const TARGET: ComposerMentionDropBox = { hostId: TARGET_HOST_ID, chatId: null };
+const TARGET: ComposerMentionDropBox = {
+  hostId: TARGET_HOST_ID,
+  chatId: null,
+  mentionRoots: [],
+};
 const OTHER_HOST_TARGET: ComposerMentionDropBox = {
   hostId: "host-2",
   chatId: null,
+  mentionRoots: [],
 };
 
 beforeEach(() => {
@@ -173,6 +190,7 @@ function pickerMentionFor(
     workspaceEntries: [],
     epicEntries: [],
     currentEpicId: SCOPE.epicId,
+    teamMembers: [],
     botEntries: bots,
     botPageEntries: null,
     threadEntries: threads,
@@ -248,9 +266,57 @@ describe("mentionAttachmentFromDragSource", () => {
       label: "Composer spec",
       description: "Drag attachments",
     });
-    expect(
-      mentionAttachmentFromDragSource({ ...source, hostId: "host-2" }, TARGET),
-    ).toBeNull();
+  });
+
+  it("mentions an artifact row, card and tab served by another host than the box's chat", () => {
+    holdTaskWith([], [artifactRecord({})]);
+    epicTreeRecordMock.mockReturnValue({
+      id: "ticket-1",
+      parentId: null,
+      name: "Fix checkout",
+      type: "ticket",
+      status: null,
+      hostId: "host-2",
+    });
+    holdTab({
+      id: "ticket-1",
+      instanceId: "tab-1",
+      type: "ticket",
+      name: "Fix checkout",
+      hostId: "host-2",
+    });
+    const sources: ReadonlyArray<EpicCanvasDragSourceData> = [
+      {
+        kind: SIDEBAR_NODE_DND_TYPE,
+        ...SCOPE,
+        hostId: "host-2",
+        nodeId: "ticket-1",
+        ownerUserId: null,
+        chatRow: false,
+        rowKind: null,
+        title: null,
+        mentionOnly: false,
+      },
+      {
+        kind: CHAT_ARTIFACT_DND_TYPE,
+        ...SCOPE,
+        artifact: {
+          id: "ticket-1",
+          type: "ticket",
+          name: "Fix checkout",
+          hostId: "host-2",
+        },
+      },
+      TAB_SOURCE,
+    ];
+
+    for (const source of sources) {
+      expect(mentionAttachmentFromDragSource(source, TARGET)).toMatchObject({
+        path: "ticket:epic-1/ticket-1",
+        artifactId: "ticket-1",
+        label: "Fix checkout",
+      });
+    }
   });
 
   it("mentions sidebar canvas and file artifacts", () => {
@@ -454,36 +520,49 @@ describe("mentionAttachmentFromDragSource", () => {
     });
   });
 
-  it("accepts individual Git files but rejects bundles and terminal sessions", () => {
-    const gitFileSource: EpicCanvasDragSourceData = {
-      kind: GIT_DIFF_TILE_DND_TYPE,
-      ...SCOPE,
-      tile: {
-        id: "git-file",
-        instanceId: "git-file-instance",
-        type: "git-diff",
-        name: "app.ts · Changes",
-        hostId: "host-1",
-        repositoryContext: null,
-        diff: {
-          kind: "file",
-          runningDir: "/repo",
-          filePath: "src/app.ts",
-          stage: "unstaged",
-        },
-        view: { collapsedFilePaths: [] },
+  it("accepts individual Git files but rejects bundles, pull request diffs and terminal sessions", () => {
+    const gitFileTile: GitDiffTileRef = {
+      id: "git-file",
+      instanceId: "git-file-instance",
+      type: "git-diff",
+      name: "app.ts · Changes",
+      hostId: "host-1",
+      repositoryContext: null,
+      diff: {
+        kind: "file",
+        runningDir: "/repo",
+        filePath: "src/app.ts",
+        stage: "unstaged",
       },
+      view: { collapsedFilePaths: [] },
+    };
+    const gitFileSource: EpicCanvasDragSourceData = {
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
+      tile: gitFileTile,
     };
     const bundleSource: EpicCanvasDragSourceData = {
-      ...gitFileSource,
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
       tile: {
-        ...gitFileSource.tile,
+        ...gitFileTile,
         diff: {
           kind: "bundle",
           runningDir: "/repo",
           bundleGroup: "changes",
         },
       },
+    };
+    const prSource: EpicCanvasDragSourceData = {
+      kind: DIFF_TILE_DND_TYPE,
+      ...SCOPE,
+      tile: makePrDiffTile({
+        hostId: "host-1",
+        githubHost: "github.com",
+        owner: "acme",
+        repo: "widgets",
+        prNumber: 7,
+      }),
     };
     const terminalSource: EpicCanvasDragSourceData = {
       kind: TERMINAL_TILE_DND_TYPE,
@@ -518,6 +597,7 @@ describe("mentionAttachmentFromDragSource", () => {
       label: "app.ts",
     });
     expect(mentionAttachmentFromDragSource(bundleSource, TARGET)).toBeNull();
+    expect(mentionAttachmentFromDragSource(prSource, TARGET)).toBeNull();
     expect(mentionAttachmentFromDragSource(terminalSource, TARGET)).toBeNull();
     expect(mentionAttachmentFromDragSource(simulatorSource, TARGET)).toBeNull();
   });
@@ -538,6 +618,118 @@ describe("mentionAttachmentFromDragSource", () => {
     };
 
     expect(mentionAttachmentFromDragSource(fileSource, TARGET)).toBeNull();
+  });
+});
+
+describe("mentionAttachmentFromDragSource for a chat's changed file", () => {
+  const CHAT = { hostId: TARGET_HOST_ID, chatId: "bot-1" };
+  const FILE_PATH = "/repo/packages/app/src/a.ts";
+  const BOX: ComposerMentionDropBox = { ...TARGET, mentionRoots: ["/repo"] };
+  const CUMULATIVE = makeSnapshotCumulativeDiffTile({
+    ...CHAT,
+    filePath: FILE_PATH,
+  });
+
+  function mentionOf(tile: SnapshotDiffTileRef, box: ComposerMentionDropBox) {
+    return mentionAttachmentFromDragSource(
+      { kind: DIFF_TILE_DND_TYPE, ...SCOPE, tile },
+      box,
+    );
+  }
+
+  const MENTION_FROM_REPO = {
+    contextType: "file",
+    workspacePath: "/repo",
+    relPath: "packages/app/src/a.ts",
+    label: "a.ts",
+  };
+
+  it.each([
+    makeSnapshotSegmentDiffTile({
+      ...CHAT,
+      sourceBlockIds: ["file-1"],
+      filePath: FILE_PATH,
+      beforeHash: "h0",
+      afterHash: "h1",
+    }),
+    CUMULATIVE,
+  ])(
+    "mentions the file of a $diff.kind diff by its path in the box's folder",
+    (tile) => {
+      expect(mentionOf(tile, BOX)).toMatchObject(MENTION_FROM_REPO);
+    },
+  );
+
+  it("takes the most specific of the box's folders", () => {
+    expect(
+      mentionOf(CUMULATIVE, {
+        ...TARGET,
+        mentionRoots: ["/repo", "/repo/packages/app"],
+      }),
+    ).toMatchObject({
+      workspacePath: "/repo/packages/app",
+      relPath: "src/a.ts",
+    });
+  });
+
+  it("goes by the computer of the chat, not the one the diff is read on", () => {
+    const readElsewhere = makeSnapshotCumulativeDiffTile({
+      ...CHAT,
+      hostId: "host-2",
+      filePath: FILE_PATH,
+    });
+
+    expect(
+      mentionOf(withSnapshotDiffChatHost(readElsewhere, TARGET_HOST_ID), BOX),
+    ).toMatchObject(MENTION_FROM_REPO);
+  });
+
+  it.each([
+    {
+      what: "a file outside the box's folders",
+      tile: makeSnapshotCumulativeDiffTile({
+        ...CHAT,
+        filePath: "/elsewhere/a.ts",
+      }),
+    },
+    {
+      what: "a relative path, which names no folder",
+      tile: makeSnapshotCumulativeDiffTile({
+        ...CHAT,
+        filePath: "packages/app/src/a.ts",
+      }),
+    },
+    {
+      what: "a file on another computer",
+      tile: makeSnapshotCumulativeDiffTile({
+        ...CHAT,
+        hostId: "host-2",
+        filePath: FILE_PATH,
+      }),
+    },
+    {
+      what: "a published copy of another computer's chat",
+      tile: withSnapshotDiffChatHost(CUMULATIVE, "host-2"),
+    },
+    {
+      what: "a diff of many files",
+      tile: makeSnapshotCumulativeBundleDiffTile({
+        ...CHAT,
+        filePaths: [FILE_PATH],
+      }),
+    },
+    {
+      what: "an artifact's diff",
+      tile: makeSnapshotHashDiffTile({
+        ...CHAT,
+        filePath: FILE_PATH,
+        beforeHash: "h0",
+        afterHash: "h1",
+        title: "Auth Spec",
+      }),
+    },
+  ])("mentions nothing for $what", ({ tile }) => {
+    expect(mentionOf(tile, BOX)).toBeNull();
   });
 });
 
@@ -588,6 +780,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
         chatMentionRefusal(PANEL_SOURCE, {
           hostId: TARGET_HOST_ID,
           chatId: "bot-1",
+          mentionRoots: [],
         }),
       ).toBeNull();
     },
@@ -754,21 +947,13 @@ describe("mentionAttachmentFromDragSource for a canvas tab", () => {
     expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
   });
 
-  it("refuses a chat or artifact tab of another host", () => {
-    holdTaskWith([chatRecord({ id: "bot-1" })], [artifactRecord({})]);
+  it("refuses a chat tab of another host", () => {
+    holdTask([chatRecord({ id: "bot-1" })]);
     holdTab({
       id: "bot-1",
       instanceId: "tab-1",
       type: "chat",
       name: "Builder",
-      hostId: "host-2",
-    });
-    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
-    holdTab({
-      id: "ticket-1",
-      instanceId: "tab-1",
-      type: "ticket",
-      name: "Fix checkout",
       hostId: "host-2",
     });
     expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
@@ -787,6 +972,7 @@ describe("mentionAttachmentFromDragSource for a canvas tab", () => {
       mentionAttachmentFromDragSource(TAB_SOURCE, {
         hostId: TARGET_HOST_ID,
         chatId: "bot-1",
+        mentionRoots: [],
       }),
     ).toBeNull();
   });
@@ -826,7 +1012,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
   }
 
   function boxOf(chatId: string | null): ComposerMentionDropBox {
-    return { hostId: TARGET_HOST_ID, chatId };
+    return { hostId: TARGET_HOST_ID, chatId, mentionRoots: [] };
   }
 
   function menuEntries() {
@@ -903,30 +1089,26 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     expect(chatMentionRefusal(panelRow("bot-1"), boxOf("bot-1"))).toBe(
       "Can't mention Builder in its own conversation",
     );
+  });
+
+  it("mentions its parent bot while still refusing self-mentions", () => {
+    holdTask(ALL);
+    for (const targetChatId of ["thread-1", "worker-1"]) {
+      const expected = pickerMentionFor(ALL, "bot-1", targetChatId);
+      expect(expected).not.toBeNull();
+      expect(
+        mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf(targetChatId)),
+      ).toEqual(expected);
+      expect(
+        chatMentionRefusal(panelRow("bot-1"), boxOf(targetChatId)),
+      ).toBeNull();
+    }
     expect(pickerMentionFor(ALL, "thread-1", "thread-1")).toBeNull();
     expect(
       mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf("thread-1")),
     ).toBeNull();
     expect(chatMentionRefusal(panelRow("thread-1"), boxOf("thread-1"))).toBe(
       "Can't mention Fix login in its own conversation",
-    );
-  });
-
-  it("refuses a bot dropped on the box of its own thread or of a worker it started, and the picker omits it too", () => {
-    holdTask(ALL);
-    expect(pickerMentionFor(ALL, "bot-1", "thread-1")).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("thread-1")),
-    ).toBeNull();
-    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("thread-1"))).toBe(
-      "Can't mention Builder in its own conversation",
-    );
-    expect(pickerMentionFor(ALL, "bot-1", "worker-1")).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("worker-1")),
-    ).toBeNull();
-    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("worker-1"))).toBe(
-      "Can't mention Builder in its own conversation",
     );
   });
 
@@ -1056,19 +1238,31 @@ describe("isOwnChatTab", () => {
   it("is true for the tab of the box's own chat", () => {
     holdTab(CHAT_TAB);
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-1",
+        mentionRoots: [],
+      }),
     ).toBe(true);
   });
 
   it("is false for another chat's tab, a box with no chat, a non-chat tab and a row", () => {
     holdTab(CHAT_TAB);
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-2" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-2",
+        mentionRoots: [],
+      }),
     ).toBe(false);
     expect(isOwnChatTab(TAB_SOURCE, TARGET)).toBe(false);
     holdTab({ ...CHAT_TAB, type: "ticket" });
     expect(
-      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+      isOwnChatTab(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-1",
+        mentionRoots: [],
+      }),
     ).toBe(false);
     expect(
       isOwnChatTab(
@@ -1083,7 +1277,7 @@ describe("isOwnChatTab", () => {
           title: null,
           mentionOnly: true,
         },
-        { hostId: TARGET_HOST_ID, chatId: "bot-1" },
+        { hostId: TARGET_HOST_ID, chatId: "bot-1", mentionRoots: [] },
       ),
     ).toBe(false);
   });

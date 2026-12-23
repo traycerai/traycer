@@ -16,8 +16,11 @@ import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
+import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 
 interface DraftBody {
   content: JsonContent;
@@ -26,6 +29,7 @@ interface DraftBody {
   crops: AnnotationImageAtom[];
   files: LocalDraftFile[];
   settings: ChatRunSettings | null;
+  workspace: LandingDraftWorkspaceSnapshot | null;
   overrides: ChatRunSettingsOverrideValues;
   overrideMask: ChatSettingsOverrideMask;
 }
@@ -33,6 +37,7 @@ interface DraftBody {
 interface DraftTarget {
   userId: string;
   epicId: string;
+  /** The computer the chat is created on. A fork's is fixed; any other can change until Send. */
   hostId: string;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
@@ -42,9 +47,19 @@ interface DraftTarget {
    * names by their first message.
    */
   anchorTitle: string | null;
+  /**
+   * The text of the message a thread is from, for a thread moved to a computer
+   * that cannot read it. `undefined` in a draft saved by an earlier build.
+   */
+  anchorText: string | null | undefined;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
+  /**
+   * The computer a thread's bot was on when the draft first left it, for when
+   * the bot's row does not say. `undefined` until then.
+   */
+  botHostId: string | undefined;
   windowId: string;
   id: string;
   chatId: string;
@@ -90,6 +105,7 @@ export async function createChatDraft(
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
     ...target,
+    botHostId: undefined,
     windowId: getDesktopEpicOwnershipBridge()?.windowId ?? browserTabId(),
     id: `chat-draft:${uuid()}`,
     chatId: uuid(),
@@ -107,6 +123,7 @@ export async function createChatDraft(
     crops: [],
     files: [],
     settings: null,
+    workspace: null,
     overrides: {},
     overrideMask: {
       harnessId: false,
@@ -188,8 +205,12 @@ export async function recordDraftPick(
   settings: ChatRunSettings,
 ): Promise<void> {
   await changeChatDraft(draft, (current) => {
-    if (!current.thread)
+    if (!current.thread) {
+      if (current.submission !== null || current.destination !== null) {
+        return current;
+      }
       return { ...current, revision: current.revision + 1, settings };
+    }
     const overrideMask = { ...current.overrideMask };
     for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
       if (pick[key] !== undefined) overrideMask[key] = true;
@@ -197,8 +218,99 @@ export async function recordDraftPick(
     return {
       ...current,
       revision: current.revision + 1,
+      // What the toolbar shows again when the bot has no settings to give.
+      settings,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
+    };
+  });
+}
+
+/** An account is one computer's, so a pick of one is not kept across a move. */
+function withoutAccountPick(
+  draft: ChatDraft,
+): Pick<ChatDraft, "settings" | "overrides" | "overrideMask"> {
+  const settings =
+    draft.thread === null || draft.settings === null
+      ? draft.settings
+      : { ...draft.settings, profileId: null };
+  const overrides = { ...draft.overrides };
+  delete overrides.profileBinding;
+  // Another provider's thread cannot take the bot's account in its place.
+  if (draft.overrideMask.harnessId)
+    return {
+      settings,
+      overrides: { ...overrides, profileId: null },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
+  delete overrides.profileId;
+  return {
+    settings,
+    overrides,
+    overrideMask: { ...draft.overrideMask, profileId: false },
+  };
+}
+
+/**
+ * Whether the draft's computer and folders are the person's to choose. A fork
+ * stays with its source, and a thread saved without the text of the message it
+ * is from stays on the one computer that can read it.
+ */
+export function choosesPlace(
+  draft: Pick<ChatDraft, "thread" | "fork" | "anchorText">,
+): boolean {
+  if (draft.fork !== null) return false;
+  return (
+    draft.anchorText !== undefined ||
+    (draft.thread?.anchorMessageId ?? null) === null
+  );
+}
+
+export async function setChatDraftHost(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  hostId: string,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) => {
+    if (
+      !choosesPlace(current) ||
+      current.submission !== null ||
+      current.destination !== null ||
+      current.hostId === hostId
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      ...withoutAccountPick(current),
+      botHostId:
+        current.thread === null
+          ? undefined
+          : (current.botHostId ?? current.hostId),
+      hostId,
+      workspace: null,
+      revision: current.revision + 1,
+    };
+  });
+}
+
+export async function setChatDraftWorkspace(
+  draft: Pick<ChatDraft, "userId" | "id">,
+  hostId: string,
+  workspace: LandingDraftWorkspaceSnapshot | null,
+): Promise<ChatDraft | undefined> {
+  return changeChatDraft(draft, (current) => {
+    if (
+      !choosesPlace(current) ||
+      current.submission !== null ||
+      current.destination !== null ||
+      current.hostId !== hostId
+    ) {
+      return current;
+    }
+    return {
+      ...current,
+      workspace,
+      revision: current.revision + 1,
     };
   });
 }
@@ -207,12 +319,31 @@ export async function closeChatDraft(
   userId: string,
   id: string,
 ): Promise<void> {
-  const remaining = await changeChatDraft({ userId, id }, (current) =>
-    keepClosedDraft(current) ? current : null,
-  );
+  const deleted: { draft: ChatDraft | null } = { draft: null };
+  const remaining = await changeChatDraft({ userId, id }, (current) => {
+    if (keepClosedDraft(current)) return current;
+    deleted.draft = current;
+    return null;
+  });
   if (remaining === undefined) {
     for (const sweep of activeSweeps) sweep.delete(id);
+    if (deleted.draft !== null) {
+      clearDraftWorkspaceStaging(deleted.draft);
+    }
   }
+}
+
+function clearDraftWorkspaceStaging(draft: ChatDraft): void {
+  if (draft.fork !== null) return;
+  const key = {
+    surface: "owner" as const,
+    hostId: draft.hostId,
+    epicId: draft.epicId,
+    ownerKind: "chat" as const,
+    ownerId: draft.id,
+  };
+  useWorktreeIntentStagingStore.getState().clearForAllHosts(key);
+  useSeededWorkspaceSnapshotStore.getState().clear(key);
 }
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */
@@ -238,7 +369,7 @@ export async function sweepClosedChatDrafts(
         .filter((entry) => entry.windowId !== windowId)
         .map((entry) => entry.epicId),
     );
-    const removed: string[] = [];
+    const removed: ChatDraft[] = [];
     await storage()("readwrite", (store) => {
       const cursor = store.openCursor(
         IDBKeyRange.bound([userId], [userId, []]),
@@ -256,13 +387,16 @@ export async function sweepClosedChatDrafts(
           !keepClosedDraft(draft)
         ) {
           entry.delete();
-          removed.push(draft.id);
+          removed.push(draft);
         }
         entry.continue();
       };
       return promisifyRequest(store.transaction);
     });
-    for (const id of removed) publish(id, undefined);
+    for (const draft of removed) {
+      publish(draft.id, undefined);
+      clearDraftWorkspaceStaging(draft);
+    }
   } finally {
     activeSweeps.delete(openedDuringSweep);
   }

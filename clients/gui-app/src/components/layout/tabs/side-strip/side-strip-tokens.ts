@@ -4,6 +4,7 @@ import {
   type ReadingPlacement,
 } from "@/lib/layout/reading-density";
 import { cn } from "@/lib/utils";
+import type { TaskCounts } from "./count-ping";
 import type { SideTabRowVariant } from "./side-tab-row";
 
 /**
@@ -149,7 +150,7 @@ export const UNREAD_NAME_CLASS = "font-bold";
  * `side-strip-read-name-contrast.test.ts` holds its measured contrast in every
  * preset.
  */
-const READ_NAME_TONE_CLASS =
+export const READ_NAME_TONE_CLASS =
   "text-[color-mix(in_oklab,var(--muted-foreground)_50%,var(--foreground))]";
 /**
  * A read task name at rest, which is at full strength while its row is under
@@ -295,16 +296,22 @@ export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";
+/** The counts of a row that is not a task's: none. */
+export const NO_TILE_COUNTS: TaskCounts = {
+  needsYou: null,
+  failed: null,
+};
 /**
- * The rail tile's badge: a 14px disc of the strip's ground holding a 12px
- * status glyph, at the tile's top-right, 1px above and 1px in.
+ * The rail tile's count pings: a column at its top-right, 4px above it and
+ * reaching 8px past its right edge, so a second ping sits beside the
+ * monogram rather than over it. `z-23`, above both the active tile's
+ * sheet-join bridge (`z-index: 21` in `index.css`), which they reach into
+ * past the tile's edge, and the tab colour's ring (`z-22`,
+ * {@link SIDE_TAB_TILE_ACCENT_RING_CLASS}), either of which would otherwise
+ * paint over them.
  */
-export const SIDE_TAB_RAIL_BADGE_CLASS = cn(
-  "size-3.5",
-  SIDE_STRIP_GROUND_FILL_CLASS,
-);
-export const SIDE_TAB_RAIL_BADGE_GLYPH_CLASS = "size-3";
-export const SIDE_TAB_RAIL_BADGE_POSITION_CLASS = "absolute -top-px right-px";
+export const SIDE_TAB_TILE_PINGS_POSITION_CLASS =
+  "absolute -top-1 -right-2 z-23 flex flex-col items-end gap-0.5";
 /**
  * The meter: a tile's 3px pips under the monogram, a row's 6px dots 3px
  * apart. A row's pips are round: two tall ones read as a pause icon.

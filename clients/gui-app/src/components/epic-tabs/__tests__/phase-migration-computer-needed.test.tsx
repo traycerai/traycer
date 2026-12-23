@@ -1,11 +1,5 @@
-/**
- * A Phase tab's migration screen on Traycer cloud with no computer serving.
- * The failure comes from the real mutation through the real runtime, whose
- * dispatch refuses a computer-only call `E_COMPUTER_NEEDED`: the screen then
- * offers a computer rather than a red refusal and a re-attempt that cannot work.
- */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -26,10 +20,16 @@ import { useTabsStore } from "@/stores/tabs/store";
 const disposers: Array<() => void> = [];
 
 function MigrationScreen(): ReactNode {
+  const tab = useEpicCanvasStore((state) => state.tabsById["phase-tab"]);
   return (
     <>
       <PhaseMigrationControllerHost />
-      <PhaseMigrationSurface tabId="phase-tab" phaseId="phase-1" />
+      {tab?.surfaceMode?.kind === "phase-migration" ? (
+        <PhaseMigrationSurface
+          tabId="phase-tab"
+          phaseId={tab.surfaceMode.phaseId}
+        />
+      ) : null}
     </>
   );
 }
@@ -39,9 +39,15 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState({
     version: 2,
-    items: [],
-    activeItemId: null,
-    stripOrder: [],
+    items: [
+      {
+        kind: "tab",
+        id: "tab:epic:phase-tab",
+        ref: { kind: "epic", id: "phase-tab" },
+      },
+    ],
+    activeItemId: "tab:epic:phase-tab",
+    stripOrder: [{ kind: "epic", id: "phase-tab" }],
     systemTabs: { history: null, settings: null },
   });
   useEpicCanvasStore.setState({
@@ -67,7 +73,7 @@ afterEach(() => {
 });
 
 describe("Phase migration screen on Traycer cloud with no computer", () => {
-  it("shows one Connect a computer, no refusal and no re-attempt, and sends nothing", async () => {
+  it("hands the original ID to the task tab without a computer or migration RPC", async () => {
     mountTestSelectionAuthority({ hosts: [] });
     const { messenger, Wrapper, dispose } = await mountPoolServingRuntimeWorld(
       {},
@@ -75,13 +81,15 @@ describe("Phase migration screen on Traycer cloud with no computer", () => {
     disposers.push(dispose);
     const rootRoute = createRootRoute();
     const route = createRoute({
-      path: "/",
+      path: "/epics/$epicId/$tabId",
       getParentRoute: () => rootRoute,
       component: MigrationScreen,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([route]),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
+      history: createMemoryHistory({
+        initialEntries: ["/epics/phase-1/phase-tab?migrationSource=phase"],
+      }),
     });
     render(
       <Wrapper>
@@ -89,13 +97,15 @@ describe("Phase migration screen on Traycer cloud with no computer", () => {
       </Wrapper>,
     );
 
-    expect(
-      await screen.findAllByTestId("phase-to-epic-migration-computer-needed"),
-    ).toHaveLength(1);
-    expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
-    expect(screen.queryByText(/Cannot call host RPC/)).toBeNull();
-    expect(screen.queryByText("Re-attempt migration")).toBeNull();
-    expect(screen.queryByTestId("phase-to-epic-migration-error")).toBeNull();
+    await waitFor(() => {
+      expect(useEpicCanvasStore.getState().tabsById["phase-tab"]).toMatchObject(
+        {
+          epicId: "phase-1",
+          surfaceMode: { kind: "epic" },
+        },
+      );
+    });
+    expect(screen.queryByTestId("phase-to-epic-migration-screen")).toBeNull();
     expect(messenger.calls).toEqual([]);
   });
 });

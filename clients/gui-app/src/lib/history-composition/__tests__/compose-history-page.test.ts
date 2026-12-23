@@ -284,6 +284,44 @@ describe("composeHistoryPage", () => {
     expect(composed.completeness?.localRows).toBe("none");
   });
 
+  it("suppresses a mid-promotion pool copy of a local-home epic on filtered first pages and cursor pages", () => {
+    const localInFlight = localRow({
+      id: "promoting-1",
+      recentAt: 9,
+      updatedAt: 9,
+      pinned: false,
+      createdAt: 1,
+    });
+    const poolWithCloudCopy = pageOf(
+      [plain("promoting-1", 8), plain("cloud-2", 5)],
+      { hasMore: true, nextCursor: "c-2" },
+    );
+
+    const filteredFirst = compose(
+      poolWithCloudCopy,
+      readOf({ localHomeRows: [localInFlight] }),
+      "unprovable-filter",
+    );
+    expect(ids(filteredFirst)).toEqual(["cloud-2"]);
+    expect(filteredFirst.completeness).toMatchObject({
+      localRows: "suppressed-unprovable-filter",
+      facets: "partial",
+      sort: "server",
+    });
+
+    const cursorPage = compose(
+      poolWithCloudCopy,
+      readOf({ localHomeRows: [localInFlight] }),
+      "cursor-page",
+    );
+    expect(ids(cursorPage)).toEqual(["cloud-2"]);
+    expect(cursorPage.completeness).toMatchObject({
+      localRows: "none",
+      facets: "partial",
+      sort: "server",
+    });
+  });
+
   it("states reduced coverage when the host contributes nothing", () => {
     const composed = compose(
       pageOf([plain("a", 5)], { hasMore: false, nextCursor: undefined }),
@@ -477,6 +515,40 @@ describe("composeHistoryPage", () => {
   );
 });
 
+it("keeps the serving host's pending marker on a pool row and clears it after drain", () => {
+  const pool = pageOf([plain("shared", 5)], {
+    hasMore: false,
+    nextCursor: undefined,
+  });
+  const cached = historyPageFromAddress(pool, POOL_HOST_ID);
+  const read = completeLocalHistoryRead([], [], []);
+  const queued = compose(
+    cached,
+    {
+      kind: "contributed",
+      read: { ...read, syncPendingTaskIds: ["shared"] },
+    },
+    "admit",
+  );
+  expect(queued.tasks[0]).toMatchObject({ syncPending: true });
+  expect(queued.tasks[0]?.epic?.permission?.role).toBe("owner");
+  expect(queued.tasks[0]?.epic?.roomInfo).toEqual(
+    pool.tasks[0]?.epic?.roomInfo,
+  );
+  expect(queued.tasks[0]).not.toHaveProperty("home");
+  expect(queued.tasks[0]).not.toHaveProperty("isLocalHome");
+
+  const drained = compose(
+    queued,
+    {
+      kind: "contributed",
+      read: { ...read, syncPendingTaskIds: [] },
+    },
+    "admit",
+  );
+  expect(drained.tasks[0]).not.toHaveProperty("syncPending");
+});
+
 describe("composeHistoryPageWithoutPool", () => {
   const input = (
     contribution: HistoryHostContribution,
@@ -618,5 +690,59 @@ describe("historyCoverageIsReduced", () => {
 
     expect(settled.completeness?.cloudPage).toBe("settled");
     expect(historyCoverageIsReduced(settled.completeness ?? null)).toBe(false);
+  });
+
+  it("on cursor-page with retainedFirstPageLocalHomeIds, deduplicates only page-1 local homes and keeps newly local-homed tasks", () => {
+    const contribution = readOf({
+      localHomeRows: [
+        localRow({
+          id: "local-on-p1",
+          recentAt: 20,
+          updatedAt: 20,
+          pinned: false,
+          createdAt: 20,
+        }),
+        localRow({
+          id: "became-local-after-p1",
+          recentAt: 10,
+          updatedAt: 10,
+          pinned: false,
+          createdAt: 10,
+        }),
+      ],
+    });
+    const page2 = pageOf(
+      [
+        plain("local-on-p1", 20),
+        plain("became-local-after-p1", 10),
+        plain("cloud-p2", 5),
+      ],
+      { hasMore: false, nextCursor: undefined },
+    );
+
+    const unfilteredCursor = composeHistoryPage({
+      page: page2,
+      contribution,
+      contributingPeerId: "host-1",
+      sort: "recent",
+      query: undefined,
+      placement: "cursor-page",
+      retainedFirstPageLocalHomeIds: new Set(["local-on-p1"]),
+    });
+    expect(ids(unfilteredCursor)).toEqual([
+      "became-local-after-p1",
+      "cloud-p2",
+    ]);
+
+    const filteredCursor = composeHistoryPage({
+      page: page2,
+      contribution,
+      contributingPeerId: "host-1",
+      sort: "recent",
+      query: undefined,
+      placement: "unprovable-filter",
+      retainedFirstPageLocalHomeIds: new Set(["local-on-p1"]),
+    });
+    expect(ids(filteredCursor)).toEqual(["cloud-p2"]);
   });
 });

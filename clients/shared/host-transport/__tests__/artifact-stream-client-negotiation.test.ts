@@ -74,7 +74,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
     resetStreamMethodSupportMemo();
   });
 
-  it.each([2, 3] as const)(
+  it.each([2, 3, 8] as const)(
     "uses the real session negotiation for @1.%i document fields",
     async (minor) => {
       let resolvePeer: (peer: RecordingPeer) => void = () => {
@@ -129,6 +129,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
           onDocAck: () => {},
           onAwareness: () => {},
           onUnavailable: () => {},
+          onSessionRecords: () => {},
           onBodySync: () => {},
           onConnectionStatus: () => {},
         },
@@ -186,6 +187,37 @@ describe("ArtifactStreamClient negotiated minor", () => {
             readOnly: true,
           });
           connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
+        }
+
+        if (receivedVersion.minor === 8) {
+          // This client states no placings and names no position. A host that
+          // speaks of them all the same changes nothing for it.
+          const address = {
+            authorityEpoch: "synthetic-epoch",
+            artifactId: "synthetic-artifact",
+            docGuid: docFrame.docGuid,
+            hasBinaryPayload: false,
+          };
+          connectedPeer.fireText({
+            ...address,
+            kind: "sessionRecords",
+            requestId: "never-asked",
+            records: [{ result: "nothing", docGuid: "earlier-guid" }],
+          });
+          connectedPeer.fireText({
+            ...address,
+            kind: "placedRefused",
+            placedId: "never-placed",
+          });
+          connectedPeer.fireText(docFrame);
+          connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
+          artifact.applyUpdate(docFrame.docGuid, new Uint8Array([7]));
+          expect(parseText(connectedPeer.textSent.at(-1) ?? "null")).toEqual({
+            kind: "applyUpdate",
+            artifactId: "synthetic-artifact",
+            docGuid: docFrame.docGuid,
+            hasBinaryPayload: true,
+          });
         }
 
         expect(readOnlyMarks).toEqual(

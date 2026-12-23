@@ -1,4 +1,10 @@
-import { useEffect } from "react";
+import { supportsExclusiveDraftWrites } from "@/lib/persist/account-storage-lock";
+import {
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
+import { useEffect, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -6,11 +12,34 @@ import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  queueEditOpenForChat,
+  useWorktreeIntentStagingStore,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  consumeWithdrawnOpening,
+  taskFollowUpBlocks,
+  freezeWithdrawnOpening,
+  refreshInitialHandoff,
+  sameWithdrawnOpening,
+  selectInitialChatHandoff,
+  selectUnsettledFollowUps,
+  useInitialChatHandoffStore,
+  type InitialChatHandoff,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import {
+  messageDeliveryIsFrom,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
+  restoreBrowserComposerDraft,
   restoreComposerDraft,
   useComposerDraftStore,
+  type ComposerDraftRestore,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
@@ -64,6 +93,53 @@ interface ChatMessageDeliveryRestoreDriverOptions {
   readonly waitingForFollowUps: boolean;
 }
 
+// The persisted key omits the host. An incomplete identity cannot prove
+// that the withdrawal belongs to a different message.
+function identifiedHandoff(
+  row: InitialChatHandoff,
+  scope: InitialChatHandoffScope,
+): boolean {
+  return (
+    row.userId === scope.userId &&
+    row.hostId === scope.hostId &&
+    row.epicId === scope.epicId &&
+    Boolean(row.chatId) &&
+    typeof row.messageId === "string" &&
+    row.messageId.length > 0
+  );
+}
+
+// A desktop window may install `undeliveredSends` without `landingSends`; either
+// bridge puts delivery restoration on the desktop synchronous path rather than
+// the browser localStorage journal.
+function isDesktopRestore(): boolean {
+  return desktopLandingSends() || desktopUndeliveredSends();
+}
+
+// A receipt replay skips the merge. Re-read the durable handoff at every
+// admission and settlement check, including inside the document queue.
+function ordinaryWithdrawal(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  messageId: string,
+): boolean {
+  const held = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  if (held?.opening && held.messageId === messageId) return false;
+  const row = refreshInitialHandoff(scope, false);
+  if (row === null) return true;
+  if (row === undefined || !identifiedHandoff(row, scope)) return false;
+  if (row.messageId !== messageId) return true;
+  return (
+    row.chatId === chatId &&
+    row.opening === undefined &&
+    selectUnsettledFollowUps(useInitialChatHandoffStore.getState(), row)
+      .length === 0
+  );
+}
+
 export function useChatMessageDeliveryRestoreDriver(
   options: ChatMessageDeliveryRestoreDriverOptions,
 ): void {
@@ -71,17 +147,35 @@ export function useChatMessageDeliveryRestoreDriver(
   const { canAct, connectionStatus, messageDelivery } = useStore(
     handle.store,
     useShallow((state) => ({
-      canAct: state.access?.canAct === true,
+      canAct:
+        state.access?.canAct === true &&
+        state.accessVerdictEpoch === state.connectionEpoch,
       connectionStatus: state.connectionStatus,
       messageDelivery: state.messageDelivery,
     })),
   );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const lifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
   const retryRevision = useDraftRestoreRetryRevision();
+  // Closing the last editor changes staging without a delivery frame.
+  const editing = useWorktreeIntentStagingStore(() => {
+    if (messageDelivery?.state.phase !== "withdrawn") return false;
+    const claim = handle.store
+      .getState()
+      .draftRestoreClaim("message-delivery", messageDelivery.messageId);
+    return (
+      claim !== null &&
+      queueEditOpenForChat(claim.hostId, claim.epicId, claim.chatId)
+    );
+  });
 
+  const waiting = editing || waitingForFollowUps;
   useEffect(() => {
-    if (waitingForFollowUps || messageDelivery?.state.phase !== "withdrawn")
-      return;
+    if (waiting || messageDelivery?.state.phase !== "withdrawn") return;
     if (connectionStatus !== "open" || !canAct || profileUserId === null) {
       return;
     }
@@ -90,40 +184,124 @@ export function useChatMessageDeliveryRestoreDriver(
     const store = handle.store.getState();
     const restoration = store.peekMessageDeliveryRestoration();
     if (restoration === null) return;
-    const restored = restoreComposerDraft(
-      address,
-      () => {
-        // Read live, never through a subscription: the draft that counts is
-        // the one in the composer at the moment the prompt lands in it.
-        const draft = readComposerDraftSnapshot(address).content;
-        replaceDraft(
-          address,
-          mergedIntoDraft(restoration.content, draft),
-          null,
-        );
-      },
-      store.draftRestoreClaim("message-delivery", restoration.messageId),
+    const claim = store.draftRestoreClaim(
+      "message-delivery",
+      restoration.messageId,
     );
-    if (restored === "refused") return;
-    store.settleMessageDeliveryRestoration(
-      restoration,
-      restored === "restored",
+    if (claim === null || claim.accountId !== profileUserId) return;
+    const { hostId, epicId, chatId } = claim;
+    const scope = { hostId, epicId, userId: profileUserId };
+    const { messageId, revision } = restoration;
+    const desktop = isDesktopRestore();
+    const ordinary = !desktop && !supportsExclusiveDraftWrites();
+    const ownsDraft = (): boolean =>
+      desktop ||
+      ((ordinary || supportsExclusiveDraftWrites()) &&
+        lifetime?.owner === claim.accountId &&
+        draftOwnerLifetimeCurrent(lifetime));
+    if (!ownsDraft()) return;
+    let active = true;
+    const currentDelivery = (): boolean => {
+      const live = handle.store.getState();
+      const target = draftTarget.resolve();
+      const delivery = live.messageDelivery;
+      return (
+        active &&
+        ownsDraft() &&
+        target?.epicId === epicId &&
+        target.chatId === chatId &&
+        !queueEditOpenForChat(hostId, epicId, chatId) &&
+        live.connectionStatus === "open" &&
+        live.accessVerdictEpoch === live.connectionEpoch &&
+        live.access?.canAct === true &&
+        messageDeliveryIsFrom(live, profileUserId) &&
+        delivery?.messageId === messageId &&
+        delivery.revision === revision &&
+        delivery.state.phase === "withdrawn"
+      );
+    };
+    const current = (): boolean => {
+      if (!currentDelivery()) return false;
+      if (!ordinary) return true;
+      return ordinaryWithdrawal(scope, chatId, messageId) && ownsDraft();
+    };
+    let frozen: InitialChatHandoff | null | undefined;
+    const merge = (draft: JsonContent): JsonContent | null => {
+      if (ordinary) return mergedIntoDraft(restoration.content, draft);
+      frozen = freezeWithdrawnOpening(scope, chatId, messageId);
+      if (frozen === undefined) return null;
+      const queued = frozen?.followUps;
+      const prompt = queued?.length
+        ? appendBlocks(restoration.content, taskFollowUpBlocks(queued))
+        : restoration.content;
+      return mergedIntoDraft(prompt, draft);
+    };
+    const settle = (result: ComposerDraftRestore): void => {
+      if (result === "refused" || !current()) return;
+      const row = ordinary ? null : refreshInitialHandoff(scope, true);
+      if (row === undefined) return;
+      if (
+        row?.opening &&
+        row.chatId === chatId &&
+        row.messageId === messageId
+      ) {
+        // A repeated claim skips merge. Only a queue frozen before the
+        // original claim belongs to it.
+        if (
+          row.hostId !== hostId ||
+          !row.opening.withdrawn ||
+          frozen === null ||
+          (frozen && !sameWithdrawnOpening(row, frozen))
+        )
+          return;
+        if (!consumeWithdrawnOpening(row)) return;
+      }
+      store.settleMessageDeliveryRestoration(
+        restoration,
+        result === "restored",
+      );
+      if (result !== "claimed")
+        store.messageDeliveryRestored({
+          messageId,
+          expectedRevision: revision,
+        });
+    };
+    if (!desktop) {
+      void restoreBrowserComposerDraft(
+        address,
+        merge,
+        claim,
+        ordinary ? { ordinaryDeliveryCurrent: current } : current,
+      ).then(settle);
+      return () => {
+        active = false;
+      };
+    }
+    if (!current()) return;
+    settle(
+      restoreComposerDraft(
+        address,
+        () => {
+          const draft = readComposerDraftSnapshot(address).content;
+          const content = merge(draft);
+          if (content === null) return false;
+          replaceDraft(address, content, null);
+          return true;
+        },
+        claim,
+      ),
     );
-    if (restored !== "claimed")
-      store.messageDeliveryRestored({
-        messageId: restoration.messageId,
-        expectedRevision: restoration.revision,
-      });
   }, [
     canAct,
     connectionStatus,
     draftTarget,
     handle.store,
+    lifetime,
     messageDelivery,
     profileUserId,
     replaceDraft,
     retryRevision,
-    waitingForFollowUps,
+    waiting,
   ]);
 }
 

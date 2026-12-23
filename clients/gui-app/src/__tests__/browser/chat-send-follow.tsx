@@ -1,3 +1,4 @@
+import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
   useState,
@@ -11,7 +12,7 @@ import {
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -109,6 +110,7 @@ import type { IDeviceDictationHost } from "@traycer-clients/shared/platform/runn
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -125,6 +127,7 @@ import "@/index.css";
 const EPIC_ID = "epic-follow";
 const CHAT_ID = "chat-follow";
 const OWNER_ID = "owner-send";
+signInComposerViewer(OWNER_ID);
 const HOST_ID = "host-send";
 
 const SETTINGS: ChatRunSettings = {
@@ -1079,9 +1082,7 @@ const driver: SendDriver = {
 };
 probeWindow.__followDriver = driver;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 /**
  * `?focus-row`: the composer as the keyboard focus layout draws it, in the phone
@@ -1240,7 +1241,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 /** The epic the composer reads its title and attachments from. */
 const EPIC_SESSION = openStoreForTest({
   epicId: EPIC_ID,
-  userId: null,
+  userId: OWNER_ID,
   factories: silentLaneFactories(),
   writeCommand: null,
 });

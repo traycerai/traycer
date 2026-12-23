@@ -1,7 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import * as Y from "yjs";
-import { Awareness } from "y-protocols/awareness";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -70,16 +68,6 @@ export interface EpicRecordsReplicaSources {
   readonly epicId: string;
   readonly onRetainedRowsChanged?: (size: RetainedValueSize) => void;
   readonly onRetainedOverlayChanged?: (size: RetainedValueSize) => void;
-  /**
-   * Fires when the set of held attachment hashes changes.
-   *
-   * The runtime publishes it into the control projection; this replica cannot,
-   * because its own sink is typed to the RECORDS slice and a held-bytes fact
-   * is not a record. Same split `installedArm` documents in the other
-   * direction.
-   */
-  readonly onHeldAttachmentsChanged: (hashes: readonly string[]) => void;
-
   readonly environment: RuntimeEnvironment;
   readonly session: EpicSessionFacts;
   readonly sink: ProjectionSink<EpicRecordsProjection>;
@@ -115,8 +103,6 @@ export interface EpicRecordsReplica {
   dispose(): void;
   discardUnsyncedEdits(clearRoomState: () => void): void;
   clearLocalWritePaths(): void;
-  readonly doc: Y.Doc;
-  readonly awareness: Awareness;
   readonly overlay: MetadataOverlayStore;
   captureWriteAdoptionBaseline(
     intent: EpicWriteCommandIntent,
@@ -176,7 +162,7 @@ export interface EpicRecordsReplica {
    * rows are still current and only their recency moved.
    */
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyChatRecordDelta(delta: ChatRecordDelta): void;
+  applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
@@ -214,15 +200,6 @@ export interface EpicRecordsReplica {
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
 
-  // ── Doc reads and writes ────────────────────────────────────────────────
-  hasAttachmentBytes(hash: string): boolean;
-  /** Every hash this replica currently holds bytes for. */
-  heldAttachmentHashes(): readonly string[];
-  readAttachmentBytes(
-    hash: string,
-    signal: AbortSignal,
-  ): Promise<Uint8Array | null>;
-
   // ── Overlay stamping (reads the published projection) ────────────────────
   beginRenameMutation(nodeId: string, nextTitle: string): string | null;
   beginEpicTitleMutation(nextTitle: string): string | null;
@@ -233,7 +210,7 @@ export interface EpicRecordsReplica {
   /** Stamp the optimistic projection using the queue's already-minted id. */
   stampWriteCommand(command: CommandRecord<EpicWriteCommandIntent>): boolean;
 
-  /** Settle in-flight attachment reads and drop the projector. */
+  /** Drop the projector. */
   detach(): void;
   attachLaneHead(): void;
   /**
@@ -268,8 +245,6 @@ export function createEpicRecordsReplica(
     onCommandReconciled,
   } = sources;
 
-  let doc = new Y.Doc();
-  let awareness = new Awareness(doc);
   /**
    * The records lane's populations on the LANE arm, empty until its first
    * snapshot. Held here rather than read back out of the projection because the
@@ -277,60 +252,6 @@ export function createEpicRecordsReplica(
    * write is how a projection gets built from half-updated state.
    */
   let laneSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
-
-  // In-flight `readAttachmentBytes` waits. Held here (not per call) so a replica
-  // swap can re-point each one at the live doc's attachments map instead of
-  // leaving it observing a destroyed doc.
-  interface AttachmentReadWaiter {
-    readonly hash: string;
-    readonly onChange: () => void;
-    readonly settle: (bytes: Uint8Array | null) => void;
-    observedMap: Y.Map<unknown> | null;
-  }
-  const attachmentReadWaiters = new Set<AttachmentReadWaiter>();
-
-  /**
-   * A STANDING observation of the attachments map, distinct from the
-   * per-waiter ones above.
-   *
-   * Those exist only while a read is in flight; this one exists for the life
-   * of the replica, because the synchronous presence predicate has to be
-   * answerable when nobody is reading. Re-bound on a replica swap for the same
-   * reason the waiters are - an observation left on a destroyed doc reports
-   * nothing and never says so.
-   */
-  let heldAttachmentsObservedMap: Y.Map<unknown> | null = null;
-  const heldAttachmentHashesNow = (): readonly string[] => {
-    const held: string[] = [];
-    for (const [hash, value] of doc.getMap("attachments").entries()) {
-      if (value instanceof Uint8Array) held.push(hash);
-    }
-    return held;
-  };
-  const onHeldAttachmentsChanged = (): void => {
-    // The VALUE is pushed, not fetched. An earlier cut had the runtime call
-    // back into `records.heldAttachmentHashes()`, which is a temporal dead
-    // zone: this fires during `bindCurrentReplica()`, while the `records`
-    // const is still being assigned from this very factory call.
-    sources.onHeldAttachmentsChanged(heldAttachmentHashesNow());
-  };
-  const bindHeldAttachmentsObserver = (): void => {
-    if (heldAttachmentsObservedMap !== null) {
-      heldAttachmentsObservedMap.unobserve(onHeldAttachmentsChanged);
-    }
-    const map = doc.getMap("attachments");
-    heldAttachmentsObservedMap = map;
-    map.observe(onHeldAttachmentsChanged);
-  };
-  const bindAttachmentWaiter = (waiter: AttachmentReadWaiter): void => {
-    if (waiter.observedMap !== null) {
-      waiter.observedMap.unobserve(waiter.onChange);
-    }
-    const map = doc.getMap("attachments");
-    waiter.observedMap = map;
-    map.observe(waiter.onChange);
-    waiter.onChange();
-  };
 
   let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
@@ -643,26 +564,6 @@ export function createEpicRecordsReplica(
     });
   }
 
-  function bindCurrentReplica(): void {
-    // Re-point pending attachment reads at the freshly-bound doc so a wait
-    // started before a snapshot rebind still observes the live map.
-    for (const waiter of attachmentReadWaiters) bindAttachmentWaiter(waiter);
-    // The standing observation moves with them, and then REPUBLISHES: a swap
-    // can change which hashes are held, and nothing else would say so.
-    bindHeldAttachmentsObserver();
-    onHeldAttachmentsChanged();
-  }
-
-  function destroyReplica(
-    replicaDoc: Y.Doc,
-    replicaAwareness: Awareness,
-  ): void {
-    replicaAwareness.destroy();
-    replicaDoc.destroy();
-  }
-
-  bindCurrentReplica();
-
   // ── Snapshot ──────────────────────────────────────────────────────────────
 
   function publishLaneSnapshotLoaded(): void {
@@ -676,8 +577,8 @@ export function createEpicRecordsReplica(
 
   function applyEarlyMeta(meta: EarlyMetaEpic): void {
     // Populate `snapshotMeta` so workspace-derived UI (git status, file tree,
-    // sidebar repo chip, permission display) starts working before the full
-    // Y.Doc snapshot lands. Intentionally does NOT flip `snapshotLoaded` -
+    // sidebar repo chip, permission display) starts working before the first
+    // snapshot lands. Intentionally does NOT flip `snapshotLoaded` -
     // canvas content still gates on the real snapshot frame.
     //
     // The merged `snapshotMeta` uses placeholders for `schemaVersion` and
@@ -1168,31 +1069,18 @@ export function createEpicRecordsReplica(
     validateWriteAdoption,
     validateEarlierWriteOverlays,
     stampDependentWriteAdoption,
-    get doc() {
-      return doc;
-    },
-    get awareness() {
-      return awareness;
-    },
 
     project(): void {
       projector.projectFull();
     },
 
     dispose(): void {
-      // Settle any in-flight attachment reads (resolve null) so their observers
-      // unbind from the live doc and their promises don't dangle forever - the
-      // caller's abort signal isn't guaranteed to fire when a session is
-      // disposed by the registry's MRU prune. Must run before the replica
-      // teardown so the unobserve targets a live doc.
-      [...attachmentReadWaiters].forEach((waiter) => waiter.settle(null));
       // Backstop for retires that never arrive (a caller torn down before its
       // RPC settled). The replica is dead, so nothing reads the map again;
       // clearing just guarantees no stamp outlives it.
       overlay.clear();
       publishOccupiedWriteFields();
       projector.detach();
-      destroyReplica(doc, awareness);
     },
 
     publishLaneSnapshotLoaded,
@@ -1225,18 +1113,8 @@ export function createEpicRecordsReplica(
 
     replaceReplica(): void {
       overlay.interruptWriteSend();
-      const localAwarenessState = awareness.getLocalState();
-      const previousDoc = doc;
-      const previousAwareness = awareness;
       const wasAttached = projector.isAttached();
       projector.detach();
-      doc = new Y.Doc();
-      awareness = new Awareness(doc);
-      bindCurrentReplica();
-      if (localAwarenessState !== null) {
-        awareness.setLocalState(localAwarenessState);
-      }
-      destroyReplica(previousDoc, previousAwareness);
       laneSlices = EMPTY_LANE_STATE_SLICES;
       if (wasAttached) attachLaneSources();
     },
@@ -1285,11 +1163,14 @@ export function createEpicRecordsReplica(
       );
     },
 
-    applyChatRecordDelta(delta): void {
+    applyChatRecordDeltas(deltas): void {
       if (isDisposed()) return;
       publishRecordApply(
         chatTable,
-        () => chatTable.applyDelta(delta),
+        () =>
+          chatTable.applyTogether(() => {
+            for (const delta of deltas) chatTable.applyDelta(delta);
+          }),
         chatRecordPatch,
       );
     },
@@ -1361,42 +1242,6 @@ export function createEpicRecordsReplica(
       if (chats !== null) {
         publishRecordSlice({ chatRecords: chats.chatRecords });
       }
-    },
-
-    hasAttachmentBytes: (hash) =>
-      doc.getMap("attachments").get(hash) instanceof Uint8Array,
-
-    heldAttachmentHashes: () => heldAttachmentHashesNow(),
-
-    readAttachmentBytes(hash, signal): Promise<Uint8Array | null> {
-      if (signal.aborted) return Promise.resolve(null);
-      const existing = doc.getMap("attachments").get(hash);
-      if (existing instanceof Uint8Array) return Promise.resolve(existing);
-      // Wait for the bytes to sync in. The waiter is registered so a replica
-      // swap re-points it at the live doc; the caller's signal (fired on unmount
-      // / when nothing still needs the image) tears it down. No fixed give-up,
-      // so a slow cross-device sync still renders.
-      return new Promise<Uint8Array | null>((resolve) => {
-        const waiter: AttachmentReadWaiter = {
-          hash,
-          observedMap: null,
-          onChange: () => {
-            const bytes = waiter.observedMap?.get(hash);
-            if (bytes instanceof Uint8Array) waiter.settle(bytes);
-          },
-          settle: (bytes: Uint8Array | null): void => {
-            if (!attachmentReadWaiters.has(waiter)) return;
-            attachmentReadWaiters.delete(waiter);
-            waiter.observedMap?.unobserve(waiter.onChange);
-            signal.removeEventListener("abort", onAbort);
-            resolve(bytes);
-          },
-        };
-        const onAbort = (): void => waiter.settle(null);
-        signal.addEventListener("abort", onAbort);
-        attachmentReadWaiters.add(waiter);
-        bindAttachmentWaiter(waiter);
-      });
     },
 
     beginRenameMutation,

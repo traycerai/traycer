@@ -54,15 +54,17 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
     act(() => {
       handle.store.setState({ chats: { allIds: [], byId: {} } });
-      handle.store.getState().applyChatRecordRefDelta(
-        {
-          kind: "upsert",
-          epicId: OPEN_TASK_ID,
-          record: {
-            ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
-            publicId: PUBLIC_A,
+      handle.store.getState().applyChatRecordRefDeltas(
+        [
+          {
+            kind: "upsert",
+            epicId: OPEN_TASK_ID,
+            record: {
+              ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
+              publicId: PUBLIC_A,
+            },
           },
-        },
+        ],
         signedInViewerId(),
       );
     });
@@ -473,15 +475,17 @@ describe("a chat the host is still converting from a terminal agent", () => {
     [
       "another chat's public id",
       (handle: OpenEpicStoreHandle) => {
-        handle.store.getState().applyChatRecordRefDelta(
-          {
-            kind: "upsert",
-            epicId: OPEN_TASK_ID,
-            record: {
-              ...streamedChatRecord(CHAT_B_ID, OWNER_KEY, "Other"),
-              publicId: "b1c2d3e4-9999-4222-8333-444455556666",
+        handle.store.getState().applyChatRecordRefDeltas(
+          [
+            {
+              kind: "upsert",
+              epicId: OPEN_TASK_ID,
+              record: {
+                ...streamedChatRecord(CHAT_B_ID, OWNER_KEY, "Other"),
+                publicId: "b1c2d3e4-9999-4222-8333-444455556666",
+              },
             },
-          },
+          ],
           signedInViewerId(),
         );
       },

@@ -4,8 +4,11 @@ import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-dr
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   threadPreviewTitle,
+  viewersThreadAt,
+  viewerThreadsAt,
   type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   BOT_ID,
   TASK_ID,
@@ -45,18 +48,6 @@ async function typeInto(app: App, id: string, text: string): Promise<void> {
   });
 }
 
-/** The instance id of the tab the task's focused pane shows. */
-async function focusedInstanceId(app: App): Promise<string | null> {
-  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-  const { collectPanes } = await import("@/stores/epics/canvas/tile-tree");
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[app.tabId];
-  if (canvas === undefined || canvas.root === null) return null;
-  const pane = collectPanes(canvas.root).find(
-    (candidate) => candidate.id === canvas.activePaneId,
-  );
-  return pane?.activeTabId ?? null;
-}
-
 describe("Add a bot", () => {
   it("opens a draft tab in the bots pane and creates nothing: no chat tab and no chat row", async () => {
     const app = await boot();
@@ -93,12 +84,12 @@ describe("Add a bot", () => {
     const [bot] = await app.draftTabsOpen(1);
     app.startFreshThread();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(bot.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(bot.ref.instanceId);
 
     app.createTaskBot();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(bot.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(bot.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
@@ -228,12 +219,12 @@ describe("the thread plus", () => {
     const [thread] = await app.draftTabsOpen(1);
     app.createTaskBot();
     await app.draftTabsOpen(2);
-    expect(await focusedInstanceId(app)).not.toBe(thread.ref.instanceId);
+    expect(app.focusedInstanceId()).not.toBe(thread.ref.instanceId);
 
     app.startFreshThread();
 
-    await vi.waitFor(async () => {
-      expect(await focusedInstanceId(app)).toBe(thread.ref.instanceId);
+    await vi.waitFor(() => {
+      expect(app.focusedInstanceId()).toBe(thread.ref.instanceId);
     });
     expect(app.draftTabs()).toHaveLength(2);
   });
@@ -357,6 +348,7 @@ describe("a thread's name", () => {
     expect(tab.ref.name).toBe("New thread");
     expect(await app.storedDraft(tab.ref.id)).toMatchObject({
       anchorTitle: null,
+      anchorText: null,
     });
   });
 
@@ -799,5 +791,139 @@ describe("a thread asked for under a bot that cannot take it", () => {
 
     expect(tab.ref.hostId).toBe(OTHER_HOST_ID);
     expect((await app.storedDraft(tab.ref.id))?.hostId).toBe(OTHER_HOST_ID);
+  });
+});
+
+describe("the viewer's threads from one message of a bot", () => {
+  const ANCHOR = "block-1";
+
+  const threadRow =
+    (id: string, createdAt: number, overrides: Parameters<typeof chatRow>[1]) =>
+    (hostId: string) =>
+      chatRow(
+        id,
+        {
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          parentChatId: BOT_ID,
+          anchorMessageId: ANCHOR,
+          createdAt,
+          ...overrides,
+        },
+        hostId,
+      );
+
+  /** The task's projections of `rows`, as a map holding `ids` in that order. */
+  async function chatsOf(
+    rows: Parameters<App["putRows"]>[0],
+    ids: readonly string[],
+  ): Promise<Record<string, ChatProjection>> {
+    const app = await boot();
+    const { __getOpenEpicRegistryForTests } =
+      await import("@/lib/registries/epic-session-registry");
+    app.putRows(rows);
+    const byId = __getOpenEpicRegistryForTests().peek(TASK_ID)?.store.getState()
+      .chats.byId;
+    if (byId === undefined) throw new Error("expected the task to be open");
+    return Object.fromEntries(
+      ids.map((id) => {
+        if (!Object.hasOwn(byId, id)) throw new Error(`expected chat ${id}`);
+        return [id, byId[id]];
+      }),
+    );
+  }
+
+  const idsAt = (chats: Record<string, ChatProjection>, botId: string) =>
+    viewerThreadsAt(chats, botId, ANCHOR).map(({ id }) => id);
+
+  it("lists each in the map's order and opens the earliest created, the first of two created together", async () => {
+    const chats = await chatsOf(
+      [
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        threadRow("late", 30, {}),
+        threadRow("tie-first", 10, {}),
+        threadRow("tie-second", 10, {}),
+        threadRow("elsewhere", 1, { anchorMessageId: "block-2" }),
+      ],
+      [BOT_ID, "late", "tie-first", "tie-second", "elsewhere"],
+    );
+
+    expect(idsAt(chats, BOT_ID)).toEqual(["late", "tie-first", "tie-second"]);
+    expect(viewersThreadAt(chats, BOT_ID, ANCHOR)).toBe(chats["tie-first"]);
+  });
+
+  it.each([
+    ["is not the viewer's", { ownedByViewer: false }],
+    ["is archived", { archivedAt: 5 }],
+    ["states no computer", { hostId: null }],
+    ["has another owner", { userId: "env_team" }],
+  ] as const)("leaves out a thread that %s", async (_why, change) => {
+    const chats = await chatsOf(
+      [
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        threadRow("kept", 10, {}),
+        threadRow("left-out", 5, {}),
+      ],
+      [BOT_ID, "kept", "left-out"],
+    );
+
+    expect(
+      idsAt(
+        { ...chats, "left-out": { ...chats["left-out"], ...change } },
+        BOT_ID,
+      ),
+    ).toEqual(["kept"]);
+  });
+
+  it("keeps a thread that moved to another computer than its bot", async () => {
+    const chats = await chatsOf(
+      [(hostId) => chatRow(BOT_ID, {}, hostId), threadRow("moved", 5, {})],
+      [BOT_ID, "moved"],
+    );
+    const moved = { ...chats["moved"], hostId: OTHER_HOST_ID };
+
+    expect(viewersThreadAt({ ...chats, moved }, BOT_ID, ANCHOR)).toBe(moved);
+  });
+
+  it("gives each bot only its own threads where two bots have threads from the same message id, and none for a missing bot", async () => {
+    const chats = await chatsOf(
+      [
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        (hostId) => chatRow("bot-b", {}, hostId),
+        threadRow("a-thread", 10, {}),
+        threadRow("b-thread", 5, { threadOf: "bot-b", parentChatId: "bot-b" }),
+      ],
+      [BOT_ID, "bot-b", "a-thread", "b-thread"],
+    );
+
+    expect(idsAt(chats, BOT_ID)).toEqual(["a-thread"]);
+    expect(idsAt(chats, "bot-b")).toEqual(["b-thread"]);
+    expect(idsAt(chats, "bot-missing")).toEqual([]);
+    expect(viewersThreadAt(chats, "bot-missing", ANCHOR)).toBeNull();
+  });
+
+  it("answers for the map it is given: a replaced map is read afresh and the one it replaced still answers as before", async () => {
+    const before = await chatsOf(
+      [
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        threadRow("first", 10, {}),
+        threadRow("second", 20, {}),
+        threadRow("third", 30, {}),
+      ],
+      [BOT_ID, "first", "second", "third"],
+    );
+    expect(idsAt(before, BOT_ID)).toEqual(["first", "second", "third"]);
+
+    const { third, ...rest } = before;
+    const after = {
+      ...rest,
+      first: { ...before.first, archivedAt: 5 },
+      fourth: { ...third, id: "fourth", createdAt: 1 },
+    };
+
+    expect(idsAt(after, BOT_ID)).toEqual(["second", "fourth"]);
+    expect(viewersThreadAt(after, BOT_ID, ANCHOR)).toBe(after.fourth);
+    expect(idsAt(before, BOT_ID)).toEqual(["first", "second", "third"]);
+    expect(viewersThreadAt(before, BOT_ID, ANCHOR)).toBe(before.first);
   });
 });

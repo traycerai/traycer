@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -30,12 +31,14 @@ import {
   browserWindowHasFocus,
   endBrowserLinkOpening,
   isWindowBackWithoutInput,
+  isWindowUnusedSinceLoad,
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isMobileApp } from "@/lib/mobile-app";
+import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import {
   getNativeKeyboardState,
   readNativeKeyboardHeight,
@@ -131,6 +134,11 @@ export interface BrowserViewportPresentation {
   readonly openingLayout: BrowserViewportGeometry | null;
   /** The tile saw the opening's picture, or lost its stream. */
   readonly endOpening: () => void;
+  /** Explicitly repeat a still unconfirmed opening Fit for our headless tab. */
+  readonly retryOpeningFit: {
+    readonly settling: boolean;
+    readonly send: () => boolean;
+  } | null;
 }
 
 interface ViewportFailure {
@@ -181,6 +189,8 @@ export function useBrowserViewport(
   const editor = useRef<{ readonly trigger: HTMLButtonElement | null } | null>(
     null,
   );
+  const [phoneSettling, setPhoneSettling] = useState(false);
+  const phoneSettlingRef = useRef(false);
   const geometryRef = useRef<ViewportShape | null>(null);
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
@@ -194,6 +204,7 @@ export function useBrowserViewport(
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
+  const inDesktopApp = useDesktopWindowId() !== null;
   const { takingFit, noteReport } = useNativeFitClaim({
     paneFocused,
     input,
@@ -204,16 +215,6 @@ export function useBrowserViewport(
     state,
     agentHoldsSize,
   });
-  const openingClaim = useOpeningClaim({
-    input,
-    sessions,
-    state,
-    viewerId,
-    agentHoldsSize,
-    canChange,
-    connectionGeneration,
-  });
-  const noteOpeningClaim = openingClaim.note;
   const {
     expanded,
     resetsToFit,
@@ -256,6 +257,7 @@ export function useBrowserViewport(
       input.visible &&
       paneFocused &&
       browserWindowHasFocus(input.instanceId) &&
+      !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
       !(
         geometryRef.current !== null &&
         area !== null &&
@@ -269,6 +271,8 @@ export function useBrowserViewport(
     input.hostId,
     input.sessionId,
     input.tabId,
+    input.native,
+    inDesktopApp,
   ]);
 
   const sendGeometry = useCallback(
@@ -308,6 +312,31 @@ export function useBrowserViewport(
     ],
   );
 
+  const openingClaim = useOpeningClaim({
+    coordinatorKey,
+    settling: phoneSettling,
+    resend: () => {
+      // Rotation events can precede the disabled button's render. A resize
+      // can even precede rotation, so only reuse a reported phone shape.
+      if (phoneSettlingRef.current) return false;
+      const geometry =
+        nativeShape && coarsePointer
+          ? lastShapeReportRef.current?.geometry
+          : geometryRef.current;
+      if (!geometry) return false;
+      sendGeometry(geometry, "fit");
+      return true;
+    },
+    input,
+    sessions,
+    state,
+    viewerId,
+    agentHoldsSize,
+    canChange,
+    connectionGeneration,
+  });
+  const noteOpeningClaim = openingClaim.note;
+
   // Only the whole pane can report geometry. Rows inside it change the
   // preview, even while a splitter drag has suspended host measurements.
   useLayoutEffect(() => {
@@ -323,6 +352,9 @@ export function useBrowserViewport(
     return () => observer.disconnect();
   }, [input.visible]);
 
+  // A Fit owner echo changes how we report, but must not restart the
+  // observer and discard a phone rotation's pending measurement.
+  const sendMeasurement = useEffectEvent(sendGeometry);
   useEffect(() => {
     const element = areaRef.current;
     if (element === null || !input.visible) return;
@@ -332,7 +364,13 @@ export function useBrowserViewport(
     let timer: number | null = null;
     type MeasureReason = "layout" | "rotation" | "release";
     let lastReported = lastShapeReportRef.current?.geometry;
+    const noteSettling = (pending: boolean): void => {
+      if (phoneSettlingRef.current === pending) return;
+      phoneSettlingRef.current = pending;
+      setPhoneSettling(pending);
+    };
     const cancelMeasurement = (): void => {
+      noteSettling(false);
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
     };
@@ -348,7 +386,7 @@ export function useBrowserViewport(
       )
         return;
       lastReported = geometry;
-      sendGeometry(geometry, false);
+      sendMeasurement(geometry, false);
     };
     const publish = (
       geometry: ViewportShape,
@@ -364,7 +402,7 @@ export function useBrowserViewport(
       cancelMeasurement();
       if (reporting && opening) {
         lastReported = geometry;
-        sendGeometry(geometry, "fit");
+        sendMeasurement(geometry, "fit");
         noteOpeningClaim(geometry);
         return;
       }
@@ -375,7 +413,7 @@ export function useBrowserViewport(
       if (previous && previous.generation !== connectionGeneration) {
         // A fresh subscription advertises the existing pane without taking it.
         lastReported = previous.geometry;
-        sendGeometry(previous.geometry, false);
+        sendMeasurement(previous.geometry, false);
         return;
       }
       if (phone && !settling) return;
@@ -385,11 +423,13 @@ export function useBrowserViewport(
         return;
       }
       if (reportingShape) lastReported = previous?.geometry;
+      noteSettling(phone);
       timer = window.setTimeout(
         () => {
           timer = null;
           // A deliberate claim may have already supplied a newer measurement.
           if (previous === lastShapeReportRef.current) reportChange(geometry);
+          noteSettling(false);
         },
         phone ? 350 : 250,
       );
@@ -493,10 +533,14 @@ export function useBrowserViewport(
     input.visible,
     input.pageZoom,
     input.hostId,
+    input.sessionId,
+    input.tabId,
+    input.native,
+    input.registrationId,
+    viewerId,
     coarsePointer,
     supported,
     canChange,
-    sendGeometry,
     noteOpeningClaim,
     connectionGeneration,
     paneFocused,
@@ -658,6 +702,7 @@ export function useBrowserViewport(
       openingPending: openingClaim.pending,
       openingLayout: openingClaim.layout,
       endOpening: openingClaim.end,
+      retryOpeningFit: null,
     };
   const { size, scale, resizeScale, fitOwnedHere, guestViewport, paintedSize } =
     viewportLayout({
@@ -688,6 +733,7 @@ export function useBrowserViewport(
     openingPending: openingClaim.pending,
     openingLayout: openingClaim.layout,
     endOpening: openingClaim.end,
+    retryOpeningFit: openingClaim.retry,
     controller: {
       state:
         nativeViewport === null
@@ -842,6 +888,34 @@ function useNativeFitClaim({
   };
 }
 
+function canRetryOpeningFit(
+  input: BrowserViewportInput,
+  sessions: BrowserSessionsState | null,
+  viewerId: string,
+): boolean {
+  if (
+    sessions?.hostId !== input.hostId ||
+    sessions.lifecycle !== "live" ||
+    !sessions.inventoryReady
+  )
+    return false;
+  const state = sessions.viewports[input.tabId];
+  if (
+    state?.sessionId !== input.sessionId ||
+    state.tabId !== input.tabId ||
+    state.fitOwnerId !== viewerId ||
+    state.applied !== null
+  )
+    return false;
+  const session = sessions.items.find(
+    (item) => item.sessionId === input.sessionId,
+  );
+  if (session?.runtime.kind !== "headless" || session.hostId !== input.hostId)
+    return false;
+  const tab = session.tabs.find((item) => item.tabId === input.tabId);
+  return tab?.status === "ready" && !tab.agentDriven;
+}
+
 interface OpeningClaim {
   readonly target: string;
   readonly holder: string | null;
@@ -853,6 +927,9 @@ interface OpeningClaim {
 }
 
 interface OpeningClaimView {
+  readonly coordinatorKey: string | null;
+  readonly settling: boolean;
+  readonly resend: () => boolean;
   readonly input: BrowserViewportInput;
   readonly sessions: BrowserSessionsState | null;
   readonly state: BrowserViewportState | null;
@@ -867,6 +944,7 @@ interface OpeningClaimView {
  * layout applied for it, or until it ends without landing.
  */
 function useOpeningClaim(view: OpeningClaimView): {
+  readonly retry: BrowserViewportPresentation["retryOpeningFit"];
   readonly pending: boolean;
   readonly layout: BrowserViewportGeometry | null;
   readonly note: (sent: BrowserViewportGeometry) => void;
@@ -901,9 +979,37 @@ function useOpeningClaim(view: OpeningClaimView): {
     setClaim(null);
   }, []);
   if (claim === null || ended)
-    return { pending: false, layout: null, note, end };
+    return { pending: false, layout: null, note, end, retry: null };
+  // A holder echo can precede a successful write or be followed by another
+  // null layout on failure. Neither confirms a size. Explicit retry bypasses
+  // size deduplication and the ordinary claim's already-owned check.
+  const { input, sessions, coordinatorKey } = view;
+  const retry =
+    claim.from === null && canRetryOpeningFit(input, sessions, viewerId)
+      ? {
+          settling: view.settling,
+          send: () => {
+            const current =
+              coordinatorKey === null
+                ? sessions
+                : browserSessionsCoordinatorState(coordinatorKey);
+            if (
+              current?.connectionGeneration === view.connectionGeneration &&
+              canRetryOpeningFit(input, current, viewerId)
+            )
+              return view.resend();
+            return false;
+          },
+        }
+      : null;
   const applied = state?.fitOwnerId === viewerId ? state.applied : null;
-  return { pending: true, layout: claimedLayout(claim, applied), note, end };
+  return {
+    pending: true,
+    layout: claimedLayout(claim, applied),
+    note,
+    end,
+    retry,
+  };
 }
 
 /** The tile, viewer and connection an opening's claim is for, if any. */
@@ -1257,12 +1363,17 @@ function viewportDimensions(
   readonly intrinsic: BrowserViewportController["size"];
   readonly zoom: number;
 } {
-  if (request !== null)
+  if (request !== null) {
+    const size = nativeViewportSize(request);
     return {
-      size: nativeViewportSize(request),
-      intrinsic: { width: request.width, height: request.height },
+      size,
+      intrinsic:
+        request.densityScale !== undefined
+          ? size
+          : { width: request.width, height: request.height },
       zoom: request.zoom,
     };
+  }
   const size =
     state.applied ?? (state.intent.mode === "fixed" ? state.intent : null);
   return {
@@ -1280,9 +1391,10 @@ function nativeViewportSize(request: BrowserViewGuestViewportRequested): {
   readonly height: number;
 } {
   if (request.intent.mode === "fixed") return request.intent;
+  const scale = request.densityScale ?? request.zoom;
   return {
-    width: Math.max(1, Math.round(request.width / request.zoom)),
-    height: Math.max(1, Math.round(request.height / request.zoom)),
+    width: Math.max(1, Math.round(request.width / scale)),
+    height: Math.max(1, Math.round(request.height / scale)),
   };
 }
 

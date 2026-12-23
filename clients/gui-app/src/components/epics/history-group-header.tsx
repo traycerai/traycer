@@ -59,7 +59,7 @@ export function HistoryGroupHeader(props: {
             }}
           >
             <span className="shrink-0">
-              {messages ? "Message matches" : "Tasks"}
+              {messages ? "Agent matches" : "Tasks"}
             </span>
             {props.hostLabel === null ? null : (
               <>

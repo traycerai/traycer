@@ -1,12 +1,11 @@
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { isVoiceInputRowAvailable } from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   Bell,
-  ChevronRight,
   ChevronsUpDown,
   History,
   House,
@@ -22,13 +21,10 @@ import {
   regionDepiction,
 } from "@/components/layout-editor/region-depiction";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
-import { SampleLiveAgentItems } from "@/components/sample-workspace/sample-strip-live-agents";
-import { SAMPLE_NEEDS_YOU_ROW } from "@/components/sample-workspace/sample-workspace-scene";
 import {
   BAR_REGION_IDS,
   barClusterRegions,
   barPlacement,
-  liveAgentsInStrip,
   type EdgeSide,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
@@ -43,14 +39,6 @@ import {
   type SideTabLiveAgents,
 } from "@/components/layout/tabs/side-strip/agent-meter";
 import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
-import {
-  sectionStyleOf,
-  twoLineStatusOf,
-} from "@/components/layout/tabs/side-strip/strip-section-row";
-import {
-  STRIP_SECTION_LABEL,
-  type StripSection,
-} from "@/components/layout/tabs/side-strip/strip-sections";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import {
@@ -61,17 +49,13 @@ import {
   SIDE_STRIP_NAV_TILE_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
   SIDE_STRIP_RAIL_NAV_CLASS,
-  SIDE_STRIP_SECTION_HEADER_CLASS,
   SIDE_STRIP_SECTION_LABEL_CLASS,
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_LEADING_CLASS,
   SIDE_TAB_ROW_CLASS,
-  SIDE_TAB_TWO_LINE_ROW_CLASS,
-  SIDE_TAB_TWO_LINE_TRAILING_CLASS,
   SIDE_TAB_TILE_ACTIVE_CLASS,
   SIDE_TAB_TILE_CLASS,
   SIDE_TAB_TITLE_CLASS,
-  STRIP_AGENT_GROUP_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import type {
   RailRegionId,
@@ -200,6 +184,7 @@ function AppFrameTaskChip(props: { readonly task: AppFrameTask }): ReactNode {
       tile={{ kind: "monogram", text: props.task.monogram }}
       tint={tabAutoTint(props.task.id)}
       tinted
+      unread={false}
     />
   );
 }
@@ -215,8 +200,7 @@ function AppFrameTaskChip(props: { readonly task: AppFrameTask }): ReactNode {
  *
  * The active task always joins its task's sheet, as the live strip's does,
  * through the same `data-sheet-joined` marker and the same bridge span, which
- * the shipped stylesheet paints. In the Activity view the expanded strip lists
- * the active task's live agents under its row (D9).
+ * the shipped stylesheet paints.
  *
  * Takes no size or padding: the strip's width and its place in the frame stay
  * with the caller. `relative`, because the bridge is positioned in it.
@@ -230,11 +214,6 @@ export function AppFrameSideStrip({
   readonly edge: EdgeSide;
   readonly collapsed: boolean;
 }): ReactNode {
-  const liveAgents = liveAgentsInStrip(
-    arrangement.tabStripPlacement,
-    collapsed,
-    arrangement.sideStripView,
-  );
   const CollapseIcon = COLLAPSE_ICON[edge][collapsed ? "expand" : "collapse"];
   const home = values.homeTab.shown === "shown";
   const join: SheetJoin = {
@@ -306,17 +285,13 @@ export function AppFrameSideStrip({
           collapsed && "items-center",
         )}
       >
-        {collapsed ? (
-          APP_FRAME_TABS.map((task) => (
-            <AppFrameTaskTile key={task.id} task={task} joined={join} />
-          ))
-        ) : (
-          <AppFrameStripTaskRows
-            liveAgents={liveAgents}
-            joined={join}
-            startAtActive={false}
-          />
-        )}
+        {collapsed
+          ? APP_FRAME_TABS.map((task) => (
+              <AppFrameTaskTile key={task.id} task={task} joined={join} />
+            ))
+          : APP_FRAME_TABS.map((task) => (
+              <AppFrameTaskRow key={task.id} task={task} joined={join} />
+            ))}
       </div>
       <span className="flex-1" />
       <div
@@ -413,6 +388,7 @@ function AppFrameHomeTile(): ReactNode {
         tile={{ kind: "icon", icon: <House aria-hidden className="size-4" /> }}
         tint={null}
         tinted={false}
+        unread={false}
       />
       <SideTabMeter agents={NO_LIVE_AGENTS} attention={null} size="tile" />
     </span>
@@ -420,140 +396,29 @@ function AppFrameHomeTile(): ReactNode {
 }
 
 /**
- * The expanded strip's task rows. The Activity view draws them in its
- * sections, the active task's live agents under its row (D9), as the strip
- * does; each Side tab view picture draws them without the sheet join a lone
- * picture has no sheet for.
- */
-export function AppFrameStripTaskRows(props: {
-  readonly liveAgents: boolean;
-  readonly joined: SheetJoin | null;
-  /** From the active task's row down, which is all a small picture needs. */
-  readonly startAtActive: boolean;
-}): ReactNode {
-  const tasks = props.startAtActive
-    ? APP_FRAME_TABS.slice(APP_FRAME_TABS.indexOf(APP_FRAME_ACTIVE_TASK))
-    : APP_FRAME_TABS;
-  if (props.liveAgents) {
-    return <AppFrameSectionedRows tasks={tasks} joined={props.joined} />;
-  }
-  return tasks.map((task) => (
-    <AppFrameTaskRow
-      key={task.id}
-      task={task}
-      joined={props.joined}
-      section={null}
-    />
-  ));
-}
-
-/** The picture's tasks in the section a task in its state is in. */
-const APP_FRAME_SECTIONS: ReadonlyArray<StripSection> = [
-  "needs-you",
-  "working",
-  "idle",
-];
-
-function appFrameSectionOf(task: AppFrameTask): StripSection {
-  if (task.active) return "needs-you";
-  return task.agents.turn + task.agents.background > 0 ? "working" : "idle";
-}
-
-/** The Activity view's sections as the strip draws them: a header over each one's rows. */
-function AppFrameSectionedRows(props: {
-  readonly tasks: ReadonlyArray<AppFrameTask>;
-  readonly joined: SheetJoin | null;
-}): ReactNode {
-  return APP_FRAME_SECTIONS.flatMap((section) => {
-    const inSection = props.tasks.filter(
-      (task) => appFrameSectionOf(task) === section,
-    );
-    if (inSection.length === 0) return [];
-    return [
-      <Fragment key={section}>
-        <span
-          className={cn(
-            SIDE_STRIP_SECTION_HEADER_CLASS,
-            section === "needs-you"
-              ? "text-warning-foreground"
-              : "text-muted-foreground",
-          )}
-        >
-          <ChevronRight aria-hidden className="size-3 shrink-0 rotate-90" />
-          <span className="min-w-0 flex-1 truncate">
-            {STRIP_SECTION_LABEL[section]}
-          </span>
-          <span className="tabular-nums">{inSection.length}</span>
-        </span>
-        {inSection.map((task) => (
-          <Fragment key={task.id}>
-            <AppFrameTaskRow
-              task={task}
-              joined={props.joined}
-              section={section}
-            />
-            {task.active ? <AppFrameLiveAgents /> : null}
-          </Fragment>
-        ))}
-      </Fragment>,
-    ];
-  });
-}
-
-/**
  * An expanded task row: the title, flush to the row's padding, and the meter
- * while more than one agent is live. In the Activity view (`section` set) it
- * has that section's height and weight, and the Needs you row is the two-line
- * one the strip draws for a task waiting on a reply.
+ * while more than one agent is live.
  */
 function AppFrameTaskRow(props: {
   readonly task: AppFrameTask;
-  readonly joined: SheetJoin | null;
-  readonly section: StripSection | null;
+  readonly joined: SheetJoin;
 }): ReactNode {
-  const { task, section } = props;
-  const twoLine = section === "needs-you";
-  const meter =
-    task.agents.turn + task.agents.background > 1 ? (
-      <SideTabMeter agents={task.agents} attention={null} size="row" />
-    ) : null;
+  const { task } = props;
   return (
     <span
       {...joinedAttribute(task.active ? props.joined : null)}
       className={cn(
-        "flex items-center",
+        "flex items-center text-muted-foreground",
         SIDE_TAB_ROW_CLASS,
-        twoLine && SIDE_TAB_TWO_LINE_ROW_CLASS,
-        section === null || section === "idle"
-          ? "text-muted-foreground"
-          : "text-foreground",
         task.active && cn("text-foreground", SIDE_TAB_ACTIVE_CLASS),
       )}
     >
-      {twoLine ? (
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className={cn(SIDE_TAB_TITLE_CLASS, "truncate font-semibold")}>
-            {task.label}
-          </span>
-          {sectionStyleOf(SAMPLE_NEEDS_YOU_ROW, false, null).detail}
-        </span>
-      ) : (
-        <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>
-          {task.label}
-        </span>
-      )}
-      {twoLine ? (
-        <span
-          className={cn(
-            "flex shrink-0 items-center",
-            SIDE_TAB_TWO_LINE_TRAILING_CLASS,
-          )}
-        >
-          {twoLineStatusOf(SAMPLE_NEEDS_YOU_ROW)?.node}
-        </span>
-      ) : (
-        meter
-      )}
+      <span className={cn(SIDE_TAB_TITLE_CLASS, "min-w-0 flex-1 truncate")}>
+        {task.label}
+      </span>
+      {task.agents.turn + task.agents.background > 1 ? (
+        <SideTabMeter agents={task.agents} attention={null} size="row" />
+      ) : null}
     </span>
   );
 }
@@ -590,15 +455,6 @@ export function AppFramePanelTaskHeader(): ReactNode {
       titleEditor={null}
       titleAction={null}
     />
-  );
-}
-
-/** The active task's live agents under its row, as the Activity view nests them (D9). */
-function AppFrameLiveAgents(): ReactNode {
-  return (
-    <ul data-testid="app-frame-live-agents" className={STRIP_AGENT_GROUP_CLASS}>
-      <SampleLiveAgentItems />
-    </ul>
   );
 }
 

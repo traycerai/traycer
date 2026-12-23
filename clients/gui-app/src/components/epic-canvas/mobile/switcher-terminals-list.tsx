@@ -1,8 +1,12 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { Terminal } from "lucide-react";
 import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-row";
+import {
+  SwitcherRowMenuPress,
+  type SwitcherRowMenuHandle,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-press";
 import { SwitcherTerminalRowActions } from "@/components/epic-canvas/mobile/switcher-terminal-row-actions";
 import { SwitcherNewTerminalRow } from "@/components/epic-canvas/mobile/switcher-create-actions";
 import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switcher-activate";
@@ -23,6 +27,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
 import { terminalSessionLabel } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { TerminalSidebarSessionRow } from "@/lib/terminals/reconcile-terminal-sidebar-sessions";
 import { useIsActiveTile } from "@/stores/epics/canvas/store";
 
@@ -58,6 +63,7 @@ export function SwitcherTerminalsList(props: SwitcherListProps) {
   // below; a New terminal row there could only be a dead one.
   const newTerminalDisabled = useNewTerminalPickerDisabled(tabId).disabled;
   const activate = useSwitcherActivate(tabId, onClose);
+  const pressOpensMenu = useCoarsePointer();
 
   const prepareOpenRow = panel.prepareOpenRow;
   const openRow = useCallback(
@@ -87,6 +93,7 @@ export function SwitcherTerminalsList(props: SwitcherListProps) {
         panel={panel}
         epicId={epicId}
         tabId={tabId}
+        pressOpensMenu={pressOpensMenu}
         onOpen={openRow}
       />
     </div>
@@ -97,6 +104,7 @@ function SwitcherTerminalsBody(props: {
   readonly panel: EpicTerminalsPanel;
   readonly epicId: string;
   readonly tabId: string;
+  readonly pressOpensMenu: boolean;
   readonly onOpen: (row: TerminalSidebarSessionRow) => void;
 }) {
   const { panel } = props;
@@ -136,6 +144,7 @@ function SwitcherTerminalsBody(props: {
           epicId={props.epicId}
           tabId={props.tabId}
           panel={panel}
+          pressOpensMenu={props.pressOpensMenu}
           onOpen={() => props.onOpen(row)}
         />
       ))}
@@ -154,11 +163,16 @@ function SwitcherTerminalsBody(props: {
   );
 }
 
+/**
+ * One terminal. On a touch device a long press on the row opens its menu and no
+ * "…" is drawn; with a mouse the "…" is the menu's button.
+ */
 function SwitcherTerminalRow(props: {
   readonly row: TerminalSidebarSessionRow;
   readonly epicId: string;
   readonly tabId: string;
   readonly panel: EpicTerminalsPanel;
+  readonly pressOpensMenu: boolean;
   readonly onOpen: () => void;
 }) {
   const { row, epicId, tabId, panel, onOpen } = props;
@@ -169,40 +183,46 @@ function SwitcherTerminalRow(props: {
   const navigatorResourceMetrics = useNavigatorResourceMetrics();
   const taskHome = useTaskHomeDirectory(epicId, hostId);
   const label = terminalSessionLabel(session, taskHome);
+  const menuRef = useRef<SwitcherRowMenuHandle | null>(null);
+  const pressHandle = props.pressOpensMenu ? menuRef : null;
 
   return (
-    <SwitcherListRow
-      disabled={false}
-      icon={<Terminal className="size-4 shrink-0 text-muted-foreground" />}
-      label={label}
-      secondaryLabel={
-        row.runtimeStatus === "unknown" ? "Runtime status unavailable" : null
-      }
-      badge={
-        navigatorResourceMetrics.length > 0 ? (
-          <OwnerResourceChip
+    <SwitcherRowMenuPress menuRef={pressHandle}>
+      <SwitcherListRow
+        disabled={false}
+        icon={<Terminal className="size-4 shrink-0 text-muted-foreground" />}
+        label={label}
+        secondaryLabel={
+          row.runtimeStatus === "unknown" ? "Runtime status unavailable" : null
+        }
+        badge={
+          navigatorResourceMetrics.length > 0 ? (
+            <OwnerResourceChip
+              epicId={epicId}
+              kind="terminal"
+              ownerId={session.sessionId}
+              hostId={hostId}
+              metrics={navigatorResourceMetrics}
+              className={undefined}
+            />
+          ) : null
+        }
+        active={isActive}
+        onSelect={onOpen}
+        selectTestId={`switcher-terminal-row-${session.sessionId}`}
+        actions={
+          <SwitcherTerminalRowActions
             epicId={epicId}
-            kind="terminal"
-            ownerId={session.sessionId}
+            tabId={tabId}
             hostId={hostId}
-            metrics={navigatorResourceMetrics}
-            className={undefined}
+            session={session}
+            durable={row.durable}
+            authority={panel}
+            label={label}
+            pressHandle={pressHandle}
           />
-        ) : null
-      }
-      active={isActive}
-      onSelect={onOpen}
-      selectTestId={`switcher-terminal-row-${session.sessionId}`}
-      actions={
-        <SwitcherTerminalRowActions
-          epicId={epicId}
-          tabId={tabId}
-          hostId={hostId}
-          session={session}
-          durable={row.durable}
-          authority={panel}
-        />
-      }
-    />
+        }
+      />
+    </SwitcherRowMenuPress>
   );
 }

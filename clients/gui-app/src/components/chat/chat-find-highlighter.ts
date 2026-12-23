@@ -6,7 +6,7 @@ import {
   FIND_VISIBLE_ATTR,
   type FindBlockHit,
 } from "@/lib/find-engine/find-blocks";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   getHighlights,
   RangeHighlighter,

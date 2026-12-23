@@ -120,6 +120,20 @@ export interface CdpScreencastSourceDeps {
    */
   readonly pageZoom: () => number;
   /**
+   * The page's size as the host was told it while another device holds the
+   * tab, else null. The box is whole pixels of a window that can be zoomed, so
+   * it can measure one off.
+   */
+  readonly landedSize: () => {
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  /**
+   * True while the guest's box and its page's metrics change one after the
+   * other. A frame taken in between shows neither scale, so none is sent.
+   */
+  readonly isRescaling: () => boolean;
+  /**
    * True when the guest's dialogs are NOT relayed to the host (the relay's
    * guard refused this Electron). A dialog open then is the desktop's alone,
    * and the capture reads `blocked` while it is up, or while it cannot yet
@@ -260,6 +274,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private dialog: "unknown" | "open" | "closed" = "unknown";
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
+  /**
+   * A start failed while a navigation was replacing the page, so nothing
+   * captures until the next one.
+   */
+  private startOwed = false;
   /** Seconds since the epoch: a frame stamped earlier is not sent. */
   private floorSeconds: number | null = null;
   /** After a return or a zoom change, until a stamped frame goes out. */
@@ -728,7 +747,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const layout = this.layout;
     if (layout?.kind === "probing" && !this.navigationHolds(layout))
       this.probeLayout(layout.latest);
-    if (this.unstable && this.fence === null) this.restartScreencast();
+    if ((this.unstable || this.startOwed) && this.fence === null)
+      this.restartScreencast();
   }
 
   private raiseFence(holdingMs: number): void {
@@ -970,6 +990,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.screencasting = true;
+    this.startOwed = false;
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
@@ -991,6 +1012,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
           attachment !== this.retiredAttachments ||
           cast !== this.cast
         ) {
+          return;
+        }
+        // Chromium refuses a start on a page that is going away. The
+        // navigation brings the capture back: its fence's settle, or its stop.
+        if (this.outstanding > 0 || this.fence !== null) {
+          this.screencasting = false;
+          this.startOwed = true;
           return;
         }
         log.warn("[native-capture] screencast start failed", {
@@ -1092,14 +1120,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
         return;
       }
     }
+    if (this.deps.isRescaling()) return;
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
       this.zoomChanged(scale, nowSeconds);
       return;
     }
     this.lastZoom = scale;
-    const width = Math.round(metadata.deviceWidth / scale);
-    const height = Math.round(metadata.deviceHeight / scale);
+    const landed = this.deps.landedSize();
+    const width = pagePixels(metadata.deviceWidth / scale, landed?.width);
+    const height = pagePixels(metadata.deviceHeight / scale, landed?.height);
     if (width < 1 || height < 1) return;
     if (
       this.awaitsLayout({
@@ -1145,6 +1175,25 @@ export class CdpScreencastSource implements NativeCaptureSource {
         showsMove,
       ),
     });
+  }
+
+  /**
+   * The guest is drawn at another scale with the page laid out as it was, so
+   * the newest frame's view still maps input. An idle page sends no picture at
+   * the new scale by itself.
+   */
+  rescaled(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.lastZoom = this.currentZoom();
+    this.raiseFloor(this.readWallSeconds());
+    this.beginRecovery();
+    this.restartScreencast();
+  }
+
+  /** The page may be laid out at another size, so the newest frame's view maps no input. */
+  layoutLost(): void {
+    if (this.stopped || this.lastZoom === null) return;
+    this.zoomChanged(this.currentZoom(), this.readWallSeconds());
   }
 
   /**
@@ -1541,4 +1590,11 @@ function readMetadata(value: unknown): BrowserScreencastMetadata | null {
     // Chromium's frame time when present, seconds since the epoch.
     timestamp: read("timestamp") ?? Date.now() / 1_000,
   };
+}
+
+/** `measured` as whole page pixels: `landed` when it is that but for rounding. */
+function pagePixels(measured: number, landed: number | undefined): number {
+  return landed !== undefined && Math.abs(measured - landed) <= 1
+    ? landed
+    : Math.round(measured);
 }

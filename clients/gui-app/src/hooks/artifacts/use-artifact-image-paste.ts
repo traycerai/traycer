@@ -17,11 +17,6 @@ import type {
   ComposerImageInsertion,
   UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
-import {
-  isUnsyncedExitFenceHeld,
-  rollbackAdmittedBodyWrite,
-  runEpicWrite,
-} from "@/lib/windows/unsynced-exit-fence";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   authorizesCloudCapability,
@@ -158,6 +153,24 @@ function refusesPicture(error: unknown): error is Error {
   );
 }
 
+/** The host could not store the picture. It is asked again while the artifact
+ * is open. The pool's own words tell the person to try again, so they are left out. */
+function reportArtifactImageDelay(
+  error: ArtifactImagePrepareRefusal,
+  hostId: string | null,
+): void {
+  reportableErrorToast(
+    "The image isn't in this artifact yet. Keep the artifact open while Traycer tries again.",
+    hostId === POOL_HOST_ID ? {} : { description: error.message },
+    {
+      title: "Could not store artifact image",
+      message: error.message,
+      code: null,
+      source: "Artifact editor",
+    },
+  );
+}
+
 function reportArtifactImageFailure(
   error: unknown,
   id: string | undefined,
@@ -284,14 +297,12 @@ function removeArtifactImage(
     return;
   }
   let removed: Y.XmlElement[] = [];
-  rollbackAdmittedBodyWrite(() => {
-    if (presence === "missing" || inserted)
-      removed = removeArtifactImagesAt(
-        fragment,
-        image.src,
-        presence === "forbidden" ? inserted?.position : undefined,
-      );
-  });
+  if (presence === "missing" || inserted)
+    removed = removeArtifactImagesAt(
+      fragment,
+      image.src,
+      presence === "forbidden" ? inserted?.position : undefined,
+    );
   forgetRefusedImages(fragment.doc, inserted, removed);
 }
 
@@ -344,12 +355,9 @@ function removeFromEditor(
     return true;
   });
   if (positions.length === 0) return;
-  rollbackAdmittedBodyWrite(() => {
-    const { tr } = editor.state;
-    for (const position of positions.reverse())
-      tr.delete(position, position + 1);
-    editor.view.dispatch(tr);
-  });
+  const { tr } = editor.state;
+  for (const position of positions.reverse()) tr.delete(position, position + 1);
+  editor.view.dispatch(tr);
 }
 
 /** The editor an image may enter now, or null while it may not. */
@@ -359,7 +367,6 @@ function admittedBody(
 ): Editor | null {
   const { editor } = state;
   if (
-    isUnsyncedExitFenceHeld() ||
     !state.canInsert() ||
     images.some((image) => !image.signedIn(state.client)) ||
     editor === null ||
@@ -617,11 +624,25 @@ export function useArtifactImagePaste(
         signedIn: PasteSignIn,
       ) => {
         let prepared: PreparedArtifactImage | null = null;
+        let delayReported = false;
         const [result] = await retry(
           [bytes],
           signal,
           async (client) => {
-            const response = await prepareBytes(client, bytes);
+            const response = await prepareBytes(client, bytes).catch(
+              (error: unknown) => {
+                // Nothing in the document shows that the image still waits.
+                if (
+                  !delayReported &&
+                  error instanceof ArtifactImagePrepareRefusal &&
+                  error.state === "io-error"
+                ) {
+                  delayReported = true;
+                  reportArtifactImageDelay(error, client.getActiveHostId());
+                }
+                throw error;
+              },
+            );
             prepared = {
               ...response,
               bytes,
@@ -681,7 +702,7 @@ export function useArtifactImagePaste(
                   : await holdArtifactBody(handle, artifactId, "linger").catch(
                       () => null,
                     );
-              await runEpicWrite(() => {
+              try {
                 if (stillHere())
                   removeArtifactImage(
                     mounted.current ? live.current.editor : null,
@@ -689,8 +710,9 @@ export function useArtifactImagePaste(
                     body?.fragment ?? null,
                     bytes,
                   );
-                return Promise.resolve();
-              }).finally(() => body?.release());
+              } finally {
+                body?.release();
+              }
             }),
           );
           if (stillHere())
@@ -720,22 +742,20 @@ export function useArtifactImagePaste(
             const body =
               handle && (await holdArtifactBody(handle, artifactId, "linger"));
             try {
-              await runEpicWrite(() =>
-                commitArtifactImageWithRetry((attempt) => {
-                  if (
-                    !image.signedIn(client) ||
-                    client !== currentClient() ||
-                    handle !== registry.peek(epicId)
-                  )
-                    throw new DOMException("Paste interrupted", "AbortError");
-                  return operations.commit(
-                    client,
-                    artifactId,
-                    image.operationId,
-                    attempt,
-                  );
-                }),
-              ).finally(() => body?.release());
+              await commitArtifactImageWithRetry((attempt) => {
+                if (
+                  !image.signedIn(client) ||
+                  client !== currentClient() ||
+                  handle !== registry.peek(epicId)
+                )
+                  throw new DOMException("Paste interrupted", "AbortError");
+                return operations.commit(
+                  client,
+                  artifactId,
+                  image.operationId,
+                  attempt,
+                );
+              }).finally(() => body?.release());
               image.abortPending = false;
             } catch (error) {
               if (

@@ -116,7 +116,7 @@ import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-installPublishedChatTileHooks();
+installPublishedChatTileHooks(undefined);
 
 async function publishedListingForNode(): Promise<CloudChatSummary> {
   const state = await readyStateWithCreator(null);
@@ -382,18 +382,13 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
 
     // Neither the notice NOR the transcript yet - a stale "not published"
-    // flash is exactly the bug this branch exists to prevent. The bounded
-    // load state (not a bare spinner testid) is what covers the window now -
-    // see `published-chat-tile.tsx`'s `boundedLoad` arm. This suite never
-    // seeds `useSelectionAuthorityStore`, so the lease read is null and the
-    // load answers "connecting" (pending, host itself not yet up) rather than
-    // "loading" (host up, content still pending) - either is a non-ready,
-    // non-terminal pending arm, which is all this test asserts.
-    const loadState = screen.queryByTestId(
-      `published-chat-tile-load-${NODE.id}`,
-    );
-    expect(loadState).not.toBeNull();
-    expect(loadState?.getAttribute("data-load-kind")).toBe("connecting");
+    // flash is exactly the bug this branch exists to prevent. With no host
+    // lease, the pending read takes the connecting path.
+    const loadState = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
+    expect(loadState.getAttribute("data-load-kind")).toBe("connecting");
+    expect(
+      within(loadState).getByText("Loading a copy of this chat…"),
+    ).toBeDefined();
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
   });
@@ -845,6 +840,36 @@ describe("PublishedChatTile - head-keyed refresh", () => {
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
     });
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
+  });
+
+  it("hands the session view the chat's own run settings", async () => {
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    const state = await readyState([FIRST_COHORT]);
+    if (state.kind !== "ready") throw new Error("expected a readable copy");
+    const settings = {
+      harnessId: "claude",
+      model: "claude-opus",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    } as const;
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      presented: {
+        ...state.presented,
+        settings: { ...settings, residual: {} },
+      },
+    });
+
+    renderTile();
+    await screen.findByTestId("chat-tile-session-view");
+
+    expect(
+      chatTileSessionViewCalls.at(-1)?.handle.store.getState().chat?.settings,
+    ).toEqual(settings);
   });
 
   it("keeps rendering the session view through a loading refresh, and hands the SAME handle back once the next read is applied", async () => {

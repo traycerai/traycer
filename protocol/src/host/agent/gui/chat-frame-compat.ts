@@ -4,6 +4,8 @@ import {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
@@ -13,6 +15,8 @@ export {
   CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR,
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
 } from "./chat-subscribe-connector-minors";
@@ -99,11 +103,27 @@ export function chatSubscribeSteerWithOtherSettingsEndsTurn(
   );
 }
 
+function requireDeferredTriggers(
+  kind: string,
+  negotiated: SchemaVersion | null,
+): void {
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR
+  ) {
+    throw new Error(
+      `${kind} requires chat.subscribe@1.${CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR} or newer`,
+    );
+  }
+}
+
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   if (frame.kind !== "actionAck") return frame;
+  if (frame.action === "dismissWaitingTrigger")
+    requireDeferredTriggers(frame.action, negotiated);
   const minor =
     negotiated !== null && negotiated.major === 1 ? negotiated.minor : null;
   let projected = frame;
@@ -2144,6 +2164,12 @@ export function projectChatClientFrameForVersion(
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
   if (
+    frame.kind === "resolveWaitingTriggers" ||
+    frame.kind === "dismissWaitingTrigger"
+  ) {
+    requireDeferredTriggers(frame.kind, negotiated);
+  }
+  if (
     frame.kind === "retryHistoryBackfill" &&
     !chatSubscribeSupportsHistoryFact(negotiated)
   ) {
@@ -2187,30 +2213,39 @@ export function projectChatClientFrameForVersion(
  */
 export const CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR = 42;
 
-function omitDeliveryWorktreeIntent(delivery: unknown): unknown {
-  if (!isRecord(delivery) || !("worktreeIntent" in delivery)) return delivery;
-  const { worktreeIntent: _worktreeIntent, ...rest } = delivery;
-  return rest;
+function deliveryForMinor(delivery: unknown, minor: number): unknown {
+  if (!isRecord(delivery)) return delivery;
+  let projected = delivery;
+  if (
+    minor < CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR &&
+    "senderUserId" in projected
+  ) {
+    const { senderUserId: _senderUserId, ...rest } = projected;
+    projected = rest;
+  }
+  if (
+    minor < CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR &&
+    "worktreeIntent" in projected
+  ) {
+    const { worktreeIntent: _worktreeIntent, ...rest } = projected;
+    projected = rest;
+  }
+  return projected;
 }
 
-function projectDeliveryWorktreeIntent(
+function projectMessageDeliveryFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (
-    negotiated !== null &&
-    negotiated.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_DELIVERY_INTENT_MINOR
-  ) {
-    return frame;
-  }
+  const minor = negotiated?.major === 1 ? negotiated.minor : -1;
   if (frame.kind === "messageDeliveryChanged") {
-    const delivery = omitDeliveryWorktreeIntent(frame.delivery);
+    const delivery = deliveryForMinor(frame.delivery, minor);
     return delivery === frame.delivery ? frame : { ...frame, delivery };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
-  const messageDelivery = omitDeliveryWorktreeIntent(
+  const messageDelivery = deliveryForMinor(
     frame.snapshot.messageDelivery,
+    minor,
   );
   return messageDelivery === frame.snapshot.messageDelivery
     ? frame
@@ -2501,7 +2536,7 @@ export function projectChatServerFrameForVersion(
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
   const projected = projectChatServerFrameBeforeUltracode(
-    projectDeliveryWorktreeIntent(
+    projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
@@ -2687,7 +2722,21 @@ function projectHostCardFrame(
   const minor = negotiated?.major === 1 ? negotiated.minor : -1;
   const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
   const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
-  if (!hideSkill && !hideTrigger) return frame;
+  const hideDeferred = minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR;
+  if (!hideDeferred) return frame;
+  if (
+    frame.kind === "waitingTriggerStatus" ||
+    (frame.kind === "blockDelta" &&
+      isRecord(frame.event) &&
+      frame.event.deferredTriggerProposal !== undefined)
+  ) {
+    requireDeferredTriggers(
+      frame.kind === "blockDelta"
+        ? "blockDelta.deferredTriggerProposal"
+        : frame.kind,
+      negotiated,
+    );
+  }
   // The host drops the completion before projection. Keep an unknown key
   // off the wire even if one gets here.
   if (frame.kind === "blockDelta" && isRecord(frame.event)) {
@@ -2712,7 +2761,8 @@ function projectHostCardFrame(
       (block) =>
         !isRecord(block) ||
         ((!hideSkill || block.skillChange === undefined) &&
-          (!hideTrigger || block.triggerProposal === undefined)),
+          (!hideTrigger || block.triggerProposal === undefined) &&
+          block.deferredTriggerProposal === undefined),
     );
     return blocks.length === original.length ? row : { ...row, blocks };
   });

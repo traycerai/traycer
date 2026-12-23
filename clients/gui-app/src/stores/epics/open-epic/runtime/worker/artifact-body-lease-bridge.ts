@@ -19,7 +19,6 @@
  * only by an opaque `docKey`. Splitting it that way is what makes the
  * lifecycle testable without standing up a document tier.
  */
-import { deferUntilUnsyncedExitFenceReleased } from "@/lib/windows/unsynced-exit-fence";
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
@@ -251,7 +250,7 @@ interface BodyEntry {
    * which leaves the tier's replace rule unreachable from this arm by
    * construction rather than by luck". A `null` here is the tier's own
    * recorded truth carried one layer further, never a decision this side
-   * made: `artifact-room-tier.ts:325` forbids inventing one, because "a
+   * made: `artifact-body-tier.ts` forbids inventing one, because "a
    * fabricated guid would be indistinguishable from a stated one".
    */
   docGuid: string | null;
@@ -393,7 +392,7 @@ export function createArtifactBodyLeaseBridge(options: {
   /**
    * How long a doc stays live after its last lease.
    *
-   * Passed in from `ARTIFACT_ROOM_LEASE_POLICY.cooldownMs` - the SAME value the
+   * Passed in from `ARTIFACT_BODY_LEASE_POLICY.cooldownMs` - the SAME value the
    * tier's cooldown used - rather than restated here. The UX property is
    * preserved at its original magnitude; a second number beside the first is
    * how one silently becomes the other.
@@ -570,11 +569,6 @@ export function createArtifactBodyLeaseBridge(options: {
   function postDemote(docKey: string, generation: number): void {
     const entry = entries.get(docKey);
     if (entry?.demotingGeneration !== generation) return;
-    // A full encode would include local edits that have not crossed admission.
-    if (
-      deferUntilUnsyncedExitFenceReleased(() => postDemote(docKey, generation))
-    )
-      return;
     // FORWARD-ONLY bodies are never DEMOTED. `body/demote` names an identity
     // and the tier decides its refusal on one, so an entry with no guid has
     // nothing to settle back TO - `settleColdState` would answer

@@ -1,17 +1,20 @@
-import { ChevronRight, Keyboard, Search, Settings } from "lucide-react";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowDown, Keyboard, Search, Settings } from "lucide-react";
+import {
+  useCallback,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   profileCommitId,
   profileDisplayLabel,
   profileOtherNames,
-  profileSignInReconnects,
-  profileSignInWithheld,
+  profilePickerSection,
+  profilePickerSections,
+  type ProfilePickerSection,
 } from "@/components/providers/provider-profile-model";
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   InputGroup,
   InputGroupAddon,
@@ -22,24 +25,72 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
 const focusableItem = '[role="menuitem"]:not([data-disabled])';
-const sections = ["At limit", "Needs sign-in", "Disabled"] as const;
-type Section = (typeof sections)[number];
+const BELOW_FOLD_TEXT: Record<ProfilePickerSection, (count: number) => string> =
+  {
+    "At limit": (count) => `${String(count)} at limit`,
+    "Needs sign-in": (count) =>
+      `${String(count)} ${count === 1 ? "needs" : "need"} sign-in`,
+    Disabled: (count) => `${String(count)} disabled`,
+  };
 
-function sectionFor(profile: ProviderProfile): Section | null {
-  if (!profile.enabled) return "Disabled";
-  if (profileSignInWithheld(profile)) return null;
-  if (profileSignInReconnects(profile)) return "Needs sign-in";
-  // A cap on one model family leaves the account usable on other models.
-  if (
-    profile.rateLimitStatus === "hard_limit" &&
-    (profile.rateLimitLimitedScopes === null ||
-      profile.rateLimitLimitedScopes.some(
-        (scope) => scope.severity === "hard_limit" && scope.family === null,
-      ))
-  ) {
-    return "At limit";
+/** Names each section whose rows lie below the visible list, with how many. */
+function sectionsBelowFold(scroller: HTMLElement): string {
+  // An unlaid-out list has no fold to be below.
+  if (scroller.clientHeight === 0) return "";
+  const fold = scroller.getBoundingClientRect().bottom;
+  const parts: string[] = [];
+  for (const section of profilePickerSections) {
+    const hidden = Array.from(
+      scroller.querySelectorAll<HTMLElement>(
+        `[data-profile-section="${section}"] [data-profile-choice]`,
+      ),
+    ).filter((row) => row.getBoundingClientRect().top >= fold).length;
+    if (hidden > 0) parts.push(BELOW_FOLD_TEXT[section](hidden));
   }
-  return null;
+  return parts.join(" · ");
+}
+
+/** Rows a long list opens with; the next row shows half, so the list reads as scrollable. */
+const OPEN_ROWS = 5;
+/** How far the cut reaches into that row at most: through its name, even when a second line sits below. */
+const CUT_DEPTH_PX = 16;
+
+/** Caps a list of more than six profiles partway through its sixth row, wherever the section lines fall. */
+function capToOpenRows(scroller: HTMLElement): void {
+  const rows = scroller.querySelectorAll<HTMLElement>("[data-profile-choice]");
+  const cut = rows.length > OPEN_ROWS + 1 ? rows[OPEN_ROWS] : null;
+  if (cut === null) {
+    scroller.style.maxHeight = "";
+    return;
+  }
+  // An unlaid-out row has no height to cut through.
+  if (cut.offsetHeight === 0) return;
+  // Layout offsets from the scroller, so the menu's opening zoom and the
+  // scroll position leave the cap unchanged.
+  const depth = Math.min(cut.offsetHeight / 2, CUT_DEPTH_PX);
+  scroller.style.maxHeight = `${String(cut.offsetTop + depth)}px`;
+}
+
+/** Sizes the list and re-reads the fold whenever the list changes size or its rows change. */
+function watchFold(
+  scroller: HTMLDivElement | null,
+  onChange: (below: string) => void,
+): (() => void) | undefined {
+  if (scroller === null) return undefined;
+  const read = (): void => {
+    capToOpenRows(scroller);
+    onChange(sectionsBelowFold(scroller));
+  };
+  const resized = new ResizeObserver(read);
+  resized.observe(scroller);
+  // A row can change section without changing the list's height.
+  const rows = new MutationObserver(read);
+  rows.observe(scroller, { childList: true, subtree: true });
+  read();
+  return () => {
+    resized.disconnect();
+    rows.disconnect();
+  };
 }
 
 function matches(profile: ProviderProfile, query: string): boolean {
@@ -104,11 +155,15 @@ export function ProfilePickerList(props: {
   readonly hasHints: boolean;
 }) {
   const [text, setText] = useState("");
-  const [expanded, setExpanded] = useState<Section | null>(null);
+  const [below, setBelow] = useState("");
+  const foldRef = useCallback(
+    (scroller: HTMLDivElement | null) => watchFold(scroller, setBelow),
+    [],
+  );
   const [showHints, setShowHints] = useState(false);
   const query = text.trim().toLowerCase();
   const main: ProviderProfile[] = [];
-  const groups: Record<Section, ProviderProfile[]> = {
+  const groups: Record<ProfilePickerSection, ProviderProfile[]> = {
     "At limit": [],
     "Needs sign-in": [],
     Disabled: [],
@@ -122,11 +177,11 @@ export function ProfilePickerList(props: {
       main.unshift(profile);
       continue;
     }
-    const section = sectionFor(profile);
+    const section = profilePickerSection(profile);
     if (section === null) main.push(profile);
     else groups[section].push(profile);
   }
-  const visibleGroups = sections.filter(
+  const visibleGroups = profilePickerSections.filter(
     (section) => groups[section].length > 0,
   );
   return (
@@ -151,7 +206,11 @@ export function ProfilePickerList(props: {
           </InputGroupAddon>
         </InputGroup>
       </div>
-      <div className="min-h-0 overflow-y-auto overscroll-contain">
+      <div
+        ref={foldRef}
+        className="relative min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain"
+        onScroll={(event) => setBelow(sectionsBelowFold(event.currentTarget))}
+      >
         {main.map((profile) => props.renderRow(profile, showHints, false))}
         {main.length === 0 && visibleGroups.length === 0 ? (
           <div
@@ -161,51 +220,45 @@ export function ProfilePickerList(props: {
             No matching profiles
           </div>
         ) : null}
-        {main.length > 0 && visibleGroups.length > 0 ? (
-          <DropdownMenuSeparator />
-        ) : null}
-        {visibleGroups.map((section) => {
-          const rows = groups[section];
-          const visible = query !== "" || expanded === section;
-          return (
-            <div key={section}>
-              {query !== "" ? (
-                <div className="px-2 py-1 text-ui-xs text-muted-foreground">
-                  {section}
-                </div>
-              ) : (
-                <DropdownMenuItem
-                  aria-expanded={visible}
-                  onFocus={props.clearPreview}
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    props.clearPreview();
-                    setExpanded(visible ? null : section);
-                  }}
-                >
-                  <ChevronRight
-                    className={cn("size-3.5", visible && "rotate-90")}
-                  />
-                  {section}
-                  <span className="ml-auto text-ui-xs tabular-nums text-muted-foreground">
-                    {rows.length}
-                  </span>
-                </DropdownMenuItem>
-              )}
-              {visible
-                ? rows.map((profile) =>
-                    props.renderRow(profile, showHints, true),
-                  )
-                : null}
+        {visibleGroups.map((section) => (
+          <div
+            key={section}
+            role="group"
+            aria-label={section}
+            data-profile-section={section}
+          >
+            {/* Named at the usage-bar end, where no profile name sits. */}
+            <div
+              aria-hidden="true"
+              className="flex items-center gap-2 px-2 pt-2 pb-1"
+            >
+              <span className="h-px min-w-0 flex-1 bg-border" />
+              <span className="shrink-0 text-overline font-medium tracking-wider text-muted-foreground uppercase">
+                {section}
+              </span>
             </div>
-          );
-        })}
+            {groups[section].map((profile) =>
+              props.renderRow(profile, showHints, true),
+            )}
+          </div>
+        ))}
       </div>
       <div
         className="mt-1 flex shrink-0 items-center gap-1 border-t pt-1"
         onFocus={props.clearPreview}
       >
-        <div className="min-w-0 flex-1">{props.addProfile}</div>
+        <div className="shrink-0">{props.addProfile}</div>
+        <span
+          aria-hidden="true"
+          className="flex min-w-0 flex-1 items-center justify-end gap-1 px-1 text-ui-xs text-muted-foreground"
+        >
+          {below === "" ? null : (
+            <>
+              <ArrowDown className="size-3 shrink-0" />
+              <span className="min-w-0 truncate">{below}</span>
+            </>
+          )}
+        </span>
         {props.hasHints ? (
           <TooltipWrapper
             label="Profile keyboard shortcuts"

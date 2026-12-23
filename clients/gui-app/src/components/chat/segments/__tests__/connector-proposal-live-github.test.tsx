@@ -3,6 +3,7 @@ import {
   ENVIRONMENT_ID,
   proposalDirectory,
   harness,
+  scopeKey,
   servicesAnswer,
   renderLive,
   environmentAnswer,
@@ -28,6 +29,7 @@ import {
   heldState,
   expectNoVendorPage,
   mountCard,
+  holdNextServices,
   pressConnect,
   pressUntilWaiting,
   githubReturn,
@@ -151,6 +153,7 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(wireCalls(wire, "prepare")).toHaveLength(1);
     expect(wireCalls(wire, "start")).toHaveLength(1);
     expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("refuses before the capability read when the list moved since the card rendered", async () => {
@@ -191,6 +194,29 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(wire.calls).toEqual([]);
     expect(card.runner.launchUrls).toEqual([]);
     expect(card.botRefreshes()).toBe(0);
+  });
+
+  it("starts once when an unchanged reread lands during the press's own read", async () => {
+    harness.servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    expect(await screen.findByText("Connect GitHub to Personal")).toBeTruthy();
+    const own = holdNextServices();
+    await pressConnect("GitHub");
+    await own.asked();
+
+    await act(() =>
+      card.live.queryClient.invalidateQueries({ queryKey: scopeKey() }),
+    );
+    own.release();
+
+    await waitFor(() => expect(card.runner.launchUrls).toEqual([LAUNCH_URL]));
+    expect(wireCalls(wire, "start")).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no Connect and reads no capability for the released row shape", async () => {

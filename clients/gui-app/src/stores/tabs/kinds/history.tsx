@@ -56,7 +56,6 @@ export const historyTabModule: TabKindModule<"history", SystemTab> = {
     requestClose: (_tab, close) => {
       close({ kind: "history", id: "history" });
     },
-    requiresCloseConfirm: () => false,
     openInNewWindow: () => undefined,
     matchesPath: (_tab, pathname) => isHistoryPath(pathname),
   },

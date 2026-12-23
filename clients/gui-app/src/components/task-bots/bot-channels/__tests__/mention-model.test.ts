@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import { mentionServices } from "../mention-model";
+import { mentionNamesFollow, mentionServices } from "../mention-model";
+import { chatMention } from "./bot-channels-test-fixtures";
 
 const INSTALL_A = "account-a";
 const INSTALL_B = "account-b";
@@ -34,6 +35,18 @@ function githubChoice(
   return { provider: "github", state: "everywhere", scopes: [], names };
 }
 
+function servicesOf(
+  descriptors: ConnectorTriggerDescriptor[],
+  mentions: readonly ConnectorMentionChoice[],
+) {
+  return mentionServices(descriptors, {
+    mentions,
+    gitlabProjects: null,
+    chatMentions: null,
+    gitlabConnected: null,
+  });
+}
+
 describe("mention workspace summaries", () => {
   const github = descriptor(
     "github",
@@ -46,7 +59,7 @@ describe("mention workspace summaries", () => {
 
   it("rejects a grouped non-GitLab answer that names only one account", () => {
     expect(
-      mentionServices(
+      servicesOf(
         [github],
         [
           githubChoice([
@@ -91,10 +104,8 @@ describe("mention workspace summaries", () => {
       },
     ]);
 
-    expect(mentionServices([github], [full])?.[0]?.workspaces).toHaveLength(2);
-    expect(mentionServices([github], [legacy])?.[0]?.workspaces).toHaveLength(
-      1,
-    );
+    expect(servicesOf([github], [full])?.[0]?.workspaces).toHaveLength(2);
+    expect(servicesOf([github], [legacy])?.[0]?.workspaces).toHaveLength(1);
   });
 
   it("keeps a GitLab install with no covered projects as an empty workspace list", () => {
@@ -110,6 +121,60 @@ describe("mention workspace summaries", () => {
       names: [],
     };
 
-    expect(mentionServices([gitlab], [choice])?.[0]?.workspaces).toEqual([]);
+    expect(servicesOf([gitlab], [choice])?.[0]?.workspaces).toEqual([]);
+  });
+});
+
+describe("Discord and Teams mentions", () => {
+  it("lists each connection as a service with nowhere to narrow to", () => {
+    const services = mentionServices([], {
+      mentions: [],
+      gitlabProjects: null,
+      chatMentions: [chatMention("discord"), chatMention("teams")],
+      gitlabConnected: null,
+    });
+
+    expect(services).toMatchObject([
+      {
+        provider: "discord",
+        installs: [{ installKey: "discord-install" }],
+        choice: { state: "everywhere", scopes: [] },
+        workspaces: [{ mentionName: "Triage Bot" }],
+        where: null,
+      },
+      {
+        provider: "teams",
+        installs: [{ installKey: "teams-install" }],
+        choice: { state: "everywhere", scopes: [] },
+        workspaces: [{ mentionName: "Triage Bot" }],
+        where: null,
+      },
+    ]);
+  });
+
+  it("holds a rename open until the Discord name follows it", () => {
+    const discord = chatMention("discord");
+    const listing = (mentionName: string) => ({
+      mentions: [],
+      gitlabProjects: null,
+      chatMentions: [
+        {
+          ...discord,
+          names: discord.names.map((name) => ({
+            ...name,
+            mentionName,
+            followsDisplayName: true,
+          })),
+        },
+      ],
+      gitlabConnected: null,
+    });
+
+    expect(mentionNamesFollow(listing("Triage Bot"), "Night Triage")).toBe(
+      false,
+    );
+    expect(mentionNamesFollow(listing("Night Triage"), "Night Triage")).toBe(
+      true,
+    );
   });
 });

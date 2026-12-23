@@ -16,6 +16,10 @@ import {
 } from "@/stores/epics/canvas/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isMac } from "@/lib/keybindings/platform";
+import {
+  epicScope,
+  fakePrepareOpenTab,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 type LinkActivate = (event: MouseEvent, uri: string) => void;
 
@@ -244,9 +248,11 @@ function renderHostWithBrowserRouting(): void {
     errorMessage: null,
     retry: () => undefined,
     openTab: xtermMocks.openTab,
-    prepareOpenTab: () => {
-      throw new Error("not used in this test");
-    },
+    prepareOpenTab: fakePrepareOpenTab({
+      hostId: () => SOURCE_TILE.hostId,
+      scope: epicScope("epic-terminal"),
+      openTab: xtermMocks.openTab,
+    }),
     closeTab: () => Promise.resolve(),
     attachTab: () => Promise.reject(new Error("not used")),
     moveTab: () => Promise.reject(new Error("not used")),

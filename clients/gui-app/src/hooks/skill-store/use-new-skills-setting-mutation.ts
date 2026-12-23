@@ -8,40 +8,40 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
+import type { NewSkillsMode } from "@/lib/skill-store/skill-store-answers";
 import { writeNewSkillsSetting } from "@/lib/skill-store/skill-store-call";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import {
   useSkillStoreViewer,
   type SkillListAnswer,
 } from "./use-skill-store-reads";
 
 /**
- * Sets whether new skills in the environment start Frozen (`true`) or
- * Self-evolving. The store refuses anyone but the environment's reviewer. The
+ * Sets the mode new skills in the environment start on. The store refuses
+ * anyone but the environment's reviewer. The
  * change stays pending until the list is read again, so the menu ticks what
  * the store holds rather than what was pressed.
  */
 export function useNewSkillsSettingChange(
   environmentId: string,
-): UseMutationResult<boolean, Error, boolean> {
+): UseMutationResult<NewSkillsMode, Error, NewSkillsMode> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: skillStoreMutationKeys.newSkills(userId, environmentId),
-    mutationFn: async (frozen: boolean) => {
+    mutationFn: async (mode: NewSkillsMode) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
-      return writeNewSkillsSetting({ auth, environmentId, userId }, frozen);
+      return writeNewSkillsSetting({ auth, environmentId, userId }, mode);
     },
-    onSuccess: (frozen) => {
-      toast.success(
-        frozen ? "New skills start Frozen" : "New skills start Self-evolving",
-      );
+    onSuccess: (mode) => {
+      toast.success(`New skills start ${skillModeLabel(mode, null)}`);
       const listKey = skillStoreQueryKeys.list(userId, environmentId);
       // The store's answer is what it now holds, so the tick follows it even
       // when the list's next read fails.
       queryClient.setQueryData<SkillListAnswer>(listKey, (list) =>
         list === undefined || list === null
           ? list
-          : { ...list, newSkillsFrozen: frozen },
+          : { ...list, newSkillsMode: mode },
       );
       return queryClient.invalidateQueries({ queryKey: listKey });
     },

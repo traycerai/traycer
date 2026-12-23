@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
   InterviewResolvedEvent,
@@ -30,6 +32,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { openContentBlockSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { typedCommand } from "@traycer/protocol/host/agent/gui/shell-invocation";
 import {
   isTaskTodoToolName,
@@ -840,6 +843,51 @@ export function accumulateEvent(
   blocks: OpenContentBlock[],
   event: OpenRuntimeEvent,
 ): OpenContentBlock[] {
+  const next = reduceEvent(blocks, event);
+  if (next === blocks) return blocks;
+  return next.map((block, index) =>
+    block === blocks[index] ? block : inSchemaOrder(block),
+  );
+}
+
+let schemaKeysByBlockType: ReadonlyMap<string, readonly string[]> | null = null;
+
+function schemaKeys(type: OpenContentBlock["type"]): readonly string[] {
+  // The resume divider is a pipe, not an object, and no event builds one.
+  schemaKeysByBlockType ??= new Map(
+    openContentBlockSchema.options.flatMap((option) =>
+      option instanceof z.ZodObject
+        ? [[option.shape.type.value, Object.keys(option.shape)] as const]
+        : [],
+    ),
+  );
+  return schemaKeysByBlockType.get(type) ?? [];
+}
+
+/**
+ * The same block with its keys in the order a schema parse writes them.
+ *
+ * A row's `bodyDigest` is taken over the block's JSON encoding, so a live block
+ * and its stored copy share a digest only while their keys agree in order.
+ * Otherwise storing an unchanged block announces its row as rewritten.
+ */
+function inSchemaOrder(block: OpenContentBlock): OpenContentBlock {
+  const present = schemaKeys(block.type).filter((key) =>
+    Object.hasOwn(block, key),
+  );
+  const keys = Object.keys(block);
+  if (present.every((key, index) => keys[index] === key)) return block;
+  // A spread keeps the position of a key it has already seen.
+  return {
+    ...Object.fromEntries(present.map((key) => [key, undefined])),
+    ...block,
+  };
+}
+
+function reduceEvent(
+  blocks: OpenContentBlock[],
+  event: OpenRuntimeEvent,
+): OpenContentBlock[] {
   switch (event.type) {
     case "session.created":
     case "session.resumed":
@@ -863,9 +911,25 @@ export function accumulateEvent(
       const block = blocks[at];
       if (
         block === undefined ||
+        (block.type === "tool_call" &&
+          block.deferredTriggerProposal !== undefined) ||
         (block.type !== "tool_call" &&
           block.type !== "approval" &&
           block.type !== "file_change")
+      ) {
+        return blocks;
+      }
+      // Request stamps are monotonic per block (`null` -> open -> settled for
+      // one `requestId`), matching `withRequestOpened` / `withRequestSettled`.
+      // Returning `blocks` by identity on duplicates or regressions prevents
+      // both reverting a settled card and inflating `blocksVersion`.
+      const rawCurrent: unknown = block.request;
+      const current = rawCurrent === undefined ? null : block.request;
+      if (
+        current !== null &&
+        (current.requestId !== event.request.requestId ||
+          current.settlement !== null ||
+          event.request.settlement === null)
       ) {
         return blocks;
       }
@@ -1027,6 +1091,7 @@ export function accumulateEvent(
     case "tool_call.started": {
       const startedAt = event.startedAt ?? event.timestamp;
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
+      if (existing?.deferredTriggerProposal !== undefined) return blocks;
       if (existing) {
         const updated = {
           ...existing,
@@ -1088,10 +1153,29 @@ export function accumulateEvent(
     }
 
     case "tool_call.completed": {
+      // Host-built events can reach the accumulator before wire validation.
+      const deferred =
+        event.deferredTriggerProposal !== undefined &&
+        canCarryDeferredTrigger(event)
+          ? event.deferredTriggerProposal
+          : undefined;
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
       if (existing) {
+        // A replay cannot turn an established card back into a waiting one.
+        if (
+          deferred !== undefined &&
+          (existing.error !== null || !canCarryDeferredTrigger(existing))
+        )
+          return blocks;
+        if (
+          existing.deferredTriggerProposal !== undefined &&
+          (existing.deferredTriggerProposal.state !== "waiting" ||
+            event.triggerProposal === undefined)
+        )
+          return blocks;
+        const { deferredTriggerProposal: _deferred, ...previous } = existing;
         const updated = {
-          ...existing,
+          ...previous,
           status: "completed" as const,
           parentBlockId: resolveParentBlockId(event, existing),
           timestamp: event.timestamp,
@@ -1126,6 +1210,9 @@ export function accumulateEvent(
           ...(event.triggerProposal === undefined
             ? {}
             : { triggerProposal: event.triggerProposal }),
+          ...(deferred === undefined
+            ? {}
+            : { deferredTriggerProposal: deferred }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1195,6 +1282,9 @@ export function accumulateEvent(
           ...(event.triggerProposal === undefined
             ? {}
             : { triggerProposal: event.triggerProposal }),
+          ...(deferred === undefined
+            ? {}
+            : { deferredTriggerProposal: deferred }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1217,6 +1307,7 @@ export function accumulateEvent(
 
     case "tool_call.errored": {
       const existing = findBlockOfType(blocks, event.blockId, "tool_call");
+      if (existing?.deferredTriggerProposal !== undefined) return blocks;
       if (existing) {
         const updated = {
           ...existing,

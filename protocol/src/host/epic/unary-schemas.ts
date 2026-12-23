@@ -1454,9 +1454,14 @@ export type ListTasksResponsePre18 = z.infer<
 >;
 
 // The `epic.listTasks@1.11` response: the `@1.7` page with the live row.
-export const listTasksResponseSchema = lazySchema(() =>
+export const listTasksResponseSchemaPre112 = lazySchema(() =>
   listTasksResponseSchemaPre18.extend({
     tasks: z.array(listTaskLightSchema),
+  }),
+);
+export const listTasksResponseSchema = lazySchema(() =>
+  listTasksResponseSchemaPre112.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type ListTasksResponse = z.infer<typeof listTasksResponseSchema>;
@@ -1643,7 +1648,8 @@ export function isConfirmedAbsentTaskContext(
   return result?.status === "confirmed-absent";
 }
 
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/** Frozen `@1.5` response schema for `epic.getTaskContexts` (pre-`ownerEnvironmentIdByTaskId`). */
+export const getTaskContextsResponseSchemaPre16 = lazySchema(() =>
   z.object({
     tasks: z.record(z.string(), taskContextResolutionSchema),
     /**
@@ -1667,6 +1673,31 @@ export const getTaskContextsResponseSchema = lazySchema(() =>
      * them. No entry - a row that named no kind - leaves the kind unknown.
      */
     taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+  }),
+);
+
+/** Frozen `@1.6` response schema for `epic.getTaskContexts` (pre-`syncPendingTaskIds`). */
+export const getTaskContextsResponseSchemaPre17 = lazySchema(() =>
+  z.object({
+    tasks: z.record(z.string(), taskContextResolutionSchema),
+    localHomedTaskIds: z.array(z.string()).optional(),
+    recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
+    /**
+     * Authoritative server-resolved owner environment ID per found cloud task,
+     * as `POST /api/tasks/context` returns it (`ownerEnvironmentId` — explicit
+     * owner environment or the caller's personal environment for direct-owned
+     * tasks). Present as a record (including `{}`) on `@1.6` peers so clients
+     * distinguish "no resolved owner environment" (legacy grant placement) from
+     * an older peer that did not send ownership facts at all (`undefined`).
+     */
+    ownerEnvironmentIdByTaskId: z.record(z.string(), z.string()).optional(),
+  }),
+);
+
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre17.extend({
+    syncPendingTaskIds: z.array(z.string()).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<
@@ -2810,8 +2841,16 @@ export type FinishArtifactImageResponse = z.infer<
   typeof finishArtifactImageResponseSchema
 >;
 
+export const reparentChatRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    newParentId: z.string().nullable(),
+  }),
+);
 export const reparentChatRequestSchema = lazySchema(() =>
   z.object({
+    threadAction: z.enum(["move", "promote"]).optional(),
     epicId: z.string(),
     chatId: z.string(),
     newParentId: z.string().nullable(),
@@ -3472,7 +3511,7 @@ export type SearchArtifactsResponse = z.infer<
   typeof searchArtifactsResponseSchema
 >;
 
-// ─── epic.continueSubagent@1.0 ───────────────────────────────────────────────
+// ─── epic.continueSubagent@1.0 / @1.1 ────────────────────────────────────────
 //
 // Carries a native subagent's conversation on as a chat of its own. The GUI
 // names the subagent by the CARD it is looking at - the parent chat and the
@@ -3499,8 +3538,9 @@ export type ContinueSubagentRequest = z.infer<
 /**
  * Why a subagent could not be continued. Closed, so the GUI can word each:
  *
- * - `unsupported_harness`  - this version continues Codex and Claude
- *                            subagents only;
+ * - `unsupported_harness`  - this version does not continue subagents of that
+ *                            harness (1.0 continues Codex and Claude; 1.1 adds
+ *                            Antigravity);
  * - `block_not_subagent`   - the block is not a subagent card the host holds;
  * - `still_running`        - the subagent has not finished; its conversation
  *                            is still being written;

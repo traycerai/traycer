@@ -1,3 +1,5 @@
+import { storedComposerRows } from "./stored-composer-rows";
+import { signInComposerViewer } from "./composer-viewer";
 import {
   use,
   useEffect,
@@ -67,7 +69,6 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -107,6 +108,7 @@ import {
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT ROW OF THE TASK COLUMN DRAGGED ONTO ANOTHER BOT'S MESSAGE BOX, in real
@@ -126,6 +128,7 @@ interface TaskDragProbe {
   readonly chips: () => ReadonlyArray<ChipSummary>;
   /** The chips in one chat's own draft. */
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
+  readonly storedDraft: (chatId: string) => Promise<string | null>;
   /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
   readonly editorText: (tileInstanceId: string) => string;
   /** How many images and files a chat's saved draft holds. */
@@ -176,11 +179,10 @@ declare global {
 const EPIC_ID = "task-drag-epic";
 const HOST_ID = "task-drag-host";
 const OWNER_ID = "task-drag-owner";
+signInComposerViewer(OWNER_ID);
 const NOW = Date.now();
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
@@ -251,7 +253,7 @@ function makeMeta(): EarlyMetaEpic {
 const SESSION = openFixtureSessionAtHost(
   {
     epicId: EPIC_ID,
-    userId: null,
+    userId: OWNER_ID,
     context: makeMeta(),
   },
   HOST_ID,
@@ -1399,6 +1401,8 @@ export function Column(): ReactNode {
       mentions: mentionedChatIds,
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
+      storedDraft: async (chatId) =>
+        (await storedComposerRows(OWNER_ID, { epicId: EPIC_ID, chatId })).row,
       editorText,
       attachmentsOf: draftAttachmentCount,
       remountRunner,

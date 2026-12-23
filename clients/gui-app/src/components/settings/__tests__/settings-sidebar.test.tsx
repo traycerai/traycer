@@ -90,7 +90,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // client. "No host has answered" is the honest empty answer; the picker's own
 // rows are covered by environment-picker.test.tsx.
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => new Map(),
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: new Map(),
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersions: () => new Map(),
@@ -125,8 +128,29 @@ vi.mock(
     }),
   }),
 );
+const teamList = vi.hoisted(() => ({
+  role: "admin" as "admin" | "editor" | "viewer" | null,
+  success: true,
+}));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
-  useEnvironmentListQuery: () => ({ data: undefined }),
+  useEnvironmentListQuery: () => ({
+    isEnabled: true,
+    isSuccess: teamList.success,
+    data: {
+      environments: [
+        {
+          environmentId: "env-team",
+          ownerKind: "organization",
+          effectiveRole: teamList.role,
+        },
+        {
+          environmentId: "env-other",
+          ownerKind: "organization",
+          effectiveRole: "admin",
+        },
+      ],
+    },
+  }),
 }));
 vi.mock("@/components/settings/move-sheet", () => ({
   MoveSheet: () => null,
@@ -764,6 +788,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["mcp-servers", "personal"],
   ["skills", "personal"],
   ["permissions", "personal"],
+  ["message-review", "personal"],
   ["agents", "personal"],
   ["fallback", "personal"],
   ["shell", "personal"],
@@ -921,7 +946,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       // of the Environment group (`environment-picker-trigger`), not as a
       // `settings-sidebar-item-*` row; Machine setup, Agent definitions,
       // Browser agent access and Notifications are retired from navigation;
-      // Members is a team's page, and the default pick is Personal.
+      // Members and Message review are team pages. The default pick is Personal.
       const omittedIds = new Set<string>([
         "delete-account",
         "environments",
@@ -930,6 +955,7 @@ describe("<SettingsSidebar /> scope groups", () => {
         "browser-agent-access",
         "notifications",
         "members",
+        "message-review",
         "worktrees",
         "diagnostics",
       ]);
@@ -993,6 +1019,8 @@ describe("<SettingsSidebar /> Environment pick", () => {
   });
 
   afterEach(() => {
+    teamList.role = "admin";
+    teamList.success = true;
     cleanup();
     useSettingsEnvironmentPickStore.setState({
       pick: null,
@@ -1065,13 +1093,47 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(environmentRows()).toEqual(LOCAL_ROWS);
   });
 
-  it("shows Members when a team is picked", async () => {
+  it.each([
+    ["editor", true],
+    ["viewer", true],
+    [null, true],
+    ["admin", false],
+  ] as const)(
+    "hides Message review with role %s and list success %s while keeping Members",
+    async (role, success) => {
+      teamList.role = role;
+      teamList.success = success;
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: "env-team" },
+      });
+      await renderRail();
+      expect(present("members")).toBe(true);
+      expect(present("message-review")).toBe(false);
+      fireEvent.change(screen.getByRole("combobox"), {
+        target: { value: "Message review" },
+      });
+      expect(
+        screen.queryByRole("option", { name: /Message review/ }),
+      ).toBeNull();
+    },
+  );
+
+  it("shows Message review and Members to the selected team's admin", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: "env-team" },
     });
 
     await renderRail();
 
-    expect(environmentRows()).toEqual([...PERSONAL_ROWS, "Members"]);
+    expect(environmentRows()).toEqual([
+      ...PERSONAL_ROWS.slice(0, 5),
+      "Message review",
+      ...PERSONAL_ROWS.slice(5),
+      "Members",
+    ]);
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "Message review" },
+    });
+    expect(screen.getByRole("option", { name: /Message review/ })).toBeTruthy();
   });
 });

@@ -1,3 +1,5 @@
+import { storedComposerRows } from "./stored-composer-rows";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -103,6 +105,10 @@ export interface NewTaskChatApi {
   readonly deliverChatSnapshot: () => void;
   readonly transport: () => readonly string[];
   readonly storeChatDraft: (text: string) => void;
+  readonly storedComposerRows: (address: ChatDraftAddress) => Promise<{
+    row: string | null;
+    other: string[];
+  }>;
   readonly deliverBotRecord: () => void;
   readonly deliverChatReply: (text: string) => void;
   readonly deliverFollowUpQueued: () => void;
@@ -470,6 +476,7 @@ export function installNewTaskRealScreen(input: {
 
   window.__newTaskChat = {
     transport: () => chatTransport,
+    storedComposerRows: (address) => storedComposerRows(input.userId, address),
     deliverFollowUpQueued: () => {
       const send = requireFollowUp();
       chatCallbacks?.onSnapshot(

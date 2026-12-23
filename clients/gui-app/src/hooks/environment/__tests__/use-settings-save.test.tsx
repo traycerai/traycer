@@ -1268,6 +1268,91 @@ describe("on a computer running Personal", () => {
     expect(harness.saveRequests).toEqual([]);
   });
 
+  describe("a Claude Code variable stored under both key forms", () => {
+    const CLAUDE_KEY = "claude:ANTHROPIC_API_KEY";
+    const OLD_CLAUDE_KEY = "claude-code:ANTHROPIC_API_KEY";
+    const CLAUDE_TARGET = {
+      providerId: "claude-code",
+      key: "ANTHROPIC_API_KEY",
+    } as const;
+
+    function claudeHarness(rows: readonly AuthnItemRow[]): SaveHarness {
+      const harness = makeSaveHarness({ ownerKind: "user", rows });
+      harness.state.serviceKeepsWrites = true;
+      harness.state.listedProviders = [providerMutationState("claude-code")];
+      return harness;
+    }
+
+    function storedRow(
+      key: string,
+      value: string,
+      revision: number,
+    ): AuthnItemRow {
+      return itemRow(
+        { kind: "env_override", key },
+        "macos",
+        { value },
+        revision,
+      );
+    }
+
+    it("edits an old-form row at its stored key and revision", async () => {
+      const harness = claudeHarness([storedRow(OLD_CLAUDE_KEY, "old", 5)]);
+      const { result } = renderHook(
+        () =>
+          useProvidersSetEnvOverride(
+            () => "new-value",
+            () => undefined,
+          ),
+        { wrapper: harness.wrapper },
+      );
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync({
+          ...CLAUDE_TARGET,
+          executableWriteGrant: null,
+        });
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "PUT",
+          body: {
+            key: OLD_CLAUDE_KEY,
+            os: "macos",
+            value: { value: "new-value" },
+            revision: 5,
+            upload: null,
+          },
+        },
+      ]);
+    });
+
+    it("sends one delete for the winning row when both forms exist at the same OS", async () => {
+      const harness = claudeHarness([
+        storedRow(CLAUDE_KEY, "shadowed", 2),
+        storedRow(OLD_CLAUDE_KEY, "winner", 7),
+      ]);
+      const { result } = renderHook(() => useProvidersDeleteEnvOverride(), {
+        wrapper: harness.wrapper,
+      });
+      await waitForPreparedReads(harness, "env_override");
+
+      await act(async () => {
+        await result.current.mutateAsync(CLAUDE_TARGET);
+      });
+
+      expect(itemWrites(harness)).toEqual([
+        {
+          method: "DELETE",
+          body: { key: OLD_CLAUDE_KEY, os: "macos", revision: 7, upload: null },
+        },
+      ]);
+      expect(harness.saveRequests).toEqual([]);
+    });
+  });
+
   it("keeps an account's rename on a computer too old to name its item", async () => {
     const harness = makeSaveHarness({
       ownerKind: "user",

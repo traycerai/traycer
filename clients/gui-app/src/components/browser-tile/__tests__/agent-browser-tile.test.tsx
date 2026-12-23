@@ -2,7 +2,7 @@ import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { createMemoryHistory } from "@tanstack/react-router";
+import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import {
   act,
@@ -428,10 +428,16 @@ beforeEach(() => {
   state.viewportReports.length = 0;
   state.realChrome = false;
   state.acceptancePromises = [];
+  // jsdom has no animations; the guest host waits for one to be drawn.
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    value: () => ({ ready: Promise.resolve() }),
+  });
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  Reflect.deleteProperty(Element.prototype, "animate");
 });
 
 /** A binding whose attach/detach land in {@link state.events}. */
@@ -2663,20 +2669,6 @@ describe("ElectronTabSurface document-committed loader gating", () => {
     expect(overlay.getAttribute("aria-hidden")).toBe("false");
   });
 });
-
-function buildProviderRouterSource(
-  initialPathname: string,
-): KeybindingRouterSource {
-  const history = createMemoryHistory({ initialEntries: [initialPathname] });
-  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
-  return {
-    get state() {
-      return { location: { pathname: history.location.pathname } };
-    },
-    history,
-    navigate,
-  };
-}
 
 function platformModKeys(): {
   readonly metaKey: boolean;

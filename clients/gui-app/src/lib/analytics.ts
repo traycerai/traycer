@@ -140,6 +140,7 @@ export type AnalyticsSettingsSection =
   | "notifications"
   | "opening-behavior"
   | "permissions"
+  | "message-review"
   | "providers"
   | "sandboxes"
   | "secrets"
@@ -275,6 +276,10 @@ export type AnalyticsNotificationHostState = "exact" | "unknown";
 
 export type AnalyticsNotificationFilter =
   | "unread_only"
+  | "needs_action"
+  | "failure"
+  | "done"
+  | "info"
   | AnalyticsNotificationCategory;
 
 export type AnalyticsNotificationSection = "attention" | "recent";
@@ -406,6 +411,7 @@ export type AnalyticsSetting =
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
+  | "defaultChatView"
   | "defaultEditor"
   | "defaultPermission"
   | "defaultReasoning"
@@ -1514,6 +1520,7 @@ const ANALYTICS_SETTINGS_SECTIONS = new Set<string>(
     notifications: true,
     "opening-behavior": true,
     permissions: true,
+    "message-review": true,
     providers: true,
     sandboxes: true,
     members: true,
@@ -1553,6 +1560,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
+    defaultChatView: true,
     defaultEditor: true,
     defaultPermission: true,
     defaultReasoning: true,
@@ -1673,6 +1681,10 @@ const ANALYTICS_NOTIFICATION_HOST_STATES = new Set<string>([
 
 const ANALYTICS_NOTIFICATION_FILTERS = new Set<string>([
   "unread_only",
+  "needs_action",
+  "failure",
+  "done",
+  "info",
   "task",
   "collaboration",
   "system",
@@ -2054,7 +2066,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
       "layout_resource_side",
       "layout_tab_strip_placement",
       "layout_sidebar_side",
-      "layout_side_strip_view",
       "layout_dock_reordered",
       "layout_toolbar_left_reordered",
       "layout_toolbar_right_reordered",
@@ -2205,7 +2216,6 @@ const EXACT_PROPERTY_VALUES: {
   layout_resource_side: new Set(["left", "right"]),
   layout_tab_strip_placement: new Set(["top", "left", "right"]),
   layout_sidebar_side: new Set(["left", "right"]),
-  layout_side_strip_view: new Set(["layered", "activity"]),
   permission: new Set(["denied", "granted", "unavailable"]),
   pressure_tier: ANALYTICS_RESOURCE_PRESSURE_TIERS,
   provider: ANALYTICS_PROVIDERS,

@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
-  hostNotificationsCloudFeedRowSchemaV112,
+  hostNotificationsCloudFeedRowSchemaV113,
   hostNotificationsCloudFeedSummarySchema,
-  type HostNotificationsCloudFeedRowV112,
+  type HostNotificationsCloudFeedRowV113,
   type HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -13,13 +13,14 @@ import {
 } from "@traycer-clients/shared/view-replica/identity";
 import { ACCOUNT_ROW_SCOPE } from "@traycer-clients/shared/view-replica/row-scope";
 import { ViewReplicaService } from "@traycer-clients/shared/view-replica/service";
+import { visibleSummaryCounts } from "@/lib/notifications/dropped-notification-kinds";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 
 const SERVICE = "host.notifications.cloudFeed.subscribe";
 
 /** The account notification feed as the list and the badge paint it. */
 export interface NotificationFeedReplicaPage {
-  readonly rows: readonly HostNotificationsCloudFeedRowV112[];
+  readonly rows: readonly HostNotificationsCloudFeedRowV113[];
   readonly summary: HostNotificationsCloudFeedSummary;
   /**
    * The `cloudFeed.subscribe` version the serving tier negotiated when this
@@ -39,7 +40,7 @@ const shellSchema = z.object({
     })
     .nullable(),
 });
-const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV112);
+const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV113);
 
 /**
  * The cloud notification feed in the replica tier. Every row is the
@@ -67,9 +68,16 @@ export const notificationFeedReplicaService =
       const parsedShell = shellSchema.safeParse(shell);
       const parsedRows = rowsSchema.safeParse(rows);
       if (!parsedShell.success || !parsedRows.success) return null;
+      // A cloud snapshot contains the whole visible feed. Its stored counts
+      // can predate the current attention rule even at the same wire version.
+      const counts = visibleSummaryCounts(parsedRows.data);
       return {
         rows: parsedRows.data,
-        summary: parsedShell.data.summary,
+        summary: {
+          totalCount: counts.total,
+          unreadCount: counts.unread,
+          attentionCount: counts.attention,
+        },
         cloudFeedVersion: parsedShell.data.cloudFeedVersion,
       };
     },

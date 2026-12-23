@@ -100,6 +100,7 @@ import {
   landingDraftIsRetired,
   landingDraftMayRestore,
   landingDraftPresentation,
+  listedDraftsAllowedToRestore,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
 } from "@/lib/drafts/landing-draft-retirement";
@@ -1778,8 +1779,13 @@ function applyLandingDraftOwnershipChange(
 function readProjectedDrafts(
   snapshot: DesktopPerWindowSnapshot,
 ): ReadonlyArray<LandingDraftTab> {
+  const allowed = listedDraftsAllowedToRestore(
+    snapshot.landingDrafts.map(({ id }) => id),
+  );
+  const mayRestore = (draftId: string): boolean =>
+    allowed?.has(draftId) ?? landingDraftMayRestore(draftId);
   return snapshot.landingDrafts.flatMap((draft) => {
-    if (!landingDraftMayRestore(draft.id)) return [];
+    if (!mayRestore(draft.id)) return [];
     // T6: the desktop payload now carries real rich content (hash-only image
     // nodes, mentions, marks). A draft whose `content` fails the doc-shape
     // guard is dropped - strict, no fallback (no back-compat; dev feature).
@@ -2068,6 +2074,22 @@ const confirmingDrafts = new Set<string>();
 
 export function landingConfirmationInProgress(): boolean {
   return confirmingDrafts.size !== 0;
+}
+
+/**
+ * Places the task of a draft whose delivery `place` records. The sweep that
+ * delivery starts leaves this draft, and its tab, to `place`.
+ */
+export function placeConfirmedLandingDraft(
+  draftId: string,
+  place: () => void,
+): void {
+  confirmingDrafts.add(draftId);
+  try {
+    place();
+  } finally {
+    confirmingDrafts.delete(draftId);
+  }
 }
 
 /** The confirmation is for this row, its runtime and its ownership epoch. */

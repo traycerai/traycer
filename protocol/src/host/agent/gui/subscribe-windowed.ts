@@ -16,6 +16,7 @@ import {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -610,7 +611,9 @@ export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
      * reset rule keyed on user rows, so it cannot be evaluated over a window -
      * a client holding the tail alone would show the todos of whatever turn it
      * happens to have hydrated. `null` means the fold found no live todo, which
-     * is the ordinary state for most chats.
+     * is the ordinary state for most chats, or that the host does not know yet:
+     * it is still reading an older chat's todos, and a later snapshot carries
+     * them.
      */
     pinnedTodo: pinnedTodoSnapshotSchema.nullable(),
     /**
@@ -1000,6 +1003,12 @@ export const openChatTranscriptWindowSchemaPreCodexGoal = lazySchema(() =>
     messages: z.array(openMessageSchemaPreCodexGoal),
   }),
 );
+export const openChatTranscriptWindowSchemaPreDeferredTriggerProposal =
+  lazySchema(() =>
+    openChatTranscriptWindowSchema.extend({
+      messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
+    }),
+  );
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1687,6 +1696,12 @@ export const openChatRangeResponseSchemaPreCodexGoal = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreCodexGoal),
   }),
+);
+export const openChatRangeResponseSchemaPreDeferredTriggerProposal = lazySchema(
+  () =>
+    openChatRangeResponseSchema.extend({
+      messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
+    }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
 

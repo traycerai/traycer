@@ -350,6 +350,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -422,7 +423,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -604,6 +604,15 @@ beforeEach(() => {
   host.providersFetchStatus = "idle";
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-a", username: "user-a" },
+    profile: {
+      userId: "user-a",
+      userName: "user-a",
+      email: "user-a@example.com",
+    },
+  });
   useComposerHarnessMemoryStore.getState().resetForTests();
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);

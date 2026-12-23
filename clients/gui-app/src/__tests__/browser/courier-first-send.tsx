@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -58,10 +58,11 @@ import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { startNewBotInView } from "@/stores/courier/courier-detailed-view-store";
+import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A BOT CHAT'S FIRST SEND, in real Chrome.
@@ -79,7 +80,7 @@ import "@/index.css";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
- * - `?view=detailed`: Send started the chat in Detailed view.
+ * - `?view=detailed`: this device's default view is Detailed.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
  *   `acknowledgeCreate()` does what the create's acknowledgement does, and
@@ -389,10 +390,9 @@ function acknowledgeCreate(): void {
   }
 }
 
-// `?handoff=1`: the first message is the one Send saved at the press, with
-// the view Send started the chat in.
+// `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
-  startNewBotInView(CHAT_ID, PARAMS.get("view") === "detailed");
+  setDefaultDetailedView(PARAMS.get("view") === "detailed");
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
@@ -441,9 +441,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   metadata: {},
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 // The folders Send seeds into the task's binding listing at dispatch.
 if (HANDOFF) {

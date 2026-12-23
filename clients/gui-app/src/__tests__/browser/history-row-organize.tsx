@@ -4,7 +4,7 @@
 import "@/lib/persist/preference-storage";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -43,6 +43,7 @@ import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * ONE TASK IN THE PHONE'S HISTORY LIST, with its "⋯" organize menu.
@@ -52,8 +53,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * and organization context, which that file cannot export without mounting
  * its own page). Only the host messenger is faked. On a phone the menu's
  * Labels opens the Labels sheet, through the organization dialog host the
- * provider would draw. The cloud task list never loads here, so the sheet's
- * Factory row is drawn disabled; the picture is of where it sits.
+ * provider would draw. The task's type, Task or Factory, sits in the menu itself.
  *
  * `?theme=dark` sets dark mode.
  */
@@ -102,9 +102,7 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 let requestCounter = 0;
 

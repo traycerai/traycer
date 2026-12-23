@@ -1,13 +1,12 @@
 import { useEffect } from "react";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { useMobileTileListForm } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 
 /**
- * Binds the header's list trigger and the edge swipe to the task's drawer
- * for one epic tab, in the `bar` form; in the `pane` form each tile's own
- * header opens its sheet.
+ * Binds the edge swipe to the task's drawer for one epic tab, in every form,
+ * and, in the `bar` form, the header's list trigger too; in the `pane` form
+ * each tile's own header opens the drawer for that tile.
  *
  * This mounts inside the canvas tree, while the trigger lives in the app
  * header. That is a strictly smaller subtree than the trigger's: the canvas
@@ -19,7 +18,6 @@ import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store
  */
 export function MobileTabSwitcherMount(props: { readonly tabId: string }) {
   const { tabId } = props;
-  const form = useMobileTileListForm(tabId);
   const paneVisible = usePaneVisible();
   const registerSwipeOpen = useMobileSwitcherStore((s) => s.registerSwipeOpen);
   const registerMount = useMobileSwitcherStore((s) => s.registerMount);
@@ -29,10 +27,10 @@ export function MobileTabSwitcherMount(props: { readonly tabId: string }) {
     return () => unregisterMount(tabId);
   }, [registerMount, tabId, unregisterMount]);
   useEffect(() => {
-    if (form !== "bar" || !paneVisible) return;
+    if (!paneVisible) return;
     return registerSwipeOpen(tabId, () => {
       useMobileTaskPanelStore.getState().setOpen(tabId, true);
     });
-  }, [form, paneVisible, registerSwipeOpen, tabId]);
+  }, [paneVisible, registerSwipeOpen, tabId]);
   return null;
 }

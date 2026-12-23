@@ -42,6 +42,7 @@ import {
 } from "@/providers/keybinding-context";
 import { LEADER_SCOPE_HEADER_TABS } from "@/lib/keybindings/leader-scope";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -147,14 +148,23 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 // task-context query, which also reads a host client and throws outside a
 // `<HostRuntimeProvider>`. No case here supplies an organization host or
 // asserts that submenu's data, so keep it inert at its host-query boundary.
-vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: () => ({
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
     tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set(),
+    homeAnsweredTaskIds: new Set(),
     localHomedTaskIds: new Set(),
     isFetching: false,
     error: null,
-  }),
-}));
+    refetch: () => Promise.resolve(),
+    refetchBatches: [],
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
 
 vi.mock(
   "@/hooks/epic/use-epic-task-pinned-states-query",
@@ -619,6 +629,40 @@ describe("useStripTabItem through a bare presentation", () => {
     expect(
       screen.queryByTestId(`tab-title-input-epic-${EPIC_TAB.id}`),
     ).toBeNull();
+  });
+
+  it("sends no rename when a move starts after the title edit opened", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    registerEditableEpicSession({
+      epicId: EPIC_ID,
+      title: "Row task",
+      userId: null,
+      hostId: "host-a",
+      writes,
+    });
+    await renderInApp(
+      <BareRow input={makeInput()} />,
+      IDLE_LEADER,
+      NO_PROMPT_LIT_INDICATORS,
+    );
+    const input = await beginStripTitleRename();
+    const frozen = useTaskMoveDialogStore.getState();
+    frozen.setFrozenTask(EPIC_ID, {
+      moveId: "move-1",
+      toName: "Acme",
+      line: "Moving to Acme",
+    });
+    try {
+      submitStripTitleRename(input, "Renamed during move");
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId(`tab-title-input-epic-${EPIC_TAB.id}`),
+        ).toBeNull();
+      });
+      expect(writes).toEqual([]);
+    } finally {
+      frozen.setFrozenTask(EPIC_ID, null);
+    }
   });
 
   it("routes a detached cloud rename to its pool History row after home goes offline", async () => {

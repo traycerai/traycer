@@ -28,6 +28,7 @@ const faults = vi.hoisted(() => ({
   tempOpens: 0,
   reads: 0,
   holdRead: null as Promise<void> | null,
+  syncDirectory: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -43,6 +44,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         );
       }
     }
+    // The state file's directory is opened only to sync a finished rename.
+    if (faults.syncDirectory !== null && !String(path).endsWith(".tmp"))
+      return faults.syncDirectory().then(() => actual.open(path, ...rest));
     return actual.open(path, ...rest);
   };
   const readFileWithFaults = ((path: string, options: "utf8") => {
@@ -142,6 +146,7 @@ beforeEach(async () => {
   faults.tempOpens = 0;
   faults.reads = 0;
   faults.holdRead = null;
+  faults.syncDirectory = null;
   tempDir = await mkdtemp(join(tmpdir(), "traycer-desktop-state-store-"));
   filePath = join(tempDir, "desktop-windows.json");
   logger.warn.mockClear();
@@ -203,6 +208,110 @@ describe("DesktopStateStore writes", () => {
       await store.flush();
     }
   });
+
+  // The account mounts with the row already in its saved section.
+  const storeWithSentDraft = async () => {
+    const alice = credentialAccountHash("alice");
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const row = { ...draft("sent"), closed: true };
+    const holding = {
+      ...snapshotWithTab("tab-a", "Alpha"),
+      landingDrafts: [row],
+    };
+    const without = { ...holding, landingDrafts: [] };
+    const elsewhere = (name: string) => ({ b: snapshotWithTab("tab-b", name) });
+    const mounted = async () => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        alice,
+        () => true,
+        () => true,
+      );
+      return store;
+    };
+    const seed = await mounted();
+    await afterBatch(seed.setWindowSnapshots({ a: holding }, [], null));
+    await seed.flush();
+
+    const store = await mounted();
+    const lookup = () => store.lookupPendingLandingReturn("alice", row.id);
+    const saved = { kind: "saved", windowId: "a", saved: row, live: row };
+    const saves: Promise<void>[] = [];
+    const save = (entries: Readonly<Record<string, PerWindowSnapshot>>) => {
+      saves.push(store.setWindowSnapshots(entries, [], null));
+    };
+    return { store, lookup, saved, saves, save, holding, without, elsewhere };
+  };
+
+  it("answers for a landing draft during a save only when no save can change the answer", async () => {
+    const { store, lookup, saved, saves, save, holding, without, elsewhere } =
+      await storeWithSentDraft();
+    save(elsewhere("Beta"));
+    expect(lookup()).toEqual(saved);
+    let writing = store.flush();
+    expect(store.durableWindowSnapshots()).toBeNull();
+    expect(lookup()).toEqual(saved);
+
+    // The batch being written still holds the row its window just lost.
+    save({ a: without });
+    expect(lookup().kind).toBe("held");
+    await writing;
+    await store.flush();
+    expect(lookup()).toEqual({ kind: "absent" });
+
+    save(elsewhere("Gamma"));
+    expect(lookup()).toEqual({ kind: "absent" });
+    writing = store.flush();
+    expect(store.durableWindowSnapshots()).toBeNull();
+    expect(lookup()).toEqual({ kind: "absent" });
+
+    save({ a: holding });
+    expect(lookup().kind).toBe("held");
+    await writing;
+    await store.flush();
+    await Promise.all(saves);
+    expect(lookup()).toEqual(saved);
+  });
+
+  // Windows has no directory sync to hold or fail.
+  it.skipIf(process.platform === "win32")(
+    "answers for a landing draft between a save's rename and its sync, not after a failed sync",
+    async () => {
+      const { store, lookup, saved, saves, save, elsewhere } =
+        await storeWithSentDraft();
+      // Renamed but not yet synced: the file holds this batch or the last one.
+      const syncing = Promise.withResolvers<void>();
+      const synced = Promise.withResolvers<void>();
+      faults.syncDirectory = () => {
+        syncing.resolve();
+        return synced.promise;
+      };
+      save(elsewhere("Delta"));
+      const writing = store.flush();
+      await syncing.promise;
+      expect(store.durableWindowSnapshots()).toBeNull();
+      expect(lookup()).toEqual(saved);
+      expect(store.lookupPendingLandingReturn("alice", "removed")).toEqual({
+        kind: "absent",
+      });
+      synced.resolve();
+      await writing;
+
+      // A failed sync leaves the file open until a later write succeeds.
+      faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
+      save(elsewhere("Epsilon"));
+      await expect(
+        Promise.all([store.flush(), saves.at(-1)]),
+      ).rejects.toThrow();
+      expect(lookup().kind).toBe("held");
+      faults.syncDirectory = null;
+      await store.flush();
+      expect(lookup()).toEqual(saved);
+    },
+  );
 
   it("keeps a legacy recovery offer undecided until its owner is durably known", async () => {
     const seed = new DesktopStateStore({ filePath, logger });
@@ -746,6 +855,75 @@ describe("DesktopStateStore across an account switch", () => {
     expect(coldAlice.store.getWindowSnapshots().shared?.epicTabs).toEqual([
       { id: "alice-tab", epicId: "epic-a", name: "Alice" },
     ]);
+    coldAlice.stop();
+    await coldAlice.store.flush();
+  });
+
+  it("leaves no task tab of the account that left in any window after a switch, a cold reload as the new account or a reopened window, and gives each back to its own account", async () => {
+    const alice = credentialAccountHash("alice");
+    const bob = credentialAccountHash("bob");
+    const mounted = async (hash: string) => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      store.isolateLanding();
+      const ledger = unreadLedger();
+      ledger.read({ generation: 0, cutoff: 0 });
+      const stop = store.bindClearFence(ledger);
+      await store.mountLandingAccount(
+        hash,
+        () => true,
+        () => true,
+      );
+      return { store, stop };
+    };
+    const openTabIds = (store: DesktopStateStore): Record<string, string[]> =>
+      Object.fromEntries(
+        Object.entries(store.getWindowSnapshots()).map(([id, snapshot]) => [
+          id,
+          snapshot.epicTabs.map((tab) => tab.id),
+        ]),
+      );
+
+    const asAlice = await mounted(alice);
+    await afterBatch(
+      asAlice.store.setWindowSnapshots(
+        {
+          first: snapshotWithTab("alice-first", "Alice first"),
+          second: snapshotWithTab("alice-second", "Alice second"),
+        },
+        [],
+        null,
+      ),
+    );
+    // The same window and a second window that both show the account's tasks.
+    await asAlice.store.mountLandingAccount(
+      bob,
+      () => true,
+      () => true,
+    );
+    const afterSwitch = asAlice.store.getWindowSnapshots();
+    for (const snapshot of Object.values(afterSwitch)) {
+      expect(snapshot.epicTabs).toEqual([]);
+      expect(snapshot.activeTabId).toBeNull();
+      expect(JSON.stringify(snapshot)).not.toContain("alice-");
+    }
+    asAlice.stop();
+    await asAlice.store.flush();
+
+    // A window restored or reopened after the change.
+    const coldBob = await mounted(bob);
+    for (const snapshot of Object.values(coldBob.store.getWindowSnapshots())) {
+      expect(snapshot.epicTabs).toEqual([]);
+      expect(JSON.stringify(snapshot)).not.toContain("alice-");
+    }
+    coldBob.stop();
+    await coldBob.store.flush();
+
+    const coldAlice = await mounted(alice);
+    expect(openTabIds(coldAlice.store)).toEqual({
+      first: ["alice-first"],
+      second: ["alice-second"],
+    });
     coldAlice.stop();
     await coldAlice.store.flush();
   });

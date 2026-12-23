@@ -1,3 +1,5 @@
+import type { HtmlSource } from "./html-source";
+
 /** Half-open UTF-16 indices into the exact original source string. */
 export interface SourceRange {
   start: number;
@@ -22,17 +24,22 @@ export interface HtmlAttribute {
 
 export interface HtmlTextNode {
   kind: "text";
+  /** Null for a child of the document. */
+  readonly parent: HtmlElement | null;
   value: string;
   range: SourceRange;
 }
 
 export interface HtmlCommentNode {
   kind: "comment";
+  readonly parent: HtmlElement | null;
   range: SourceRange;
 }
 
 export interface HtmlElement {
   kind: "element";
+  /** Null for a child of the document; a template for its content. */
+  readonly parent: HtmlElement | null;
   tagName: string;
   namespaceURI: string;
   /** False for implied elements and all copies of a reconstructed start tag. */
@@ -97,5 +104,10 @@ export type EditMissReason =
   | "unsafe-context";
 
 export type EditResult =
-  | (SourceChange & { ok: true; element: HtmlElement })
+  | (SourceChange & {
+      ok: true;
+      element: HtmlElement;
+      /** The changed text with the tree the edit was checked against. */
+      after: HtmlSource;
+    })
   | { ok: false; reason: EditMissReason };

@@ -24,13 +24,13 @@ import {
  * protocol package.
  */
 describe("epic.listTasks instance identity", () => {
-  // The LATEST installed minor, which `@1.11` now is - bump alongside
+  // The LATEST installed minor, which `@1.12` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived
   // because the invariant is about the canonical contract specifically; a
   // derived lookup would keep passing while silently pointing at whatever
   // happened to be last.
   const hostContract =
-    hostRpcRegistry["epic.listTasks"][1].versions[11].contract;
+    hostRpcRegistry["epic.listTasks"][1].versions[12].contract;
 
   it("host request schema is the canonical listTasksRequestSchema instance", () => {
     expect(hostContract.requestSchema).toBe(listTasksRequestSchema);
@@ -40,11 +40,23 @@ describe("epic.listTasks instance identity", () => {
     expect(hostContract.responseSchema).toBe(listTasksResponseSchema);
   });
 
-  it("registers @1.11 only and keeps kind, appearance, ownerEnvironmentId, recentAt, localFirstPhase, completeness, and chatHostIds", () => {
+  it("adds first-sync ids at @1.12 and leaves the frozen @1.11 response unchanged", () => {
     const line = hostRpcRegistry["epic.listTasks"][1];
-    expect(line.latestMinor).toBe(11);
-    expect(Object.keys(line.versions)).toEqual(["11"]);
+    expect(line.latestMinor).toBe(12);
+    expect(Object.keys(line.versions)).toEqual(["11", "12"]);
     expect(line.versions[11].upgradeFromPreviousVersion).toBeNull();
+    expect(line.versions[12].upgradeFromPreviousVersion).not.toBeNull();
+    const pending = {
+      tasks: [],
+      hasMore: false,
+      syncPendingTaskIds: ["task-a"],
+    };
+    expect(
+      line.versions[11].contract.responseSchema.parse(pending),
+    ).not.toHaveProperty("syncPendingTaskIds");
+    expect(listTasksResponseSchema.parse(pending).syncPendingTaskIds).toEqual([
+      "task-a",
+    ]);
 
     const request = {
       limit: 20,

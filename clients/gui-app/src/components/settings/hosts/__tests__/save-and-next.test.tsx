@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import {
   hostOptionsFixture,
@@ -23,7 +24,10 @@ import {
   type HostsListNavigation,
 } from "@/components/settings/hosts/hosts-list-navigation";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
-import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
+import {
+  SaveAndNextButton,
+  SaveAndNextQueueProvider,
+} from "@/components/settings/hosts/save-and-next";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
@@ -114,6 +118,50 @@ function Harness(props: {
         disabled={false}
         save={props.save}
       />
+    </HostsListNavigationContext.Provider>
+  );
+}
+
+function ClaudeEnvFieldHarness(props: {
+  readonly envItems: readonly EnvironmentConfigurationItem[];
+  readonly varNames: readonly string[];
+}): ReactNode {
+  const navigation: HostsListNavigation = {
+    currentHostId: "host-a",
+    readCurrentHostId: () => "host-a",
+    readNextHostId: () => "host-b",
+    hostLabel: (hostId) => hostId,
+    selectHost: () => undefined,
+    registerAdvance: () => () => undefined,
+  };
+  return (
+    <HostsListNavigationContext.Provider value={navigation}>
+      <SaveAndNextQueueProvider
+        enabled
+        environmentId="env-a"
+        editableHostIds={["host-a", "host-b"]}
+        detailContainer={null}
+        envItems={props.envItems}
+        hostOsById={new Map<string, HostOs | null>([["host-b", "linux"]])}
+        summaryByHostId={null}
+        readNavigationGeneration={() => 0}
+        prepareArrival={() => undefined}
+      >
+        {() =>
+          props.varNames.map((varName) => (
+            <SaveAndNextButton
+              key={varName}
+              field={{
+                providerId: "claude-code",
+                kind: "env_override",
+                key: varName,
+              }}
+              disabled={false}
+              save={() => Promise.resolve(true)}
+            />
+          ))
+        }
+      </SaveAndNextQueueProvider>
     </HostsListNavigationContext.Provider>
   );
 }
@@ -353,6 +401,23 @@ describe("Save and next", () => {
     resetTeamPageHarness();
   });
 
+  it("offers Save and next for a Claude Code variable the next host stores under the old claude-code key", () => {
+    renderButton(
+      <ClaudeEnvFieldHarness
+        envItems={[
+          configurationItem({
+            kind: "env_override",
+            key: "claude-code:ANTHROPIC_BASE_URL",
+            os: "any",
+            value: { value: "https://proxy.example" },
+          }),
+        ]}
+        varNames={["ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"]}
+      />,
+    );
+    expect(screen.getAllByTestId("hosts-save-and-next")).toHaveLength(1);
+  });
+
   it("sends one save when pressed twice before the first settles", async () => {
     useHostsPageStore.getState().noteDetailHost("host-a");
     let resolveSave: (saved: boolean) => void = () => undefined;
@@ -489,7 +554,7 @@ describe("Save and next", () => {
     expect(putAttempts).toBe(0);
 
     // Return to Variables & shell and open the Shell dropdown menu.
-    await user.click(screen.getByTestId("host-overview-tab-variables"));
+    await user.click(screen.getByTestId("host-settings-link-variables"));
     await user.click(screen.getByTestId("host-shell-picker"));
     expect(screen.getByRole("menu")).toBeTruthy();
     await pressBlockedShortcut(false, dbInput);

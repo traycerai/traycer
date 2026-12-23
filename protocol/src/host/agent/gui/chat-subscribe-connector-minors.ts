@@ -43,3 +43,12 @@ export const CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR = 65;
  * out a forward with a port under 1024.
  */
 export const CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR = 66;
+
+/** Foreground deferred trigger resolution, status and dismissal. */
+export const CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR = 68;
+
+/**
+ * The delivery names the opening's sender (`senderUserId`), on the snapshot's
+ * `messageDelivery` and on `messageDeliveryChanged.delivery`.
+ */
+export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;

@@ -322,6 +322,10 @@ const managedWindow: IpcManagedWindow = {
   webContents: { send: () => undefined },
 };
 
+// Loading these takes seconds, so it happens here and not on a hook's clock.
+const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+const { RunnerIpcBridge } = await import("../runner-ipc-bridge");
+
 describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (RT-5B)", () => {
   const disposers: Array<() => void> = [];
 
@@ -334,8 +338,6 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
     fixture.observedSession = null;
     fixture.seedStorageState = null;
 
-    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
-    const { RunnerIpcBridge } = await import("../runner-ipc-bridge");
     const bridge = new RunnerIpcBridge({
       host: new IdleHost(),
       hostController: new FakeHostController(),

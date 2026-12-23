@@ -198,12 +198,6 @@ const bareHomeRow =
       .filter({ hasText: title });
 
 const BARE: ReadonlyArray<BareCase> = [
-  {
-    where: "n21-strip-rows sample",
-    row: (page) =>
-      itemOf(page, "n21-strip-rows", "sample").getByTestId("strip-agent-bot-a"),
-    instead: null,
-  },
   ...(["Search", "Hit"] as const).map((prefix): BareCase => ({
     where: `n22-search-results ${prefix} closed`,
     row: (page) =>

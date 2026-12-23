@@ -1,17 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { useStore } from "zustand";
-import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
-import {
-  applyCanvasJson,
-  openCanvasLayout,
-} from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
 import type { EpicEditArtboardRequest } from "@traycer/protocol/host/epic/artboard-edit";
 import type {
@@ -35,6 +29,7 @@ import { CommentSidebarPanel } from "@/components/comments";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -151,6 +146,8 @@ interface PlayProbe {
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
   readonly makeBoardBThreadOlder: () => void;
+  /** Seeds quoted, bare, whole-canvas, resolved, and double-digit threads. */
+  readonly seedSidebarPinLayout: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
   /** Holds reads of reloaded board bytes in `readSpan` until released. */
@@ -228,37 +225,34 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
-const doc = new Y.Doc();
-const awareness = new Awareness(doc);
-applyCanvasJson(
-  openCanvasLayout(doc, ARTIFACT_ID),
-  {
-    v: 1,
-    title: "Play",
-    pages: [{ id: "page", name: "Page" }],
-    boards: {
-      [BOARD_A_PATH]: {
-        x: 0,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_A_TITLE,
-        page: "page",
-      },
-      [BOARD_B_PATH]: {
-        x: 900,
-        y: 0,
-        w: 640,
-        h: 420,
-        title: BOARD_B_TITLE,
-        page: "page",
-      },
+const canvasStore = openProofCanvas(ARTIFACT_ID, {
+  v: 1,
+  title: "Play",
+  pages: [{ id: "page", name: "Page", pos: "0" }],
+  boards: {
+    [BOARD_A_PATH]: {
+      x: 0,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_A_TITLE,
+      page: "page",
+      pos: "0",
     },
-    notes: {},
-    order: [BOARD_A_PATH, BOARD_B_PATH],
+    [BOARD_B_PATH]: {
+      x: 900,
+      y: 0,
+      w: 640,
+      h: 420,
+      title: BOARD_B_TITLE,
+      page: "page",
+      pos: "1",
+    },
   },
-  { baseline: null, protectedBoardPaths: [] },
-);
+  notes: {},
+  order: [BOARD_A_PATH, BOARD_B_PATH],
+  extra: {},
+});
 
 useAuthStore
   .getState()
@@ -639,6 +633,50 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  seedSidebarPinLayout: () => {
+    const wholeThread: CommentThreadWire = {
+      threadId: "thread-whole",
+      resolved: false,
+      createdAt: 1,
+      comments: [],
+      data: { createdByUserId: "user-1", anchorKind: "artifact" },
+    };
+    const resolvedFillers: CommentThreadWire[] = Array.from(
+      { length: 8 },
+      (_unused, index) => ({
+        ...elementThread(`thread-resolved-${String(index + 1)}`, BOARD_A_PATH),
+        resolved: true,
+        createdAt: 3 + index,
+      }),
+    );
+    epicHandle.store.setState({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [
+            {
+              ...THREAD_B,
+              createdAt: 0,
+              data: {
+                ...THREAD_B.data,
+                quotedText: "Board B headline",
+              },
+            },
+            wholeThread,
+            { ...THREAD_A, createdAt: 2 },
+            ...resolvedFillers,
+            {
+              ...THREAD_POINT,
+              createdAt: 11,
+              data: {
+                ...THREAD_POINT.data,
+                label: "Canvas spacing",
+              },
+            },
+          ],
+        },
+      },
+    });
+  },
   addSecondThreadOnBoardA: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {
@@ -817,8 +855,7 @@ createRoot(container).render(
                 <TooltipProvider>
                   <CanvasArtifactFixtureProvider
                     value={{
-                      doc,
-                      awareness,
+                      store: canvasStore,
                       treePath: "canvas-play",
                       user: { name: "You", color: "#14b8a6" },
                       resolveOutsideReference: () => null,

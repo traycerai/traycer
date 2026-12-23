@@ -7,6 +7,7 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
@@ -20,6 +21,8 @@ import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 
@@ -61,6 +64,10 @@ import type {
   SandboxCancelWakeFetchResult,
   SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  TaskEnvironmentAttachmentRequest,
+  TaskEnvironmentAttachmentResult,
+} from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -514,6 +521,15 @@ const mocks = vi.hoisted(() => ({
   taskLookupHost: "task-host",
   /** The hosts asked, in order. */
   taskLookups: [] as string[],
+  /** What the task's own computer answers a team attachment's prepare step. */
+  attachPrepare: () => Promise.resolve({ attached: true }),
+  /** What the cloud answers a team attachment. */
+  attachTask:
+    vi.fn<
+      (
+        request: TaskEnvironmentAttachmentRequest,
+      ) => Promise<TaskEnvironmentAttachmentResult>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
@@ -619,7 +635,9 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     if (known !== undefined) return known;
     const created = {
       hostId,
+      getActiveHostId: () => hostId,
       request: (method: string, params: { readonly taskIds: string[] }) => {
+        if (method === "epic.attachEnvironment") return mocks.attachPrepare();
         if (method !== "epic.getTaskContexts")
           return Promise.reject(new Error(`unexpected ${method}`));
         mocks.taskLookups.push(hostId);
@@ -924,6 +942,7 @@ export const environmentListAnswer = {
 export const sandboxListState = {
   pending: false,
   failed: false,
+  realRows: false,
 };
 
 vi.mock("@/lib/commands/actions/new-chat", () => ({
@@ -967,6 +986,20 @@ const hostBinding = vi.hoisted(() => {
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
+      listEnvironments: () =>
+        Promise.resolve({
+          kind: "ok",
+          list: {
+            environments: [
+              {
+                ownerKind: "organization",
+                ownerId: "team-9",
+                environmentId: "env-team-9",
+              },
+            ],
+          },
+        }),
+      attachTaskEnvironment: mocks.attachTask,
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
@@ -1016,12 +1049,14 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
+const noAppWideHost = vi.hoisted(() => ({ getActiveHostId: () => null }));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     useHostClient: () =>
-      mocks.useRuntimeBinding ? actual.useHostClient() : null,
+      mocks.useRuntimeBinding ? actual.useHostClient() : noAppWideHost,
     useHostBinding: () =>
       mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
     // The failed line's real actions read the control plane through it.
@@ -1095,25 +1130,43 @@ vi.mock(
 
 // The real list query backs the staged run's own reads; the hook the ready
 // line reads is the account's rows.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
-  >()),
-  useSandboxList: () => {
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+    >();
+  function useFixtureAnswer() {
     useAnswerVersion();
-    return {
-      data:
-        sandboxListState.pending || sandboxListState.failed
-          ? undefined
-          : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes }),
-      dataUpdatedAt: mocks.listReadAt,
-      refetch: mocks.refetchSandboxes,
-      isError: sandboxListState.failed,
-    };
-  },
-  // The answered request's send time; an old fixture's read is sent when it arrives.
-  sandboxListReadSentAt: () => mocks.listReadSentAt ?? mocks.listReadAt,
-}));
+    return sandboxListState.pending || sandboxListState.failed
+      ? undefined
+      : (mocks.setupAnswer ?? { sandboxes: mocks.sandboxes });
+  }
+  return {
+    ...actual,
+    useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxList(...args);
+      return {
+        data: answer,
+        dataUpdatedAt: mocks.listReadAt,
+        refetch: mocks.refetchSandboxes,
+        isError: sandboxListState.failed,
+      };
+    },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxRow(...args);
+      const [field, id] = args;
+      return answer?.sandboxes.find((row) => row[field] === id);
+    },
+    sandboxListReadSentAt: (
+      ...args: Parameters<typeof actual.sandboxListReadSentAt>
+    ) =>
+      sandboxListState.realRows
+        ? actual.sandboxListReadSentAt(...args)
+        : (mocks.listReadSentAt ?? mocks.listReadAt),
+  };
+});
 
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   // A verb as the real mutation reports it: the call is recorded, the result
@@ -1830,6 +1883,18 @@ export async function resolvePendingCreate(
   });
 }
 
+/** A bound message also takes the composer lock after the fixture clears storage. */
+export async function installLocksAndHydrateComposer(): Promise<() => void> {
+  const locks = installFakeWebLocks();
+  try {
+    await useComposerDraftStore.persist.rehydrate();
+    return locks.restore;
+  } catch (error) {
+    locks.restore();
+    throw error;
+  }
+}
+
 /**
  * Grants a real per-send exclusive reservation for withdrawal-specific cases.
  * Like the Web Locks API, the grant runs after the requesting call returns.
@@ -1841,9 +1906,12 @@ export function installImmediateExclusiveLocks(): () => void {
     value: {
       request: (
         _name: string,
-        _options: LockOptions,
+        options: LockOptions | (() => void),
         callback: () => Promise<void>,
-      ) => Promise.resolve().then(callback),
+      ) =>
+        Promise.resolve().then(
+          typeof options === "function" ? options : callback,
+        ),
     },
   });
   return () => {
@@ -1933,6 +2001,7 @@ beforeEach(() => {
   mocks.authUser = createAuthenticatedUserFixture(undefined);
   sandboxListState.pending = false;
   sandboxListState.failed = false;
+  sandboxListState.realRows = false;
   installLegendListTestClock();
   localStorage.clear();
   environmentListAnswer.role = null;
@@ -2006,6 +2075,9 @@ beforeEach(() => {
   mocks.taskLookup = "confirmed-absent";
   mocks.taskLookupHost = "task-host";
   mocks.taskLookups.length = 0;
+  mocks.attachPrepare = () => Promise.resolve({ attached: true });
+  mocks.attachTask.mockReset();
+  mocks.attachTask.mockResolvedValue({ kind: "ok" });
   mocks.requestContextUserId = null;
   mocks.hostClient = null;
   mocks.modelsByHost.clear();
@@ -2159,10 +2231,11 @@ export const navigateNowhere: UseNavigateResult<string> = () =>
 /** Rehydrates the task's new-agent drafts the way a new window does. */
 export async function reloadTaskDrafts(): Promise<void> {
   const key = persistKey(STORE_KEYS.newConversationDraft);
-  const saved = localStorage.getItem(key);
+  await withAccountStorageLock(() => undefined);
+  const saved = snapshotRecordMapStorage(key);
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
-  if (saved === null) localStorage.removeItem(key);
-  else localStorage.setItem(key, saved);
+  await withAccountStorageLock(() => undefined);
+  restoreRecordMapStorage(key, saved);
   await useNewConversationModalStore.persist.rehydrate();
 }
 
@@ -2218,7 +2291,12 @@ export function openTask(
   act(() => {
     handle.store.setState({
       snapshotLoaded,
-      chats: { allIds: [...chatIds], byId: {} },
+      chats: {
+        allIds: [...chatIds],
+        byId: Object.fromEntries(
+          chatIds.map((id) => [id, chatProjection(id, {})]),
+        ),
+      },
     });
   });
   return handle;

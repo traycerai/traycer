@@ -509,6 +509,31 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
+  it("stays decided when the request closes before its settled row is read", () => {
+    const request = open("closed-first", OWNER_ACCESS, {});
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestChanged",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        request: {
+          ...request,
+          settlement: settlement({ outcome: "allowedOnce" }),
+        },
+      });
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /Allowed once/ }),
+    ).toBeDefined();
+  });
+
   it("says an allow in this chat lets the agent run it again, and names no Settings path that may not reach its host", () => {
     seatRequests(session, OWNER_ACCESS, []);
     render(

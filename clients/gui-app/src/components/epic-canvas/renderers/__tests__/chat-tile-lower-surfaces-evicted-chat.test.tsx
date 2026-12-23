@@ -1,3 +1,6 @@
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -10,6 +13,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement, ReactNode } from "react";
 import type {
@@ -56,7 +60,13 @@ import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-s
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const COMPOSER_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+const CHAT_ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
+const COMPOSER_DRAFT_STORAGE_KEY = phoneDraftRowKey(
+  persistKey(STORE_KEYS.composerDraftByTask),
+  "user-1",
+  "drafts",
+  stampDraftKey("user-1", chatDraftKey(CHAT_ADDRESS)),
+);
 const PERSONAL_SANDBOX_HOST_ID = "personal-sandbox-after-pool";
 const PERSONAL_SANDBOX_ID = "sandbox-after-pool";
 
@@ -239,14 +249,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/sandboxes/use-sandbox-list-query")
   >()),
-  useSandboxList: () => ({
-    data: {
-      sandboxes:
-        chatSandboxStateHarness.sandbox === null
-          ? []
-          : [chatSandboxStateHarness.sandbox],
-    },
-  }),
+  useSandboxRow: (field: "hostId" | "id", id: string | null) => {
+    const row = chatSandboxStateHarness.sandbox;
+    return row !== null && row[field] === id ? row : undefined;
+  },
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
@@ -373,9 +379,8 @@ function props(
 ): ChatLowerInteractionSurfacesProps {
   const interview = interviewState();
   return {
-    epicId: "epic-1",
+    ...CHAT_ADDRESS,
     viewTabId: "tab-1",
-    chatId: "chat-1",
     hostId: "host-1",
     // This component receives the loaded chat projection. T8's task-session
     // readiness and T10's chat transport are tested together in ChatTile.
@@ -601,8 +606,18 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
   ],
 );
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
   chatSandboxStateHarness.task = { kind: "other" };
   chatSandboxStateHarness.sandbox = null;
   chatSandboxStateHarness.entry = null;
@@ -637,6 +652,11 @@ function publishSandbox(entry: HostDirectoryEntry): void {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
   composerProps.length = 0;
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1141,6 +1161,17 @@ describe("the composer of an evicted chat the pool serves", () => {
     useComposerDraftStore.setState({ drafts: {} });
     window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshDraftStoreModule =
       await import("@/stores/composer/composer-draft-store");
     expect(freshDraftStoreModule.useComposerDraftStore).not.toBe(

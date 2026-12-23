@@ -10,7 +10,15 @@ import {
   type MarkdownLinkPolicy,
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { buildChatLinkPolicy } from "@/components/chat/build-chat-link-policy";
+import {
+  buildChatLinkPolicy,
+  peekChatLinkTile,
+  type ChatLinkPolicyDeps,
+} from "@/components/chat/build-chat-link-policy";
+import {
+  ChatFileLinkDragContext,
+  type ChatFileLinkDrag,
+} from "@/components/chat/use-file-link-drag-source";
 import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { toast } from "sonner";
 
@@ -49,8 +57,7 @@ export function ChatMarkdownLinkProvider({
   // timeout) that settles asynchronously. Retain its cancel handle so a
   // superseding click or an unmount tears it down — otherwise it can fire into
   // a torn-down tab. `disposedRef` additionally suppresses the deferred opens
-  // (the resolve `.then` and the wait's `onUnavailable`) once unmounted, since
-  // cancelling the wait itself drives `onUnavailable` → the file preview.
+  // and error reports once unmounted.
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
   const disposedRef = useRef(false);
   // Monotonic supersession token: each click bumps it so a slow earlier RPC
@@ -73,9 +80,9 @@ export function ChatMarkdownLinkProvider({
     return clickTokenRef.current;
   }, []);
 
-  const runChatLink = useMemo(() => {
+  const policyDeps = useMemo<ChatLinkPolicyDeps | null>(() => {
     if (tabHostClient === null) return null;
-    return buildChatLinkPolicy({
+    return {
       tabId,
       hostId: tabHostId,
       workspaceRoots,
@@ -88,7 +95,8 @@ export function ChatMarkdownLinkProvider({
       computerOutOfReach,
       navigate,
       openTile,
-    });
+      peek: false,
+    };
   }, [
     epicHandle,
     navigate,
@@ -101,6 +109,11 @@ export function ChatMarkdownLinkProvider({
     tabId,
     workspaceRoots,
   ]);
+
+  const runChatLink = useMemo(
+    () => (policyDeps === null ? null : buildChatLinkPolicy(policyDeps)),
+    [policyDeps],
+  );
 
   const linkPolicy = useMemo<MarkdownLinkPolicy>(
     () => ({
@@ -138,9 +151,24 @@ export function ChatMarkdownLinkProvider({
     [computerOutOfReach, runChatLink, supersedePendingFileLink],
   );
 
+  const fileLinkDrag = useMemo<ChatFileLinkDrag | null>(
+    () =>
+      policyDeps === null
+        ? null
+        : {
+            epicId: openEpicId,
+            viewTabId: tabId,
+            peekTile: (link, found) =>
+              peekChatLinkTile(policyDeps, link, found),
+          },
+    [openEpicId, policyDeps, tabId],
+  );
+
   return (
     <MarkdownLinkContext.Provider value={linkPolicy}>
-      {children}
+      <ChatFileLinkDragContext.Provider value={fileLinkDrag}>
+        {children}
+      </ChatFileLinkDragContext.Provider>
     </MarkdownLinkContext.Provider>
   );
 }

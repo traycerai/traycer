@@ -45,6 +45,7 @@ function renderIcon(
       runningTitle="Task activity in progress"
       defaultIcon={<span data-testid="default-icon" />}
       agentSurface="gui"
+      presentation="glyph"
     />,
   );
 }

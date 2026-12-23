@@ -160,6 +160,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The local operator's approved code for an interrupted pin file save. Recovery compares the durable key pair and current registry offer with that code before reporting success.",
+  },
+  "shared/host-client/host-key-pin.ts::changedStaticKeys": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "A single directory read records which registry rows failed the local static pin check so Settings can offer verification. The next read computes a fresh set.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -194,6 +204,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
+    },
+  "desktop/src/electron-main/browser-view/debug/desktop-touch-frames.ts::touchEnabledSessions":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "The embedded pages of one tab whose debugger session has touch turned on, by that session's id; not a host or mint answer",
     },
   "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts::sessionsByElectronRequestId":
     {
@@ -417,6 +433,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::forUser": { class: "RULING", ruling: "G3" },
+  "shared/epic-lanes/artifact-lane-adapter.ts::recordQuestions": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The questions one body connection is waiting on, keyed by their own request id. Each lane has its own map; an entry goes with its answer or its timer, and all of them when the connection drops or the lane closes, so none reaches another host process",
+  },
   "shared/host-client/host-binding-authority-registry.ts::bindings": {
     class: "NOT-AN-ANSWER",
     reason: "Directory rows (registry), not a host answer",

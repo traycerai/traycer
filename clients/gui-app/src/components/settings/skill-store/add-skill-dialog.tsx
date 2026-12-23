@@ -19,8 +19,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import { useShippedSkillsQuery } from "@/hooks/skill-store/use-shipped-skills-query";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillAdd,
@@ -43,10 +41,12 @@ import {
 import {
   skillName,
   type ScannedRepositorySkill,
+  type NewSkillsMode,
   type SkillMode,
   type SkillRepositoryScanAnswer,
   type SkillRepositorySource,
 } from "@/lib/skill-store/skill-store-answers";
+import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import type {
   SkillsPick,
   SkillsPickEnvironment,
@@ -54,7 +54,11 @@ import type {
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { AppliesToPopover } from "./applies-to-panel";
-import { NAME_ALREADY_HERE, notASkillLine } from "./skill-dialog-words";
+import {
+  NAME_ALREADY_HERE,
+  NAME_IS_TRAYCERS,
+  notASkillLine,
+} from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 
 const MAX_IMPORT_SELECTION = 64;
@@ -127,10 +131,17 @@ export function AddSkillDialog(props: {
     () => new Set(),
   );
   const list = useSkillListQuery(environment.environmentId);
-  const defaultNewSkillMode: SkillMode =
-    (list.data?.newSkillsFrozen ?? true) ? "frozen" : "self_evolving";
+  const newSkillsMode: NewSkillsMode =
+    list.data?.newSkillsMode ?? "self_evolving";
   const reviewer = list.data?.reviewer ?? environment.personal;
-  const [repoMode, setRepoMode] = useState<SkillMode | null>(null);
+  // What the reviewer picked for what they are adding; null until they do.
+  // Anyone else's skill starts as the store says.
+  const [pickedMode, setPickedMode] = useState<SkillMode | null>(null);
+  const addMode = pickedMode ?? newSkillsMode;
+  // One taken at a commit or tag has nothing to follow, so it starts Frozen.
+  const pinned =
+    scanResult?.outcome === "ok" && scanResult.source.refKind === "pinned";
+  const importMode = pickedMode ?? (pinned ? "frozen" : newSkillsMode);
 
   const mark = useJustAddedSkillStore((state) => state.mark);
   const markMany = useJustAddedSkillStore((state) => state.markMany);
@@ -149,6 +160,7 @@ export function AddSkillDialog(props: {
       if (read === latestRead.current) {
         setScanResult(null);
         setScanError(null);
+        setPickedMode(null);
         setDrop(next);
       }
     });
@@ -167,13 +179,17 @@ export function AddSkillDialog(props: {
         if (answer.outcome === "ok") {
           setSelectedNames(initialSelectedRepositorySkills(answer.skills));
           setRepoAppliesTo({ kind: "environment" });
-          setRepoMode(null);
+          setPickedMode(null);
         }
       },
-      onError: () => {
+      onError: (error) => {
         if (generation !== latestRead.current) return;
         setScanResult(null);
-        setScanError("Couldn't read this repository. Try again in a moment.");
+        setScanError(
+          error instanceof SkillRepositoryUnreadableError
+            ? error.message
+            : "Couldn't read this repository. Try again in a moment.",
+        );
       },
     });
   };
@@ -190,7 +206,7 @@ export function AddSkillDialog(props: {
   const handleAddSkill = (skill: DroppedSkill): void => {
     latestRead.current += 1;
     add.mutate(
-      { skill, appliesTo },
+      { skill, appliesTo, mode: reviewer ? addMode : null },
       {
         // After the list is read again, so the new row's tint starts as the row shows.
         onSettled: (result) => {
@@ -210,9 +226,6 @@ export function AddSkillDialog(props: {
       .map((skill) => skill.name);
     if (skillNames.length === 0) return;
     latestRead.current += 1;
-    const submittedMode: SkillMode = reviewer
-      ? (repoMode ?? defaultNewSkillMode)
-      : defaultNewSkillMode;
     repoImport.mutate(
       {
         source: {
@@ -225,7 +238,7 @@ export function AddSkillDialog(props: {
         },
         skillNames,
         appliesTo: repoAppliesTo,
-        mode: submittedMode,
+        mode: importMode,
       },
       {
         onSettled: (result) => {
@@ -273,9 +286,8 @@ export function AddSkillDialog(props: {
           scanError={scanError}
           selectedNames={selectedNames}
           repoAppliesTo={repoAppliesTo}
-          repoMode={
-            reviewer ? (repoMode ?? defaultNewSkillMode) : defaultNewSkillMode
-          }
+          addMode={addMode}
+          importMode={importMode}
           memberReadOnly={!reviewer}
           importing={repoImport.isPending}
           onReadDrop={show}
@@ -300,7 +312,7 @@ export function AddSkillDialog(props: {
             )
           }
           onRepoAppliesTo={setRepoAppliesTo}
-          onRepoMode={setRepoMode}
+          onMode={setPickedMode}
           onChangeSource={() => {
             latestRead.current += 1;
             setScanResult(null);
@@ -309,7 +321,7 @@ export function AddSkillDialog(props: {
           onImportSkills={handleImportSkills}
           onCancel={props.onClose}
         />
-        <GithubFeedback connection={github} />
+        <GithubFeedback connection={github} relink={null} />
       </DialogContent>
     </Dialog>
   );
@@ -327,7 +339,8 @@ function AddSkillDialogBody(props: {
   readonly scanError: string | null;
   readonly selectedNames: ReadonlySet<string>;
   readonly repoAppliesTo: AppliesTo;
-  readonly repoMode: SkillMode;
+  readonly addMode: SkillMode;
+  readonly importMode: SkillMode;
   readonly memberReadOnly: boolean;
   readonly importing: boolean;
   readonly onReadDrop: (reading: Promise<SkillDrop>) => void;
@@ -340,7 +353,7 @@ function AddSkillDialogBody(props: {
   readonly onConnectGithub: (() => void) | null;
   readonly onToggleSkill: (name: string) => void;
   readonly onRepoAppliesTo: (appliesTo: AppliesTo) => void;
-  readonly onRepoMode: (mode: SkillMode) => void;
+  readonly onMode: (mode: SkillMode) => void;
   readonly onChangeSource: () => void;
   readonly onImportSkills: (
     okScan: Extract<SkillRepositoryScanAnswer, { readonly outcome: "ok" }>,
@@ -354,12 +367,15 @@ function AddSkillDialogBody(props: {
         skill={skill}
         environment={props.environment}
         appliesTo={props.appliesTo}
+        mode={props.addMode}
+        memberReadOnly={props.memberReadOnly}
         namesRead={props.names !== null}
-        taken={
-          !props.adding && props.names !== null && props.names.has(skill.name)
+        nameRefused={
+          props.adding ? null : whyNameRefused(skill.name, props.names)
         }
         pending={props.adding || props.importing}
         onAppliesTo={props.onAppliesTo}
+        onMode={props.onMode}
         onReplace={props.onReplaceDrop}
         onCancel={props.onCancel}
         onAdd={() => props.onAddSkill(skill)}
@@ -376,12 +392,12 @@ function AddSkillDialogBody(props: {
         environment={props.environment}
         selected={props.selectedNames}
         appliesTo={props.repoAppliesTo}
-        mode={props.repoMode}
+        mode={props.importMode}
         memberReadOnly={props.memberReadOnly}
         pending={props.importing}
         onToggle={props.onToggleSkill}
         onAppliesTo={props.onRepoAppliesTo}
-        onMode={props.onRepoMode}
+        onMode={props.onMode}
         onChangeSource={props.onChangeSource}
         onCancel={props.onCancel}
         onImport={() => props.onImportSkills(okScan)}
@@ -415,25 +431,28 @@ function AddSkillDialogBody(props: {
 }
 
 /**
- * Every name the environment's skills go by, as the page lists them: each
- * listed skill's, and each built-in's the app on its computer ships. Null
- * until the environment's own list is read: the store does not refuse a name
- * already in use, so Add waits for it. A built-in's name needs no wait, as the
- * store keeps names starting `traycer-` for the built-ins.
+ * Why a skill cannot be added under `name`; null when it can. `taken` is null
+ * until the environment's names are read.
+ */
+function whyNameRefused(
+  name: string,
+  taken: ReadonlySet<string> | null,
+): string | null {
+  if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
+  return taken?.has(name) === true ? NAME_ALREADY_HERE : null;
+}
+
+/**
+ * Every name the environment's skills go by, as the page lists them. Null
+ * until the list is read: the store does not refuse a name already in use, so
+ * Add waits for it.
  */
 function useEnvironmentSkillNames(
   environmentId: string,
 ): ReadonlySet<string> | null {
   const list = useSkillListQuery(environmentId);
-  const scope = useTeamViewingHost();
-  const shipped = useShippedSkillsQuery(environmentId, scope.client);
   if (list.data === undefined || list.data === null) return null;
-  return new Set([
-    ...list.data.skills.map(skillName),
-    ...(shipped.data?.outcome === "listed"
-      ? shipped.data.skills.map((skill) => skill.name)
-      : []),
-  ]);
+  return new Set(list.data.skills.map(skillName));
 }
 
 function DropArea(props: {
@@ -796,7 +815,6 @@ function RepositoryImportForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
@@ -861,12 +879,15 @@ function ReadSkillForm(props: {
   readonly skill: DroppedSkill;
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
-  /** The environment already has a skill of this name. */
+  readonly mode: SkillMode;
+  readonly memberReadOnly: boolean;
   /** The environment's skill names are read, so whether the name is taken is known. */
   readonly namesRead: boolean;
-  readonly taken: boolean;
+  /** Why the skill cannot be added under its name; null when it can. */
+  readonly nameRefused: string | null;
   readonly pending: boolean;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
+  readonly onMode: (mode: SkillMode) => void;
   readonly onReplace: () => void;
   readonly onCancel: () => void;
   readonly onAdd: () => void;
@@ -874,6 +895,7 @@ function ReadSkillForm(props: {
   const { skill } = props;
   const count = skill.files.length;
   const appliesToLabel = useId();
+  const changesLabel = useId();
   const [choosing, setChoosing] = useState(false);
   return (
     <>
@@ -904,11 +926,11 @@ function ReadSkillForm(props: {
           <dt className="text-muted-foreground">Name</dt>
           <dd className="flex min-w-0 flex-col gap-1">
             <span className="font-mono wrap-anywhere">{skill.name}</span>
-            {props.taken ? (
+            {props.nameRefused === null ? null : (
               <span className="text-ui-xs text-destructive">
-                {NAME_ALREADY_HERE}
+                {props.nameRefused}
               </span>
-            ) : null}
+            )}
           </dd>
           <dt className="text-muted-foreground">Description</dt>
           <dd className="min-w-0 whitespace-pre-line wrap-anywhere">
@@ -922,7 +944,6 @@ function ReadSkillForm(props: {
               environment={props.environment}
               appliesTo={props.appliesTo}
               appliesNow={null}
-              othersKeepTraycers={false}
               place={{ labelledBy: appliesToLabel }}
               trigger={null}
               open={choosing}
@@ -934,6 +955,21 @@ function ReadSkillForm(props: {
                 setChoosing(false);
                 props.onAppliesTo(appliesTo);
               }}
+            />
+          </dd>
+          <dt id={changesLabel} className="text-muted-foreground">
+            Changes
+          </dt>
+          <dd className="min-w-0">
+            <SkillModeSelect
+              value={props.mode}
+              source={null}
+              personal={props.environment.personal}
+              disabled={props.pending}
+              memberReadOnly={props.memberReadOnly}
+              pending={false}
+              ariaLabel="Changes"
+              onChange={props.onMode}
             />
           </dd>
         </dl>
@@ -951,7 +987,9 @@ function ReadSkillForm(props: {
         <Button
           type="button"
           size="default-touch"
-          disabled={!props.namesRead || props.taken || props.pending}
+          disabled={
+            !props.namesRead || props.nameRefused !== null || props.pending
+          }
           onClick={props.onAdd}
         >
           {props.pending ? <MutedAgentSpinner /> : null}

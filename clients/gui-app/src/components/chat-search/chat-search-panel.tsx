@@ -30,6 +30,7 @@ import {
   ChatSearchNavProvider,
   useChatSearchKeyboardNav,
 } from "@/components/chat-search/chat-search-keyboard-nav";
+import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import {
   ChatSearchResultsView,
   type ChatSearchExpansionTarget,
@@ -57,8 +58,6 @@ import {
   useChatSearchStore,
   type ChatSearchDatePreset,
 } from "@/stores/chat-search/chat-search-store";
-
-const EMPTY_CURSORS: ReadonlyArray<string> = [];
 
 const ROLE_OPTIONS: ReadonlyArray<{
   readonly value: ChatSearchRoleFilter;
@@ -88,13 +87,6 @@ const DATE_OPTIONS: ReadonlyArray<{
   { value: "month", label: "Past month" },
   { value: "year", label: "Past year" },
 ];
-
-interface Paging {
-  /** The request the cursors were issued for; any other request starts over. */
-  readonly key: string;
-  readonly chatCursors: ReadonlyArray<string>;
-  readonly messageCursors: ReadonlyArray<string>;
-}
 
 export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   const { onClose } = props;
@@ -175,31 +167,8 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     methodUnsupported,
     roleFilter,
   ]);
-  // The host is part of the request's identity: a cursor is the answering
-  // host's, so a host switch under an unchanged query must reset paging and
-  // remount the results view like any other new request.
-  const baseKey = base === null ? "" : JSON.stringify([hostId, base]);
-
-  const [paging, setPaging] = useState<Paging>({
-    key: "",
-    chatCursors: EMPTY_CURSORS,
-    messageCursors: EMPTY_CURSORS,
-  });
-  const currentPaging =
-    paging.key === baseKey
-      ? paging
-      : {
-          key: baseKey,
-          chatCursors: EMPTY_CURSORS,
-          messageCursors: EMPTY_CURSORS,
-        };
-
-  const status = useChatSearchResults({
-    client,
-    base,
-    chatCursors: currentPaging.chatCursors,
-    messageCursors: currentPaging.messageCursors,
-  });
+  const { requestKey, showMoreChats, showMoreMessages, status } =
+    useChatSearchResults({ client, hostId, base, lists: "both" });
   const { unsupported, awaitingHost, showComputerNeeded, showError } =
     searchAvailability({
       computerNeeded,
@@ -221,32 +190,6 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       onClose();
     },
     [hostId, navigate, onClose],
-  );
-  // Functional, against the key the cursor was shown under: a press that lands
-  // after the request moved on starts the new request's paging, never appends
-  // a stale cursor to it.
-  const appendCursor = useCallback(
-    (section: "chatCursors" | "messageCursors", cursor: string) =>
-      setPaging((previous) => {
-        const current =
-          previous.key === baseKey
-            ? previous
-            : {
-                key: baseKey,
-                chatCursors: EMPTY_CURSORS,
-                messageCursors: EMPTY_CURSORS,
-              };
-        return { ...current, [section]: [...current[section], cursor] };
-      }),
-    [baseKey],
-  );
-  const showMoreChats = useCallback(
-    (cursor: string) => appendCursor("chatCursors", cursor),
-    [appendCursor],
-  );
-  const showMoreMessages = useCallback(
-    (cursor: string) => appendCursor("messageCursors", cursor),
-    [appendCursor],
   );
   const renderExpansion = useCallback(
     (target: ChatSearchExpansionTarget) =>
@@ -390,6 +333,11 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             Waiting for the host to connect…
           </p>
         ) : null}
+        {!unsupported && status.kind === "loading" ? (
+          <p className="px-3 py-6 text-center">
+            <ChatSearchWaitNote key={requestKey} failing={status.failing} />
+          </p>
+        ) : null}
         {showError && status.kind === "error" ? (
           <p
             role="alert"
@@ -404,10 +352,11 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
                 collapsed, so no expansion carries the previous request's
                 cursors into this one. */}
             <ChatSearchResultsView
-              key={baseKey}
+              key={requestKey}
               results={status.results}
               loadingMore={status.loadingMore}
               loadMoreError={status.loadMoreError}
+              indexing={status.recheck !== null}
               messagesSearched={messagesSearched}
               onOpen={openTarget}
               onShowMoreChats={showMoreChats}

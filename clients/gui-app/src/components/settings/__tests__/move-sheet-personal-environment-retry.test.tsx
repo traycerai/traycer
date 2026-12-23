@@ -58,7 +58,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
   },
 }));
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
-  useRegisteredHostEnvironmentStatuses: () => reads.statuses,
+  useRegisteredHostEnvironmentStatuses: () => ({
+    statuses: reads.statuses,
+    failedHostIds: new Set(),
+  }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<

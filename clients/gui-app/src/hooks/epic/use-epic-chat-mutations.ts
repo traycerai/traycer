@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
@@ -15,6 +17,7 @@ import type {
   DeleteChatRequest,
   DeleteChatResponse,
   RenameChatRequest,
+  ReparentChatRequest,
   SetChatArchivedRequest,
   SetChatArchivedResponse,
   UpdateChatProfileRequest,
@@ -35,6 +38,7 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
   CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
+  CREATE_CHAT_THREAD_PLACE_REQUIREMENT,
   CREATE_CHAT_THREAD_REQUIREMENT,
 } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -51,6 +55,7 @@ import {
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
 import { reportThreadCreateRefusal } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -103,9 +108,27 @@ import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
-/** Draft receipts may point at an existing chat; never seed the proposal. */
-export function useEpicSendChatDraft(userId: string) {
-  const client = useTabHostClient();
+/**
+ * Whether a draft's thread names its own computer or folders. One on its bot's
+ * computer inherits the bot's settings, and a fork stays where its source is.
+ */
+function placesItsThread(request: CreateChatRequestV18): boolean {
+  return (
+    Boolean(request.thread) &&
+    !request.forkSource &&
+    (request.overrideMask === undefined || request.workspaceMode !== undefined)
+  );
+}
+
+/**
+ * Draft receipts may point at an existing chat; never seed the proposal.
+ * Host-parametric because top-level bot drafts can switch target computers
+ * before first Send and dispatch on that chosen host's client.
+ */
+export function useEpicSendChatDraft(
+  client: HostClient<HostRpcRegistry> | null,
+  userId: string,
+) {
   const current = (request: CreateChatRequestV18) =>
     client?.getActiveHostId() === request.hostId &&
     sendsAsQueueOwner(client, userId);
@@ -119,7 +142,10 @@ export function useEpicSendChatDraft(userId: string) {
     method: "epic.createChat",
     sendPending: (sender, request, send, signal) =>
       sendWhenChatFileReady(sender, request, send, signal),
-    requiredHostMethodVersion: () => CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
+    requiredHostMethodVersion: (request) =>
+      placesItsThread(request)
+        ? CREATE_CHAT_THREAD_PLACE_REQUIREMENT
+        : CREATE_CHAT_DRAFT_SEND_REQUIREMENT,
     mapVariables(request) {
       refuseChatOnOlderComputer(request.epicId, request.hostId);
       if (!current(request))
@@ -894,6 +920,54 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
   });
 }
 
+export function useThreadPlacementSupported(hostId: string | null) {
+  const version = useHostMethodSchemaVersion(hostId, "epic.reparentChat");
+  return version?.major === 1 && version.minor >= 1;
+}
+
+export function useThreadPlacement() {
+  const client = useEpicRecordMutationClient();
+  const sessionClient = useEpicSessionHostClient();
+  const queryClient = useQueryClient();
+  return useHostMutation<
+    HostRpcRegistry,
+    "epic.reparentChat",
+    EpicRecordMutationContext,
+    ReparentChatRequest & ChatMutationTarget
+  >({
+    client,
+    method: "epic.reparentChat",
+    // A reconnect while the dialog is open can replace the advertised host.
+    requiredHostMethodVersion: () => ({
+      method: "epic.reparentChat",
+      version: { major: 1, minor: 1 },
+    }),
+    mapVariables: ({ epicId, chatId, newParentId, threadAction }) => ({
+      epicId,
+      chatId,
+      newParentId,
+      threadAction,
+    }),
+    options: {
+      onMutate: ({ hostId }) => ({
+        hostId,
+        viewerHostId: sessionClient?.getActiveHostId() ?? null,
+      }),
+      onSuccess: (result, variables, ctx) => {
+        if (!result.updated && variables.threadAction === "move")
+          toast.error("Couldn't move thread.");
+        for (const host of new Set([
+          ctx.hostId,
+          ctx.viewerHostId,
+          getOpenEpicRegistry().peek(variables.epicId)?.hostId ?? null,
+        ]))
+          invalidateEpicChatRecords(queryClient, host);
+      },
+      onError: (error) => toastFromHostError(error, "Couldn't move thread."),
+    },
+  });
+}
+
 /** Rename the authoritative record on its owning host. */
 export function useEpicRenameChat() {
   const client = useEpicRecordMutationClient();
@@ -914,6 +988,8 @@ export function useEpicRenameChat() {
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
       }),
       onSuccess: (_data, variables, ctx) => {
+        const { epicId, chatId, title } = variables;
+        useBotRenameStore.getState().note(epicId, chatId, title);
         void refreshConnectorUsage(queryClient);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.

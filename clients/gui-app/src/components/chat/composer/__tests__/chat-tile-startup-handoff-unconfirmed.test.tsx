@@ -9,6 +9,7 @@ import {
   answers,
   CHAT,
   ChatLowerDock,
+  composerLocks,
   draftStore,
   EPIC,
   harnessRow,
@@ -212,6 +213,7 @@ describe("text typed before the chat's host answers", () => {
     await waitFor(() => expect(screen.queryByTestId(recordId)).toBeNull());
     expect(requestMove.mock.calls).toEqual([[EPIC, "Task", viewTabId]]);
     expect(original.isConnected).toBe(false);
+    await composerLocks.idle();
     expect(draftStore.readStoredComposerDraftContent(address)).toEqual(
       savedContent,
     );

@@ -4,15 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
+  HostNotificationsCloudFeedRowV112,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  dismissResolvedRequestNotificationToasts,
   displayAppLocalNotification,
   displayCloudSnapshotArrivals,
   displayForwardedForegroundNotification,
   displayHostChannelEmission,
   displayNotificationRows,
   notificationReplaceKey,
+  resetNotificationRequestToastTracking,
   resetNotificationFeedDisplayReceiptsForTests,
+  type NotificationDisplayTarget,
 } from "@/lib/notifications/notification-display";
 import type {
   NotificationForegroundDisplay,
@@ -45,16 +49,28 @@ interface CapturedToast {
   readonly options: {
     readonly description: string | undefined;
     readonly id: string;
+    readonly onDismiss: (() => void) | undefined;
+    readonly onAutoClose: (() => void) | undefined;
   };
 }
 
 const toastCalls = vi.hoisted((): CapturedToast[] => []);
+const toastDismissCalls = vi.hoisted(
+  (): Array<string | number | undefined> => [],
+);
 
 vi.mock("sonner", () => ({
-  toast: (title: ReactNode, options: CapturedToast["options"]): string => {
-    toastCalls.push({ title, options });
-    return options.id;
-  },
+  toast: Object.assign(
+    (title: ReactNode, options: CapturedToast["options"]): string => {
+      toastCalls.push({ title, options });
+      return options.id;
+    },
+    {
+      dismiss: (id: string | number | undefined): void => {
+        toastDismissCalls.push(id);
+      },
+    },
+  ),
 }));
 
 function row(title: string): MergedNotificationRow {
@@ -70,7 +86,6 @@ function row(title: string): MergedNotificationRow {
     payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
     hostKind: "agent.stopped",
     appLocalKind: null,
-    globalEntry: null,
     severity: "done",
     outcome: "completed",
     resolvedAt: null,
@@ -82,6 +97,8 @@ function row(title: string): MergedNotificationRow {
 describe("notification display", () => {
   beforeEach(() => {
     toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    resetNotificationFeedDisplayReceiptsForTests();
     // The in-app toast only renders in a focused window; jsdom reports
     // unfocused by default.
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -871,6 +888,14 @@ function aggregateDeliveryKey(keys: ReadonlyArray<string>): string {
 const N1_KEY = feedOccurrenceKey("stream-host-1", "n-1", 10, "n-1");
 const N2_KEY = feedOccurrenceKey("stream-host-1", "n-2", 10, "n-2");
 
+const COMMENT_PAYLOAD = {
+  epicId: "epic-1",
+  artifactType: "spec",
+  artifactId: "spec-1",
+  threadId: "thread-1",
+  actorName: "Sam",
+} as const;
+
 describe("host channel emission focus gate", () => {
   beforeEach(() => {
     toastCalls.length = 0;
@@ -1089,6 +1114,58 @@ describe("host channel emission focus gate", () => {
     expect(target.playChime).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [
+      "collab.invited",
+      "needs_action",
+      { kind: "collab_invited", epicId: "epic-1", actorName: "Sam" },
+    ],
+    [
+      "collab.thread.created",
+      "info",
+      { kind: "collab_thread_created", ...COMMENT_PAYLOAD },
+    ],
+    [
+      "collab.comment.added",
+      "info",
+      { kind: "collab_comment_added", ...COMMENT_PAYLOAD },
+    ],
+  ] as const)(
+    "announces a %s arrival with the chime of its severity, only while that kind is on",
+    async (kind, severity, payload) => {
+      const arrival = (id: string): HostNotificationsCloudFeedRowV112 => ({
+        entryId: id,
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: id,
+        entry: {
+          id,
+          updatedAt: 10,
+          readAt: null,
+          kind,
+          sourceRef: null,
+          severity,
+          outcome: "completed",
+          epicId: "epic-1",
+          chatId: null,
+          payload,
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      });
+      const off = displayTarget();
+      await displayCloudSnapshotArrivals([arrival(`${kind}-off`)], {
+        ...off,
+        notifies: (eventType) => eventType !== severity,
+      });
+      expect(off.showNotification).not.toHaveBeenCalled();
+      expect(off.playChime).not.toHaveBeenCalled();
+
+      const on = displayTarget();
+      await displayCloudSnapshotArrivals([arrival(`${kind}-on`)], on);
+      expect(on.showNotification).toHaveBeenCalledOnce();
+      expect(on.playChime).toHaveBeenCalledExactlyOnceWith(severity);
+    },
+  );
+
   it("skips a cloud arrival that was already read at birth", async () => {
     // No tile is focused here, so the focus gate is disarmed and only the
     // read gate can suppress this row. The origin host marked it read when it
@@ -1127,6 +1204,112 @@ describe("host channel emission focus gate", () => {
       },
     });
     expect(toastCalls).toHaveLength(1);
+  });
+
+  it("submits concurrent host and cloud copies of one occurrence once", async () => {
+    let resolveShow: (outcome: NotificationShowOutcome) => void = () => {};
+    const target = {
+      ...displayTarget(),
+      showNotification: vi.fn(
+        () =>
+          new Promise<NotificationShowOutcome>((resolve) => {
+            resolveShow = resolve;
+          }),
+      ),
+    };
+    const host = {
+      ...hostEntry("request.opened:shared", "chat-1", null),
+      kind: "request.opened" as const,
+      sourceRef: "req-shared",
+      outcome: null,
+      resolvedAt: null,
+    };
+    const cloud = {
+      ...cloudRow("cloud-shared", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:shared",
+      entry: {
+        ...host,
+        id: "request.opened:shared",
+      },
+    };
+    const hostPending = displayHostChannelEmission(
+      [host],
+      target,
+      "stream-host-1",
+    );
+    const cloudPending = displayCloudSnapshotArrivals([cloud], target);
+
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    resolveShow("presented");
+    await Promise.all([hostPending, cloudPending]);
+  });
+
+  it("does not suppress a second cloud occurrence that shares the first coalesceKey", async () => {
+    const first = {
+      ...cloudRow("e1", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:chat-1",
+      entry: {
+        ...hostEntry("request.opened:chat-1", "chat-1", null),
+        kind: "request.opened" as const,
+        sourceRef: "req-1",
+        outcome: null,
+        resolvedAt: null,
+      },
+    };
+    const second = {
+      ...cloudRow("e2", "chat-1", "stream-host-1", null),
+      coalesceKey: "request.opened:chat-1",
+      entry: {
+        ...first.entry,
+        sourceRef: "req-2",
+      },
+    };
+    const firstTarget = displayTarget();
+    await displayCloudSnapshotArrivals([first], firstTarget);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: ["e1"],
+      hostNotificationIds: [],
+    });
+    const secondTarget = displayTarget();
+    await displayCloudSnapshotArrivals([second], secondTarget);
+    expect(secondTarget.showNotification).toHaveBeenCalledOnce();
+  });
+
+  it("skips resolved unread request.opened entries with no sourceRef in both feeds", async () => {
+    const hostTarget = displayTarget();
+    await displayHostChannelEmission(
+      [
+        {
+          ...hostEntry("request.opened:null-ref", "chat-1", null),
+          kind: "request.opened",
+          sourceRef: null,
+          outcome: null,
+          resolvedAt: 10,
+        },
+      ],
+      hostTarget,
+      "stream-host-1",
+    );
+    const cloudTarget = displayTarget();
+    await displayCloudSnapshotArrivals(
+      [
+        {
+          ...cloudRow("null-ref-entry", "chat-1", "stream-host-1", null),
+          coalesceKey: "request.opened:null-ref",
+          entry: {
+            ...hostEntry("request.opened:null-ref", "chat-1", null),
+            kind: "request.opened",
+            sourceRef: null,
+            outcome: null,
+            resolvedAt: 10,
+          },
+        },
+      ],
+      cloudTarget,
+    );
+    expect(hostTarget.showNotification).not.toHaveBeenCalled();
+    expect(cloudTarget.showNotification).not.toHaveBeenCalled();
   });
 
   describe("when a kind's Notify switch is off", () => {
@@ -2200,6 +2383,508 @@ describe("forwarded foreground display gate", () => {
     expect(toastCalls).toHaveLength(1);
     expect(playChime).toHaveBeenCalledOnce();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+});
+
+describe("dismissing resolved request.opened toasts", () => {
+  let previousAuthState = useAuthStore.getState();
+
+  beforeEach(() => {
+    previousAuthState = useAuthStore.getState();
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    resetNotificationFeedDisplayReceiptsForTests();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+    useAuthStore.setState(previousAuthState);
+  });
+
+  function requestRow(
+    requestId: string,
+    chatId: string,
+  ): MergedNotificationRow {
+    return {
+      ...row("Question needs you"),
+      feedId: `host:request.opened:${requestId}`,
+      sourceId: `request.opened:${requestId}`,
+      payload: { kind: "chat", epicId: "epic-1", chatId },
+      hostKind: "request.opened",
+      severity: "needs_action",
+      outcome: null,
+      sourceRef: requestId,
+    };
+  }
+
+  function displayTarget(): NotificationDisplayTarget {
+    return {
+      showNotification: () =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+  }
+
+  it("dismisses an active request.opened toast once when its request resolves", () => {
+    const request = requestRow("req-1", "chat-1");
+    displayNotificationRows([request], displayTarget(), "origin-host-1");
+
+    const replaceKey = notificationReplaceKey(request);
+    expect(toastCalls[0]?.options.id).toBe(replaceKey);
+
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+
+    expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("does not dismiss a newer toast that replaced the same chat replaceKey", () => {
+    const request = requestRow("req-1", "chat-1");
+    const target = displayTarget();
+    displayNotificationRows([request], target, "origin-host-1");
+    displayNotificationRows([row("Agent finished")], target, "origin-host-1");
+
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+
+    expect(toastDismissCalls).toEqual([]);
+  });
+
+  it("dismisses a relayed request.opened toast when its request resolves", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const replaceKey = 'host:chat:["epic-1","chat-1"]';
+    displayForwardedForegroundNotification(
+      {
+        title: "Question needs you",
+        body: "Chat • Needs you",
+        payload: null,
+        replaceKey,
+        deliveryKey: null,
+        feedSource: "host",
+        foregroundAppLocal: null,
+        feedOccurrences: [
+          {
+            key: JSON.stringify([
+              "feed-occurrence-v1",
+              "user-1",
+              "origin-host-1",
+              "request.opened:req-relayed",
+              10,
+              "req-relayed",
+            ]),
+            userId: "user-1",
+            chimeEventType: "needs_action",
+            title: "Question needs you",
+            body: "Chat • Needs you",
+            payload: null,
+            replaceKey,
+            feedSource: "host",
+            originHostId: "origin-host-1",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            senderMark: null,
+          },
+        ],
+      },
+      { playChime: vi.fn(), onToastClick: vi.fn(), notifies: () => true },
+    );
+
+    expect(toastCalls).toHaveLength(1);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-relayed"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+
+    expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("tracks a forwarded null-sourceRef request occurrence across cloud-only resolution", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const capturedDisplays: NotificationForegroundDisplay[] = [];
+    const showNotification = vi.fn((input: NotificationForegroundDisplay) => {
+      capturedDisplays.push(input);
+      return Promise.resolve<NotificationShowOutcome>("presented");
+    });
+    const target: NotificationDisplayTarget = {
+      showNotification,
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    await displayHostChannelEmission(
+      [
+        {
+          id: "request.opened:host-wire-null",
+          updatedAt: 10,
+          readAt: null,
+          kind: "request.opened",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "req-relay-null",
+            requestKind: "input",
+          },
+        },
+      ],
+      target,
+      "origin-host-1",
+    );
+    const capturedDisplay = capturedDisplays[0];
+    expect(typeof capturedDisplay.feedOccurrences?.[0]?.key).toBe("string");
+    expect(capturedDisplay.feedOccurrences).toEqual([
+      expect.objectContaining({
+        feedSource: "host",
+        originHostId: "origin-host-1",
+      }),
+    ]);
+    const forwardedDisplay = capturedDisplay;
+    const resolution = {
+      requestIds: ["req-relay-null"],
+      cloudEntryIds: ["cloud-entry-distinct"],
+      hostNotificationIds: [],
+    };
+
+    resetNotificationFeedDisplayReceiptsForTests();
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    displayForwardedForegroundNotification(forwardedDisplay, {
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    });
+    expect(toastCalls).toHaveLength(1);
+    const relayedReplaceKey = forwardedDisplay.replaceKey;
+    dismissResolvedRequestNotificationToasts(resolution);
+    expect(toastDismissCalls).toContain(relayedReplaceKey);
+
+    resetNotificationFeedDisplayReceiptsForTests();
+    toastCalls.length = 0;
+    toastDismissCalls.length = 0;
+    dismissResolvedRequestNotificationToasts(resolution);
+    displayForwardedForegroundNotification(forwardedDisplay, {
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    });
+    expect(toastCalls).toHaveLength(0);
+  });
+
+  it("scopes host wire IDs by origin host", async () => {
+    const hostA = {
+      ...requestRow("req-a", "chat-a"),
+      sourceId: "request.opened:shared",
+    };
+    const hostB = {
+      ...requestRow("req-b", "chat-b"),
+      sourceId: "request.opened:shared",
+    };
+    const target = displayTarget();
+    displayNotificationRows([hostA], target, "host-a");
+    displayNotificationRows([hostB], target, "host-b");
+    const keyA = notificationReplaceKey(hostA);
+    const keyB = notificationReplaceKey(hostB);
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        { originHostId: "host-a", id: "request.opened:shared" },
+      ],
+    });
+    expect(toastDismissCalls).toEqual([keyA]);
+
+    const hostBShowNotification = vi.fn((): Promise<NotificationShowOutcome> =>
+      Promise.resolve("presented"),
+    );
+    const hostBArrivalTarget = {
+      ...displayTarget(),
+      showNotification: hostBShowNotification,
+    };
+    const hostBNextEntry = {
+      ...hostEntry("request.opened:shared", "chat-b-next", null),
+      kind: "request.opened" as const,
+      sourceRef: "req-b-next",
+      outcome: null,
+      resolvedAt: null,
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-1",
+        chatId: "chat-b-next",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId: "req-b-next",
+        requestKind: "input" as const,
+      },
+    };
+    await displayHostChannelEmission(
+      [hostBNextEntry],
+      hostBArrivalTarget,
+      "host-b",
+    );
+    expect(hostBShowNotification).toHaveBeenCalledOnce();
+    const keyBNext = notificationReplaceKey({
+      ...requestRow("req-b-next", "chat-b-next"),
+      sourceId: "request.opened:shared",
+    });
+
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        { originHostId: "host-b", id: "request.opened:shared" },
+      ],
+    });
+    expect(toastDismissCalls).toEqual([keyA, keyB, keyBNext]);
+  });
+
+  it("remembers resolution while native display is pending and ignores a late relay", async () => {
+    const showGate: {
+      resolve: ((outcome: NotificationShowOutcome) => void) | null;
+    } = { resolve: null };
+    const target = {
+      showNotification: vi.fn(
+        () =>
+          new Promise<NotificationShowOutcome>((resolve) => {
+            showGate.resolve = resolve;
+            showStartedResolve();
+          }),
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    let showStartedResolve: () => void = () => {};
+    const showStarted = new Promise<void>((resolve) => {
+      showStartedResolve = resolve;
+    });
+    const request = {
+      ...requestRow("secret-c", "chat-1"),
+      sourceId: "request.opened:chat-secret-c:secret-c",
+    };
+    const pending = displayHostChannelEmission(
+      [
+        {
+          ...hostEntry("request.opened:chat-secret-c:secret-c", "chat-1", null),
+          kind: "request.opened",
+          outcome: null,
+          resolvedAt: null,
+          sourceRef: "secret-c",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "secret-c",
+            requestKind: "input",
+          },
+        },
+      ],
+      target,
+      "origin-host-1",
+    );
+    const replaceKey = notificationReplaceKey(request);
+    await showStarted;
+    expect(target.showNotification).toHaveBeenCalledOnce();
+    expect(showGate.resolve).not.toBeNull();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["secret-c"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    const newer = { ...row("Newer notification"), feedId: request.feedId };
+    displayNotificationRows([newer], displayTarget(), "origin-host-1");
+    showGate.resolve?.("presented");
+    await pending;
+
+    displayForwardedForegroundNotification(
+      {
+        title: "Question needs you",
+        body: "Chat • Needs you",
+        payload: null,
+        replaceKey,
+        deliveryKey: null,
+        feedSource: "host",
+        foregroundAppLocal: null,
+        feedOccurrences: [
+          {
+            key: JSON.stringify([
+              "feed-occurrence-v1",
+              null,
+              "origin-host-1",
+              "request.opened:chat-secret-c:secret-c",
+              10,
+              "secret-c",
+            ]),
+            userId: null,
+            chimeEventType: "needs_action",
+            title: "Question needs you",
+            body: "Chat • Needs you",
+            payload: null,
+            replaceKey,
+            feedSource: "host",
+            originHostId: "origin-host-1",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            senderMark: null,
+          },
+        ],
+      },
+      { playChime: vi.fn(), onToastClick: vi.fn(), notifies: () => true },
+    );
+    expect(toastCalls).toHaveLength(1);
+    expect(toastCalls[0]?.options.id).toBe(replaceKey);
+    expect(toastDismissCalls).toEqual([]);
+  });
+
+  it("dismisses a composite wire id by either its notification id or request id", () => {
+    const composite = {
+      ...requestRow("secret-c", "chat-1"),
+      sourceId: "request.opened:chat-secret-c:secret-c",
+    };
+    const replaceKey = notificationReplaceKey(composite);
+    displayNotificationRows([composite], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: [],
+      cloudEntryIds: [],
+      hostNotificationIds: [
+        {
+          originHostId: "origin-host-1",
+          id: "request.opened:chat-secret-c:secret-c",
+        },
+      ],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+
+    resetNotificationRequestToastTracking();
+    toastDismissCalls.length = 0;
+    displayNotificationRows([composite], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["secret-c"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+  });
+
+  it("cleans up callbacks by toast token and resets active and resolved tracking", async () => {
+    const first = requestRow("req-1", "chat-1");
+    const second = requestRow("req-2", "chat-1");
+    const replaceKey = notificationReplaceKey(first);
+    displayNotificationRows([first], displayTarget(), "origin-host-1");
+    const firstDismiss = toastCalls[0]?.options.onDismiss;
+    displayNotificationRows([second], displayTarget(), "origin-host-1");
+    firstDismiss?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-2"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
+
+    const activeAutoClose = requestRow("req-active-auto", "chat-active-auto");
+    displayNotificationRows(
+      [activeAutoClose],
+      displayTarget(),
+      "origin-host-1",
+    );
+    const autoCloseReplaceKey = notificationReplaceKey(activeAutoClose);
+    toastCalls.at(-1)?.options.onAutoClose?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-active-auto"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).not.toContain(autoCloseReplaceKey);
+
+    const activeDismiss = requestRow(
+      "req-active-dismiss",
+      "chat-active-dismiss",
+    );
+    displayNotificationRows([activeDismiss], displayTarget(), "origin-host-1");
+    const dismissReplaceKey = notificationReplaceKey(activeDismiss);
+    toastCalls.at(-1)?.options.onDismiss?.();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-active-dismiss"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).not.toContain(dismissReplaceKey);
+
+    displayNotificationRows([first], displayTarget(), "origin-host-1");
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    resetNotificationRequestToastTracking();
+    toastDismissCalls.length = 0;
+    const beforeReplay = toastCalls.length;
+    await displayHostChannelEmission(
+      [
+        {
+          id: "request.opened:req-1",
+          updatedAt: 10,
+          readAt: null,
+          kind: "request.opened",
+          sourceRef: "req-1",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "agent_request",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Task",
+            requestId: "req-1",
+            requestKind: "input",
+          },
+        },
+      ],
+      displayTarget(),
+      "origin-host-1",
+    );
+    expect(toastCalls).toHaveLength(beforeReplay + 1);
+    expect(toastCalls.at(-1)?.options.onDismiss).toBeDefined();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-1"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(toastDismissCalls).toEqual([replaceKey]);
   });
 });
 

@@ -1,3 +1,4 @@
+import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
@@ -17,6 +18,12 @@ import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  DIFF_TILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
@@ -52,7 +59,18 @@ import {
   poolStatusLaneSnapshot,
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
+import {
+  setAppSuspended,
+  holdChatNotificationPresence,
+} from "@/lib/notifications/notification-presence";
+import {
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { sandboxQueryKeys } from "@/lib/query-keys/sandbox-query-keys";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -676,6 +694,21 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       return sandboxes === null
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
+    },
+    useSandboxRow: (...args: Parameters<typeof actual.useSandboxRow>) => {
+      const real = actual.useSandboxRow(...args);
+      const [field, id] = args;
+      const sandboxes = taskSandboxTestState.sandboxes;
+      return sandboxes === null
+        ? real
+        : sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxHostListed: (hostId: string) => {
+      const real = actual.useSandboxHostListed(hostId);
+      return (
+        taskSandboxTestState.sandboxes?.some((row) => row.hostId === hostId) ??
+        real
+      );
     },
     useSandboxListSelection: <T,>(
       ...args: Parameters<typeof actual.useSandboxListSelection<T>>
@@ -1335,6 +1368,10 @@ import {
   inputRequest,
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import {
   hostRefusesEpicStore,
@@ -1402,6 +1439,7 @@ import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harnes
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
+  emitChatStreamErrorNotification,
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -1422,6 +1460,12 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
+import {
+  beginChatLiveMove,
+  failChatLiveMove,
+  getChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import {
@@ -1563,7 +1607,10 @@ import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/s
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import { useTabsStore } from "@/stores/tabs/store";
-import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  group as canvasGroup,
+  pane as canvasPane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
 const CHAT_TILE_TAB_ID = "tab-test";
@@ -2111,6 +2158,16 @@ async function expandDockSandboxes(): Promise<void> {
     within(await screen.findByTestId("sandboxes-panel")).getByRole("button", {
       expanded: false,
     }),
+  );
+}
+
+/** Opens the transcript's line for the sandboxes its agent made to their tiles. */
+async function expandSandboxLine(): Promise<void> {
+  onTestFinished(() =>
+    useToolOpenStore.getState().reset(CHAT_ARTIFACT.instanceId),
+  );
+  fireEvent.click(
+    within(await screen.findByTestId("sandbox-group-card")).getByRole("button"),
   );
 }
 
@@ -3076,7 +3133,7 @@ function sandboxCreateAssistantMessage(
         agentMessageReceipt: null,
         sandbox: {
           sandboxId,
-          hostId: HOST_ID,
+          hostId: `host-${sandboxId}`,
           name: sandboxId,
           os: "linux",
           cpus: 4,
@@ -3422,9 +3479,8 @@ async function pickSignedOutLocalCodexAccount(): Promise<void> {
     key: "Enter",
   });
   fireEvent.click(
-    await screen.findByRole("menuitem", { name: /^Needs sign-in/ }),
+    await screen.findByRole("menuitem", { name: /^Local sign-in/ }),
   );
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Local sign-in/ }));
   expect(
     await screen.findByRole("button", {
       name: / profile: Local sign-in/,
@@ -3510,6 +3566,7 @@ async function renderCloudOnlyThreadTile(input: {
   readonly cloudThreadRow: boolean;
   readonly openByAddress?: boolean;
 }): Promise<void> {
+  directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
   harness.teardown();
   chatHarness.teardown();
   harness.install(null, "editor");
@@ -3883,6 +3940,14 @@ function renderRestingCopy(
   handle: ChatSessionStoreHandle,
   hosts: SessionViewHosts,
 ) {
+  return render(restingCopyTestTree(handle, hosts));
+}
+
+/** Settles `handle` as a resting copy and returns that copy's tile. */
+function restingCopyTestTree(
+  handle: ChatSessionStoreHandle,
+  hosts: SessionViewHosts,
+) {
   act(() => {
     handle.store.setState({
       access: { role: "owner", ownerUserId: "owner-1", canAct: false },
@@ -3900,7 +3965,7 @@ function renderRestingCopy(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(chatTileSessionViewTestTree(queryClient, handle, false, hosts));
+  return chatTileSessionViewTestTree(queryClient, handle, false, hosts);
 }
 
 /**
@@ -4286,6 +4351,601 @@ describe("<ChatTile />", () => {
     resetNegotiatedManifests();
   });
 
+  describe("switch receipts", () => {
+    const first = CHAT_ARTIFACT;
+    const second = { ...first, id: "chat-2", instanceId: "inst-chat-2" };
+    const chats = [first, second];
+
+    beforeEach(() => {
+      const reads = useThreadReadStore.getState();
+      const canvas = useEpicCanvasStore.getState();
+      onTestFinished(() => {
+        useThreadReadStore.setState(reads, true);
+        useEpicCanvasStore.setState(canvas, true);
+      });
+      useThreadReadStore.setState({
+        byChatId: {},
+        byViewer: {},
+        viewerId: "owner-1",
+      });
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      for (const node of chats) {
+        const tabId = node.id;
+        canvas.openEpicTabWithId(tabId, EPIC_ID, node.name);
+        useEpicCanvasStore.setState((s) => ({
+          canvasByTabId: {
+            ...s.canvasByTabId,
+            [tabId]: {
+              root: canvasPane("pane", [node.instanceId]),
+              activePaneId: "pane",
+              tilesByInstanceId: { [node.instanceId]: node },
+              sizesByGroupId: {},
+            },
+          },
+        }));
+      }
+      canvas.setActiveTab(first.id);
+    });
+
+    function stampFor(
+      at: number | { readonly first: number; readonly second: number },
+      id: string,
+    ): number {
+      if (typeof at === "number") return at;
+      return id === first.id ? at.first : at.second;
+    }
+
+    function publishRole(
+      at: number | { readonly first: number; readonly second: number },
+      role: {
+        readonly chatKind: "bot" | "thread" | "agent";
+        readonly threadOf: string | undefined;
+      },
+    ): void {
+      const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (!epic) throw new Error("missing task session");
+      const rows = chats.map(({ id }) =>
+        chatProjection(id, {
+          hostId: HOST_ID,
+          userId: "owner-1",
+          chatKind: role.chatKind,
+          threadOf: role.threadOf,
+          oldHistory: { version: 1, state: "new" },
+          updatedAt: stampFor(at, id),
+        }),
+      );
+      epic.store.setState({
+        chats: {
+          allIds: rows.map((row) => row.id),
+          byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+        },
+      });
+    }
+
+    function publish(
+      at: number | { readonly first: number; readonly second: number },
+    ): void {
+      publishRole(at, { chatKind: "bot", threadOf: undefined });
+    }
+
+    it("reads only the visible, focused tail before, during and after a switch, preserving the New divider", async () => {
+      for (const { id } of chats) {
+        noteChatCreatedHere(id);
+        onTestFinished(() => forgetChatCreatedHere(id));
+      }
+      chatHarness.installDeferred();
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => client.clear());
+      const tree = (visible: string) =>
+        chatTileProviders(
+          client,
+          chats.map((node) => (
+            <PaneVisibilityContext key={node.id} value={visible === node.id}>
+              <ChatTile
+                node={node}
+                viewTabId={node.id}
+                tileId="pane"
+                isActive={visible === node.id}
+              />
+            </PaneVisibilityContext>
+          )),
+          HOST_ID,
+        );
+      const mounted = render(tree(first.id));
+      await advanceLegendListTime(0);
+      act(() => publish(5));
+      await waitFor(() => expect(chatHarness.streamCreations()).toBe(2));
+      const reads = () => useThreadReadStore.getState().byChatId;
+      // Unloaded sessions never advance the read store.
+      expect(reads()).toEqual({});
+      const messagesByChat: Record<string, Message[]> = {
+        [first.id]: [],
+        [second.id]: [],
+      };
+      function deliverAssistant(chatIndex: number, id: string, at: number) {
+        const reply = nextStepsAssistantMessage();
+        if (reply.role !== "assistant") throw new Error("expected assistant");
+        messagesByChat[id].push({
+          ...reply,
+          messageId: `${id}-msg-${String(at)}`,
+          turnId: `${id}-turn-${String(at)}`,
+          startedAt: at,
+          timestamp: at,
+          blocks: [
+            toolCallBlockSchema.parse({
+              type: "tool_call",
+              blockId: `${id}-block-${String(at)}`,
+              status: "completed",
+              timestamp: at,
+              startedAt: at,
+              toolName: "mcp__traycer_a2a__traycer_send_message",
+              error: null,
+              agentMessageSend: {
+                receiverAgentId: "person",
+                message: `Reply ${id} at ${String(at)}`,
+                responseId: null,
+                expectReply: false,
+              },
+              agentMessageReceipt: null,
+            }),
+          ],
+        });
+        const callbacks = chatHarness.callbacksAt(chatIndex);
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshotWithMessages({
+          callbacks,
+          chatId: id,
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: messagesByChat[id],
+          activeTurn: null,
+        });
+      }
+      function arrive(
+        at: number | { readonly first: number; readonly second: number },
+      ) {
+        chats.forEach(({ id }, index) => {
+          deliverAssistant(index, id, stampFor(at, id));
+        });
+        publish(at);
+      }
+      act(() => arrive(10));
+      expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
+      // The tab store moves before the hosted surfaces exchange visibility.
+      // This hook runs once per session body, including discarded attempts.
+      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      act(() => useEpicCanvasStore.getState().setActiveTab(second.id));
+      expect(body).not.toHaveBeenCalled();
+      act(() => arrive({ first: 25, second: 20 }));
+      expect(body).toHaveBeenCalledWith(first.id, true);
+      expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
+      const firstHandle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        first.id,
+        HOST_ID,
+      );
+      const secondHandle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        second.id,
+        HOST_ID,
+      );
+      if (!firstHandle || !secondHandle) throw new Error("missing sessions");
+      const firstVisibility = vi.spyOn(firstHandle, "setSurfaceVisibility");
+      const firstAttention = vi.spyOn(firstHandle, "setSurfaceAttending");
+      const visibility = vi.spyOn(secondHandle, "setSurfaceVisibility");
+      const attention = vi.spyOn(secondHandle, "setSurfaceAttending");
+      body.mockClear();
+      mounted.rerender(tree(second.id));
+      expect(body).toHaveBeenCalledWith(first.id, true);
+      expect(body).toHaveBeenCalledWith(second.id, true);
+      body.mockRestore();
+      await settleLegendList();
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 10 },
+        [second.id]: { lastSeenAt: 20 },
+      });
+      expect(document.querySelector("[data-unread-divider]")).toBeNull();
+      expect(firstVisibility).toHaveBeenCalledWith(first.id, false);
+      expect(firstAttention).toHaveBeenCalledWith(first.id, false);
+      expect(visibility).toHaveBeenCalledWith(second.id, true);
+      expect(attention).toHaveBeenCalledWith(second.id, true);
+      // A live receipt uses projection updatedAt with no per-message cap.
+      act(() => publish({ first: 25, second: 30 }));
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 10 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+      // Returning to first draws the New divider above the bubble sent at 25,
+      // then marks first seen at 25; the next show clears the divider.
+      act(() => useEpicCanvasStore.getState().setActiveTab(first.id));
+      mounted.rerender(tree(first.id));
+      await settleLegendList();
+      const dividers = document.querySelectorAll<HTMLElement>(
+        "[data-unread-divider]",
+      );
+      expect(Array.from(dividers, (node) => node.textContent)).toEqual(["New"]);
+      const divider = dividers[0];
+      const seenReply = screen.getByText(`Reply ${first.id} at 10`);
+      const unseenReply = screen.getByText(`Reply ${first.id} at 25`);
+      expect(unseenReply.closest("[data-row-key]")?.contains(divider)).toBe(
+        true,
+      );
+      expect(
+        seenReply.compareDocumentPosition(divider) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(
+        divider.compareDocumentPosition(unseenReply) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+      act(() => useEpicCanvasStore.getState().setActiveTab(second.id));
+      mounted.rerender(tree(second.id));
+      act(() => useEpicCanvasStore.getState().setActiveTab(first.id));
+      mounted.rerender(tree(first.id));
+      await settleLegendList();
+      expect(document.querySelector("[data-unread-divider]")).toBeNull();
+      // Blur, hide tile while restoring focus, hide document, and suspend app.
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+        publish({ first: 40, second: 30 });
+      });
+      const beforeGates = {
+        [first.id]: { lastSeenAt: 25 },
+        [second.id]: { lastSeenAt: 30 },
+      };
+      expect(reads()).toEqual(beforeGates);
+      mounted.rerender(tree("none"));
+      act(() => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        window.dispatchEvent(new Event("focus"));
+        publish({ first: 45, second: 30 });
+      });
+      expect(reads()).toEqual(beforeGates);
+      onTestFinished(() => {
+        setAppSuspended(false);
+        __setBrowserDocumentHiddenForTests(false);
+      });
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      mounted.rerender(tree(first.id));
+      act(() => publish({ first: 50, second: 30 }));
+      expect(reads()).toEqual(beforeGates);
+      act(() => {
+        setAppSuspended(true);
+        __setBrowserDocumentHiddenForTests(false);
+        publish({ first: 60, second: 30 });
+      });
+      expect(reads()).toEqual(beforeGates);
+      act(() => setAppSuspended(false));
+      expect(reads()).toEqual({
+        [first.id]: { lastSeenAt: 60 },
+        [second.id]: { lastSeenAt: 30 },
+      });
+    });
+
+    it.each([false, true])(
+      "waits for a successful, hydrated tail (Detailed view %s)",
+      async (detailed) => {
+        setCourierDetailedView(first.id, detailed);
+        renderChatTile();
+        await waitForChatTileLoaded();
+        act(() =>
+          chatHarness
+            .callbacks()
+            .onWindowedSnapshot(poolWindowedSnapshot({ canAct: true })),
+        );
+        const handle = __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          first.id,
+          HOST_ID,
+        );
+        if (!handle) throw new Error("missing session");
+        const { transcriptWindow } = handle.store.getState();
+        const before = useThreadReadStore.getState().byChatId;
+        act(() => {
+          handle.store.setState({
+            transcriptWindow: {
+              ...transcriptWindow,
+              rowCount: transcriptWindow.rowCount + 1,
+            },
+          });
+          publish(10);
+        });
+        expect(useThreadReadStore.getState().byChatId).toBe(before);
+        act(() => {
+          handle.store.setState({
+            transcriptWindow,
+            fatalClose: {
+              code: "CHAT_CLOSED",
+              reason: "gone",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+          publish(20);
+        });
+        expect(useThreadReadStore.getState().byChatId).toBe(before);
+        act(() => handle.store.setState({ fatalClose: null }));
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 20 },
+        });
+        // A thread advances on its updatedAt; a worker/agent chat never marks.
+        act(() => {
+          publishRole(30, { chatKind: "thread", threadOf: "bot-root" });
+        });
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 30 },
+        });
+        act(() => {
+          publishRole(40, { chatKind: "agent", threadOf: undefined });
+        });
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 30 },
+        });
+      },
+    );
+
+    it.each(["history", "switch", "blur"] as const)(
+      "rechecks live presence after layout invalidation (%s) before passive setup",
+      async (invalidation) => {
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        onTestFinished(() => client.clear());
+        function InvalidateInLayout() {
+          useLayoutEffect(() => {
+            if (invalidation === "history") {
+              return holdChatNotificationPresence(first.instanceId);
+            }
+            if (invalidation === "switch") {
+              useEpicCanvasStore.getState().setActiveTab(second.id);
+              return () => useEpicCanvasStore.getState().setActiveTab(first.id);
+            }
+            vi.spyOn(document, "hasFocus").mockReturnValue(false);
+            return () => {
+              vi.spyOn(document, "hasFocus").mockReturnValue(true);
+              window.dispatchEvent(new Event("focus"));
+            };
+          }, []);
+          return null;
+        }
+        const tile = chatTileTestTree(client, true, first);
+        const tree = (visible: boolean, blocked: boolean) => (
+          <PaneVisibilityContext value={visible}>
+            {tile}
+            {blocked ? <InvalidateInLayout /> : null}
+          </PaneVisibilityContext>
+        );
+        const mounted = render(tree(true, false));
+        await waitForChatTileLoaded();
+        const prior = useThreadReadStore.getState().byChatId;
+        mounted.rerender(tree(false, false));
+        act(() => publish(12));
+        mounted.rerender(tree(true, true));
+        expect(useThreadReadStore.getState().byChatId).toBe(prior);
+        mounted.rerender(tree(true, false));
+        expect(useThreadReadStore.getState().byChatId).toEqual({
+          [first.id]: { lastSeenAt: 12 },
+        });
+      },
+    );
+
+    it("preserves per-instance history holds, monotone timestamps, handle swaps and clean unmount across duplicate occurrences", async () => {
+      const twin = { ...first, instanceId: "inst-chat-1-twin" };
+      const splitCanvas = {
+        root: canvasGroup("split", "horizontal", [
+          canvasPane("pane-1", [first.instanceId]),
+          canvasPane("pane-2", [twin.instanceId]),
+        ]),
+        activePaneId: "pane-1",
+        tilesByInstanceId: {
+          [first.instanceId]: first,
+          [twin.instanceId]: twin,
+        },
+        sizesByGroupId: {},
+      };
+      useEpicCanvasStore.setState((s) => ({
+        canvasByTabId: {
+          ...s.canvasByTabId,
+          [first.id]: splitCanvas,
+        },
+      }));
+      const makeLiveHandle = (stamp: number) => {
+        const handle = createPublishedChatSessionHandle({
+          epicId: EPIC_ID,
+          chatId: first.id,
+          ownerUserId: "owner-1",
+          title: first.name,
+          createdAt: 0,
+          updatedAt: stamp,
+          conversion: convertReplicaChat(
+            [{ ...hostUserMessage(), timestamp: stamp }],
+            [],
+          ),
+        });
+        handle.store.setState({
+          access: { role: "owner", ownerUserId: "owner-1", canAct: true },
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+        });
+        return handle;
+      };
+      const handleA = makeLiveHandle(1);
+      const handleB = makeLiveHandle(2);
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => client.clear());
+      const splitTree = (
+        primaryHandle: ChatSessionStoreHandle,
+        mountTwin: boolean,
+      ) =>
+        chatTileProviders(
+          client,
+          <>
+            <ChatTileSessionView
+              handle={primaryHandle}
+              node={first}
+              viewTabId={first.id}
+              tileId="pane-1"
+              isActive
+              currentEpicId={EPIC_ID}
+              ownerHostId={undefined}
+              restingSandbox={RESTING_COPY_SANDBOX}
+              readOnlyNotice={null}
+              isLiveSession
+              preContent={null}
+            />
+            {mountTwin ? (
+              <ChatTileSessionView
+                handle={primaryHandle}
+                node={twin}
+                viewTabId={first.id}
+                tileId="pane-2"
+                isActive={false}
+                currentEpicId={EPIC_ID}
+                ownerHostId={undefined}
+                restingSandbox={RESTING_COPY_SANDBOX}
+                readOnlyNotice={null}
+                isLiveSession
+                preContent={null}
+              />
+            ) : null}
+          </>,
+          HOST_ID,
+        );
+      const releaseHold = holdChatNotificationPresence(first.instanceId);
+      let holdActive = true;
+      onTestFinished(() => {
+        if (holdActive) releaseHold();
+      });
+      const mounted = render(splitTree(handleA, true));
+      await advanceLegendListTime(0);
+      act(() => publish(15));
+      // Active pane-1 holds inst-chat-1, which is reading history.
+      expect(useThreadReadStore.getState().byChatId).toEqual({});
+      // Selecting pane-2 switches active instance to twin (same chatId, no hold).
+      act(() => {
+        useEpicCanvasStore.setState((s) => ({
+          canvasByTabId: {
+            ...s.canvasByTabId,
+            [first.id]: {
+              ...splitCanvas,
+              activePaneId: "pane-2",
+            },
+          },
+        }));
+      });
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 15 },
+      });
+      holdActive = false;
+      act(() => releaseHold());
+      // Unmount twin and swap the remaining tile's session handle.
+      mounted.rerender(splitTree(handleB, false));
+      act(() => publish(25));
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      // Older timestamps never write backwards.
+      const seenWrites = vi.fn();
+      onTestFinished(useThreadReadStore.subscribe(seenWrites));
+      act(() => publish(12));
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      expect(seenWrites).not.toHaveBeenCalled();
+      // Unmount the last occurrence: no write on unmount and no stale listener.
+      mounted.unmount();
+      act(() => {
+        publish(99);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(useThreadReadStore.getState().byChatId).toEqual({
+        [first.id]: { lastSeenAt: 25 },
+      });
+      expect(seenWrites).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [0, 50, null],
+      [7, 10, 7],
+      [17, 10, 10],
+    ] as const)(
+      "caps a copy at the held tail (%s) and projection (%s)",
+      async (tail, updatedAt, seenAt) => {
+        const handle = createPublishedChatSessionHandle({
+          epicId: EPIC_ID,
+          chatId: first.id,
+          ownerUserId: "owner-1",
+          title: first.name,
+          createdAt: 0,
+          updatedAt: 1,
+          conversion: convertReplicaChat(
+            tail ? [{ ...hostUserMessage(), timestamp: tail }] : [],
+            [],
+          ),
+        });
+        renderRestingCopy(handle, READ_ON_ITS_HOST);
+        await advanceLegendListTime(0);
+        act(() => publish(updatedAt));
+        expect(useThreadReadStore.getState().byChatId).toEqual(
+          seenAt === null ? {} : { [first.id]: { lastSeenAt: seenAt } },
+        );
+      },
+    );
+  });
+
+  it("does not render a thread header for a non-thread live chat tile", async () => {
+    renderChatTile();
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
+
+  it("renders a direct thread header through a live chat tile", async () => {
+    const threadId = CHAT_ARTIFACT.id;
+    renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (epic === null) throw new Error("expected the task session");
+    const thread = chatProjection(threadId, {
+      hostId: HOST_ID,
+      userId: "owner-1",
+      chatKind: "thread",
+      threadOf: "bot-of-thread",
+    });
+    act(() => {
+      epic.store.setState({
+        chats: { allIds: [threadId], byId: { [threadId]: thread } },
+      });
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        chatId: threadId,
+        chatParentId: "bot-of-thread",
+        chatRole: { kind: "thread" },
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    await screen.findByTestId("courier-thread-header");
+
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(
+      screen.queryByRole("navigation", { name: "Thread path" }),
+    ).toBeNull();
+  });
+
   afterEach(() => {
     cleanup();
     __resetChatOpenExpectationsForTests();
@@ -4389,6 +5049,26 @@ describe("<ChatTile />", () => {
     ).toBe("false");
   });
 
+  it("opens a restored chat of this computer as soon as the first record list arrives", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.install("owner", []);
+    renderChatTile();
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.getState()
+        .applyChatRecords([chatStarterRecord(null)], null);
+    });
+    await advanceLegendListTime(0);
+
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
   it("holds a pending tile without a session or fork surfaces, then becomes live in the same tab", async () => {
     pendingTabShellMounts = 0;
     const queryClient = new QueryClient({
@@ -4478,15 +5158,17 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
 
     act(() => {
-      epicSession.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: {
-          ...chatStarterRecord(null),
-          revision: 2,
-          pendingMove: false,
+      epicSession.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: {
+            ...chatStarterRecord(null),
+            revision: 2,
+            pendingMove: false,
+          },
         },
-      });
+      ]);
     });
     await advanceLegendListTime(0);
     await waitForChatTileLoaded();
@@ -5332,14 +6014,12 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     await advanceLegendListTime(60_000);
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
     const originalRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const streamsBeforeRetry = chatHarness.streamCreations();
     const retryWallTime = Date.now();
@@ -5692,12 +6372,11 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Pool copy before remount retry")).toBeTruthy();
     });
     await advanceLegendListTime(60_000);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
     );
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5738,9 +6417,10 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(node.instanceId, remountedPoolHandle);
     expect(screen.queryByText("Pool copy before remount retry")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     expect(
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
@@ -5749,7 +6429,7 @@ describe("<ChatTile />", () => {
 
     await advanceLegendListTime(50_001);
     const retryAfterCorrection = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(retryAfterCorrection).toHaveProperty("disabled", false);
     fireEvent.click(retryAfterCorrection);
@@ -5808,9 +6488,7 @@ describe("<ChatTile />", () => {
     expect(
       chatHarness.sent.filter((frame) => frame.kind === "send"),
     ).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       registry
         .listHandles()
@@ -5850,7 +6528,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
     });
     const secondRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondRetry).toHaveProperty("disabled", false);
     fireEvent.click(secondRetry);
@@ -6090,7 +6768,7 @@ describe("<ChatTile />", () => {
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
     await advanceLegendListTime(60_000);
     const ownerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
     const reopen = vi.spyOn(hostConnectionRegistry, "reopenHostConnectionNow");
@@ -6201,7 +6879,7 @@ describe("<ChatTile />", () => {
     });
     expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
     const secondOwnerRetry = screen.getByRole("button", {
-      name: "Retry original computer",
+      name: "Retry",
     });
     expect(secondOwnerRetry).toHaveProperty("disabled", false);
     const secondRetryStreamIndex = chatHarness.streamCreations();
@@ -6317,9 +6995,7 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(60_000);
 
     const firstOwnerStreamIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(firstOwnerStreamIndex + 1);
     });
@@ -6354,9 +7030,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     await advanceLegendListTime(60_001);
-    expect(
-      screen.queryByRole("button", { name: "Retry original computer" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(
       ownerHandle.store.getState().pendingActions[sent.clientActionId],
     ).toMatchObject({
@@ -6414,9 +7088,7 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
     const retryIndex = chatHarness.streamCreations();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry original computer" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(chatHarness.streamCreations()).toBe(retryIndex + 1),
     );
@@ -7412,6 +8084,177 @@ describe("<ChatTile />", () => {
       expect(screen.getByText("Rebuilt pool copy")).toBeTruthy();
     },
   );
+
+  describe("a chat refused with no access", () => {
+    function refuseChat(): void {
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "EPIC_ACCESS_DENIED",
+              reason: "The caller does not have access to this epic",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+    }
+
+    function reportWorking(agentIds: string[]): void {
+      act(() => {
+        __setAgentActivityStateForTests(
+          { [EPIC_ID]: { working: agentIds, turn: agentIds } },
+          "cloud",
+          "connected",
+        );
+      });
+    }
+
+    const body = () => screen.getByTestId("chat-tile-pre-content-chat-1");
+
+    beforeEach(() => {
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(SEED, "editor");
+      chatHarness.installDeferred();
+      __resetAgentActivityStoreForTests();
+      __resetAppLocalNotificationsStoreForTests();
+      useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+    });
+
+    afterEach(() => {
+      __resetAgentActivityStoreForTests();
+      __resetAppLocalNotificationsStoreForTests();
+    });
+
+    it("waits while the task grants access, and shows the chat once its computer has it open", async () => {
+      const filed: string[] = [];
+      onTestFinished(
+        useAppLocalNotificationsStore.subscribe((state) => {
+          filed.push(...state.orderedIds);
+        }),
+      );
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+
+      expect(body().dataset.arm).not.toBe("failed");
+      expect(
+        screen.queryByText("You don't have access to this task."),
+      ).toBeNull();
+      // Not even for a moment: a filed one is shown at once.
+      expect(filed).toEqual([]);
+      expect(chatHarness.streamCreations()).toBe(1);
+
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(2);
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(callbacks, "owner", [], null);
+      });
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+    });
+
+    it("asks once each time the chat starts to work, however often it is refused", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(2);
+
+      reportWorking([]);
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(3);
+    });
+
+    it("keeps a loaded chat's transcript and its notification", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(callbacks, "owner", [], null);
+      });
+      refuseChat();
+      reportWorking([CHAT_ARTIFACT.id]);
+
+      expect(screen.getByText("Host chat content")).toBeTruthy();
+      expect(chatHarness.streamCreations()).toBe(1);
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
+        1,
+      );
+    });
+
+    it("goes on waiting when opening it again fails", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      refuseChat();
+      const retry = vi.fn(() => {
+        throw new Error("no stream");
+      });
+      act(() => {
+        for (const handle of __getChatSessionRegistryForTests().listHandles())
+          handle.store.setState({ retry });
+      });
+      reportWorking([CHAT_ARTIFACT.id]);
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(body().dataset.arm).not.toBe("failed");
+    });
+
+    it("keeps a new task's first message on screen while it waits", async () => {
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: "owner-1",
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        messageId: "msg-test",
+        clientActionId: "cai-test",
+        createdAt: 1,
+      });
+      renderChatTile();
+      await screen.findByTestId("chat-stop-button");
+      refuseChat();
+
+      expect(screen.getByTestId("chat-stop-button")).toBeTruthy();
+    });
+
+    it("says so at once, and does not ask again, when the task refuses too", async () => {
+      renderChatTile();
+      await advanceLegendListTime(0);
+      act(() => {
+        __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+          accessLost: true,
+        });
+      });
+      refuseChat();
+
+      expect(body().textContent).toContain(
+        "You don't have access to this task.",
+      );
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
+        1,
+      );
+      reportWorking([CHAT_ARTIFACT.id]);
+      expect(chatHarness.streamCreations()).toBe(1);
+    });
+  });
 
   it("notifies when an ordinary tagged pool read is denied before its first snapshot", async () => {
     poolChatRoutingTestState.enabled = true;
@@ -10520,8 +11363,8 @@ describe("<ChatTile />", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   });
 
-  it("opens a resting copy's diff, read from the pool, keeping the host its chat lives on", async () => {
-    const tabId = "tab-resting-copy-test";
+  /** A chat that changed `src/a.ts`, its live tile gone, with a tab to open into. */
+  async function chatWithChangedFile(tabId: string) {
     const liveTile = renderChatTile();
     await waitForChatTileLoaded();
     act(() => {
@@ -10559,6 +11402,19 @@ describe("<ChatTile />", () => {
     onTestFinished(() => {
       useEpicCanvasStore.getState().discardTabState(tabId);
     });
+    return handle;
+  }
+
+  function openedSnapshotDiffs(tabId: string) {
+    return Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    ).filter((node) => node?.type === "snapshot-diff");
+  }
+
+  it("opens a resting copy's diff, read from the pool, keeping the host its chat lives on", async () => {
+    const tabId = "tab-resting-copy-test";
+    const handle = await chatWithChangedFile(tabId);
 
     renderRestingCopy(handle, {
       tabHostId: POOL_HOST_ID,
@@ -10568,13 +11424,52 @@ describe("<ChatTile />", () => {
       await screen.findByRole("button", { name: "Review all changes" }),
     );
 
-    expect(
-      Object.values(
-        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
-          {},
-      ).filter((node) => node?.type === "snapshot-diff"),
-    ).toMatchObject([{ hostId: POOL_HOST_ID, chatHostId: HOST_ID }]);
+    expect(openedSnapshotDiffs(tabId)).toMatchObject([
+      { hostId: POOL_HOST_ID, chatHostId: HOST_ID },
+    ]);
   });
+
+  it.each([
+    { control: "changed file", name: "src/a.ts" },
+    { control: "Review all", name: "Review all changes" },
+  ])(
+    "drags a resting copy's $control as the tile a click on it opens",
+    async ({ name }) => {
+      const tabId = "tab-resting-copy-test";
+      const handle = await chatWithChangedFile(tabId);
+      const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+      render(
+        <DragSurface onDrag={onDrag}>
+          {restingCopyTestTree(handle, {
+            tabHostId: POOL_HOST_ID,
+            ownerHostId: HOST_ID,
+          })}
+        </DragSurface>,
+      );
+      fireEvent.click(await screen.findByTestId("accumulated-changes-summary"));
+      const control = screen.getByRole("button", { name });
+
+      dragWithMouse(control, document.body);
+      fireEvent.click(control);
+
+      const opened = openedSnapshotDiffs(tabId);
+      expect(opened).toMatchObject([
+        { hostId: POOL_HOST_ID, chatHostId: HOST_ID },
+      ]);
+      // Opening mints the tab's own instance id, so only that may differ.
+      const anyInstanceId: unknown = expect.any(String);
+      expect(onDrag.mock.calls).toEqual([
+        [
+          {
+            kind: DIFF_TILE_DND_TYPE,
+            epicId: EPIC_ID,
+            viewTabId: tabId,
+            tile: { ...opened[0], instanceId: anyInstanceId },
+          },
+        ],
+      ]);
+    },
+  );
 
   it.each([
     { role: "owner", ownsChat: true, rest: "suspended" },
@@ -10678,8 +11573,9 @@ describe("<ChatTile />", () => {
           ? ["View usage for box-made", "Actions for box-made"]
           : ["View usage for box-made"];
       await expandDockSandboxes();
+      await expandSandboxLine();
       await waitFor(() => {
-        for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
+        for (const surface of ["sandbox-tile", "chat-sandboxes-row"]) {
           expect(
             within(screen.getByTestId(surface))
               .getAllByRole("button")
@@ -10781,7 +11677,7 @@ describe("<ChatTile />", () => {
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
-      expect(actionsOn("sandbox-created-card")).toEqual(
+      expect(actionsOn("sandbox-tile")).toEqual(
         states.map((state) => offered[state]),
       );
       expect(actionsOn("chat-sandboxes-row")).toEqual(
@@ -10789,7 +11685,7 @@ describe("<ChatTile />", () => {
       );
     };
     const pressSuspend = async (): Promise<void> => {
-      const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
+      const [awakeCard] = screen.getAllByTestId("sandbox-tile");
       fireEvent.pointerDown(
         within(awakeCard).getByRole("button", {
           name: "Actions for box-awake",
@@ -10807,6 +11703,7 @@ describe("<ChatTile />", () => {
     await waitForChatTileLoaded();
     snapshotFor("owner");
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectOffered(ownerActions));
 
     // A Suspend that fails leaves the owner its Retry and Details.
@@ -10847,7 +11744,7 @@ describe("<ChatTile />", () => {
         ],
       }),
     );
-    const [suspendedCard] = screen.getAllByTestId("sandbox-created-card");
+    const [suspendedCard] = screen.getAllByTestId("sandbox-tile");
     fireEvent.pointerDown(
       within(suspendedCard).getByRole("button", {
         name: "Actions for box-awake",
@@ -10956,7 +11853,7 @@ describe("<ChatTile />", () => {
           (button) => button.getAttribute("aria-label") ?? button.textContent,
         );
     const expectSurfaces = (actions: ReadonlyArray<string>): void => {
-      expect(buttonsOn("sandbox-created-card")).toEqual(actions);
+      expect(buttonsOn("sandbox-tile")).toEqual(actions);
       expect(buttonsOn("chat-sandboxes-row")).toEqual(actions);
     };
 
@@ -10971,6 +11868,7 @@ describe("<ChatTile />", () => {
     emitSandboxSnapshot("owner", false, { kind: "pending" });
     await waitForChatTileLoaded();
     await expandDockSandboxes();
+    await expandSandboxLine();
     await waitFor(() => expectSurfaces(["View usage for box-1"]));
 
     changeAccess({ kind: "allowed" });
@@ -12653,6 +13551,7 @@ describe("<ChatTile />", () => {
   ])(
     "forks $chatId under its projected operational parent and keeps itself as the source",
     async ({ chatId, parentChatId, threadOf }) => {
+      directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
       setCourierDetailedView(chatId, true);
       harness.teardown();
       harness.install(
@@ -13423,7 +14322,7 @@ describe("<ChatTile />", () => {
           queueItems: [],
           settings: null,
           messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-          activeTurn: null,
+          activeTurn: runningActiveTurn(),
           pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
         });
       });
@@ -13437,6 +14336,32 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
         "interviewAnswer",
       ]);
+    });
+
+    it("puts the full question card in place of the message box once the bot's session has ended", async () => {
+      await loadedAs({ access: "owner", canAct: true });
+      const ask = (activeTurn: ChatActiveTurn | null) => {
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: null,
+            messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+            activeTurn,
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          });
+        });
+      };
+
+      ask(runningActiveTurn());
+      await screen.findByRole("region", { name: "Question from the agent" });
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+
+      ask(null);
+      const card = await screen.findByTestId("interview-card");
+      expect(within(card).getByText("Which path should we take?")).toBeTruthy();
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
     });
 
     async function loadedWithProse(): Promise<void> {
@@ -13709,7 +14634,7 @@ describe("<ChatTile />", () => {
           queueItems: [],
           settings: SESSION_SETTINGS,
           messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-          activeTurn: null,
+          activeTurn: runningActiveTurn(),
           pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
         });
       });
@@ -13751,6 +14676,7 @@ describe("<ChatTile />", () => {
   });
 
   it("shows resolved Q&A fork actions while the assistant turn continues", async () => {
+    directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
 
@@ -15673,7 +16599,7 @@ describe("<ChatTile />", () => {
             queueItems: [],
             settings: null,
             messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-            activeTurn: null,
+            activeTurn: runningActiveTurn(),
             pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
           });
         });
@@ -15883,7 +16809,7 @@ describe("<ChatTile />", () => {
         queueItems: [],
         settings: null,
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-        activeTurn: null,
+        activeTurn: runningActiveTurn(),
         pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
       });
     });
@@ -15933,7 +16859,7 @@ describe("<ChatTile />", () => {
         queueItems: [],
         settings: null,
         messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
-        activeTurn: null,
+        activeTurn: runningActiveTurn(),
         pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
       });
     });
@@ -20297,10 +21223,7 @@ describe("<ChatTile />", () => {
       return handle;
     }
 
-    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
-      renderChatTile();
-      await waitForChatTileLoaded();
-
+    function loadReplyRows(): void {
       act(() => {
         liveHandle().store.setState((session) => ({
           transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
@@ -20353,6 +21276,12 @@ describe("<ChatTile />", () => {
           ],
         }));
       });
+    }
+
+    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      loadReplyRows();
       await settleLegendList();
 
       const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
@@ -20373,8 +21302,83 @@ describe("<ChatTile />", () => {
       expect(parked[0]).toMatchObject({
         target: { kind: "message", messageId: "msg-early" },
         tileInstanceId: CHAT_ARTIFACT.instanceId,
-        glide: true,
+        glide: "conversation",
       });
+    });
+
+    it("pressing a reply quote in Detailed view lands the detailed glide", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const surface = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => surface.mockRestore());
+      renderChatTile();
+      await waitForChatTileLoaded();
+      loadReplyRows();
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
+      await waitFor(() => {
+        expect(
+          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        ).toBeUndefined();
+        const request = surface.mock.calls
+          .map(([props]) => props.scrollRequest)
+          .find(
+            (candidate) =>
+              candidate?.kind === "message" &&
+              candidate.messageId === "msg-early",
+          );
+        expect(request).toBeDefined();
+        if (request?.kind !== "message")
+          throw new Error("expected a message scroll request");
+        expect(request.glide).toBe("detailed");
+      });
+    });
+
+    it("keeps an unloaded Detailed glide parked until the tile switches to the conversation", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            {
+              target: { kind: "message", messageId: "msg-not-loaded-yet" },
+              view: "detailed",
+            },
+          );
+      });
+      await settleLegendList();
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toMatchObject({
+        target: { kind: "message", messageId: "msg-not-loaded-yet" },
+        glide: "detailed",
+      });
+
+      act(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      await settleLegendList();
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
     });
 
     it("an open-request jump from the same tile parks a request without glide", async () => {
@@ -20428,7 +21432,10 @@ describe("<ChatTile />", () => {
             HOST_ID,
             CHAT_ARTIFACT.id,
             CHAT_ARTIFACT.instanceId,
-            { kind: "message", messageId: "msg-not-loaded-yet" },
+            {
+              target: { kind: "message", messageId: "msg-not-loaded-yet" },
+              view: "conversation",
+            },
           );
       });
       await settleLegendList();
@@ -20438,7 +21445,7 @@ describe("<ChatTile />", () => {
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
         tileInstanceId: CHAT_ARTIFACT.instanceId,
-        glide: true,
+        glide: "conversation",
       });
 
       act(() => {
@@ -20466,7 +21473,10 @@ describe("<ChatTile />", () => {
             HOST_ID,
             CHAT_ARTIFACT.id,
             CHAT_ARTIFACT.instanceId,
-            { kind: "message", messageId: targetMessageId },
+            {
+              target: { kind: "message", messageId: targetMessageId },
+              view: "conversation",
+            },
           );
       });
       await waitFor(() => {
@@ -20474,7 +21484,7 @@ describe("<ChatTile />", () => {
           useChatTranscriptJumpStore.getState().requestsByChatId[key],
         ).toMatchObject({
           target: { kind: "message", messageId: targetMessageId },
-          glide: true,
+          glide: "conversation",
         });
       });
 
@@ -20518,6 +21528,210 @@ describe("<ChatTile />", () => {
         expect(request.glide).toBeUndefined();
         expect("glide" in request).toBe(false);
       });
+    });
+  });
+
+  describe("a chat moving live to another computer", () => {
+    const CARRIED_MESSAGE: OpenMessage = {
+      role: "user",
+      messageId: "message-carried",
+      sender: { type: "user", userId: "owner-1" },
+      message: {
+        kind: "user",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "Carried across the move" }],
+            },
+          ],
+        },
+        browserAnnotations: [],
+      },
+      timestamp: 1,
+      sessionAnchor: null,
+    };
+
+    afterEach(() => {
+      resetChatLiveMovesForTests();
+      __resetAppLocalNotificationsStoreForTests();
+    });
+
+    function move(sourceHostId: string, targetHostId: string) {
+      return {
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        sourceHostId,
+        targetHostId,
+        targetLabel: "Studio",
+      };
+    }
+
+    /** A move onto this tile's host, whose session has no snapshot yet. */
+    function renderDestinationMidMove(): void {
+      chatHarness.installDeferred();
+      beginChatLiveMove({
+        ...move("host-source", HOST_ID),
+        carriedMessages: [CARRIED_MESSAGE],
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      renderChatTile();
+    }
+
+    /** Send refused: `aria-disabled` when it carries a hint, `disabled` without. */
+    function sendRefused(): boolean {
+      const button = screen.getByRole("button", { name: "Send" });
+      return (
+        button.getAttribute("aria-disabled") === "true" ||
+        button.hasAttribute("disabled")
+      );
+    }
+
+    it("keeps the conversation up and locks only the composer until the destination session is live", async () => {
+      renderDestinationMidMove();
+
+      const status = await screen.findByTestId("chat-live-move-status");
+      expect(status.textContent).toContain("Moving to Studio…");
+      await settleLegendList();
+      expect(await screen.findByText("Carried across the move")).toBeTruthy();
+      expect(sendRefused()).toBe(true);
+
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [], null);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
+      });
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+      expect(sendRefused()).toBe(false);
+    });
+
+    it("withdraws the old host's stream failure raised mid-move once the destination is live", async () => {
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+      useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+      act(() => {
+        emitChatStreamErrorNotification({
+          hostId: "host-source",
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "The chat is not on this computer.",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+      });
+
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [], null);
+      });
+
+      await waitFor(() => {
+        expect(useAppLocalNotificationsStore.getState().byId).toEqual({});
+      });
+    });
+
+    it("releases the move when the destination's lease goes dead, rather than staying on Moving", async () => {
+      poolChatRoutingTestState.enabled = true;
+      poolChatRoutingTestState.directoryEnabled = true;
+      poolChatRoutingTestState.directoryConcluded = true;
+      poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+      const authority = startChatTileLossAuthority(HOST_ID);
+      renderDestinationMidMove();
+      await screen.findByTestId("chat-live-move-status");
+
+      act(() => {
+        authority.loseSession(HOST_ID);
+        authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      });
+
+      await waitFor(() => {
+        expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+      });
+      expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
+    });
+
+    it.each([
+      { code: "CHAT_NOT_VISIBLE", phase: null },
+      { code: "CHAT_STORE_UNUSABLE", phase: "failed" },
+    ])(
+      "ends the wait when the destination closes $code, leaving phase $phase",
+      async ({ code, phase }) => {
+        renderDestinationMidMove();
+        await screen.findByTestId("chat-live-move-status");
+
+        act(() => {
+          chatHarness.callbacks().onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code,
+                reason: "The chat could not be opened.",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            null,
+            null,
+          );
+        });
+
+        await waitFor(() => {
+          expect(
+            getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase ?? null,
+          ).toBe(phase);
+        });
+      },
+    );
+
+    it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      const retry = vi.fn();
+
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry,
+        });
+      });
+
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+      expect(sendRefused()).toBe(false);
+      fireEvent.click(screen.getByTestId("chat-live-move-retry"));
+      expect(retry).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
+      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+    });
+
+    it("drops a failed move's banner on Dismiss", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: null,
+        });
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+      expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
+      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
     });
   });
 });

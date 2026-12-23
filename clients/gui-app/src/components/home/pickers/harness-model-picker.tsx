@@ -904,8 +904,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedModels = selected.models;
   const modelsPending = selected.pending;
-  const stagedModelName = useStore(store, (s) =>
-    s.sandboxRunTarget === "staged" ? chipModelName(s) : "",
+  const heldModelName = useStore(store, (s) =>
+    s.sandboxRunTarget === null ? "" : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
     activityEnabled,
@@ -931,7 +931,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         selection,
         models: selectedModels,
         selectedModel,
-        stagedModelName,
+        heldModelName,
         reasoningFooter,
         serviceTierFooter,
         maxModeContext,
@@ -957,7 +957,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       selectedModel,
       selection,
       serviceTierFooter,
-      stagedModelName,
+      heldModelName,
       maxModeContext,
       selectedLocalPinLabel,
     ],
@@ -1062,6 +1062,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     catalogActive,
     cloudTraycer,
   });
+  const listUnavailableLabel = restingModelsLabel({
+    hostUnavailableLabel,
+    target: sandboxPick.target,
+    harnessesLoading: catalog.harnessesLoading,
+    entry: activeProvider,
+  });
+  const harnessesFailed = harnessListFailed(
+    catalog.harnessesError !== null,
+    sandboxPick.target,
+  );
   useRefreshProviderListOnAmbientSignOut(
     runTargetReadiness.hostId,
     ambientSignOutAt,
@@ -1075,8 +1085,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false, activePanelProfileId);
   }
-  function signInBrowsedProfile(): void {
-    focusProviderSettings("usage", true, activePanelProfileId);
+  function signInProfile(profileId: string | null): void {
+    focusProviderSettings("usage", true, profileId);
   }
   function focusProviderSettings(
     focusTab: string,
@@ -1522,6 +1532,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         {pickerFace(embedding, composerFace)}
       </PickerPopoverTrigger>
       <HarnessModelPickerPanel
+        align="end"
         sandboxPicker={sandboxPicker}
         trimmedQuery={trimmedQuery}
         hasQuery={hasQuery}
@@ -1562,11 +1573,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onEntryChange={handleRailEntryChange}
         onProfileChange={handleProfileChange}
         onRefreshCatalog={handleRefreshCatalog}
-        hostUnavailableLabel={hostUnavailableLabel}
+        hostUnavailableLabel={listUnavailableLabel}
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
-        onSignInProfile={signInBrowsedProfile}
+        onSignInProfile={signInProfile}
         localSignIn={localSignIn}
         onRetryModels={retryModelsWhenReady(hostStarting, retryModels)}
         listRef={listRef}
@@ -1577,7 +1588,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         effectiveActiveRowId={effectiveActiveRowId}
         hoveredRowId={hoveredRowId}
         initialTopMostItemIndex={initialTopMostItemIndex}
-        catalogHarnessesError={catalog.harnessesError !== null}
+        catalogHarnessesError={harnessesFailed}
         activeProvider={activeProvider}
         onHoverRow={setHoveredRowId}
         onActiveRow={setActiveRowId}
@@ -2591,6 +2602,27 @@ function pickerLocalSignIn(input: {
       runTargetHostId={runTargetHostId}
     />
   );
+}
+
+/**
+ * A resting sandbox answers no list, and that is not a failure. What was last
+ * read of it is still shown; the sentence stands where nothing was.
+ */
+function restingModelsLabel(args: {
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+}): string | null {
+  if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
+  if (args.target !== "resting" || args.harnessesLoading) return null;
+  return args.entry === null || args.entry.modelsError !== null
+    ? "Models are listed once this sandbox is running. Your next message wakes it."
+    : null;
+}
+
+function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {
+  return failed && target !== "resting";
 }
 
 function modelPickerHostUnavailableLabel(args: {

@@ -1,5 +1,5 @@
 import { FIND_VISIBLE_ATTR } from "@/lib/find-engine/find-blocks";
-import { findTextMatches } from "@/lib/find-engine/find-text";
+import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
@@ -780,8 +780,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (handed === -1) {
       // The landed row does not show the match. While more of the message is
       // unhydrated the match is in one of those rows: walk on to the next.
-      // With none left the index claimed text the loaded rows do not show - a
-      // stale index, or a match the snippet check could not rule out - and the
+      // With none left the host named text the loaded rows do not show, and the
       // row stays landed and ringed, with no exact position to reveal.
       const next = this.nextIndexTarget(recordId, attempted);
       if (next === null) return;
@@ -1033,12 +1032,6 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
         continue;
       }
       if (this.verdicts.has(hit.messageId)) continue;
-      if (
-        findTextMatches(hit.snippet, search.query, search.matchCase).length ===
-        0
-      ) {
-        continue;
-      }
       // A negative needs the whole record in view: over a partial skeleton an
       // unnamed slice of its turn can still hold the match.
       if (
@@ -1197,8 +1190,8 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.awaitingOlderPage = null;
       return false;
     }
-    // The page held nothing older this scan can use (all held, or ruled out
-    // by the snippet check): read on while the index has more.
+    // The page held nothing older this scan can use: read on while the index
+    // has more.
     if (this.olderPagesRemain()) {
       this.requestNextIndexPage();
       return false;

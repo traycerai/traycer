@@ -1,10 +1,19 @@
-import type { StateStorage } from "zustand/middleware";
+import {
+  COMPOSER_DRAFTS_KEY,
+  stampDraftKey,
+  stateOwnerlessClaim,
+} from "@traycer-clients/shared/draft-entry-operations";
 import {
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  type PhoneDraftStorage,
+  mayMigratePhoneDrafts,
+  phoneDraftStorage,
+} from "@/lib/persist/draft-owner";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   adoptRetiredCanvasAnnotationsForMove,
@@ -68,6 +77,7 @@ export function adoptLegacyComposerDrafts(
 }
 
 interface SavedComposerRecord {
+  readonly restState: Record<string, unknown>;
   readonly drafts: Record<string, unknown>;
   readonly pendingSubmittedDraftDeletes: Record<string, unknown>;
   readonly version: number;
@@ -85,7 +95,13 @@ function parseSavedComposerRecord(
   }
   if (!isRecord(parsed) || !isRecord(parsed.state)) return null;
   const { state } = parsed;
+  const {
+    drafts: _drafts,
+    pendingSubmittedDraftDeletes: _fences,
+    ...restState
+  } = state;
   return {
+    restState,
     drafts: isRecord(state.drafts) ? state.drafts : {},
     pendingSubmittedDraftDeletes: isRecord(state.pendingSubmittedDraftDeletes)
       ? state.pendingSubmittedDraftDeletes
@@ -116,13 +132,14 @@ function withRetiredComposerDrafts(
   const retired = parseSavedComposerRecord(retiredRaw);
   if (retired === null) return { record: null, moved };
   const saved = parseSavedComposerRecord(savedRaw);
+  const claimOwner = stateOwnerlessClaim(saved?.restState);
   const drafts: Record<string, unknown> = { ...saved?.drafts };
   const pendingSubmittedDraftDeletes: Record<string, unknown> = {
     ...saved?.pendingSubmittedDraftDeletes,
   };
   let changed = saved === null;
   for (const [chatId, row] of Object.entries(retired.drafts)) {
-    const placed = placeRetiredRow(drafts, chatId, row);
+    const placed = placeRetiredRow(drafts, chatId, row, claimOwner);
     if (placed === null) continue;
     moved.set(chatId, placed.address);
     if (placed.written) changed = true;
@@ -130,14 +147,24 @@ function withRetiredComposerDrafts(
   for (const [draftId, fence] of Object.entries(
     retired.pendingSubmittedDraftDeletes,
   )) {
-    if (pendingSubmittedDraftDeletes[draftId] !== undefined) continue;
+    if (
+      pendingSubmittedDraftDeletes[draftId] !== undefined ||
+      (claimOwner !== null &&
+        pendingSubmittedDraftDeletes[stampDraftKey(claimOwner, draftId)] !==
+          undefined)
+    )
+      continue;
     pendingSubmittedDraftDeletes[draftId] = fence;
     changed = true;
   }
   if (!changed) return { record: null, moved };
   return {
     record: JSON.stringify({
-      state: { drafts, pendingSubmittedDraftDeletes },
+      state: {
+        ...saved?.restState,
+        drafts,
+        pendingSubmittedDraftDeletes,
+      },
       version: saved?.version ?? retired.version,
     }),
     moved,
@@ -171,13 +198,17 @@ function placeRetiredRow(
   drafts: Record<string, unknown>,
   chatId: string,
   row: unknown,
+  claimOwner: string | null,
 ): { readonly address: ChatDraftAddress; readonly written: boolean } | null {
   if (chatId.length === 0 || !isRecord(row)) return null;
   const epicId = row.targetEpicId;
   if (typeof epicId !== "string" || epicId.length === 0) return null;
   const address = { epicId, chatId };
   const key = chatDraftKey(address);
-  const savedRow = drafts[key];
+  const stampedKey =
+    claimOwner !== null ? stampDraftKey(claimOwner, key) : null;
+  const savedRow =
+    drafts[key] ?? (stampedKey !== null ? drafts[stampedKey] : undefined);
   if (savedRow === undefined) {
     drafts[key] = Object.fromEntries(
       Object.entries(row).filter(([field]) => field !== "targetEpicId"),
@@ -211,19 +242,26 @@ function storedDraftId(row: Record<string, unknown>): string | null {
  * holds have no draft to follow and are deleted
  * (`dropRetiredWindowCanvasAnnotations`).
  */
-export function composerDraftStorage(local: Storage): StateStorage {
-  return {
-    getItem: (name) => {
-      if (adoptLegacyComposerDrafts(local) === "none") {
+const COMPOSER_PHONE_MAP_FIELDS = [
+  // Persist the retry receipt before detaching its draft. If storage
+  // refuses the receipt, the original row still owns the submitted ID.
+  "pendingSubmittedDraftDeletes",
+  "drafts",
+] as const;
+
+export function composerDraftStorage(local: Storage): PhoneDraftStorage {
+  return phoneDraftStorage(
+    local,
+    COMPOSER_DRAFTS_KEY,
+    COMPOSER_PHONE_MAP_FIELDS,
+    () => {
+      if (
+        local.getItem(persistKey(STORE_KEYS.composerDraft)) !== null &&
+        !mayMigratePhoneDrafts(COMPOSER_DRAFTS_KEY)
+      )
+        return;
+      if (adoptLegacyComposerDrafts(local) === "none")
         dropRetiredWindowCanvasAnnotations();
-      }
-      return local.getItem(name);
     },
-    setItem: (name, value) => {
-      local.setItem(name, value);
-    },
-    removeItem: (name) => {
-      local.removeItem(name);
-    },
-  };
+  );
 }

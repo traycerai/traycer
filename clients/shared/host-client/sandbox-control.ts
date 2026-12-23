@@ -9,8 +9,7 @@ import {
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE,
-  SANDBOX_START_SLOT_UNAVAILABLE,
-  SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  sandboxNoRoomMessage,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -120,6 +119,7 @@ export type SandboxControlFailure =
       readonly kind: "refused";
       readonly status: number;
       readonly code: string;
+      readonly forceSuspendSupported?: true;
       /** The code's own detail (`shape_not_offered`'s bound, the gate's verdict). */
       readonly reason: string | null;
       readonly failureCode?: string | null;
@@ -399,6 +399,9 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       kind: "refused",
       status,
       code: refusal.data.code,
+      ...(refusal.data.forceSuspendSupported === true
+        ? { forceSuspendSupported: true }
+        : {}),
       reason: refusal.data.reason ?? null,
       ...(refusal.data.failureCode === undefined
         ? {}
@@ -1122,6 +1125,7 @@ export async function runSandboxVerbViaHttp(
   timeoutMs: number,
   waitForCapacity: boolean | void,
   answerOnceRecorded: boolean | void,
+  force: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   return runSandboxVerbViaHttpWithSignal(
     serverBaseUrl,
@@ -1134,6 +1138,7 @@ export async function runSandboxVerbViaHttp(
     null,
     waitForCapacity,
     answerOnceRecorded,
+    force,
   );
 }
 
@@ -1148,6 +1153,7 @@ export async function runSandboxVerbViaHttpWithSignal(
   signal: AbortSignal | null,
   waitForCapacity: boolean | void,
   answerOnceRecorded: boolean | void,
+  force: boolean | void,
 ): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
@@ -1155,6 +1161,7 @@ export async function runSandboxVerbViaHttpWithSignal(
     {
       method: "POST",
       body: JSON.stringify({
+        ...(verb === "suspend" && force === true ? { force: true } : {}),
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }
@@ -1546,10 +1553,10 @@ export function sandboxImageVerificationStoppedMessage(
 export function sandboxWakeRefusalMessage(
   failureCode: string | null | undefined,
 ): string | null {
-  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
-    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
-    ? "No room to start this sandbox right now. Try again in a few minutes."
-    : sandboxImageVerificationMessage(failureCode);
+  return (
+    sandboxNoRoomMessage(failureCode) ??
+    sandboxImageVerificationMessage(failureCode)
+  );
 }
 
 /**

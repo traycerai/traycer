@@ -8,6 +8,7 @@ import type {
   BrowserSessionsClientFrameV26,
   BrowserSessionsClientFrameV27,
   BrowserSessionsClientFrameV28,
+  BrowserSessionsClientFrameV29,
   BrowserSessionsServerFrame,
   BrowserSessionsServerFrameV21,
   BrowserSessionsServerFrameV23,
@@ -16,6 +17,7 @@ import type {
   BrowserSessionsServerFrameV26,
   BrowserSessionsServerFrameV27,
   BrowserSessionsServerFrameV28,
+  BrowserSessionsServerFrameV210,
 } from "@traycer/protocol/host/browser/contracts";
 import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/frozen-line-keys";
 
@@ -29,10 +31,21 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsClientFrame,
-      BrowserSessionsClientFrameV28,
+      BrowserSessionsClientFrameV29,
       Exclude<
         Extract<
           BrowserSessionsClientFrame["kind"],
+          BrowserSessionsClientFrameV29["kind"]
+        >,
+        "cdpResult" | "electronViewportResult"
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV29,
+      BrowserSessionsClientFrameV28,
+      Exclude<
+        Extract<
+          BrowserSessionsClientFrameV29["kind"],
           BrowserSessionsClientFrameV28["kind"]
         >,
         "cdpResult" | "reportViewport"
@@ -96,6 +109,17 @@ type KeysPassedToAFrozenLineThatItLacks =
     >
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsServerFrame,
+      BrowserSessionsServerFrameV210,
+      Exclude<
+        Extract<
+          BrowserSessionsServerFrame["kind"],
+          BrowserSessionsServerFrameV210["kind"]
+        >,
+        "cdpRequest" | "electronViewportRequest"
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsServerFrameV210,
       BrowserSessionsServerFrameV28,
       Exclude<
         Extract<

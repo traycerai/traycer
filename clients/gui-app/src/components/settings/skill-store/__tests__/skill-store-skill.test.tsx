@@ -1,8 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
   SkillStoreShell,
   byBot,
   findListRow,
@@ -15,7 +18,16 @@ import {
   searchBoxText,
   unmountSkillsPage,
   waitingChange,
+  type ListedSkill,
 } from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
 
 afterEach(unmountSkillsPage);
 
@@ -48,23 +60,26 @@ const LONG_DESCRIPTION = [
 /** A text with line breaks as the page shows it, not with its whitespace collapsed. */
 const asWritten = { normalizer: (text: string): string => text };
 
+/** The notes skill, `version` in use. */
+function notesAt(version: string): ListedSkill {
+  return listedSkill({
+    skillId: "notes",
+    shared: version,
+    inUse: {
+      version,
+      name: "notes",
+      description: LONG_DESCRIPTION,
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+    },
+  });
+}
+
 function shellWithFiles(
   files: Readonly<Record<string, string>>,
 ): SkillStoreShell {
   const shell = new SkillStoreShell();
-  shell.skills = [
-    listedSkill({
-      skillId: "notes",
-      shared: "v1",
-      inUse: {
-        version: "v1",
-        name: "notes",
-        description: LONG_DESCRIPTION,
-        places: [{ kind: "environment" }],
-        changedAt: minutesAgo(10),
-      },
-    }),
-  ];
+  shell.skills = [notesAt("v1")];
   shell.addVersion("v1", files, {});
   shell.histories.set("notes", [historyVersion({ version: "v1" })]);
   return shell;
@@ -235,6 +250,59 @@ describe("one skill", () => {
     ).toBeNull();
   });
 
+  it("keeps the chosen file when a newer version in use is read", async () => {
+    const shell = shellWithFiles({
+      "SKILL.md": SKILL_MD,
+      "extra.txt": "side notes\n",
+    });
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": SKILL_MD, "extra.txt": "newer side notes\n" },
+      {},
+    );
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "extra.txt" }),
+    );
+    expect(await within(dialog).findByText("side notes")).toBeTruthy();
+
+    shell.skills = [notesAt("v2")];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    expect(await within(dialog).findByText("newer side notes")).toBeTruthy();
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "extra.txt" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("does not read the version again on returning from History", async () => {
+    const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Short sentences only.");
+    await user.click(within(dialog).getByRole("tab", { name: "History" }));
+    await within(dialog).findByRole("button", { name: /Current/ });
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const reads = shell.callsTo("version").length;
+
+    await user.click(within(dialog).getByRole("tab", { name: "Skill" }));
+    await within(dialog).findByText("Short sentences only.");
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+    expect(shell.callsTo("version")).toHaveLength(reads);
+  });
+
   it("says there is no preview for a file that is not text, instead of showing it", async () => {
     mountSkillsPage(
       shellWithFiles({
@@ -283,9 +351,11 @@ describe("one skill", () => {
     ).toBeTruthy();
   });
 
-  it("shows a person who cannot decide the skill's files, and the lock as it stands but not theirs to change", async () => {
+  it("shows a person who cannot decide the skill's files, and the setting as it stands but not theirs to change", async () => {
     const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
-    shell.skills = [{ ...shell.skills[0], reviewer: false, frozen: true }];
+    shell.skills = [
+      { ...shell.skills[0], reviewer: false, mode: "supervised" },
+    ];
     mountSkillsPage(shell, "team", "viewer");
     const user = userEvent.setup();
 
@@ -296,7 +366,7 @@ describe("one skill", () => {
       await within(dialog).findByRole("heading", { name: "Writing notes" }),
     ).toBeTruthy();
     const select = modeSelectOf(dialog);
-    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(modeLabelOf(dialog)).toBe("Supervised");
     expect(select.hasAttribute("disabled")).toBe(true);
   });
 });

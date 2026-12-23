@@ -71,6 +71,7 @@ function card(thread: CommentThreadWire) {
       artifactType="spec"
       artifactId="spec-1"
       thread={thread}
+      pinNumber={null}
       currentUserId={VIEWER_USER_ID}
       canModerate={false}
       isExpanded

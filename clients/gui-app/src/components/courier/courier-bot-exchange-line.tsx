@@ -12,6 +12,7 @@ import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -259,14 +260,21 @@ function ExchangePeerName(props: { readonly chatId: string }): ReactNode {
   const press = useClickNotDrag(() => {
     if (taskId !== null) openTaskChat(taskId, chatId, mobileTarget);
   });
+  const { setNodeRef, onPointerDown, cursorClass } = useTaskChatNameDrag({
+    chatId: taskId === null ? null : chatId,
+    hostId: null,
+    jump: null,
+  });
   return (
     <Button
+      ref={setNodeRef}
+      onPointerDown={onPointerDown}
       type="button"
       variant="plain-link"
       size="inline"
       {...press}
       // Room for the mark, the gap and an ellipsis of the title.
-      className="relative max-w-48 min-w-7 shrink"
+      className={cn("relative max-w-48 min-w-7 shrink", cursorClass)}
     >
       <ExchangeMark chatId={chatId} />
       <span className="min-w-0 truncate font-normal text-foreground/75">

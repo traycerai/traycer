@@ -15,10 +15,21 @@ import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  BROWSER_CDP_V211_COMMAND_KINDS,
+  BROWSER_CDP_V212_COMMAND_KINDS,
+  BROWSER_CLIPBOARD_TEXT_MAX_LENGTH,
   browserCdpCommandSchema,
+  browserCdpCommandV211Schema,
+  browserCdpCommandV29Schema,
+  browserCdpResultV29Schema,
+  browserTouchMenuActionSchema,
+  type BrowserCdpCommand,
+  type BrowserCdpV211CommandKind,
+  type BrowserCdpV212CommandKind,
   browserCdpCommandV23Schema,
   browserCdpCommandV20Schema,
   browserCdpResultSchema,
+  browserCdpResultV211Schema,
   browserCdpResultV23Schema,
   browserCdpResultV20Schema,
   browserCdpTargetSchema,
@@ -30,6 +41,7 @@ import {
   BROWSER_TEXT_EDIT_LIMIT,
   browserFieldHintsSchema,
   browserFieldReaderSampleSchema,
+  browserFieldRectSchema,
   browserTextEditSelectionSchema,
 } from "@traycer/protocol/host/browser/field-reader";
 import {
@@ -1598,6 +1610,29 @@ const browserSessionsReportViewportV28Schema = lazySchema(() =>
     claim: z.boolean(),
   }),
 );
+const browserSessionsElectronViewportResultV21Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("electronViewportResult"),
+      ...requestFrameFields,
+      sessionId: z.string(),
+      tabId: z.string(),
+      registrationId: z.string(),
+      revision: z.number().int().nonnegative(),
+      result: z.discriminatedUnion("ok", [
+        z
+          .object({
+            ok: z.literal(true),
+            applied: browserViewportGeometrySchema,
+          })
+          .strict(),
+        z
+          .object({ ok: z.literal(false), message: z.string().max(2048) })
+          .strict(),
+      ]),
+    })
+    .strict(),
+);
 export const browserSessionsClientFrameV21Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV20Schema.options,
@@ -1611,27 +1646,7 @@ export const browserSessionsClientFrameV21Schema = lazySchema(() =>
       })
       .strict(),
     browserSessionsReportViewportV28Schema,
-    z
-      .object({
-        kind: z.literal("electronViewportResult"),
-        ...requestFrameFields,
-        sessionId: z.string(),
-        tabId: z.string(),
-        registrationId: z.string(),
-        revision: z.number().int().nonnegative(),
-        result: z.discriminatedUnion("ok", [
-          z
-            .object({
-              ok: z.literal(true),
-              applied: browserViewportGeometrySchema,
-            })
-            .strict(),
-          z
-            .object({ ok: z.literal(false), message: z.string().max(2048) })
-            .strict(),
-        ]),
-      })
-      .strict(),
+    browserSessionsElectronViewportResultV21Schema,
   ]),
 );
 /** The client line of `@2.2`, frozen. */
@@ -2519,8 +2534,32 @@ export const browserSessionsClientFrameV28Schema = lazySchema(() =>
   ]),
 );
 
-// The 2.8 arms stay frozen; 2.9 replaces only the arms whose shapes grew.
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+const browserCdpRequestV29FrameSchema = lazySchema(() =>
+  browserCdpRequestFrameSchema.extend({ command: browserCdpCommandV29Schema }),
+);
+const browserCdpResultV29FrameSchema = lazySchema(() =>
+  browserCdpResultFrameSchema.extend({ result: browserCdpResultV29Schema }),
+);
+
+// The 2.8 arms stay frozen; 2.9/2.10 replace only the arms whose shapes grew.
+const browserSessionsElectronViewportRequestV210Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("electronViewportRequest"),
+      ...requestFrameFields,
+      sessionId: z.string(),
+      tabId: z.string(),
+      registrationId: z.string(),
+      revision: z.number().int().nonnegative(),
+      intent: browserViewportIntentSchema,
+      geometry: browserViewportGeometrySchema,
+      touch: z.boolean(),
+      remoteHolder: z.boolean(),
+    })
+    .strict(),
+);
+
+export const browserSessionsServerFrameV210Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserSessionsSnapshotFrameSchema.extend({
       sessions: z.array(browserSessionInfoSchema),
@@ -2539,33 +2578,55 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
     browserSessionsSessionUpdatedFrameSchema.extend({
       session: browserSessionInfoSchema,
     }),
-    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    browserCdpRequestV29FrameSchema,
     browserViewportStateSchema.extend({
       kind: z.literal("viewportState"),
       ...textFrameFields,
     }),
-    z
-      .object({
-        kind: z.literal("electronViewportRequest"),
-        ...requestFrameFields,
-        sessionId: z.string(),
-        tabId: z.string(),
-        registrationId: z.string(),
-        revision: z.number().int().nonnegative(),
-        intent: browserViewportIntentSchema,
-        geometry: browserViewportGeometrySchema,
-        touch: z.boolean(),
-        remoteHolder: z.boolean(),
-      })
-      .strict(),
+    browserSessionsElectronViewportRequestV210Schema,
+  ]),
+);
+export type BrowserSessionsServerFrameV210 = z.infer<
+  typeof browserSessionsServerFrameV210Schema
+>;
+export const browserSessionsServerFrameV29Schema =
+  browserSessionsServerFrameV210Schema;
+export type BrowserSessionsServerFrameV29 = BrowserSessionsServerFrameV210;
+
+const browserCdpRequestV211FrameSchema = lazySchema(() =>
+  browserCdpRequestFrameSchema.extend({ command: browserCdpCommandV211Schema }),
+);
+export const browserSessionsServerFrameV211Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpRequestV211FrameSchema,
+    browserSessionsElectronViewportRequestV210Schema.extend({
+      phoneDensity: z.boolean(),
+    }),
+    ...withoutArms(browserSessionsServerFrameV210Schema.options, [
+      browserCdpRequestV29FrameSchema,
+      browserSessionsElectronViewportRequestV210Schema,
+    ]),
+  ]),
+);
+export type BrowserSessionsServerFrameV211 = z.infer<
+  typeof browserSessionsServerFrameV211Schema
+>;
+
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    ...withoutArms(browserSessionsServerFrameV211Schema.options, [
+      browserCdpRequestV211FrameSchema,
+    ]),
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
   typeof browserSessionsServerFrameSchema
 >;
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+
+export const browserSessionsClientFrameV29Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
+    browserCdpResultV29FrameSchema,
     ...withoutArms(browserSessionsClientFrameV28Schema.options, [
       browserCdpResultFrameSchema,
       browserSessionsReportViewportV28Schema,
@@ -2606,6 +2667,55 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
         viewerId: z.string().min(1).max(128),
       })
       .strict(),
+  ]),
+);
+export type BrowserSessionsClientFrameV29 = z.infer<
+  typeof browserSessionsClientFrameV29Schema
+>;
+
+// 2.11: `electronViewportResult` confirms whether real touch was applied on the
+// guest, and `cdpResult` carries desktop touch-gesture outcomes and pinch scale.
+const browserCdpResultV211FrameSchema = lazySchema(() =>
+  browserCdpResultFrameSchema.extend({ result: browserCdpResultV211Schema }),
+);
+export const browserSessionsClientFrameV211Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpResultV211FrameSchema,
+    z
+      .object({
+        kind: z.literal("electronViewportResult"),
+        ...requestFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        registrationId: z.string(),
+        revision: z.number().int().nonnegative(),
+        result: z.discriminatedUnion("ok", [
+          z
+            .object({
+              ok: z.literal(true),
+              applied: browserViewportGeometrySchema,
+              touch: z.boolean().optional(),
+            })
+            .strict(),
+          z
+            .object({ ok: z.literal(false), message: z.string().max(2048) })
+            .strict(),
+        ]),
+      })
+      .strict(),
+    ...withoutArms(browserSessionsClientFrameV29Schema.options, [
+      browserCdpResultV29FrameSchema,
+      browserSessionsElectronViewportResultV21Schema,
+    ]),
+  ]),
+);
+
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
+    ...withoutArms(browserSessionsClientFrameV211Schema.options, [
+      browserCdpResultV211FrameSchema,
+    ]),
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2706,9 +2816,57 @@ export type BrowserSessionsClientFrameV28 = z.infer<
   typeof browserSessionsClientFrameV28Schema
 >;
 
-export function projectBrowserSessionsServerFrameToV28(
+const V211_AND_LATER_CDP_COMMAND_SET: ReadonlySet<string> = new Set([
+  ...BROWSER_CDP_V211_COMMAND_KINDS,
+  ...BROWSER_CDP_V212_COMMAND_KINDS,
+]);
+
+function isV211OrLaterCdpCommand(
+  command: BrowserCdpCommand,
+): command is Extract<
+  BrowserCdpCommand,
+  { kind: BrowserCdpV211CommandKind | BrowserCdpV212CommandKind }
+> {
+  return V211_AND_LATER_CDP_COMMAND_SET.has(command.kind);
+}
+
+export function projectBrowserSessionsServerFrameToV211(
   frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV211 | null {
+  if (frame.kind !== "cdpRequest") return frame;
+  return frame.command.kind === "cdpResolveClosedRoot"
+    ? null
+    : { ...frame, command: frame.command };
+}
+
+export function projectBrowserSessionsServerFrameToV210(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV210 | null {
+  if (frame.kind === "cdpRequest") {
+    return isV211OrLaterCdpCommand(frame.command)
+      ? null
+      : { ...frame, command: frame.command };
+  }
+  if (frame.kind === "electronViewportRequest") {
+    const { phoneDensity: _phoneDensity, ...rest } = frame;
+    return rest;
+  }
+  return frame;
+}
+
+export const projectBrowserSessionsServerFrameToV29 =
+  projectBrowserSessionsServerFrameToV210;
+
+export function projectBrowserSessionsServerFrameToV28(
+  live: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
+  if (live.kind === "cdpRequest" && isV211OrLaterCdpCommand(live.command)) {
+    return null;
+  }
+  const frame: BrowserSessionsServerFrameV210 =
+    live.kind === "electronViewportRequest" && "phoneDensity" in live
+      ? (({ phoneDensity: _phoneDensity, ...rest }) => rest)(live)
+      : (live as BrowserSessionsServerFrameV210);
   switch (frame.kind) {
     case "snapshot":
       return { ...frame, sessions: frame.sessions.map(projectSessionToV28) };
@@ -2720,8 +2878,28 @@ export function projectBrowserSessionsServerFrameToV28(
       return rest;
     }
     case "electronViewportRequest": {
-      const { touch: _touch, remoteHolder: _remoteHolder, ...rest } = frame;
-      return rest;
+      const {
+        kind,
+        hasBinaryPayload,
+        requestId,
+        sessionId,
+        tabId,
+        registrationId,
+        revision,
+        intent,
+        geometry,
+      } = frame;
+      return {
+        kind,
+        hasBinaryPayload,
+        requestId,
+        sessionId,
+        tabId,
+        registrationId,
+        revision,
+        intent,
+        geometry,
+      };
     }
     case "cdpRequest":
       return frame.command.kind === "cdpDispatchTouchEvent" ||
@@ -2740,9 +2918,35 @@ function projectSessionToV28(
     tabs: session.tabs.map(({ agentDriven: _agentDriven, ...tab }) => tab),
   };
 }
-export function projectBrowserSessionsClientFrameToV28(
+export function projectBrowserSessionsClientFrameToV29(
   frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV29 | null {
+  if (frame.kind === "electronViewportResult") {
+    return frame.result.ok
+      ? {
+          ...frame,
+          result: { ok: true, applied: frame.result.applied },
+        }
+      : frame;
+  }
+  if (frame.kind === "cdpResult") {
+    if (V211_AND_LATER_CDP_COMMAND_SET.has(frame.result.kind)) return null;
+    if (frame.result.kind === "cdpDispatchTouchEvent" && frame.result.ok) {
+      return {
+        ...frame,
+        result: { kind: "cdpDispatchTouchEvent", ok: true },
+      };
+    }
+    return { ...frame, result: browserCdpResultV29Schema.parse(frame.result) };
+  }
+  return frame;
+}
+
+export function projectBrowserSessionsClientFrameToV28(
+  live: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV28 | null {
+  const frame = projectBrowserSessionsClientFrameToV29(live);
+  if (frame === null) return null;
   switch (frame.kind) {
     case "takeOverTab":
     case "releaseTab":
@@ -3323,8 +3527,8 @@ export const browserSessionsV29 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
-  clientFrameSchema: browserSessionsClientFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV210Schema,
+  clientFrameSchema: browserSessionsClientFrameV29Schema,
 });
 
 /**
@@ -3339,6 +3543,37 @@ export const browserSessionsV210 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_SHARED_AGENT_INPUT_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV210Schema,
+  clientFrameSchema: browserSessionsClientFrameV29Schema,
+});
+
+/**
+ * 2.11: `electronViewportRequest` carries `phoneDensity`, `electronViewportResult`
+ * confirms guest touch emulation, and curated CDP commands carry desktop touch
+ * selection/menu actions and pinch-zoom scale outcomes.
+ */
+export const BROWSER_SESSIONS_PHONE_DENSITY_MINOR = 11;
+export const BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR = 11;
+export const browserSessionsV211 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PHONE_DENSITY_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV211Schema,
+  clientFrameSchema: browserSessionsClientFrameV211Schema,
+});
+
+/** 2.12: the desktop resolves an element's closed shadow root (`cdpResolveClosedRoot`). */
+export const BROWSER_SESSIONS_CLOSED_ROOT_MINOR = 12;
+export const browserSessionsV212 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_CLOSED_ROOT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
@@ -3990,8 +4225,8 @@ export const browserScreencastServerFrameV26Schema = lazySchema(() =>
     ...browserScreencastTextFieldSchemas(),
   ]),
 );
-export const browserScreencastServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastV27ServerSchemas = () =>
+  [
     ...browserScreencastV23ServerSchemas(),
     browserScreencastTextFocusReadySchema,
     browserScreencastTextFocusV25Schema
@@ -4006,6 +4241,114 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       })
       .strict(),
     ...browserScreencastTextFieldSchemas(),
+  ] as const;
+
+export const browserScreencastServerFrameV27Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastV27ServerSchemas()),
+);
+
+/**
+ * The longest clipboard text on the wire: a copy's answer (`clipboardText`)
+ * and a paste's text (`touchMenuAction`). It is a bound against memory and
+ * abuse, never a transport limit: above it the host answers a copy with
+ * `null` and the app sends no paste. Counted as the schema counts, in string
+ * length (UTF-16 code units). The worst case on the wire is 6 bytes per unit
+ * (a `\u00XX` escape in the frame's JSON), 48 MiB; ordinary text is 1 to 3.
+ *
+ * - The mux carries that whole: it splits every logical message into chunk
+ *   frames of `BULK_CHUNK_SIZE_BYTES` (64 KiB, `host-transport/chunking.ts:75`)
+ *   under the relay's 1 MiB `MAX_MUX_FRAME_BYTES` (`host-transport/mux.ts:52`),
+ *   and reassembles up to `MAX_MUX_MESSAGE_BYTES` (512 MiB, `mux.ts:91`).
+ * - The `input-reliable` data channel carries only 262,144 bytes per message:
+ *   the SCTP `max-message-size` Chromium offers and negotiates (measured in
+ *   Chrome 153; neither peer sets one). The bound is not lowered to fit it: a
+ *   frame larger than one channel message never goes on the channel and
+ *   rides the socket instead, in order with the input around it.
+ */
+
+// The page view a 2.8 touch frame describes: the viewport epoch whose geometry
+// its rects and points are measured in, and the document it read them from
+// (`textFocus.documentRevision`'s counter). A viewer drops a frame naming a
+// view or document it no longer shows, as the host refuses input aimed at one.
+// Rects and points are viewport DIP, the page's (position - visual viewport
+// offset) x page scale; the viewer applies its own paint scale, as it does to
+// field rects.
+const browserScreencastTouchViewFields = {
+  viewportEpoch: lazySchema(() => z.number().int().nonnegative()),
+  documentRevision: lazySchema(() => z.number().int().nonnegative()),
+};
+
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV27ServerSchemas(),
+    z
+      .object({
+        // A long press the page did not cancel with `contextmenu`: `rect` is
+        // the pressed element's box; `href` and `linkText` are set on a link,
+        // `src` on an image. `null` clears the menu, stamped and dropped when
+        // stale like any other.
+        kind: z.literal("touchContextMenu"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        menu: z
+          .object({
+            target: z.enum(["link", "image", "text", "editable"]),
+            href: z.string().nullable(),
+            linkText: z.string().nullable(),
+            src: z.string().nullable(),
+            rect: browserFieldRectSchema,
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        // The page's selection as the viewer draws its handles: each end's
+        // caret box. Resent on scroll and zoom, at most once per frame;
+        // `null` clears the handles.
+        kind: z.literal("touchSelection"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        selection: z
+          .object({
+            start: browserFieldRectSchema,
+            end: browserFieldRectSchema,
+            editable: z.boolean(),
+          })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        // Drives the viewer's drag shadow for a link or image dragged after
+        // its context menu opened; (`x`, `y`) is the finger.
+        kind: z.literal("touchDrag"),
+        ...textFrameFields,
+        ...browserScreencastTouchViewFields,
+        phase: z.enum(["start", "move", "end"]),
+        target: z.enum(["link", "image"]),
+        label: z.string().nullable(),
+        src: z.string().nullable(),
+        x: z.number(),
+        y: z.number(),
+      })
+      .strict(),
+    z
+      .object({
+        // Exactly one answer, to that viewer only, for every `copy`, `cut`,
+        // `copyLinkAddress`, `copyLinkText` and `copyImageAddress` a 2.8
+        // viewer sends: the action's own `armEpoch` and `seq`, and the text
+        // for its clipboard, or `null` when nothing was copied (nothing
+        // selected, the page edit failed, or the action was refused).
+        kind: z.literal("clipboardText"),
+        ...textFrameFields,
+        armEpoch: z.number().int().nonnegative(),
+        seq: z.number().int().nonnegative(),
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -4120,6 +4463,15 @@ const browserScreencastResumeArmSchema = lazySchema(() =>
       })
       .strict()
       .optional(),
+  }),
+);
+
+const browserScreencastPinchArmSchema = lazySchema(() =>
+  browserScreencastResumeArmSchema.extend({
+    // The smallest distance between two fingers, in CSS px of the viewer's
+    // screen, at which the viewer's own browser still zooms a pinch. Left out
+    // by a viewer with no touch screen.
+    pinchMinSpan: z.number().positive().max(10000).optional(),
   }),
 );
 
@@ -4422,8 +4774,22 @@ const browserScreencastTouchPointerSchema = lazySchema(() =>
       { message: "Touch input requires touchId and clientTimeMs." },
     ),
 );
-export const browserScreencastClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+const browserScreencastGroupedTouchPointerSchema = lazySchema(() =>
+  browserScreencastTouchPointerSchema
+    .safeExtend({
+      // Another finger's move of the same browser event follows this frame.
+      moreTouches: z.boolean().optional(),
+    })
+    .refine(
+      (frame) => frame.moreTouches === undefined || frame.type === "touchMove",
+      {
+        path: ["moreTouches"],
+        message: "Only a touch move says another finger's move follows.",
+      },
+    ),
+);
+const browserScreencastV26ClientSchemas = () =>
+  [
     ...browserScreencastV23ClientSchemas(
       browserScreencastTouchPointerSchema,
       browserScreencastResumeArmSchema,
@@ -4466,6 +4832,81 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         targetToken: z.string(),
       })
       .strict(),
+  ] as const;
+
+export const browserScreencastClientFrameV26Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastV26ClientSchemas()),
+);
+
+/** The frozen `browser.screencast` client line, `@2.8` and `@2.9`. */
+const browserScreencastClientFrameV28Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastV26ClientSchemas(),
+    z
+      .object({
+        // The finger moving one selection handle; the host moves that end of
+        // the page's selection there. `phase` bounds the drag: `start` as the
+        // finger lands on the handle (the host records the finger's offset to
+        // the caret and the selection's fixed end), `move` as it moves, `end`
+        // as it lifts. A `move` or `end` with no `start` seen is dropped. The
+        // point is aimed as a pointer frame's is: normalized against the
+        // painted frame (`castSequence`) or the viewport epoch
+        // (`viewportEpoch`), exactly one of them, so the host maps it through
+        // that view's geometry and refuses it once the page has left that
+        // view.
+        kind: z.literal("touchSelectionHandle"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        which: z.enum(["start", "end"]),
+        phase: z.enum(["start", "move", "end"]),
+        castSequence: z.number().int().nonnegative().nullable(),
+        viewportEpoch: z.number().int().nonnegative().nullable(),
+        normalizedX: z.number(),
+        normalizedY: z.number(),
+      })
+      .strict()
+      .refine(
+        (frame) =>
+          (frame.castSequence === null) !== (frame.viewportEpoch === null),
+        {
+          path: ["castSequence"],
+          message: "A handle names exactly one view: a frame or an epoch.",
+        },
+      ),
+    z
+      .object({
+        // A press on the touch menu or selection bar, or the phone's Back
+        // dismissing the selection (`clearSelection`: the page collapses it as
+        // a tap elsewhere would). `openLink` activates the element the menu
+        // was raised for, as a tap on it would, wherever the page has moved
+        // it since. Only `paste` carries `text`, read from the viewer's own
+        // clipboard.
+        kind: z.literal("touchMenuAction"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        action: browserTouchMenuActionSchema,
+        text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict()
+      .refine((frame) => (frame.action === "paste") === (frame.text !== null), {
+        path: ["text"],
+        message: "Only a paste carries text, and a paste always does.",
+      }),
+  ]),
+);
+
+/**
+ * The live client line: 2.8's, with an `arm` that may carry `pinchMinSpan` and
+ * a touch move that may carry `moreTouches`.
+ */
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastPinchArmSchema,
+    browserScreencastGroupedTouchPointerSchema,
+    ...withoutArms(browserScreencastClientFrameV28Schema.options, [
+      browserScreencastResumeArmSchema,
+      browserScreencastTouchPointerSchema,
+    ]),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -4551,7 +4992,7 @@ export const browserScreencastV26 = defineStreamRpcContract({
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameV26Schema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV26Schema,
 });
 
 /** From 2.7 a tap's own `textFocus` answer carries its field's hints (`field`). */
@@ -4561,6 +5002,65 @@ export const browserScreencastV27 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV27Schema,
+  clientFrameSchema: browserScreencastClientFrameV26Schema,
+});
+
+/**
+ * From 2.8 a phone's long press, selection, drag and copy reach the viewer
+ * (`touchContextMenu`, `touchSelection`, `touchDrag`, `clipboardText`) and the
+ * viewer answers them (`touchSelectionHandle`, `touchMenuAction`). A 2.7 peer
+ * sends and receives none of them.
+ */
+export const BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR = 8;
+export const browserScreencastV28 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV28Schema,
+});
+
+/**
+ * From 2.9 the host reads a native contact's frames off the video plane's
+ * `input-reliable` channel as it reads them off the stream: the copy that
+ * arrives first under its arm and sequence is taken, the other is stale. A
+ * viewer may then send each touch frame there too, beside its stream copy. A
+ * 2.8 host drops a touch frame that comes by a channel, and cancels the
+ * gesture of a move that arrives there first. The frames are 2.8's.
+ */
+export const BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR = 9;
+export const browserScreencastV29 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameV28Schema,
+});
+
+/**
+ * From 2.10 an `arm` may say how near two fingers come before the viewer's own
+ * browser stops zooming a pinch (`pinchMinSpan`), and the host widens the
+ * fingers it gives the page to match. A touch move may say that another
+ * finger's move of the same browser event follows it (`moreTouches`), and the
+ * host gives the page both as one. A 2.9 host's strict frames reject either
+ * key, so a viewer sends them only at a negotiated 2.10. The other frames are
+ * 2.9's.
+ */
+export const BROWSER_SCREENCAST_PINCH_SPAN_MINOR = 10;
+export const browserScreencastV210 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

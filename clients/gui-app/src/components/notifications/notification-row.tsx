@@ -20,6 +20,7 @@ import {
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
+  Move,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -37,7 +38,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import {
   NotificationChatMark,
-  NotificationMarkBadge,
+  NotificationMarkDot,
+  type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
@@ -59,11 +61,8 @@ import {
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
-import {
-  type NotificationEvent,
-  NOTIFICATION_EVENT_TYPES,
-} from "@traycer/protocol/notifications/notification-entry";
 
 interface NotificationRowVirtualPlacement {
   readonly index: number;
@@ -333,6 +332,7 @@ export const NotificationRow = memo(function NotificationRow(
   const originUnavailable = originUnavailability !== null;
   const glyph = notificationRowGlyph(row);
   const Icon = glyph.icon;
+  const markDot = notificationMarkDotTone(row);
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
@@ -399,9 +399,7 @@ export const NotificationRow = memo(function NotificationRow(
           chat={notificationChatOf(row.payload, row.chatSender ?? null)}
           className="size-4"
           badge={
-            <NotificationMarkBadge>
-              <Icon className={cn("size-2.5", glyph.colorClassName)} />
-            </NotificationMarkBadge>
+            markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
           fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
         />
@@ -757,9 +755,6 @@ const INVITE_COLOR = "text-primary";
  * (no background tint, no icon-tile), matching the approved flat visual
  * contract. */
 function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
-  if (row.globalEntry !== null) {
-    return globalEventGlyph(row.globalEntry.event);
-  }
   if (row.appLocalKind !== null) {
     const tone =
       row.appLocalKind === "terminal.closed" ||
@@ -780,6 +775,24 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
     return { icon: semanticIcon, colorClassName: NEUTRAL_COLOR };
   }
   return hostKindGlyph(row.hostKind);
+}
+
+/**
+ * The dot a notification's chat mark wears, as the sidebar marks a task:
+ * red for a failure (a stalled agent included), amber for a pending prompt
+ * still waiting on the person, and none for anything else, a finished turn
+ * or an answered prompt included.
+ */
+function notificationMarkDotTone(
+  row: MergedNotificationRow,
+): NotificationMarkDotTone | null {
+  if (row.severity === "failure" || row.hostKind === "agent.stalled") {
+    return "failed";
+  }
+  if (row.resolvedAt !== null || row.hostKind === null) return null;
+  return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
+    ? "needs-you"
+    : null;
 }
 
 const NEUTRAL_BELL: RowGlyph = { icon: Bell, colorClassName: NEUTRAL_COLOR };
@@ -840,6 +853,10 @@ const HOST_KIND_GLYPHS: Record<
   "a2a.review.decided": { icon: Shield, colorClassName: NEUTRAL_COLOR },
   // Messages waiting for the reader's team review: a queue to work through.
   "a2a.review.pending": { icon: ShieldAlert, colorClassName: NEUTRAL_COLOR },
+  // A team asking the reader to take a task waits for an answer, as an
+  // invitation does; a move's end is news. The title says how it ended.
+  "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
+  "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
@@ -876,28 +893,4 @@ function hostNotificationSemanticIcon(
 ): LucideIcon | null {
   if (row.hostKind === "workspace.operation.failed") return FolderX;
   return null;
-}
-
-function globalEventGlyph(event: NotificationEvent): RowGlyph {
-  switch (event.kind) {
-    case NOTIFICATION_EVENT_TYPES.INVITED:
-      return { icon: UserPlus, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.ROLE_CHANGED:
-      return { icon: Shield, colorClassName: INVITE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.REVOKED:
-      return { icon: UserMinus, colorClassName: FAILURE_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_CREATED:
-      return { icon: MessageSquarePlus, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.COMMENT_ADDED:
-      return { icon: MessageCircle, colorClassName: NEUTRAL_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_RESOLVED:
-      return { icon: CheckCircle2, colorClassName: SUCCESS_COLOR };
-    case NOTIFICATION_EVENT_TYPES.THREAD_DELETED:
-      return { icon: MessageSquareX, colorClassName: FAILURE_COLOR };
-    default:
-      // Fall through to a safe neutral fallback rather than an exhaustive
-      // `never` assertion - a server-added event kind must degrade, not
-      // crash the renderer on a client that hasn't upgraded yet.
-      return { icon: Bell, colorClassName: NEUTRAL_COLOR };
-  }
 }

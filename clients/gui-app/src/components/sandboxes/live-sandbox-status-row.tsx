@@ -11,10 +11,8 @@ import {
 } from "@/components/hosts/sandbox-confirm-dialogs";
 import { toastSandboxVerbOutcome } from "@/components/hosts/sandbox-confirm-model";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
-import {
-  SandboxStatusRow,
-  type SandboxStatusRowDensity,
-} from "@/components/sandboxes/sandbox-status-row";
+import { SandboxStatusRow } from "@/components/sandboxes/sandbox-status-row";
+import { SandboxTile } from "@/components/sandboxes/sandbox-tile";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -24,8 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useSandboxCardCosts } from "@/hooks/sandboxes/use-sandbox-card-costs";
-import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxesCostToday } from "@/hooks/sandboxes/use-sandboxes-cost-today";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
@@ -33,7 +30,6 @@ import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { formatCpuPercent } from "@/lib/resources/format-resource-usage";
 import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
 import type { GuestResourceSnapshotWire } from "@traycer/protocol/host/resources/subscribe";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxRowActionLabel } from "@/lib/sandboxes/sandbox-row-lines";
 import { openSandboxUsageFromCard } from "@/stores/sandboxes/sandbox-usage-navigation";
 import {
@@ -45,6 +41,7 @@ import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutatio
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
+  suspendTarget,
   useSandboxOperation,
   type SandboxRowOperation,
   type SandboxRowVerb,
@@ -63,27 +60,24 @@ import {
 
 interface LiveSandboxStatusRowProps {
   readonly summary: SandboxSummary;
-  readonly density: SandboxStatusRowDensity;
-  /**
-   * When the sandbox's creation began, for the elapsed shown while it comes
-   * up; `null` on a surface that has no start to count from.
-   */
-  readonly creatingSince: number | null;
   /** A read-only surface can open sandbox information and change nothing. */
   readonly readOnly: boolean;
   readonly className: string | undefined;
   readonly testId: string | undefined;
 }
 
-/**
- * A listed sandbox as the status row: its live state, how long, its details,
- * and its available lifecycle actions. The chat card and the Sandboxes panel
- * both mount this for a sandbox the list holds.
- */
-export function LiveSandboxStatusRow(
-  props: LiveSandboxStatusRowProps,
-): ReactNode {
-  const { summary, density } = props;
+/** What a listed sandbox's row and tile both offer: its details and actions. */
+interface LiveSandboxControls {
+  /** Opens the sandbox's details; `null` with no task open around it. */
+  readonly onSelect: (() => void) | null;
+  readonly actions: ReactNode;
+  readonly notice: ReactNode;
+}
+
+function useLiveSandboxControls(
+  summary: SandboxSummary,
+  readOnly: boolean,
+): LiveSandboxControls {
   const epic = useMaybeOpenEpicHandle();
   const configuration = sandboxConfigurationOf(
     summary,
@@ -101,10 +95,42 @@ export function LiveSandboxStatusRow(
     sandboxFrozenOffersAddCredits(configuration, teamBillingAdmin);
   const offer = sandboxCardOffer(summary, frozenOffersAddCredits);
   // A read-only row, or one waiting for capacity, shows no actions.
-  const acts = !props.readOnly && sandboxCapacityWait(summary) === null;
+  const acts = !readOnly && sandboxCapacityWait(summary) === null;
   const dialog = useCardDialog(offer, acts);
   const operation = useSandboxOperation(summary.id);
   const notice = acts ? cardNotice(summary, operation, offer) : null;
+  return {
+    onSelect:
+      epic === null
+        ? null
+        : () =>
+            openSandboxUsageFromCard(
+              epic.epicId,
+              summary.id,
+              summary.displayName,
+            ),
+    actions: liveRowActions(summary, offer, readOnly, dialog),
+    notice:
+      notice === null ? null : (
+        <SandboxCardNotice
+          canSuspend={offer.rest === "suspend"}
+          summary={summary}
+          operation={notice}
+          onConfirm={dialog.set}
+        />
+      ),
+  };
+}
+
+/**
+ * A listed sandbox as a line of the Sandboxes panel: its live state, how
+ * long, its details, and its available lifecycle actions.
+ */
+export function LiveSandboxStatusRow(
+  props: LiveSandboxStatusRowProps,
+): ReactNode {
+  const { summary } = props;
+  const controls = useLiveSandboxControls(summary, props.readOnly);
   const idleTag = sandboxIdleTag(
     summary,
     summary.idleMinutes ?? STAGE_DEFAULT_IDLE_MINUTES,
@@ -112,35 +138,46 @@ export function LiveSandboxStatusRow(
   const shape = sandboxShapeTags(summary);
   return (
     <SandboxStatusRow
-      density={density}
       name={summary.displayName}
       pills={sandboxStatusPills(summary)}
-      timer={sandboxStatusTimer(summary, props.creatingSince)}
+      timer={sandboxStatusTimer(summary, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
-      onSelect={
-        epic === null
-          ? null
-          : () =>
-              openSandboxUsageFromCard(
-                epic.epicId,
-                summary.id,
-                summary.displayName,
-              )
-      }
+      onSelect={controls.onSelect}
       usage={<SandboxCardUsage summary={summary} />}
-      actions={liveRowActions(summary, offer, props.readOnly, dialog)}
-      notice={
-        notice === null ? null : (
-          <SandboxCardNotice
-            summary={summary}
-            operation={notice}
-            onConfirm={dialog.set}
-          />
-        )
-      }
+      actions={controls.actions}
+      notice={controls.notice}
       quiet={sandboxStatusQuiet(summary.state)}
       className={props.className}
       testId={props.testId}
+    />
+  );
+}
+
+/** A listed sandbox as a tile of the chat's sandbox card. */
+export function LiveSandboxTile(props: {
+  readonly summary: SandboxSummary;
+  /** When its creation began, for the elapsed shown while it comes up. */
+  readonly creatingSince: number;
+  /** A read-only surface can open sandbox information and change nothing. */
+  readonly readOnly: boolean;
+  readonly worker: ReactNode;
+  readonly shape: string | null;
+}): ReactNode {
+  const { summary } = props;
+  const cost = useSandboxesCostToday([summary.id]);
+  const controls = useLiveSandboxControls(summary, props.readOnly);
+  return (
+    <SandboxTile
+      name={summary.displayName}
+      pills={sandboxStatusPills(summary)}
+      timer={sandboxStatusTimer(summary, props.creatingSince)}
+      worker={props.worker}
+      shape={props.shape}
+      cost={cost === null ? null : formatSandboxMillicredits(cost)}
+      onSelect={controls.onSelect}
+      actions={controls.actions}
+      notice={controls.notice}
+      quiet={sandboxStatusQuiet(summary.state)}
     />
   );
 }
@@ -163,7 +200,6 @@ function liveRowActions(
 function SandboxCardUsage(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
-  const costs = useSandboxCardCosts();
   const binding = useContext(StreamRuntimeContext);
   const instance =
     binding?.hostId === props.summary.hostId
@@ -174,14 +210,7 @@ function SandboxCardUsage(props: {
     props.summary.state === "awake",
     instance,
   );
-  const enabled = useSandboxReadsEnabled();
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const cost =
-    !enabled || userId === null || costs.isError
-      ? null
-      : (costs.data?.sandboxes.find(
-          (row) => row.sandboxId === props.summary.id,
-        ) ?? null);
+  const cost = useSandboxesCostToday([props.summary.id]);
   return (
     <span className="flex flex-col text-ui-xs text-muted-foreground">
       <span>
@@ -191,7 +220,7 @@ function SandboxCardUsage(props: {
         {reading === null ? null : `${String(reading.trackedCount)} running · `}
         {cost === null
           ? "Cost unavailable"
-          : `Estimated today · ${formatSandboxMillicredits(cost.todayMillicredits)}`}
+          : `Estimated today · ${formatSandboxMillicredits(cost)}`}
       </span>
     </span>
   );
@@ -354,6 +383,7 @@ function SandboxStatusRowButtons(props: {
 /** The card's notice, with the line and remedies every sandbox surface shows. */
 function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
+  readonly canSuspend: boolean;
   readonly operation: SandboxRowOperation;
   /** Opens the card's confirmation, which a pod's Retry asks again in. */
   readonly onConfirm: (dialog: "stop" | "destroy") => void;
@@ -367,6 +397,7 @@ function SandboxCardNotice(props: {
   const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure
+      suspendTarget={suspendTarget(summary, props.canSuspend)}
       sandboxId={summary.id}
       name={summary.displayName}
       configuration={configuration ?? undefined}

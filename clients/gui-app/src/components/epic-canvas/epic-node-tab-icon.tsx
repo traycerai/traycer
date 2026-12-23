@@ -106,6 +106,7 @@ function EpicNodeTabIconContent(props: {
         defaultIcon={props.defaultIcon}
         rollup={props.chatRollup ?? null}
         liveStatusAllowed={props.chatLiveStatusAllowed ?? true}
+        presentation="glyph"
       />
     );
   }
@@ -186,6 +187,7 @@ function TerminalNodeTabIcon(props: {
       runningTitle=""
       defaultIcon={props.defaultIcon}
       agentSurface="tui"
+      presentation="glyph"
     />
   );
 }

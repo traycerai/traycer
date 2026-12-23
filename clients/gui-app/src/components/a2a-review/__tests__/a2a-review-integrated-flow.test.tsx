@@ -67,11 +67,11 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV112,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
   visibleHostNotificationKinds,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
-  HostNotificationsCloudFeedRowV112,
+  HostNotificationsCloudFeedRowV113,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -91,13 +91,13 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import {
   openCloudNotificationsStream,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useA2aReviewQueueStore } from "@/stores/a2a-review/a2a-review-queue-store";
 import {
@@ -253,7 +253,7 @@ const pendingRow = (
   pendingCount: number,
   revision: number,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV112 => ({
+): HostNotificationsCloudFeedRowV113 => ({
   entryId,
   originHostId: CLOUD_ORIGIN,
   coalesceKey: `a2a-review-queue:${ENV}`,
@@ -277,7 +277,7 @@ const pendingRow = (
   presentation: { epicTitle: null, chatTitle: null },
 });
 
-const ordinaryRow = (): HostNotificationsCloudFeedRowV112 => ({
+const ordinaryRow = (): HostNotificationsCloudFeedRowV113 => ({
   entryId: "entry-done",
   originHostId: mockLocalHostEntry.hostId,
   coalesceKey: "agent.stopped:chat-cloud",
@@ -304,7 +304,7 @@ const ordinaryRow = (): HostNotificationsCloudFeedRowV112 => ({
 });
 
 function summaryOf(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV113>,
 ): HostNotificationsCloudFeedSummary {
   return {
     totalCount: rows.length,
@@ -326,7 +326,7 @@ function summaryOf(
  */
 interface FeedWorld {
   version: number;
-  rows: HostNotificationsCloudFeedRowV112[];
+  rows: HostNotificationsCloudFeedRowV113[];
   clock: number;
 }
 
@@ -334,22 +334,22 @@ const feedWorld: FeedWorld = { version: 0, rows: [], clock: 1_000 };
 
 const PENDING_KIND = "a2a.review.pending";
 
-function resetFeedWorld(rows: HostNotificationsCloudFeedRowV112[]): void {
+function resetFeedWorld(rows: HostNotificationsCloudFeedRowV113[]): void {
   feedWorld.version = 1;
   feedWorld.rows = rows;
   feedWorld.clock = 1_000;
 }
 
 /** A change the cloud makes on its own (a new count, a decided group): the next version. */
-function cloudChanges(rows: HostNotificationsCloudFeedRowV112[]): void {
+function cloudChanges(rows: HostNotificationsCloudFeedRowV113[]): void {
   feedWorld.version += 1;
   feedWorld.rows = rows;
 }
 
 function withReadAt(
-  row: HostNotificationsCloudFeedRowV112,
+  row: HostNotificationsCloudFeedRowV113,
   readAt: number,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV113 {
   return { ...row, entry: { ...row.entry, readAt } };
 }
 
@@ -395,7 +395,7 @@ function deliverFeed(client: FeedClient, minor: 11 | 12): void {
   );
   const schema =
     minor === 12
-      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV112
+      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV113
       : hostNotificationsCloudFeedSubscribeServerFrameSchemaV111;
   const frame = schema.parse({
     kind: "snapshot",
@@ -549,7 +549,6 @@ beforeEach(async () => {
   vi.useFakeTimers();
   focusManager.setFocused(true);
   __resetTabNavigationControllerForTesting();
-  __resetNotificationsStoreForTests();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useHostNotificationsStore.getState().applySnapshot({
@@ -561,6 +560,7 @@ beforeEach(async () => {
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
     originUnavailable: false,
     originUnavailableHostLabel: null,

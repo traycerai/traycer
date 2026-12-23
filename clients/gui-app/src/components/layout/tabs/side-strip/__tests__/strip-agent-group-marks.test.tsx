@@ -24,9 +24,6 @@ vi.mock("../strip-agent-on-screen", () => ({
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
   useChatRowOpenRef: () => () => ({ type: "chat" }),
 }));
-vi.mock("@/components/layout-editor/use-layout-surface", () => ({
-  useLayoutSettingPart: () => () => undefined,
-}));
 
 import { StripAgentGroup } from "../strip-agent-group";
 
@@ -51,14 +48,13 @@ function agent(id: string, title: string): StripAgent {
 }
 
 function groupOf(
-  epicId: string | null,
+  epicId: string,
   rows: ReadonlyArray<StripGroupRow>,
 ): StripTaskGroup {
   return {
     tabId: "tab-1",
     epicId,
     active: true,
-    ghost: false,
     rows,
     more: 0,
     showAll: () => undefined,
@@ -140,16 +136,6 @@ describe("an open task's nested agent row", () => {
     expect(row.querySelector('[data-testid="thread-mark"]')).toBeNull();
     expect(row.querySelector('[data-testid="worker-mark"]')).toBeNull();
   });
-
-  it("draws no mark on the layout editor's sample task, which has no epic", () => {
-    warmKinds();
-    renderGroup(groupOf(null, [plainRow(agent("bot-a", "Sample"))]));
-
-    const row = screen.getByTestId("strip-agent-bot-a");
-    expect(row.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
-    expect(row.querySelector('[data-testid="thread-mark"]')).toBeNull();
-    expect(row.querySelector('[data-testid="worker-mark"]')).toBeNull();
-  });
 });
 
 function promptNotification(chatId: string): MergedNotificationRow {
@@ -171,7 +157,6 @@ function promptNotification(chatId: string): MergedNotificationRow {
     },
     hostKind: "approval.requested",
     appLocalKind: null,
-    globalEntry: null,
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,

@@ -599,6 +599,35 @@ describe("arms 1 and 2: the host's verdict", () => {
     expect(other.detail).toBe("off");
   });
 
+  it.each([
+    [LABEL, `"${LABEL}"`],
+    [null, "the host"],
+  ])(
+    "says where a chat the host doesn't show may be missing, without ids (host label %s)",
+    (hostLabel, named) => {
+      const view = describeChatPreContent(
+        input({
+          session: {
+            ...stream("closed", 0),
+            fatalClose: {
+              code: "CHAT_NOT_VISIBLE",
+              reason:
+                "CHAT_NOT_VISIBLE: Chat 'c1' is not visible in epic 'e1'.",
+              upgradeGuidance: null,
+            },
+          },
+          hostLabel,
+        }),
+      );
+      expect(view.headline).toBe("This agent could not be opened.");
+      expect(view.detail).toBe(
+        `It isn't on ${named}, or you don't have access to it.`,
+      );
+      expect(view.offersTryAgain).toBe(true);
+      expect(view.offersReport).toBe(true);
+    },
+  );
+
   it("keeps the host update for a disk-format refusal even when the host is newer than the app", () => {
     // HOST_OLDER_THAN_DATA is a fact about the host's own reader, so no app
     // version can make updating the app the fix.
@@ -944,6 +973,51 @@ describe("arm 4: taking too long", () => {
     expect(view.detail).toBe(detail);
   });
 
+  it.each<[string, StreamConnectionStatus, number]>([
+    ["between two attempts", "reconnecting", 1],
+    ["during the next attempt", "open", 1],
+    ["after three refusals", "reconnecting", 3],
+    ["after Try again", "connecting", 0],
+  ])(
+    "blames the cloud, not the host, when the host can't reach the chat's text: %s",
+    (_label, connectionStatus, attemptsThisWait) => {
+      const unreachable = {
+        ...stream(connectionStatus, attemptsThisWait),
+        retries: {
+          count: 3,
+          firstAt: 1_000,
+          firstElapsedAt: 1_000,
+          code: "CHAT_EVICTED_UNREACHABLE",
+          reason: null,
+        },
+      };
+      for (const elapsed of ["slow", "overdue"] as const) {
+        const waiting = input({ session: unreachable, elapsed });
+        expect(describeChatPreContent(waiting).detail).toBe(
+          `This device can't reach the cloud right now. ${KEEPS_RETRYING}`,
+        );
+        expect(
+          describeChatPreContent({ ...waiting, hostKind: "remote" }).detail,
+        ).toBe(`"${LABEL}" can't reach the cloud right now. ${KEEPS_RETRYING}`);
+        expect(
+          describeChatPreContent({
+            ...waiting,
+            reachabilityStatus: "host-starting",
+          }).detail,
+        ).not.toContain("the cloud");
+      }
+      expect(
+        describeChatPreContent(
+          input({
+            session: unreachable,
+            lease: lease("restarting-expected"),
+            elapsed: "overdue",
+          }),
+        ).detail,
+      ).toBe(`"${LABEL}" is still restarting. ${KEEPS_RETRYING}`);
+    },
+  );
+
   it("counts the whole streak in its words, not only this wait's share of it", () => {
     const view = describeChatPreContent(
       input({
@@ -1111,10 +1185,10 @@ describe("arm 5: waiting for the host", () => {
 });
 
 describe("arm 6: loading", () => {
-  it("names the host from the first frame, spins, and offers nothing", () => {
+  it("uses neutral conversation copy without the host from the first frame, spins, and offers nothing", () => {
     expect(describeChatPreContent(input({}))).toEqual({
       kind: "loading",
-      headline: `Loading this agent from "${LABEL}"…`,
+      headline: "Loading conversation…",
       detail: null,
       settled: false,
       spinner: true,
@@ -1142,17 +1216,31 @@ describe("arm 6: loading", () => {
       stream("reconnecting", 1),
       `Reconnecting to "${LABEL}". ${KEEPS_RETRYING}`,
     ],
-    ["no handle yet", null, "Taking longer than usual."],
+    [
+      "no handle yet",
+      null,
+      `Taking longer than usual. Waiting for "${LABEL}".`,
+    ],
   ])("adds the right line from 20 s for %s", (_label, session, detail) => {
     const view = describeChatPreContent(input({ session, elapsed: "slow" }));
     expect(view.kind).toBe("loading");
+    expect(view.headline).toBe("Loading conversation…");
     expect(view.detail).toBe(detail);
   });
 
-  it("names the host as the host when the directory has no label", () => {
-    expect(describeChatPreContent(input({ hostLabel: null })).headline).toBe(
-      "Loading this agent from the host…",
+  it("names the host as the host in the 20 s detail when the directory has no label", () => {
+    const view = describeChatPreContent(
+      input({ session: stream("open", 0), hostLabel: null, elapsed: "slow" }),
     );
+    expect(view.headline).toBe("Loading conversation…");
+    expect(view.detail).toBe(
+      "Taking longer than usual. It will appear here as soon as the host sends it.",
+    );
+    expect(
+      describeChatPreContent(
+        input({ session: null, hostLabel: null, elapsed: "slow" }),
+      ).detail,
+    ).toBe("Taking longer than usual. Waiting for the host.");
   });
 });
 
@@ -1180,9 +1268,6 @@ describe("the headline names the chat by its kind", () => {
         describeChatPreContent(input({ chatKind, elapsed: "overdue" }))
           .headline,
       ).toBe(`This ${noun} hasn't loaded yet.`);
-      expect(describeChatPreContent(input({ chatKind })).headline).toBe(
-        `Loading this ${noun} from "${LABEL}"…`,
-      );
       expect(
         describeChatPreContent(
           input({
@@ -1203,6 +1288,15 @@ describe("the headline names the chat by its kind", () => {
           }),
         ).headline,
       ).toBe(`This ${noun} will open once "${LABEL}" is available.`);
+    },
+  );
+
+  it.each(["bot", "thread", "agent"] as const)(
+    "keeps the loading headline neutral for %s without naming the kind or host",
+    (chatKind) => {
+      const view = describeChatPreContent(input({ chatKind }));
+      expect(view.headline).toBe("Loading conversation…");
+      expect(view.detail).toBeNull();
     },
   );
 

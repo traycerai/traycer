@@ -13,6 +13,7 @@ export {
   chatFindSubagentChatResultUnitId,
   markdownToChatSearchText,
   chatFindMessageContentUnitId,
+  chatFindReplyQuoteUnitId,
   chatFindSegmentUnitId,
   chatFindToolImageGalleryUnitId,
   chatFindActivityGroupSummaryUnitId,

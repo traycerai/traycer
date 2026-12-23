@@ -18,7 +18,10 @@ import {
   SIDE_STRIP_INSET_CLASS,
   SIDE_STRIP_TOP_LABEL_DELAY_MS,
 } from "./side-strip-tokens";
-import { TASK_LIST_GROUPINGS } from "./task-list-grouping";
+import {
+  DEFAULT_TASK_LIST_GROUP_BY,
+  TASK_LIST_GROUPINGS,
+} from "./task-list-grouping";
 
 /**
  * The line over the task list: "Tasks" and how many rows it lists, then at
@@ -85,12 +88,13 @@ const NEW_TASK_LABEL = "New task";
 const VIEW_OPTIONS_LABEL = "View options";
 
 /**
- * The view icon and its menu: Group by None, Environment or Ownership. The
- * icon carries a dot while the list is grouped.
+ * The view icon and its menu: Group by Task / Factory (default), Ownership or
+ * Environment. The icon carries a dot when a non-default grouping is active.
  */
 function TaskListViewOptions(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const groupBy = useSideTabStripStore((state) => state.groupBy);
+  const nonDefaultGrouping = groupBy !== DEFAULT_TASK_LIST_GROUP_BY;
   // Whether the menu was last used with the pointer. A pick made that way
   // leaves focus where it falls as the menu goes: handed back to the icon,
   // that focus shows, and opens the icon's label over the list until focus
@@ -112,17 +116,17 @@ function TaskListViewOptions(): ReactNode {
             size="icon-xs"
             aria-label={VIEW_OPTIONS_LABEL}
             data-testid="task-list-view-options"
-            data-grouped={groupBy === "none" ? undefined : true}
+            data-grouped={nonDefaultGrouping ? true : undefined}
             data-layout-passive
           >
             <span className="relative flex">
               <ListFilter aria-hidden className="size-4" />
-              {groupBy === "none" ? null : (
+              {nonDefaultGrouping ? (
                 <span
                   aria-hidden
                   className="absolute -top-px -right-px size-1.5 rounded-full bg-info"
                 />
-              )}
+              ) : null}
             </span>
           </Button>
         </TooltipWrapper>
@@ -153,12 +157,14 @@ function TaskListViewOptions(): ReactNode {
             }
           }}
         >
-          <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="environment">
-            Environment
+          <DropdownMenuRadioItem value="kind">
+            Task / Factory
           </DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="ownership">
             Ownership
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="environment">
+            Environment
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>

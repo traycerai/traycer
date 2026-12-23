@@ -97,9 +97,9 @@ export const ACCOUNT_NAMES = ACCOUNT_NUMBERS.map(accountName);
 export const ACCOUNT_01_ID = fixtureId(0x101);
 /** The record item's revision; the offered old items have revision 2. */
 export const RECORD_ITEM_REVISION = 5;
-const GROK_ID = fixtureId(0x401);
+export const GROK_ID = fixtureId(0x401);
 const GROK_OLD_ID = fixtureId(0x402);
-const UNLINKED_GROK_ID = fixtureId(0x403);
+export const UNLINKED_GROK_ID = fixtureId(0x403);
 
 function offeredAlias(oldProfileId: string, accountNumber: number) {
   return {

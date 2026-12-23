@@ -1,4 +1,5 @@
 import { notifyManager, defaultScheduler } from "@tanstack/react-query";
+import { fireEvent, screen, within } from "@testing-library/react";
 import type {
   GithubConnectorAccount,
   GithubConnectorSummary,
@@ -34,8 +35,6 @@ export const serviceOnlyCases = [
 
 /** The paths GitHub's per-account actions use in `env-a`. The app start is the v1 return wire below. */
 export const GITHUB_PATHS = {
-  unlink:
-    "/api/v3/environments/env-a/connector-installs/github/person-link/unlink",
   disconnect: (linkId: string) =>
     `/api/v3/environments/env-a/connector-installs/github/links/${linkId}/disconnect`,
 } as const;
@@ -218,6 +217,15 @@ export function managedGithubServer(account: GithubConnectorAccount) {
       oauth: { present: true },
     },
   };
+}
+
+/** Answers the open Disconnect question with its own Disconnect. */
+export function confirmDisconnect(): void {
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Disconnect",
+    }),
+  );
 }
 
 export async function withHeldConnectorNotifications(run: () => Promise<void>) {

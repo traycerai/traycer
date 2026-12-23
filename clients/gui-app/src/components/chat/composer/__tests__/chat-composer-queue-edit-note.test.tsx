@@ -34,7 +34,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: { sandboxes: [] } }),
+  useSandboxRow: () => undefined,
 }));
 
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
@@ -98,9 +98,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
   usePaneFocused: () => true,
 }));

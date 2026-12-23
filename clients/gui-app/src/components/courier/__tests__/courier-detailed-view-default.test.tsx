@@ -1,7 +1,16 @@
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   OpeningBotContext,
+  PublishedCloudChatHistoryContext,
+  type PublishedCloudChatHistoryInfo,
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
 import {
@@ -30,7 +39,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   setCourierDetailedView,
+  setDefaultDetailedView,
   useCourierDetailedView,
+  useCourierViewChoice,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   noteNewTaskBot,
@@ -73,7 +85,9 @@ const UNAVAILABLE: ChatProjection["oldHistory"] = {
 
 afterEach(() => {
   cleanup();
+  setDefaultDetailedView(false);
   clearPendingChatCreation(EPIC_ID, "forked-bot");
+  clearPendingChatCreation(EPIC_ID, "fork-pending-default");
   clearPendingChatCreation(EPIC_ID, "fresh-bot");
   retireNewTaskBotsOf(EPIC_ID);
   resetNegotiatedManifests();
@@ -105,13 +119,15 @@ function viewOf(
   handleHostIds.set(handle, HOST);
   const { container } = render(
     <EpicSessionContext value={handle}>
-      {part === "probe" ? (
-        <Probe chatId={chatId} />
-      ) : (
-        <CourierViewEyeScope chatId={chatId} loaded hasMessages>
-          <CourierFloatingEye hidden={false} dock={null} />
-        </CourierViewEyeScope>
-      )}
+      <PublishedCloudChatHistoryContext value={null}>
+        {part === "probe" ? (
+          <Probe chatId={chatId} />
+        ) : (
+          <CourierViewEyeScope chatId={chatId} loaded hasMessages>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        )}
+      </PublishedCloudChatHistoryContext>
     </EpicSessionContext>,
   );
   return part === "probe"
@@ -121,11 +137,164 @@ function viewOf(
         ?.getAttribute("aria-label") ?? null);
 }
 
+function renderEyeFor(
+  chatId: string,
+  chats: ReadonlyArray<ChatProjection>,
+  cloud: PublishedCloudChatHistoryInfo,
+) {
+  warmEpic(EPIC_ID, chats);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  return render(
+    <EpicSessionContext value={handle}>
+      <PublishedCloudChatHistoryContext value={cloud}>
+        <CourierViewEyeScope chatId={chatId} loaded hasMessages={false}>
+          <CourierFloatingEye hidden={false} dock={null} />
+        </CourierViewEyeScope>
+      </PublishedCloudChatHistoryContext>
+    </EpicSessionContext>,
+  );
+}
+
 function chat(id: string, overrides: Partial<ChatProjection>): ChatProjection {
   return chatProjection(id, { hostId: HOST, ...overrides });
 }
 
 describe("the view a chat of the open task opens in", () => {
+  const scenarios = [
+    ["bot with new history", "matrix-new", "bot", NEW_HISTORY],
+    ["thread", "matrix-thread", "thread", NEW_HISTORY],
+    ["nested thread", "matrix-nested", "thread", NEW_HISTORY],
+    ["fork with folded history", "matrix-fork", "bot", FOLDED],
+    [
+      "converted chat with unfolded history",
+      "matrix-converted",
+      "bot",
+      UNFOLDED,
+    ],
+    ["unwritten new bot", "matrix-unwritten", "bot", NEW_HISTORY],
+  ] as const;
+  const choices = [
+    ["no choice", null],
+    ["switched to Focused", false],
+    ["switched to Detailed", true],
+  ] as const;
+
+  it.each(
+    scenarios.flatMap(([scenario, id, kind, history]) =>
+      choices.flatMap(([choiceName, choice]) =>
+        ([false, true] as const).map((defaultDetailed) => ({
+          scenario,
+          id,
+          kind,
+          history,
+          choiceName,
+          choice,
+          defaultDetailed,
+        })),
+      ),
+    ),
+  )(
+    "$scenario, $choiceName, and default $defaultDetailed draws the matching Probe",
+    ({ id: baseId, kind, history, choiceName, choice, defaultDetailed }) => {
+      const id = `${baseId}-${choiceName}-${defaultDetailed ? "detailed" : "focused"}`;
+      setDefaultDetailedView(defaultDetailed);
+      if (choice !== null) setCourierDetailedView(id, choice);
+      const parentId = kind === "thread" ? "matrix-parent" : null;
+      const own = chat(id, {
+        chatKind: kind,
+        parentId,
+        ...(parentId === null ? {} : { threadOf: parentId }),
+        oldHistory: history,
+      });
+      const chats =
+        baseId === "matrix-nested"
+          ? [
+              chat("matrix-parent", {
+                chatKind: "thread",
+                parentId: "matrix-grandparent",
+                threadOf: "matrix-grandparent",
+                oldHistory: NEW_HISTORY,
+              }),
+              chat("matrix-grandparent", {
+                chatKind: "bot",
+                oldHistory: NEW_HISTORY,
+              }),
+              own,
+            ]
+          : [
+              ...(parentId === null
+                ? []
+                : [
+                    chat(parentId, {
+                      chatKind: "bot",
+                      oldHistory: NEW_HISTORY,
+                    }),
+                  ]),
+              own,
+            ];
+      if (baseId === "matrix-nested") {
+        const parent = chats.find((candidate) => candidate.id === parentId);
+        const grandparent = chats.find(
+          (candidate) => candidate.id === "matrix-grandparent",
+        );
+        expect(parent?.chatKind).toBe("thread");
+        expect(parent?.threadOf).toBe("matrix-grandparent");
+        expect(grandparent?.chatKind).toBe("bot");
+        expect(own.chatKind).toBe("thread");
+        expect(own.threadOf).toBe("matrix-parent");
+      }
+      if (baseId === "matrix-unwritten") {
+        warmEpic(EPIC_ID, []);
+        const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+        if (handle === null) throw new Error("Missing task");
+        handleHostIds.set(handle, HOST);
+        noteNewTaskBot(HOST, EPIC_ID, id);
+        expect(handle.store.getState().chats.byId).not.toHaveProperty(id);
+      }
+      const expectedDetailed = choice ?? defaultDetailed;
+      expect(viewOf(id, chats, "probe")).toBe(
+        `courier|${expectedDetailed ? "detailed" : "not-detailed"}|${expectedDetailed ? "full" : "conversation"}`,
+      );
+    },
+  );
+
+  it("keeps worker and kindless chats on the classic skin under Detailed default", () => {
+    const worker = chat("worker-chat", { chatKind: "agent" });
+    const kindless = chat("kindless-detailed-default", {});
+    setDefaultDetailedView(false);
+    const workerFocused = viewOf("worker-chat", [worker], "probe");
+    const kindlessFocused = viewOf(
+      "kindless-detailed-default",
+      [kindless],
+      "probe",
+    );
+    setDefaultDetailedView(true);
+    const workerDetailed = viewOf("worker-chat", [worker], "probe");
+    const kindlessDetailed = viewOf(
+      "kindless-detailed-default",
+      [kindless],
+      "probe",
+    );
+    expect(workerDetailed?.split("|").at(2)).toBe(
+      workerFocused?.split("|").at(2),
+    );
+    expect(kindlessDetailed?.split("|").at(2)).toBe(
+      kindlessFocused?.split("|").at(2),
+    );
+    expect(
+      viewOf(
+        "worker-eye",
+        [chat("worker-eye", { chatKind: "agent" })],
+        "toggle",
+      ),
+    ).toBeNull();
+    expect(
+      viewOf("kindless-eye", [chat("kindless-eye", {})], "toggle"),
+    ).toBeNull();
+  });
+
   it("keeps the first message in Detailed view while the task lists its new bot", () => {
     const id = "first-detailed";
     warmEpic(EPIC_ID, []);
@@ -299,6 +468,43 @@ describe("the view a chat of the open task opens in", () => {
     expect(viewOf("pending-unchosen", [bot], "toggle")).toBeNull();
   });
 
+  it("keeps pending and unavailable history full under a Detailed default without offering an eye", () => {
+    setDefaultDetailedView(true);
+    const pending = chat("pending-default-detailed", { chatKind: "bot" });
+    const unavailable = chat("unavailable-default-detailed", {
+      chatKind: "bot",
+      oldHistory: UNAVAILABLE,
+    });
+    warmEpic(EPIC_ID, [pending, unavailable]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Missing task");
+    handleHostIds.set(handle, HOST);
+    const { container } = render(
+      <EpicSessionContext value={handle}>
+        <>
+          <Probe chatId={pending.id} />
+          <Probe chatId={unavailable.id} />
+          {[pending.id, unavailable.id].map((chatId) => (
+            <CourierViewEyeScope
+              key={chatId}
+              chatId={chatId}
+              loaded
+              hasMessages
+            >
+              <CourierFloatingEye hidden={false} dock={null} />
+            </CourierViewEyeScope>
+          ))}
+        </>
+      </EpicSessionContext>,
+    );
+    expect(container.textContent).toBe(
+      "courier|not-detailed|fullcourier|not-detailed|full",
+    );
+    expect(
+      container.querySelector('[data-testid="courier-detailed-view-toggle"]'),
+    ).toBeNull();
+  });
+
   it("shows Detailed, with the switch, when a bot's history is pending and the person chose Detailed", () => {
     setCourierDetailedView("pending-detailed", true);
     const bot = chat("pending-detailed", { chatKind: "bot" });
@@ -427,6 +633,142 @@ describe("the view a chat of the open task opens in", () => {
       "courier|not-detailed|conversation",
     );
   });
+
+  it("keeps a pending fork in full view under Detailed default, then applies the default when its folded row lands", () => {
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.com",
+      },
+      { userId: "user-1", username: "user-1" },
+      [],
+    );
+    setDefaultDetailedView(true);
+    warmEpic(EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+    handle.store.setState({ chatRecordListReaders: 1 });
+    act(() => {
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: "fork-pending-default",
+        hostId: HOST,
+        parentChatId: null,
+        title: "",
+        ownerUserId: "user-1",
+        fromFork: true,
+      });
+    });
+    const { container } = render(
+      <EpicSessionContext value={handle}>
+        <Probe chatId="fork-pending-default" />
+      </EpicSessionContext>,
+    );
+    expect(container.textContent).toBe("courier|not-detailed|full");
+
+    const foldedFork = chat("fork-pending-default", {
+      chatKind: "bot",
+      oldHistory: FOLDED,
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          allIds: [foldedFork.id],
+          byId: { [foldedFork.id]: foldedFork },
+        },
+      });
+    });
+    expect(container.textContent).toBe("courier|detailed|full");
+  });
+
+  it("a published thread summary uses its own view without changing the default", async () => {
+    const id = "published-thread-summary";
+    setDefaultDetailedView(true);
+    const { container } = renderEyeFor(id, [], {
+      chatId: id,
+      chatKind: "thread",
+      threadOf: "published-parent",
+      oldHistory: NEW_HISTORY,
+    });
+    const eye = container.querySelector<HTMLElement>(
+      '[data-testid="courier-detailed-view-toggle"]',
+    );
+    expect(eye?.getAttribute("aria-pressed")).toBe("true");
+
+    if (eye === null) throw new Error("Expected the thread eye");
+    const choice = renderHook(() => useCourierViewChoice(id));
+    fireEvent.click(eye);
+
+    await waitFor(() => expect(choice.result.current).toBe("conversation"));
+    expect(renderHook(() => useDefaultDetailedView()).result.current).toBe(
+      true,
+    );
+  });
+
+  it("local thread and agent rows override a published bot summary", async () => {
+    const parent = chat("local-summary-parent", {
+      chatKind: "bot",
+      oldHistory: NEW_HISTORY,
+    });
+    const thread = chat("local-summary-thread", {
+      chatKind: "thread",
+      parentId: parent.id,
+      threadOf: parent.id,
+      oldHistory: NEW_HISTORY,
+    });
+    const agent = chat("local-summary-agent", {
+      chatKind: "agent",
+      oldHistory: NEW_HISTORY,
+    });
+    setDefaultDetailedView(true);
+    warmEpic(EPIC_ID, [parent, thread, agent]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST);
+    const { container } = render(
+      <EpicSessionContext value={handle}>
+        <PublishedCloudChatHistoryContext
+          value={{
+            chatId: thread.id,
+            chatKind: "bot",
+            oldHistory: NEW_HISTORY,
+          }}
+        >
+          <CourierViewEyeScope chatId={thread.id} loaded hasMessages={false}>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </PublishedCloudChatHistoryContext>
+        <PublishedCloudChatHistoryContext
+          value={{
+            chatId: agent.id,
+            chatKind: "bot",
+            oldHistory: NEW_HISTORY,
+          }}
+        >
+          <CourierViewEyeScope chatId={agent.id} loaded hasMessages={false}>
+            <CourierFloatingEye hidden={false} dock={null} />
+          </CourierViewEyeScope>
+        </PublishedCloudChatHistoryContext>
+      </EpicSessionContext>,
+    );
+    const eye = container.querySelector<HTMLElement>(
+      '[data-testid="courier-detailed-view-toggle"]',
+    );
+    expect(
+      container.querySelectorAll(
+        '[data-testid="courier-detailed-view-toggle"]',
+      ),
+    ).toHaveLength(1);
+    if (eye === null) throw new Error("Expected the local thread eye");
+    const choice = renderHook(() => useCourierViewChoice(thread.id));
+    fireEvent.click(eye);
+
+    await waitFor(() => expect(choice.result.current).toBe("conversation"));
+    expect(renderHook(() => useDefaultDetailedView()).result.current).toBe(
+      true,
+    );
+  });
 });
 
 describe("the view eye", () => {
@@ -453,6 +795,22 @@ describe("the view eye", () => {
         "toggle",
       ),
     ).toBeNull();
+  });
+
+  it("offers the way out for an unfolded bot when the default is Detailed", () => {
+    setDefaultDetailedView(true);
+    expect(
+      viewOf(
+        "unfolded-default-toggle",
+        [
+          chat("unfolded-default-toggle", {
+            chatKind: "bot",
+            oldHistory: UNFOLDED,
+          }),
+        ],
+        "toggle",
+      ),
+    ).toBe("Leave detailed view");
   });
 
   it("shows Detailed view for an unchosen new bot", () => {

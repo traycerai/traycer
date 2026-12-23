@@ -2,6 +2,9 @@ import { act } from "@testing-library/react";
 import { useState } from "react";
 import { parseHtmlSource } from "@traycer/html-source";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
+import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
@@ -34,6 +37,9 @@ export function artboardEditModule() {
       const [inFlight, setInFlight] = useState(0);
       return {
         computerNeeded: false,
+        mayBeSaved: (error: unknown) =>
+          error instanceof HostRpcError &&
+          hostWriteFailureOutcome(error, "host-1") === "unknown",
         isPending: inFlight > 0,
         mutateAsync: (variables: CanvasEditVariables) => {
           setInFlight((count) => count + 1);
@@ -82,6 +88,22 @@ export async function settleSave(
 export async function failSave(index: number): Promise<void> {
   await act(async () => {
     pendingSaves[index].fail(new Error("host unreachable"));
+    await Promise.resolve();
+  });
+}
+
+/** The save left, and its answer never came. */
+export async function loseAnswer(index: number): Promise<void> {
+  const error = new HostRpcError({
+    code: "RPC_ERROR",
+    message: "no answer",
+    requestId: "request-1",
+    method: "epic.editArtboard",
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  await act(async () => {
+    pendingSaves[index].fail(error);
     await Promise.resolve();
   });
 }

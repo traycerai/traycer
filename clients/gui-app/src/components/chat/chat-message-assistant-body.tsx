@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -14,6 +15,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
 import {
@@ -28,6 +30,10 @@ import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
+import {
+  ChatRetirementHoldContext,
+  RETIREMENT_HOLD_SHORT,
+} from "@/components/chat/composer/chat-retirement-hold-context";
 import {
   WorkingVerbContext,
   pickWorkingVerb,
@@ -154,6 +160,7 @@ import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import { PlanSegment } from "./segments/plan-segment";
 import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
+import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -558,6 +565,9 @@ export function AssistantMessageBody({
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
           }
+          if (item.kind === "sandbox_group") {
+            return <SandboxGroupSegment key={key} segments={item.segments} />;
+          }
           if (item.kind === "promoted_subagent") {
             return (
               <PromotedSubagentItem
@@ -747,6 +757,16 @@ function courierRequestItem(
         <ProposalRequestShell request={request} askedAt={segment.startedAt} />
       </CourierRequestBubble>
     );
+    if (segment.deferredTriggerProposal !== undefined) {
+      return (
+        <DeferredTriggerProposal
+          key={itemKey}
+          blockId={segment.id}
+          proposal={segment.deferredTriggerProposal}
+          renderRequest={renderRequest}
+        />
+      );
+    }
     if (segment.triggerProposal !== undefined) {
       return (
         <TriggerProposalLive
@@ -1947,6 +1967,43 @@ function AssistantStoppedSection({
   );
 }
 
+function assistantRunVerb(
+  runState: ChatMessageRunState,
+  waitingForRetirement: boolean,
+  runVerb: string | null,
+  messageId: string,
+): string {
+  if (runState === "stopping") return "Stopping";
+  if (waitingForRetirement) return "Waiting";
+  return runVerb ?? pickWorkingVerb(messageId);
+}
+
+function assistantRunTooltip(
+  meta: AssistantTurnMeta | null,
+  waitingForRetirement: boolean,
+): ReactNode {
+  if (meta === null) return RETIREMENT_HOLD_SHORT;
+  // No Timing on the pre-turn indicator: this row's `createdAt` is a
+  // synthetic list anchor ("newest row + 1ms"), not an instant the turn
+  // actually started at, and the live counter beside it already answers
+  // how long the turn has been going.
+  const metaTooltip = (
+    <AssistantMetaTooltip
+      meta={meta}
+      stopped={null}
+      startedAt={null}
+      completedAt={null}
+    />
+  );
+  if (!waitingForRetirement) return metaTooltip;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div>{RETIREMENT_HOLD_SHORT}</div>
+      {metaTooltip}
+    </div>
+  );
+}
+
 function AssistantRunIndicator({
   runState,
   createdAt,
@@ -1964,14 +2021,18 @@ function AssistantRunIndicator({
 }) {
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
+  const retirementHeld = use(ChatRetirementHoldContext);
   // A bot's conversation draws no run indicator: the line above its message
   // box says the bot is working.
   const courierSkin = useCourierSkin();
   if (courierSkin) return null;
-  const verb =
-    runState === "stopping"
-      ? "Stopping"
-      : (runVerb ?? pickWorkingVerb(messageId));
+  const waitingForRetirement = runState !== "stopping" && retirementHeld;
+  const verb = assistantRunVerb(
+    runState,
+    waitingForRetirement,
+    runVerb,
+    messageId,
+  );
   const indicator = (
     <div
       data-testid="assistant-run-indicator"
@@ -2006,21 +2067,10 @@ function AssistantRunIndicator({
       />
     </div>
   );
-  if (meta === null) return indicator;
+  if (meta === null && !waitingForRetirement) return indicator;
   return (
     <TooltipWrapper
-      label={
-        // No Timing on the pre-turn indicator: this row's `createdAt` is a
-        // synthetic list anchor ("newest row + 1ms"), not an instant the turn
-        // actually started at, and the live counter beside it already answers
-        // how long the turn has been going.
-        <AssistantMetaTooltip
-          meta={meta}
-          stopped={null}
-          startedAt={null}
-          completedAt={null}
-        />
-      }
+      label={assistantRunTooltip(meta, waitingForRetirement)}
       side="top"
       align="start"
       sideOffset={6}
@@ -2223,11 +2273,12 @@ export function AssistantSegment({
           />
         );
       // The bot's reaction to the person's message: a plain line, never a card.
-      if (segment.personReaction !== undefined)
+      const reaction = personReactionOf(segment);
+      if (reaction !== null)
         return (
           <CourierBotReactionCallLine
-            messageId={segment.personReaction.messageId}
-            emoji={segment.personReaction.emoji}
+            messageId={reaction.messageId}
+            emoji={reaction.emoji}
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
@@ -2257,7 +2308,7 @@ export function AssistantSegment({
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           triggerProposal={segment.triggerProposal}
-          sandbox={segment.sandbox ?? null}
+          deferredTriggerProposal={segment.deferredTriggerProposal}
           skillChange={segment.skillChange ?? null}
           personNextSteps={
             segment.nextSteps === undefined ? null : (

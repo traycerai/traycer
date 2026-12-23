@@ -2451,6 +2451,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       },
       touch: false,
       remoteHolder: false,
+      phoneDensity: false,
     });
 
     await vi.waitFor(() => expect(otherSent).toHaveLength(2));

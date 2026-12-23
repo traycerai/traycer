@@ -19,6 +19,7 @@ import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { chordMatchesEvent, type ChordString } from "@/lib/keybindings/chord";
 import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { KEEPS_CANVAS_TOUCHES_ATTRIBUTE } from "@/lib/canvas-page";
 import {
   Analytics,
   AnalyticsEvent,
@@ -50,6 +51,7 @@ export interface NotificationCenter {
     readonly onCloseAutoFocus: (event: Event) => void;
     readonly onFocusOutside: (event: Event) => void;
     readonly onPointerDownOutside: (event: PointerDownOutsideEvent) => void;
+    readonly [KEEPS_CANVAS_TOUCHES_ATTRIBUTE]: "";
   };
   /** Spread onto `NotificationsPopover`. */
   readonly popoverProps: {
@@ -268,6 +270,11 @@ export function useNotificationCenter(): NotificationCenter {
           }
         }
       },
+      // Over a canvas the iOS shell draws in a canvas page, a touch beside
+      // the center would go to that page, where Radix never hears it, and
+      // the center would stay open (`unreachable` in
+      // `canvas-moving-layer.tsx`).
+      [KEEPS_CANVAS_TOUCHES_ATTRIBUTE]: "",
     },
     popoverProps: {
       onNavigate: handleNavigate,

@@ -90,6 +90,19 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** Under `mentions`, so a refresh of that read also drops this one. */
+  renamedMentions: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    rename: { readonly title: string; readonly at: number } | null,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "mentions",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    "renamed",
+    rename,
+  ],
   mentionName: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -112,21 +125,21 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  slackApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "slack-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   audience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "audience",
-    ...scopeParts(scope),
-    ...botParts(bot),
-  ],
-  picture: (
-    scope: BotConnectorReadScope,
-    bot: ConnectorBotKey,
-  ): readonly unknown[] => [
-    "bot-connector-settings",
-    "picture",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -199,6 +212,11 @@ export const botConnectorMutationKeys = {
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.slackApp",
+      hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [...webhookWrites(scope, bot), "create"] as const,

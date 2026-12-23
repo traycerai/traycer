@@ -502,6 +502,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -572,7 +573,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -836,6 +836,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const hash = await sha256Hex(CROP_BYTES);
     const imageContent: JsonContent = {
       type: "doc",
@@ -1168,6 +1169,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
           },
           contextMetadata: { userId: "someone-else", username: "someone-else" },
         });
+        useNewConversationModalStore.getState().setContent(EPIC_ID, TEXT);
       });
 
       await waitFor(() => expect(send).toHaveProperty("disabled", false));
@@ -1183,6 +1185,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
@@ -1241,6 +1244,13 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
 
     expect(testState.createRequests).toEqual([]);
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+    ).toBeUndefined();
+    await act(async () => {
+      if (realSignIn === null) throw new Error("real sign-in is missing");
+      await realSignIn.switchTo("user-a");
+    });
     const draftAfter =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     if (draftAfter === undefined)
@@ -1255,6 +1265,7 @@ describe("new-conversation modal: browser-annotation sidecar", () => {
       "epic.createChat": { major: 1, minor: 5 },
     });
     realSignIn = await createRealSignInBinding();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
     const record = annotationRecord();
     setNewConversationAnnotations(EPIC_ID, "user-a", [record]);
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);

@@ -1,13 +1,13 @@
 import type {
   ListedSkill,
-  DeletedSkill,
   SkillList,
   SkillWithCopy,
+  TraycerSkill,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import { traycerSkillWriteId } from "@/hooks/skill-store/use-traycer-skill-mutation";
 import type { SkillReviewAsked } from "@/stores/tabs/settings-open-intent-store";
 import {
-  standsInForAppFolder,
   waitingRowOrder,
   type DeletedRow,
   type WaitingRow,
@@ -15,34 +15,12 @@ import {
 
 /**
  * What is open over the list. Only which: the entry is looked up in the list
- * each time it is read. `history`: a skill opened on its History at a
+ * each time it is read, one of Traycer's skills by its name. `history`: a skill opened on its History at a
  * version, as a chat's card asks, also once it is under Deleted. `gone`: it
  * left the list without the person acting on it, which the page says once.
  */
 export type OpenOverList =
-  | {
-      readonly kind: "built-in";
-      readonly name: string;
-      readonly fallbackReview?: ReviewSelection;
-      /** The version a chat's card asked History to open at. */
-      readonly historyAt?: string;
-      /**
-       * The owner's copy a restore from this built-in's History made a change
-       * of its own: the detail turns to it, on History at `historyAt`, once
-       * the list holds it so ({@link resolveChangedSelection}).
-       */
-      readonly restoredCopy?: string;
-    }
-  | {
-      readonly kind: "built-in-waiting";
-      readonly skillId: string;
-      readonly version: string;
-    }
-  | {
-      readonly kind: "built-in-waiting-review";
-      readonly skillId: string;
-      readonly version: string;
-    }
+  | { readonly kind: "traycer-skill"; readonly name: string }
   | { readonly kind: "skill"; readonly skillId: string }
   | {
       readonly kind: "history";
@@ -60,11 +38,7 @@ type ReviewSelection = {
 
 /** `historyAt`: the version History opens at, null where it was not asked for. */
 export type ShownOverList =
-  | {
-      readonly kind: "following";
-      readonly name: string;
-      readonly historyAt: string | null;
-    }
+  | { readonly kind: "traycer-skill"; readonly skill: TraycerSkill }
   | {
       readonly kind: "skill";
       readonly skill: SkillWithCopy;
@@ -90,15 +64,18 @@ export type ShownOverList =
 export function shownOverList(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
+  traycerSkills: readonly TraycerSkill[],
   deleted: readonly DeletedRow[] | undefined,
 ): ShownOverList | null {
-  if (
-    open === null ||
-    open.kind === "gone" ||
-    open.kind === "built-in" ||
-    open.kind === "built-in-waiting"
-  )
-    return null;
+  if (open === null || open.kind === "gone") return null;
+  if (open.kind === "traycer-skill") {
+    const traycerSkill = traycerSkills.find(
+      (entry) => entry.name === open.name && entry.off === null,
+    );
+    return traycerSkill === undefined
+      ? null
+      : { kind: "traycer-skill", skill: traycerSkill };
+  }
   const skill = skills.find((entry) => entry.skillId === open.skillId);
   if (open.kind === "history") {
     const removed = deleted?.find((row) => row.skill.skillId === open.skillId);
@@ -112,15 +89,12 @@ export function shownOverList(
   return change === undefined ? null : { kind: "review", skill, change };
 }
 
-/** A listed skill opens its copy in use, or a built-in with none as Traycer's. */
+/** A listed skill opens its copy in use; one that only waits has none to open. */
 function skillShown(
   skill: ListedSkill,
   historyAt: string | null,
 ): ShownOverList | null {
-  if (skill.inUse !== null) return { kind: "skill", skill, historyAt };
-  return skill.builtIn === null
-    ? null
-    : { kind: "following", name: skill.builtIn.name, historyAt };
+  return skill.inUse === null ? null : { kind: "skill", skill, historyAt };
 }
 
 /**
@@ -249,42 +223,14 @@ export function shownFromConfirmed(
   return open?.kind === "review" &&
     confirmed?.over === skills &&
     confirmed.updateCount === updateCount
-    ? shownOverList(open, [confirmed.skill], undefined)
+    ? shownOverList(open, [confirmed.skill], [], undefined)
     : null;
 }
 
-export function followingName(shown: ShownOverList | null): string | null {
-  return shown?.kind === "following" ? shown.name : null;
-}
-
-/** The History version a following built-in was asked for at, carried into its open state. */
-export function followingAt(shown: ShownOverList | null): string | null {
-  return shown?.kind === "following" ? shown.historyAt : null;
-}
-
 /**
- * The selection closes when the list is refused, or when Deleted is refused
- * under a built-in's detail: its actions are off, and the tab's Retry must
- * not sit under it.
- */
-export function closedByRefusal(
-  open: OpenOverList | null,
-  list: SkillList | null | undefined,
-  shown: ShownOverList | null,
-  deletedRefused: boolean,
-): boolean {
-  if (open === null) return false;
-  return (
-    list === null ||
-    (deletedRefused && shown?.kind === "skill" && shown.skill.builtIn !== null)
-  );
-}
-
-/**
- * The selection went from the page's reads without the person acting: the
- * list, once read, shows nothing for it. A skill asked for on its History
- * may be under Deleted instead, so that waits for Deleted to be read again
- * too (`deletedRead`).
+ * The selection went from the page's reads: the list was refused, or once read
+ * shows nothing for it. A skill asked for on its History may be under Deleted
+ * instead, so that waits for Deleted to be read again too (`deletedRead`).
  */
 export function goneFromLists(
   open: OpenOverList | null,
@@ -292,101 +238,20 @@ export function goneFromLists(
   shown: ShownOverList | null,
   deletedRead: boolean,
 ): boolean {
+  if (open === null || open.kind === "gone" || list === undefined) return false;
   return (
-    list !== undefined &&
-    list !== null &&
-    selectedSkillId(open) !== null &&
-    shown === null &&
-    (open?.kind !== "history" || deletedRead)
-  );
-}
-
-export function selectedSkillId(open: OpenOverList | null): string | null {
-  return open === null ||
-    open.kind === "gone" ||
-    open.kind === "built-in" ||
-    open.kind === "built-in-waiting"
-    ? null
-    : open.skillId;
-}
-
-/** Wait for Deleted's answer before deciding whether the waiting built-in is removed. */
-export function resolveWaitingSelection(
-  open: OpenOverList | null,
-  list: SkillList | null | undefined,
-  deleted: readonly DeletedSkill[] | undefined,
-): OpenOverList | null {
-  if (
-    open?.kind !== "built-in-waiting" ||
     list === null ||
-    list === undefined ||
-    deleted === undefined
-  )
-    return null;
-  const skill = list.skills.find((entry) => entry.skillId === open.skillId);
-  if (
-    skill === undefined ||
-    skill.builtIn === null ||
-    skill.waiting.length === 0
-  )
-    return { kind: "gone" };
-  const review: ReviewSelection = {
-    kind: "review",
-    skillId: skill.skillId,
-    version: open.version,
-  };
-  if (deleted.some((entry) => entry.skillId === skill.skillId)) return review;
-  return {
-    kind: "built-in",
-    name: skill.builtIn.name,
-    fallbackReview: review,
-  };
+    (shown === null && (open.kind !== "history" || deletedRead))
+  );
 }
 
-/** A following detail becomes store-backed when its in-use copy changes. */
-export function resolveChangedSelection(
+/** What a write on the open selection is keyed by. */
+export function selectedWriteId(
   open: OpenOverList | null,
-  list: SkillList | null | undefined,
-): OpenOverList | null {
-  if (open?.kind !== "built-in" || list === null || list === undefined)
-    return null;
-  const restored = list.skills.find(
-    (entry) => entry.skillId === open.restoredCopy && entry.inUse !== null,
-  );
-  if (restored !== undefined)
-    return open.historyAt === undefined
-      ? { kind: "skill", skillId: restored.skillId }
-      : { kind: "history", skillId: restored.skillId, version: open.historyAt };
-  // A changed copy on some tasks or bots leaves Traycer's own for the rest,
-  // so the detail stays on it unless the person restored that change here;
-  // only a copy that stands in everywhere takes over by itself.
-  const skill = list.skills.find(
-    (entry) =>
-      entry.builtIn?.name === open.name &&
-      entry.inUse !== null &&
-      standsInForAppFolder(entry),
-  );
-  return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
-}
-
-/**
- * A comparison opened from `built-in-waiting` while Deleted had no current
- * answer returns to `built-in-waiting` on an access refusal, or settles to a
- * regular review once Deleted is current.
- */
-export function resolveProvisionalReview(
-  open: OpenOverList | null,
-  deletedRefused: boolean,
-  currentDeleted: readonly DeletedSkill[] | undefined,
-): OpenOverList | null {
-  if (open?.kind !== "built-in-waiting-review") return null;
-  if (deletedRefused)
-    return {
-      kind: "built-in-waiting",
-      skillId: open.skillId,
-      version: open.version,
-    };
-  return currentDeleted === undefined
-    ? null
-    : { kind: "review", skillId: open.skillId, version: open.version };
+  environmentId: string,
+): string | null {
+  if (open === null || open.kind === "gone") return null;
+  return open.kind === "traycer-skill"
+    ? traycerSkillWriteId(environmentId, open.name)
+    : open.skillId;
 }

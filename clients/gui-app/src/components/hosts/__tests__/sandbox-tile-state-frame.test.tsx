@@ -64,6 +64,8 @@ import {
 } from "@/stores/host/host-door-state-store";
 import { isDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 
+import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
+
 const HOST_ID = "host-sbx-1";
 
 const mocks = vi.hoisted(() => ({
@@ -112,6 +114,34 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
             isError: mocks.listError,
             isFetching: mocks.listFetching,
             refetch: mocks.listRefetch,
+          },
+    useSandboxRow: (
+      field: "hostId" | "id",
+      id: string | null,
+      active: boolean,
+    ) => {
+      if (mocks.useRealList) return actual.useSandboxRow(field, id, active);
+      return active && id !== null
+        ? mocks.list?.sandboxes.find((row) => row[field] === id)
+        : undefined;
+    },
+    useSandboxListAnswered: () =>
+      mocks.useRealList
+        ? actual.useSandboxListAnswered()
+        : {
+            data: mocks.list === undefined ? undefined : true,
+            isError: mocks.listError,
+            isFetching: mocks.listFetching,
+            refetch: mocks.listRefetch,
+          },
+    useSandboxRows: () =>
+      mocks.useRealList
+        ? actual.useSandboxRows()
+        : {
+            data:
+              mocks.list === undefined
+                ? undefined
+                : (mocks.list?.sandboxes ?? null),
           },
   };
 });
@@ -371,6 +401,52 @@ describe("<SandboxTileStateFrame /> around a chat tile", () => {
 });
 
 describe("<SandboxTileStateFrame />", () => {
+  it.each(["ordinary computer", "runtime chat", "sandbox"] as const)(
+    "keeps the %s frame quiet through an equal list reply",
+    async (kind) => {
+      if (kind === "ordinary computer") {
+        mocks.entry = hostListItemToDirectoryEntry(
+          registryItem("personal"),
+          "wss://relay.example.test",
+        );
+      } else {
+        setSandboxEntry("suspended", false);
+      }
+      mocks.useRealList = true;
+      if (!mocks.binding) throw new Error("missing sandbox binding");
+      const row = sandboxSummaryFixture({
+        hostId: HOST_ID,
+        state: "suspended",
+      });
+      const probe = sandboxReplyProbe(mocks.binding.auth.listSandboxes, [row]);
+      const chat =
+        kind === "runtime chat" ? { epicId: "epic-1", chatId: "chat-1" } : null;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          {probe.measure(
+            <SandboxTileStateFrame chat={chat}>
+              <textarea data-testid="tile-body" />
+            </SandboxTileStateFrame>,
+          )}
+        </QueryClientProvider>,
+      );
+      const body = screen.getByTestId("tile-body");
+      await probe.equalReply();
+      if (kind !== "sandbox") {
+        expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
+        return;
+      }
+      expect(
+        screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+      ).toBe("asleep");
+      await probe.changeRows([]);
+      expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+      await probe.changeRows([row]);
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      expect(screen.getByTestId("tile-body")).toBe(body);
+    },
+  );
+
   it("tells the shortfall as nobody's own and offers no top-up while the row names no owner", async () => {
     setSandboxEntry("suspended", false);
     installHostDirectoryRows([sandboxHostEntryWithoutOwner(HOST_ID)]);
@@ -852,13 +928,11 @@ describe("<SandboxTileStateFrame />", () => {
     binding.auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
 
     const first = renderFrame(false);
-    await screen.findByText("Waiting for room in this region");
+    await screen.findByText("Waiting for room");
     first.unmount();
     renderFrame(false);
 
-    expect(
-      await screen.findByText("Waiting for room in this region"),
-    ).toBeTruthy();
+    expect(await screen.findByText("Waiting for room")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() =>
@@ -1037,6 +1111,44 @@ describe("<SandboxTileStateFrame />", () => {
     expect(bodyWrapper().hasAttribute("inert")).toBe(false);
     expect(screen.queryByTestId("sandbox-tile-overlay")).toBeNull();
   });
+
+  it.each(["first read", "retry"])(
+    "keeps an asleep tile quiet after the %s returns an empty list",
+    async (answer) => {
+      setSandboxEntry("suspended", false);
+      mocks.useRealList = true;
+      if (!mocks.binding) throw new Error("missing sandbox binding");
+      const api = mocks.binding.auth.listSandboxes;
+      const probe = sandboxReplyProbe(api, []);
+      if (answer === "retry") api.mockRejectedValueOnce(new Error("offline"));
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          {probe.measure(
+            <SandboxTileStateFrame chat={null}>
+              <textarea data-testid="tile-body" />
+            </SandboxTileStateFrame>,
+          )}
+        </QueryClientProvider>,
+      );
+      const body = screen.getByTestId("tile-body");
+      const retry = "sandbox-tile-overlay-retry-list";
+      if (answer === "retry") {
+        const button = await screen.findByTestId(retry);
+        expect(api).toHaveBeenCalledTimes(1);
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.queryByTestId(retry)).toBeNull());
+      }
+      await probe.equalReply();
+      expect(api).toHaveBeenCalledTimes(answer === "retry" ? 3 : 2);
+      expect(
+        screen.getByTestId("sandbox-tile-overlay").getAttribute("data-kind"),
+      ).toBe("asleep");
+      expect(screen.getByTestId("tile-body")).toBe(body);
+    },
+  );
 
   describe("when the sandbox list's first read failed", () => {
     it("says it could not load the sandbox and offers a retry in place of Resume, which reads the list again", () => {

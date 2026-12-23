@@ -15,6 +15,7 @@
  * aborts as its own transaction; a "flush" here would be this module claiming
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
@@ -90,27 +91,14 @@ interface SettledDemote {
 }
 
 export interface EpicRuntimeCorePorts {
-  /**
-   * The root replica's content-addressed attachment map.
-   *
-   * Answers `null` for a hash it does not hold rather than waiting for one to
-   * arrive - the waiting variant of that read is a main-thread concern with
-   * its own abort signal, and a worker that parked on a hash would hold a call
-   * slot open indefinitely.
-   */
-  readonly attachments: {
-    read(hash: string): Promise<Uint8Array | null>;
-    /** Waits. Settles `null` on cancel or on {@link cancelAll}. */
-    await(awaitId: number, hash: string): Promise<Uint8Array | null>;
-    cancel(awaitId: number): boolean;
-    /** Settle every pending wait `null`. Teardown must not park callers. */
-    cancelAll(): void;
-  };
   /** The cold-byte tier: encoded bodies in, encoded bodies out. */
   readonly bodies: {
     readTakeoverSeed?(
       input: RuntimeWorkerCallRequest<"body/takeover-seed">,
     ): Promise<ArtifactBodyTakeoverSeed | null>;
+    readSessionRecords?(
+      input: RuntimeWorkerCallRequest<"body/session-records">,
+    ): Promise<readonly ArtifactSeedCoverage[]>;
     acceptCarry?(
       input: RuntimeWorkerCallRequest<"body/accept-carry">,
     ): Promise<boolean>;
@@ -327,14 +315,6 @@ export function createEpicRuntimeWorkerCore(
   }
 
   return {
-    async readAttachmentBytes(hash): Promise<Uint8Array | null> {
-      // Every read is gated on `serving` rather than only the first: disposal
-      // can land between a call arriving and its await resuming, and a replica
-      // read after close is the failure that presents as a bewildering error
-      // inside teardown rather than as "this is shutting down".
-      if (!serving) return null;
-      return ports.attachments.read(hash);
-    },
     async materializeBody(
       request,
     ): Promise<ArtifactBodyMaterialization | null> {
@@ -407,13 +387,6 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return Promise.resolve(inertMutationResult(mutation));
       return Promise.resolve(ports.mutations.apply(mutation));
     },
-    awaitAttachmentBytes(awaitId, hash) {
-      if (!serving) return Promise.resolve(null);
-      return ports.attachments.await(awaitId, hash);
-    },
-    cancelAttachmentAwait(awaitId) {
-      return ports.attachments.cancel(awaitId);
-    },
     readPendingChatCreations() {
       // None while shutting down: a swap that reads nothing carries nothing,
       // which loses a row rather than putting back one already removed.
@@ -464,6 +437,12 @@ export function createEpicRuntimeWorkerCore(
         Promise.resolve(null)
       );
     },
+    readBodySessionRecords(input) {
+      return (
+        (serving ? ports.bodies.readSessionRecords?.(input) : undefined) ??
+        Promise.resolve([])
+      );
+    },
     acceptBodyCarry(input) {
       return (
         (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
@@ -510,11 +489,6 @@ export function createEpicRuntimeWorkerCore(
       bodyEpochs.clear();
       demoteTails.clear();
       demotesInFlight.clear();
-      // BEFORE the transport closes. A pending wait settles `null` rather than
-      // outliving the runtime it was waiting on - a caller parked on a
-      // disposed replica is the failure this pair was built to prevent, and
-      // teardown is the easiest way to reintroduce it.
-      ports.attachments.cancelAll();
       ports.releaseAllBodyHolds();
       ports.transport.close();
       ports.durableStore.close();

@@ -403,7 +403,7 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ).toBeUndefined();
   });
 
-  it("refuses reveal for a thread whose parent bot has a different known host or owner, while allowing a legacy null-authority thread", () => {
+  it("refuses reveal for a thread whose parent bot has a different known owner, while allowing one on another host and a legacy null-authority thread", () => {
     coolAllEpics();
     warmEpic(EPIC_ID, [
       chatProjection("bot-owned", {
@@ -412,7 +412,7 @@ describe("revealChatInTaskPanel on the desktop column", () => {
         userId: ME,
         createdAt: 1,
       }),
-      chatProjection("thread-wrong-host", {
+      chatProjection("thread-moved", {
         chatKind: "thread",
         threadOf: "bot-owned",
         hostId: "host-b",
@@ -436,38 +436,27 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ]);
     handleHostIds.set(handleOf(), "host-a");
 
-    for (const id of ["thread-wrong-host", "thread-wrong-owner"]) {
-      expect(
-        revealableTaskChat(
-          handleOf().store.getState(),
-          rowOf(id),
-          handleOf().hostId,
-          () => false,
-        ),
-      ).toBe(false);
-      revealChatInTaskPanel(handleOf(), TAB, rowOf(id));
-      expect(activePanel()).toBe("artifacts");
-      expect(
-        useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-      ).toBeUndefined();
-    }
-
-    expect(
+    const revealable = (id: string) =>
       revealableTaskChat(
         handleOf().store.getState(),
-        rowOf("thread-legacy"),
+        rowOf(id),
         handleOf().hostId,
         () => false,
-      ),
-    ).toBe(true);
-    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-legacy"));
-    expect(activePanel()).toBe("bots");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toMatchObject({
-      nodeId: "thread-legacy",
-      localChat: true,
-    });
+      );
+    const requested = () =>
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB];
+
+    expect(revealable("thread-wrong-owner")).toBe(false);
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-wrong-owner"));
+    expect(activePanel()).toBe("artifacts");
+    expect(requested()).toBeUndefined();
+
+    for (const id of ["thread-moved", "thread-legacy"]) {
+      expect(revealable(id)).toBe(true);
+      revealChatInTaskPanel(handleOf(), TAB, rowOf(id));
+      expect(activePanel()).toBe("bots");
+      expect(requested()).toMatchObject({ nodeId: id, localChat: true });
+    }
   });
 
   it("reveals a thread with an empty title and no anchor in Bots", () => {

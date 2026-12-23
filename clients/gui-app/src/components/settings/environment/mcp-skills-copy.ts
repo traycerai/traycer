@@ -162,6 +162,21 @@ export function removeTitle(entry: string): string {
   return `Remove ${entry}?`;
 }
 
+export function disconnectTitle(entry: string): string {
+  return `Disconnect ${entry}?`;
+}
+
+/** What a Disconnect costs the place the service is connected in. */
+export function disconnectReach(
+  personal: boolean,
+  name: string,
+  entry: string,
+): string {
+  return personal
+    ? `Your bots stop working with ${entry}.`
+    : `Bots in ${name} stop working with ${entry}.`;
+}
+
 /** What removing a server does, on every place it reaches. */
 export function removeReach(
   personal: boolean,

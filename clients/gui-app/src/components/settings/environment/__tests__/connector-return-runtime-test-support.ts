@@ -8,8 +8,10 @@ import type {
 import type {
   ConnectorAttemptRecord,
   ConnectorAttemptScope,
+  ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
+import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -32,10 +34,10 @@ function base64url(text: string): string {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** A syntactic session token naming a family; its signature is never checked. */
-function familyBearingToken(familyId: string): string {
+/** A syntactic session token naming a family and its issue; its signature is never checked. */
+function familyBearingToken(familyId: string, issue: number): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const payload = base64url(JSON.stringify({ familyId }));
+  const payload = base64url(JSON.stringify({ familyId, iat: issue }));
   return `${header}.${payload}.signature`;
 }
 
@@ -95,6 +97,8 @@ interface RecordingConnectorRunner {
   readonly launchPaths: string[];
   /** Settles when the mount first publishes the attempts it owns. */
   readonly firstOwners: Promise<void>;
+  /** A delivery to the handler the mount holds, as the platform sends it. */
+  readonly receive: (delivery: ConnectorReturnDelivery) => void;
 }
 
 function recordingConnectorRunner(
@@ -105,25 +109,42 @@ function recordingConnectorRunner(
   const opened: string[] = [];
   const launchPaths: string[] = [];
   const first = Promise.withResolvers<void>();
+  const handlers = new Set<(delivery: ConnectorReturnDelivery) => void>();
   const runner = new Proxy(base, {
     get(target, property, receiver) {
       if (property === "connectorReturnStore") return store;
       if (property === "connectorReturnScheme") return "traycer-dev";
       if (property === "setConnectorReturnOwners") return () => first.resolve();
+      if (property === "onConnectorReturn")
+        return (
+          handler: (delivery: ConnectorReturnDelivery) => void,
+        ): Disposable => {
+          handlers.add(handler);
+          return { dispose: () => void handlers.delete(handler) };
+        };
       if (property === "openExternalLink")
-        return (url: string): Promise<void> => {
+        return async (url: string): Promise<void> => {
           if (launch === "rejects")
             return Promise.reject(new Error("The browser did not open."));
           const launched = new URL(url);
           launchPaths.push(launched.pathname);
           opened.push(launched.hash.slice(1));
-          return Promise.resolve();
+          if (typeof launch === "function") await launch();
         };
       const value: unknown = Reflect.get(target, property, receiver);
       return value;
     },
   });
-  return { runner, store, opened, launchPaths, firstOwners: first.promise };
+  return {
+    runner,
+    store,
+    opened,
+    launchPaths,
+    firstOwners: first.promise,
+    receive: (delivery) => {
+      for (const handler of handlers) handler(delivery);
+    },
+  };
 }
 
 export interface ConnectorRuntimeFixture {
@@ -133,6 +154,12 @@ export interface ConnectorRuntimeFixture {
   readonly launchPaths: string[];
   /** Attempts the private store holds for the bound sign-in. */
   readonly saved: () => ConnectorAttemptRecord[];
+  /** Stores an attempt for the bound sign-in, as an earlier window left it. */
+  readonly persist: (record: ConnectorAttemptRecord) => Promise<void>;
+  /** The browser's return, handed to the mount as the platform delivers it. */
+  readonly receive: (delivery: ConnectorReturnDelivery) => void;
+  /** Replaces the session's token with a later one for the same person and family. */
+  readonly refreshSession: () => Promise<void>;
 }
 
 const mounted: Array<() => void> = [];
@@ -151,13 +178,15 @@ async function mountConnectorReturnRuntime(
 ): Promise<ConnectorRuntimeFixture> {
   await teamPageSignedIn();
   const { profile, contextMetadata } = useAuthStore.getState();
-  await harness.auth.ingestProjectedSessionSnapshot({
-    status: "signed-in",
-    token: familyBearingToken(TEST_SESSION_FAMILY),
-    profile,
-    contextMetadata,
-    signedOutCause: null,
-  });
+  const projectSession = (issue: number) =>
+    harness.auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: familyBearingToken(TEST_SESSION_FAMILY, issue),
+      profile,
+      contextMetadata,
+      signedOutCause: null,
+    });
+  await projectSession(1);
   expect(harness.auth.chosenSignIn().sessionFamily).toBe(TEST_SESSION_FAMILY);
   const recording = recordingConnectorRunner(harness.runnerHost, launch);
   const view = render(
@@ -177,10 +206,16 @@ async function mountConnectorReturnRuntime(
     act(() => useAuthStore.setState({ status: "unverified" }));
     retireSignedOutConnections();
   });
+  const { userId } = harness.auth.chosenSignIn();
+  if (userId === null) throw new Error("The sign-in names no user.");
+  const scope = { userId, familyId: TEST_SESSION_FAMILY };
   return {
     opened: recording.opened,
     launchPaths: recording.launchPaths,
     saved: () => recording.store.saved(),
+    persist: (record) => recording.store.save(scope, record),
+    receive: recording.receive,
+    refreshSession: () => act(() => projectSession(2)),
   };
 }
 
@@ -203,10 +238,10 @@ export interface ConnectorReturnWireOptions {
   readonly prepare: ((call: WireCall) => MaybeAnswer) | null;
   /** Answers a start; null opens the provider's own authorization page. */
   readonly start: ((call: WireCall) => MaybeAnswer) | null;
-  /** Answers a status read, cancel, redeem or choose; null reports waiting, or cancelled. */
+  /** Answers a status read, preview, cancel, redeem or choose; null reports waiting, or cancelled. */
   readonly attempt: ((call: WireCall, operation: string) => MaybeAnswer) | null;
-  /** Whether the system browser opens the launcher or the open is rejected. */
-  readonly launch: "opens" | "rejects";
+  /** Whether the system browser opens the launcher, holds, or rejects. */
+  readonly launch: "opens" | "rejects" | (() => Promise<void>);
 }
 
 const WIRE_PROVIDERS = [
@@ -375,14 +410,22 @@ export interface ConnectorReturnWire {
   readonly capabilityReads: () => number;
   readonly prepares: () => readonly WireCall[];
   readonly starts: () => readonly WireCall[];
-  /** Status reads, cancels, redeems and chooses of an attempt, in order. */
+  /** Answers the status, preview, cancel, redeem and choose of an attempt no prepare made. */
+  readonly serve: (attemptId: string, provider: string) => void;
+  /** Status reads, previews, cancels, redeems and chooses of an attempt, in order. */
   readonly attemptCalls: () => ReadonlyArray<{
     readonly operation: string;
     readonly body: Record<string, unknown>;
   }>;
 }
 
-const ATTEMPT_OPERATIONS = ["status", "cancel", "redeem", "choose"] as const;
+const ATTEMPT_OPERATIONS = [
+  "status",
+  "preview",
+  "cancel",
+  "redeem",
+  "choose",
+] as const;
 
 /**
  * Serves the authenticated connect-return wire from the harness's cloud: the
@@ -465,6 +508,7 @@ function installConnectorReturnWire(
     capabilityReads: () => capabilityReads,
     prepares: () => prepares,
     starts: () => starts,
+    serve: serveAttempt,
     attemptCalls: () => attemptCalls,
   };
 }

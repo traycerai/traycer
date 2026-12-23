@@ -12,6 +12,13 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  setCloudChats,
+  setCloudSharingDefault,
+} from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   bot,
   botRow,
@@ -21,9 +28,77 @@ import {
   mountBotsList,
   OWNER,
   resetBotsListBeforeEach,
+  thread,
 } from "./task-panel-bots-list-test-fixture";
 
 const startFreshThreadSpy = vi.hoisted(() => vi.fn());
+const privacy = vi.hoisted(() => ({
+  setVisibility: vi.fn(),
+  toast: vi.fn(),
+  collaborators: 1,
+}));
+
+vi.mock("sonner", () => ({
+  toast: Object.assign(privacy.toast, { error: vi.fn(), success: vi.fn() }),
+}));
+
+vi.mock(
+  "@/hooks/epic/use-epic-chat-visibility-mutations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-visibility-mutations")
+    >()),
+    useEpicSetCloudChatVisibility: () => ({
+      mutate: privacy.setVisibility,
+      isPending: false,
+    }),
+  }),
+);
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
+  (
+    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
+  ).cloudChatQueriesMock(importOriginal),
+);
+
+vi.mock("@/hooks/epic/use-epic-session-host-client", async () => {
+  const { mockLocalHostEntry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  const client = {
+    getActiveHostId: () => mockLocalHostEntry.hostId,
+    onChange: () => () => undefined,
+  };
+  return { useEpicSessionHostClient: () => client };
+});
+
+vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
+  useEpicCollaboratorsQuery: () => {
+    const person = (key: string): EpicCollaboratorView => ({
+      key,
+      userId: key,
+      displayName: key,
+      email: `${key}@example.com`,
+      handle: key,
+      avatarUrl: null,
+      role: key === "owner-user" ? "owner" : "editor",
+      accessSource: "direct-user",
+      teamId: null,
+      teamName: null,
+    });
+    const directUsers = [person("owner-user")];
+    for (let i = 0; i < privacy.collaborators; i += 1) {
+      directUsers.push(person(`teammate-${String(i)}`));
+    }
+    return {
+      data: { directUsers, teams: [], ownerTeam: null, flatRows: directUsers },
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      error: null,
+      query: { dataUpdatedAt: 0, refetch: vi.fn() },
+    };
+  },
+}));
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -129,6 +204,10 @@ beforeEach(() => {
   startFreshThreadSpy.mockReset();
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(HOST, FULL_MANIFEST);
+  privacy.setVisibility.mockReset();
+  privacy.toast.mockReset();
+  privacy.collaborators = 1;
+  useAuthStore.setState({ status: "signed-in" });
 });
 
 afterEach(() => {
@@ -214,6 +293,18 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     expect(entryLabels()).toEqual(["Edit bot", "Archive", "Delete"]);
     expect(screen.queryByTestId("task-panel-bot-new-thread-a")).toBeNull();
+  });
+
+  it("offers New thread once the bot's host is reached, with no chat changing", async () => {
+    resetNegotiatedManifests();
+    mountBotsList([bot("a", 20), bot("b", 10)]);
+
+    act(() => {
+      recordNegotiatedHostManifest(HOST, FULL_MANIFEST);
+    });
+    await openMore("a");
+
+    expect(entryLabels()).toContain("New thread");
   });
 
   it("sets the bot settings target when Edit bot is chosen", async () => {
@@ -315,5 +406,357 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     openContext("a");
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+const HIERARCHY_MANIFEST = {
+  ...FULL_MANIFEST,
+  "epic.listCloudChats": { major: 1, minor: 6 },
+  "epic.setCloudChatVisibility": { major: 1, minor: 2 },
+};
+
+function cloudRow(
+  chatId: string,
+  fields: Partial<CloudChatSummaryV16>,
+): CloudChatSummaryV16 {
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: OWNER },
+    ownerHostId: HOST,
+    createdAt: 1,
+    visibility: "task",
+    ownVisibility: "task",
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: 1,
+    throughRecordSeq: null,
+    isOwnedByViewer: true,
+    ...fields,
+  };
+}
+
+function botCloud(
+  visibility: "task" | "private",
+  fields: Partial<CloudChatSummaryV16>,
+): CloudChatSummaryV16 {
+  return cloudRow("a", {
+    chatKind: "bot",
+    visibility,
+    ownVisibility: visibility,
+    ...fields,
+  });
+}
+
+function threadCloud(
+  chatId: string,
+  fields: Partial<CloudChatSummaryV16>,
+): CloudChatSummaryV16 {
+  return cloudRow(chatId, { chatKind: "thread", threadOf: "a", ...fields });
+}
+
+function workerCloud(
+  chatId: string,
+  parentChatId: string,
+  fields: Partial<CloudChatSummaryV16>,
+): CloudChatSummaryV16 {
+  return cloudRow(chatId, { parentChatId, ...fields });
+}
+
+/** A 1.6 list answer for a personal task, which states the task's sharing default. */
+function setHierarchyList(rows: readonly CloudChatSummaryV16[]): void {
+  setCloudChats(rows);
+  setCloudSharingDefault("task");
+}
+
+function useHierarchyHost(): void {
+  resetNegotiatedManifests();
+  recordNegotiatedHostManifest(HOST, HIERARCHY_MANIFEST);
+}
+
+describe("a bot row's privacy entry", () => {
+  it("offers Make private between Archive and Delete for a shared own bot, in both menus", async () => {
+    useHierarchyHost();
+    setHierarchyList([botCloud("task", {})]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "New thread",
+      "Archive",
+      "Make private",
+      "Delete",
+    ]);
+    await userEvent.setup().keyboard("{Escape}");
+    openContext("a");
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "New thread",
+      "Archive",
+      "Make private",
+      "Delete",
+    ]);
+  });
+
+  it("offers Share with task for a private own bot", async () => {
+    useHierarchyHost();
+    setHierarchyList([botCloud("private", {})]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "New thread",
+      "Archive",
+      "Share with task",
+      "Delete",
+    ]);
+  });
+
+  it("updates the Make private counts while the dialog is open and sends only on confirm", async () => {
+    useHierarchyHost();
+    setHierarchyList([
+      botCloud("task", {}),
+      threadCloud("th1", {}),
+      threadCloud("th2", {}),
+      workerCloud("w1", "th1", {}),
+      // The other owner's rows are not in the viewer's own map.
+      threadCloud("th-other", {
+        visibility: "task",
+        isOwnedByViewer: false,
+        identity: { taskId: EPIC_ID, chatId: "th-other", ownerUserId: "x" },
+      }),
+    ]);
+    const { view, panelTree } = mountBotsList([bot("a", 20)]);
+    const user = userEvent.setup();
+
+    await openMore("a");
+    await user.click(await screen.findByTestId("task-panel-bot-privacy-a"));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Make Bot a private?")).not.toBeNull();
+    expect(
+      within(dialog).getByText(
+        "Its 2 threads and 1 worker will also become private. Collaborators keep any copies they already cloned.",
+      ),
+    ).not.toBeNull();
+    setHierarchyList([
+      botCloud("task", {}),
+      threadCloud("th1", {}),
+      workerCloud("w1", "th1", {}),
+    ]);
+    view.rerender(panelTree("visible"));
+
+    expect(
+      within(dialog).getByText(
+        "Its 1 thread and 1 worker will also become private. Collaborators keep any copies they already cloned.",
+      ),
+    ).not.toBeNull();
+    expect(privacy.setVisibility).not.toHaveBeenCalled();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Make private" }),
+    );
+
+    expect(privacy.setVisibility).toHaveBeenCalledTimes(1);
+    expect(privacy.setVisibility.mock.calls[0]?.[0]).toEqual({
+      taskId: EPIC_ID,
+      chatId: "a",
+      visibility: "private",
+    });
+  });
+
+  it("makes the bot private at once, with no dialog, when nothing under it is shared", async () => {
+    useHierarchyHost();
+    setHierarchyList([
+      botCloud("task", {}),
+      threadCloud("th1", { visibility: "private", ownVisibility: "private" }),
+    ]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("task-panel-bot-privacy-a"));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(privacy.setVisibility.mock.calls[0]?.[0]).toEqual({
+      taskId: EPIC_ID,
+      chatId: "a",
+      visibility: "private",
+    });
+  });
+
+  it("shares at once and says how many chats you made private stay private, counting a 1.x private worker", async () => {
+    useHierarchyHost();
+    privacy.setVisibility.mockImplementation(
+      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
+        options?.onSuccess?.();
+      },
+    );
+    setHierarchyList([
+      botCloud("private", {}),
+      threadCloud("th-own-private", {
+        visibility: "private",
+        ownVisibility: "private",
+      }),
+      threadCloud("th-open", { visibility: "private", ownVisibility: "task" }),
+      workerCloud("w-old", "th-open", {
+        visibility: "private",
+        ownVisibility: undefined,
+      }),
+    ]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("task-panel-bot-privacy-a"));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(privacy.setVisibility.mock.calls[0]?.[0]).toEqual({
+      taskId: EPIC_ID,
+      chatId: "a",
+      visibility: "task",
+    });
+    expect(privacy.toast).toHaveBeenCalledWith(
+      "1 thread and 1 worker you made private will stay private.",
+    );
+  });
+
+  it("shares with no toast when nothing under the bot stays private", async () => {
+    useHierarchyHost();
+    privacy.setVisibility.mockImplementation(
+      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
+        options?.onSuccess?.();
+      },
+    );
+    setHierarchyList([
+      botCloud("private", {}),
+      threadCloud("th1", { visibility: "private", ownVisibility: "task" }),
+    ]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId("task-panel-bot-privacy-a"));
+
+    expect(privacy.setVisibility).toHaveBeenCalledTimes(1);
+    expect(privacy.toast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      why: "the own row states no ownVisibility",
+      manifest: HIERARCHY_MANIFEST,
+      row: botCloud("task", { ownVisibility: undefined }),
+    },
+    {
+      why: "listCloudChats is below 1.6",
+      manifest: {
+        ...HIERARCHY_MANIFEST,
+        "epic.listCloudChats": { major: 1, minor: 5 },
+      },
+      row: botCloud("task", {}),
+    },
+    {
+      why: "setCloudChatVisibility is below 1.2",
+      manifest: {
+        ...HIERARCHY_MANIFEST,
+        "epic.setCloudChatVisibility": { major: 1, minor: 1 },
+      },
+      row: botCloud("task", {}),
+    },
+  ])("offers no privacy entry when $why", async ({ manifest, row }) => {
+    resetNegotiatedManifests();
+    recordNegotiatedHostManifest(HOST, manifest);
+    setHierarchyList([row]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "New thread",
+      "Archive",
+      "Delete",
+    ]);
+  });
+
+  it("offers no privacy entry on a list that states no sharing default (a team or unsupported task)", async () => {
+    useHierarchyHost();
+    setCloudChats([botCloud("task", {})]);
+    mountBotsList([bot("a", 20)]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toEqual([
+      "Edit bot",
+      "New thread",
+      "Archive",
+      "Delete",
+    ]);
+  });
+
+  it("offers no privacy entry on a bot owned by someone else", async () => {
+    useHierarchyHost();
+    setHierarchyList([botCloud("task", {})]);
+    mountBotsList([
+      { ...bot("a", 20), userId: "other-user", ownedByViewer: false },
+    ]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toEqual(["Edit bot", "New thread"]);
+  });
+});
+
+describe("the Private mark in the Bots panel", () => {
+  it("marks a private own bot, and a thread made private under a shared bot, when others are in the task", () => {
+    useHierarchyHost();
+    setHierarchyList([
+      botCloud("private", {}),
+      botCloud("task", {
+        identity: { taskId: EPIC_ID, chatId: "b", ownerUserId: OWNER },
+      }),
+      threadCloud("th1", {
+        threadOf: "b",
+        visibility: "private",
+        ownVisibility: "private",
+      }),
+    ]);
+    mountBotsList([bot("a", 20), bot("b", 10), thread("th1", "b", 5)]);
+
+    expect(within(botRow("a")).getByTestId("private-chat-mark")).not.toBeNull();
+    expect(within(botRow("b")).queryByTestId("private-chat-mark")).toBeNull();
+    expect(screen.getAllByTestId("private-chat-mark")).toHaveLength(2);
+  });
+
+  it("shows no mark on a task nobody else is in, or where the row states no ownVisibility", () => {
+    useHierarchyHost();
+    privacy.collaborators = 0;
+    setHierarchyList([botCloud("private", {})]);
+    mountBotsList([bot("a", 20)]);
+    expect(screen.queryByTestId("private-chat-mark")).toBeNull();
+  });
+
+  it("shows no mark on a list that states no sharing default", () => {
+    useHierarchyHost();
+    setCloudChats([botCloud("private", {})]);
+    mountBotsList([bot("a", 20)]);
+    expect(screen.queryByTestId("private-chat-mark")).toBeNull();
+  });
+
+  it("shows no mark where the row states no ownVisibility", () => {
+    useHierarchyHost();
+    setHierarchyList([botCloud("private", { ownVisibility: undefined })]);
+    mountBotsList([bot("a", 20)]);
+    expect(screen.queryByTestId("private-chat-mark")).toBeNull();
   });
 });

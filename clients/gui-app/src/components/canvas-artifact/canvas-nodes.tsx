@@ -14,10 +14,11 @@ import {
   type NodeProps,
   type OnResizeEnd,
 } from "@xyflow/react";
-import { Expand, Play, Square } from "lucide-react";
+import { Focus, Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
+import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
@@ -130,6 +131,13 @@ function CanvasPlayPins(props: {
   return props.actions.frameEvents?.renderOverlay?.(props.path, false);
 }
 
+function CanvasBoardSaving(props: {
+  readonly path: string;
+  readonly actions: CanvasNodeActions;
+}) {
+  return props.actions.frameEvents?.renderSavingPreview?.(props.path);
+}
+
 function CanvasBoardButtons({
   path,
   title,
@@ -172,15 +180,22 @@ function CanvasBoardButtons({
           <Play />
         </Button>
       )}
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={`Play ${title} fullscreen`}
-        onClick={() => actions.fullscreen(path)}
+      <TooltipWrapper
+        label="Open board"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
       >
-        <Expand />
-      </Button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={`Play ${title} fullscreen`}
+          onClick={() => actions.fullscreen(path)}
+        >
+          <Focus />
+        </Button>
+      </TooltipWrapper>
     </div>
   );
 }
@@ -286,9 +301,9 @@ function CanvasBoardNameInput({
         event.stopPropagation();
         if (event.code === "Escape") {
           cancelled.current = true;
-          event.currentTarget.blur();
+          focusCanvasAround(event.currentTarget);
         }
-        if (event.code === "Enter") event.currentTarget.blur();
+        if (event.code === "Enter") focusCanvasAround(event.currentTarget);
       }}
     />
   );
@@ -384,6 +399,9 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
           interactive={interactive}
           actions={actions}
         />
+        {interactive ? null : (
+          <CanvasBoardSaving actions={actions} path={data.path} />
+        )}
       </div>
     </div>
   );
@@ -442,7 +460,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          actions.setNoteText(data.path, text);
+          if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

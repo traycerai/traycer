@@ -9,6 +9,9 @@ import {
  * (the transcript), and the sandbox host's typed egress events (the card), so
  * a database, SSH or broker refusal reads the same as an HTTPS one.
  *
+ * A code with no row here is worded for the card by its kind, in
+ * `sandbox-egress-event-copy.ts`.
+ *
  * Each row names what the refusal is about - the secret, the host, the
  * protocol - from whatever the channel carried. A typed event carries all
  * three where the emitter knows them; an error block carries none, and its
@@ -179,9 +182,9 @@ function isKnownRefusalCode(code: string): code is SandboxEgressRefusalCode {
 }
 
 /**
- * The row for `code`, or `null` for a code this build has no copy for (a
- * worker class's own, or one from a newer host): the caller shows the code
- * and whatever the channel said, never a guessed sentence.
+ * The row for `code`, or `null` for a code with no sentence of its own (a
+ * worker class's own, or one from a newer host): the caller words it another
+ * way, never with a guessed sentence.
  */
 export function sandboxEgressRefusalCopyFor(
   code: string,

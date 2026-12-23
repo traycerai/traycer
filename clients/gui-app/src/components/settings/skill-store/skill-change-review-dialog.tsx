@@ -6,7 +6,6 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
   SKILL_ENTRY_FILE,
   parseSkillMarkdown,
@@ -36,10 +35,12 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
-  skillDisplaySourceOf,
+  skillIsCustomized,
   skillName,
   skillSourceOf,
   type ListedSkill,
+  modeOnceAccepted,
+  type NewSkillsMode,
   type SkillMode,
   type SkillPlace,
   type WaitingChange,
@@ -57,24 +58,20 @@ import { AuthorChatMark } from "./author-chat-mark";
 import {
   ACCEPTING_RESTORES,
   APPLIES_TO,
-  CUSTOMIZED_MARK,
   ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
-  acceptingFollowsNotice,
+  acceptingStopsFollowingNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
   changeFrom,
-  customizedTooltipFor,
+  customizedMark,
   sourceMark,
   whyLine,
+  type SkillMark,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
-import { changedSkillFiles } from "./skill-files";
-import {
-  isCustomizedSourcedSkill,
-  orderedWaitingChanges,
-} from "./skill-list-model";
+import { orderedWaitingChanges } from "./skill-list-model";
 import { SkillModeSelect } from "./skill-mode-select";
 import { SkillPlaceChip } from "./skill-place-chip";
 import {
@@ -98,6 +95,8 @@ export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  /** The mode new skills start on here. */
+  readonly newSkillsMode: NewSkillsMode;
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
   /** The reviewer's Accept or Decline landed. */
@@ -122,7 +121,10 @@ export function SkillChangeReviewDialog(props: {
     ordered.length === 0 ? [props.change] : [ordered[0], ...ordered.slice(1)];
   const competing = waitingChanges.length > 1;
   const environmentName = ownerEnvironmentName(props.skill.owner);
-  const changeKey = `${props.skill.skillId}:${props.change.version}`;
+  // Afresh once the shared version moves: a waiting request can be given its
+  // source's new text under the id it has.
+  const overShared = `${skillKey}:${props.skill.shared}`;
+  const changeKey = `${overShared}:${props.change.version}`;
   const body = {
     environmentId: props.environmentId,
     environmentName,
@@ -136,18 +138,25 @@ export function SkillChangeReviewDialog(props: {
   if (competing) {
     reviewBody = (
       <CompetingReview
-        key={skillKey}
+        key={overShared}
         environmentId={props.environmentId}
         environmentName={environmentName}
         skill={props.skill}
         changes={waitingChanges}
         initialVersion={props.change.version}
+        newSkillsMode={props.newSkillsMode}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
     );
   } else if (isNewSkill(props.skill)) {
-    reviewBody = <NewSkillReview key={changeKey} {...body} />;
+    reviewBody = (
+      <NewSkillReview
+        key={changeKey}
+        newSkillsMode={props.newSkillsMode}
+        {...body}
+      />
+    );
   } else {
     reviewBody = <ChangeReview key={changeKey} {...body} />;
   }
@@ -176,7 +185,6 @@ export function SkillChangeReviewDialog(props: {
         className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
         <ReviewDialogHeader
-          environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
           waitingCount={waitingChanges.length}
@@ -192,7 +200,6 @@ export function SkillChangeReviewDialog(props: {
 }
 
 function ReviewDialogHeader(props: {
-  readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly waitingCount: number;
@@ -203,10 +210,8 @@ function ReviewDialogHeader(props: {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focusClose = useCallback(() => closeButton.current?.focus(), []);
   const competing = props.waitingCount > 1;
-  const displaySource = skillDisplaySourceOf(props.skill);
-  const customized = isCustomizedSourcedSkill(props.skill);
+  const { source } = props.skill;
   const singleSource = competing ? null : sourceUpdateName(props.change);
-  const showSourceChips = competing || (singleSource !== null && customized);
   let headerLead: string;
   if (competing) {
     headerLead = `${String(props.waitingCount)} changes waiting`;
@@ -227,30 +232,11 @@ function ReviewDialogHeader(props: {
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
         </DialogTitle>
-        {displaySource !== null &&
-        (props.skill.source !== null || showSourceChips) ? (
-          <TooltipWrapper
-            label={sourceMark(displaySource).tooltip}
-            side="bottom"
-            sideOffset={undefined}
-            align="center"
-          >
-            <Badge variant="muted" className="shrink-0">
-              {sourceMark(displaySource).label}
-            </Badge>
-          </TooltipWrapper>
-        ) : null}
-        {showSourceChips && customized ? (
-          <TooltipWrapper
-            label={customizedTooltipFor(displaySource)}
-            side="bottom"
-            sideOffset={undefined}
-            align="center"
-          >
-            <Badge variant="muted" className="shrink-0">
-              {CUSTOMIZED_MARK.label}
-            </Badge>
-          </TooltipWrapper>
+        {source === null ? null : <HeaderMark mark={sourceMark(source)} />}
+        {source !== null &&
+        source.customized &&
+        (competing || singleSource !== null) ? (
+          <HeaderMark mark={customizedMark(source, props.skill.mode)} />
         ) : null}
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
@@ -263,11 +249,7 @@ function ReviewDialogHeader(props: {
             skill's review says where it applies below. */}
         {competing || isNewSkill(props.skill) ? null : (
           <span className="flex max-w-44 min-w-0 shrink overflow-hidden">
-            <RequestReach
-              environmentId={props.environmentId}
-              skill={props.skill}
-              change={props.change}
-            />
+            <RequestReach skill={props.skill} change={props.change} />
           </span>
         )}
       </div>
@@ -290,6 +272,21 @@ function ReviewDialogHeader(props: {
         </Button>
       </DialogClose>
     </div>
+  );
+}
+
+function HeaderMark(props: { readonly mark: SkillMark }): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.mark.tooltip}
+      side="bottom"
+      sideOffset={undefined}
+      align="center"
+    >
+      <Badge variant="muted" className="shrink-0">
+        {props.mark.label}
+      </Badge>
+    </TooltipWrapper>
   );
 }
 
@@ -389,6 +386,7 @@ function CompetingReview(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly initialVersion: string;
+  readonly newSkillsMode: NewSkillsMode;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -454,6 +452,7 @@ function CompetingReview(props: {
           changes={props.changes}
           reviewedChanges={reviewedChanges}
           change={activeChange}
+          newSkillsMode={props.newSkillsMode}
           writing={writing}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -507,7 +506,6 @@ function CompetingDiffReview(props: {
     beforeVersion: props.skill.shared,
     afterVersion: props.change.version,
     keepPlaces: sourceUpdateName(props.change) !== null,
-    builtInCopy: props.skill.builtIn !== null,
   });
   const activeVersion = props.change.version;
   const pair = `${props.skill.shared ?? ""}:${activeVersion}`;
@@ -523,20 +521,7 @@ function CompetingDiffReview(props: {
     setTrackedFailedKey(failedReadKey);
     if (trackedFailedKey !== null) setDrawnPair(null);
   }
-  const classification = useRemovesCopyInUse(
-    props.environmentId,
-    props.skill,
-    props.change,
-  );
   const shown = drawnPair === pair && versions.kind === "read";
-  const acceptReady = reviewClassificationReady(
-    props.skill,
-    props.change,
-    classification.removes,
-  );
-  const classificationFailed =
-    needsBuiltInClassification(props.skill, props.change) &&
-    classification.failed;
   return (
     <>
       <TabsContent
@@ -548,9 +533,6 @@ function CompetingDiffReview(props: {
             skill={props.skill}
             change={props.change}
             compared={versions.kind === "read" ? versions.change : null}
-            restoresUntouched={classification.removes}
-            classificationFailed={classificationFailed}
-            onRetryClassification={classification.retry}
           />
         </div>
         <SkillVersionComparison
@@ -575,7 +557,6 @@ function CompetingDiffReview(props: {
         change={props.change}
         writing={props.writing}
         shown={shown}
-        acceptReady={acceptReady}
         mode={null}
         onDecided={props.onDecided}
         onClose={props.onClose}
@@ -591,11 +572,14 @@ function CompetingNewSkillReview(props: {
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
+  readonly newSkillsMode: NewSkillsMode;
   readonly writing: boolean;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>("frozen");
+  const [mode, setMode] = useState<SkillMode>(() =>
+    modeOnceAccepted(props.skill, props.newSkillsMode),
+  );
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -634,7 +618,7 @@ function CompetingNewSkillReview(props: {
               change={props.change}
               inUseWhereMade={props.skill.mode === "self_evolving"}
               restores={false}
-              movesFollowsToFrozen={false}
+              stopsFollowing={false}
               personal={props.skill.owner.kind === "user"}
             />
           ) : null}
@@ -683,7 +667,6 @@ function CompetingNewSkillReview(props: {
         change={props.change}
         writing={props.writing}
         shown={shown}
-        acceptReady
         mode={mode}
         onDecided={props.onDecided}
         onClose={props.onClose}
@@ -701,7 +684,6 @@ function CompetingFooter(props: {
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly shown: boolean;
-  readonly acceptReady: boolean;
   readonly mode: SkillMode | null;
   readonly onDecided: () => void;
   readonly onClose: () => void;
@@ -713,7 +695,6 @@ function CompetingFooter(props: {
   const settle = useSkillSettle(props.environmentId, settleSkill);
   if (!props.skill.reviewer) return <MemberFooter />;
   const unavailable = !props.shown || props.writing;
-  const acceptUnavailable = unavailable || !props.acceptReady;
   const pending = settle.isPending ? settle.variables.choice : null;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
@@ -751,13 +732,12 @@ function CompetingFooter(props: {
       />
       <Button
         type="button"
-        disabled={acceptUnavailable}
+        disabled={unavailable}
         className="max-w-full min-w-0"
         onClick={() =>
           choose({
             choice: "accept",
             change: props.change,
-            frozen: props.mode === null ? null : props.mode !== "self_evolving",
             mode: props.mode,
           })
         }
@@ -771,14 +751,13 @@ function CompetingFooter(props: {
 
 function changeReviewHeadings(
   source: string | null,
-  customizedSourceUpdate: boolean,
-  traycerChanges: boolean,
+  customized: boolean,
+  sourceChanges: boolean,
 ): { readonly before: string; readonly after: string } {
   if (source === null) return REVIEW_DIFF_HEADINGS;
-  const after = source === "Traycer" ? "Traycer's" : source;
-  if (!customizedSourceUpdate) return { before: "Now", after };
-  if (traycerChanges) return { before: "Before", after: "Now" };
-  return { before: "Yours", after };
+  if (!customized) return { before: "Now", after: source };
+  if (sourceChanges) return { before: "Before", after: "Now" };
+  return { before: "Yours", after: source };
 }
 
 function changeReviewCompareContext(
@@ -787,32 +766,30 @@ function changeReviewCompareContext(
   sourceChanges: boolean,
 ): {
   readonly source: string | null;
-  readonly customizedSourceUpdate: boolean;
-  readonly toggleSource: string | null;
+  /** The repository, when its update would replace edits made here. */
+  readonly replacedBy: string | null;
+  /** That update can also be compared with the repository's own version before it. */
+  readonly canCompareSource: boolean;
   readonly effectiveSourceChanges: boolean;
   readonly beforeVersion: string | null;
   readonly headings: { readonly before: string; readonly after: string };
 } {
   const source = sourceUpdateName(change);
-  const customizedSourceUpdate =
-    source !== null && isCustomizedSourcedSkill(skill);
-  const settledMarker = skill.builtIn?.settled ?? skill.source?.settled ?? null;
-  const toggleSource =
-    customizedSourceUpdate && settledMarker !== null ? source : null;
-  const effectiveSourceChanges = toggleSource !== null && sourceChanges;
-  const beforeVersion = effectiveSourceChanges ? settledMarker : skill.shared;
-  const headings = changeReviewHeadings(
-    source,
-    customizedSourceUpdate,
-    effectiveSourceChanges,
-  );
+  const replacedBy = skillIsCustomized(skill) ? source : null;
+  const settledMarker = skill.source?.settled ?? null;
+  const canCompareSource = replacedBy !== null && settledMarker !== null;
+  const effectiveSourceChanges = canCompareSource && sourceChanges;
   return {
     source,
-    customizedSourceUpdate,
-    toggleSource,
+    replacedBy,
+    canCompareSource,
     effectiveSourceChanges,
-    beforeVersion,
-    headings,
+    beforeVersion: effectiveSourceChanges ? settledMarker : skill.shared,
+    headings: changeReviewHeadings(
+      source,
+      replacedBy !== null,
+      effectiveSourceChanges,
+    ),
   };
 }
 
@@ -828,8 +805,8 @@ function ChangeReview(props: {
   const [sourceChanges, setSourceChanges] = useState(false);
   const {
     source,
-    customizedSourceUpdate,
-    toggleSource,
+    replacedBy,
+    canCompareSource,
     effectiveSourceChanges,
     beforeVersion,
     headings,
@@ -840,7 +817,6 @@ function ChangeReview(props: {
     beforeVersion,
     afterVersion: props.change.version,
     keepPlaces: source !== null,
-    builtInCopy: props.skill.builtIn !== null,
   });
   const pair = `${beforeVersion ?? ""}:${props.change.version}:${String(effectiveSourceChanges)}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
@@ -855,20 +831,7 @@ function ChangeReview(props: {
     if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const classification = useRemovesCopyInUse(
-    props.environmentId,
-    props.skill,
-    props.change,
-  );
   const shown = drawnPair === pair && versions.kind === "read";
-  const acceptReady = reviewClassificationReady(
-    props.skill,
-    props.change,
-    classification.removes,
-  );
-  const classificationFailed =
-    needsBuiltInClassification(props.skill, props.change) &&
-    classification.failed;
   return (
     <>
       <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
@@ -876,15 +839,11 @@ function ChangeReview(props: {
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
-          restoresUntouched={classification.removes}
-          classificationFailed={classificationFailed}
-          onRetryClassification={classification.retry}
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-        {toggleSource !== null ? (
+        {canCompareSource ? (
           <SourceCompare
-            source={toggleSource}
             sourceChanges={effectiveSourceChanges}
             onChange={(next) => {
               setDrawnPair(null);
@@ -911,9 +870,8 @@ function ChangeReview(props: {
           environmentName={props.environmentName}
           skill={props.skill}
           change={props.change}
-          customizedSourceUpdate={customizedSourceUpdate}
+          replacedBy={replacedBy}
           shown={shown}
-          acceptReady={acceptReady}
           mode={null}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -925,18 +883,12 @@ function ChangeReview(props: {
   );
 }
 
+/** Where the change would apply, or for a removal the agents it takes the skill from. */
 function RequestReach(props: {
-  readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }): ReactNode {
-  const { removes } = useRemovesCopyInUse(
-    props.environmentId,
-    props.skill,
-    props.change,
-  );
-  if (removes === null) return null;
-  const places = removes
+  const places = props.change.gone
     ? (props.skill.inUse?.places ?? [])
     : props.change.places;
   const first = places.at(0);
@@ -948,104 +900,23 @@ function RequestReach(props: {
   );
 }
 
-/**
- * Whether `change` takes the copy in use here away from its agents: it
- * removes the skill, or it brings a built-in's own copy back to Traycer's
- * text, as a delete of a change made for some agents does. Such a request
- * reaches only the agents of that copy, since every other agent already has
- * Traycer's own or nothing. Null until the versions to tell it by are read,
- * and when either read fails.
- */
-interface RemovesCopyState {
-  readonly removes: boolean | null;
-  readonly failed: boolean;
-  readonly retry: () => void;
-}
-
-const NOOP = (): void => {};
-
-function useRemovesCopyInUse(
-  environmentId: string,
-  skill: ListedSkill,
-  change: WaitingChange,
-): RemovesCopyState {
-  const comparesWithTraycers = !change.gone && skill.builtIn !== null;
-  const traycers = useSkillVersionQuery(
-    environmentId,
-    skill.skillId,
-    comparesWithTraycers ? (skill.builtIn?.settled ?? null) : null,
-  );
-  const proposed = useSkillVersionQuery(
-    environmentId,
-    skill.skillId,
-    comparesWithTraycers ? change.version : null,
-  );
-  if (change.gone) return { removes: true, failed: false, retry: NOOP };
-  if (!comparesWithTraycers)
-    return { removes: false, failed: false, retry: NOOP };
-  if (traycers.isError || proposed.isError)
-    return {
-      removes: null,
-      failed: true,
-      retry: () => {
-        if (traycers.isError) void traycers.refetch();
-        if (proposed.isError) void proposed.refetch();
-      },
-    };
-  if (traycers.data === undefined || proposed.data === undefined)
-    return { removes: null, failed: false, retry: NOOP };
-  return {
-    removes: changedSkillFiles(traycers.data, proposed.data).length === 0,
-    failed: false,
-    retry: NOOP,
-  };
-}
-
-function needsBuiltInClassification(
-  skill: ListedSkill,
-  change: WaitingChange,
-): boolean {
-  return skill.builtIn !== null && isFollowsTextProposal(skill, change);
-}
-
-function reviewClassificationReady(
-  skill: ListedSkill,
-  change: WaitingChange,
-  restoresUntouched: boolean | null,
-): boolean {
-  if (!needsBuiltInClassification(skill, change)) return true;
-  return restoresUntouched !== null;
-}
-
-function isFollowsTextProposal(
+/** Accepting edits on a skill that takes its repository's updates stops that: it moves to Supervised. */
+function acceptingStopsFollowing(
   skill: ListedSkill,
   change: WaitingChange,
 ): boolean {
   return (
-    skill.mode === "follows" &&
+    skill.mode === "auto_update" &&
     sourceUpdateName(change) === null &&
     change.changes.text &&
     !change.gone
   );
 }
 
-function changeMovesFollowsToFrozen(
-  skill: ListedSkill,
-  change: WaitingChange,
-  restoresUntouched: boolean | null,
-): boolean {
-  if (!isFollowsTextProposal(skill, change)) return false;
-  if (skill.builtIn !== null) return restoresUntouched === false;
-  return true;
-}
-
 function ChangeSummary(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
-  readonly restoresUntouched: boolean | null;
-  readonly classificationFailed: boolean;
-  readonly onRetryClassification: () => void;
 }): ReactNode {
   const isSource = sourceUpdateName(props.change) !== null;
   const inUseWhereMade =
@@ -1053,11 +924,6 @@ function ChangeSummary(props: {
     !isSource &&
     props.compared !== null &&
     !movesOnly(props.compared);
-  const movesFollowsToFrozen = changeMovesFollowsToFrozen(
-    props.skill,
-    props.change,
-    props.restoresUntouched,
-  );
   return (
     <>
       {isSource ? null : (
@@ -1065,21 +931,15 @@ function ChangeSummary(props: {
           {props.change.reason}
         </p>
       )}
-      {props.classificationFailed ? (
-        <TeamReadFailed
-          message="Couldn't check whether this changes Traycer's version."
-          onRetry={props.onRetryClassification}
-        />
-      ) : null}
       {/* What a choice does, before the person makes it. Only the reviewer
-          has a choice. Source updates wait even on a skill that is not frozen:
-          they are only filed, and in use nowhere until accepted. */}
+          has a choice. Source updates wait even on a self-evolving skill: they
+          are only filed, and in use nowhere until accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
           inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
-          movesFollowsToFrozen={movesFollowsToFrozen}
+          stopsFollowing={acceptingStopsFollowing(props.skill, props.change)}
           personal={props.skill.owner.kind === "user"}
         />
       ) : null}
@@ -1089,7 +949,6 @@ function ChangeSummary(props: {
 
 /** Upstream update against this copy, or against the upstream version last settled. */
 function SourceCompare(props: {
-  readonly source: string;
   readonly sourceChanges: boolean;
   readonly onChange: (sourceChanges: boolean) => void;
 }): ReactNode {
@@ -1115,7 +974,7 @@ function SourceCompare(props: {
           if (!props.sourceChanges) props.onChange(true);
         }}
       >
-        {props.source === "Traycer" ? "Traycer's changes" : "Their changes"}
+        Their changes
       </Button>
     </div>
   );
@@ -1123,8 +982,8 @@ function SourceCompare(props: {
 
 /**
  * A new skill is read, not compared: what it says, where it would apply, and
- * the lock it keeps once accepted, Frozen unless the reviewer chooses
- * otherwise. Nobody accepts a skill they have not been shown, so Accept and
+ * the mode it has once accepted, which starts as {@link modeOnceAccepted}
+ * says. Nobody accepts a skill they have not been shown, so Accept and
  * Decline wait for its files and its `SKILL.md`.
  */
 function NewSkillReview(props: {
@@ -1132,10 +991,13 @@ function NewSkillReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly newSkillsMode: NewSkillsMode;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>("frozen");
+  const [mode, setMode] = useState<SkillMode>(() =>
+    modeOnceAccepted(props.skill, props.newSkillsMode),
+  );
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -1200,9 +1062,8 @@ function NewSkillReview(props: {
           environmentName={props.environmentName}
           skill={props.skill}
           change={props.change}
-          customizedSourceUpdate={false}
+          replacedBy={null}
           shown={shown}
-          acceptReady
           mode={mode}
           onDecided={props.onDecided}
           onClose={props.onClose}
@@ -1230,14 +1091,14 @@ function NewSkillReviewSummary(props: {
       <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
         {whyLine(props.change.reason)}
       </p>
-      {/* A new skill that waits on no lock is already in use where it was
-          made, and reaches further once accepted. */}
+      {/* A new self-evolving skill is already in use where it was made, and
+          reaches further once accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
           change={props.change}
           inUseWhereMade={props.skill.mode === "self_evolving"}
           restores={false}
-          movesFollowsToFrozen={false}
+          stopsFollowing={false}
           personal={props.skill.owner.kind === "user"}
         />
       ) : null}
@@ -1276,8 +1137,8 @@ function DecisionNotes(props: {
   readonly inUseWhereMade: boolean;
   /** Accepting it brings back a skill that was removed. */
   readonly restores: boolean;
-  /** Accepting a text change on a Follows skill moves it to Frozen. */
-  readonly movesFollowsToFrozen: boolean;
+  /** Accepting a text change on a skill that takes its source's updates moves it to Supervised. */
+  readonly stopsFollowing: boolean;
   readonly personal: boolean;
 }): ReactNode {
   return (
@@ -1292,9 +1153,9 @@ function DecisionNotes(props: {
       {props.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
-      {props.movesFollowsToFrozen ? (
+      {props.stopsFollowing ? (
         <p className="text-muted-foreground">
-          {acceptingFollowsNotice(props.personal)}
+          {acceptingStopsFollowingNotice(props.personal)}
         </p>
       ) : null}
     </>
@@ -1316,19 +1177,17 @@ function MemberFooter(): ReactNode {
  * they have not been shown, so a comparison that cannot be drawn leaves both
  * off. Ordinary single-change reviews get a quiet left-aligned "Review with an
  * agent" button; customized source updates get `Keep yours`, `Merge with an
- * agent`, and `Take Traycer's` / `Take theirs`.
+ * agent`, and `Take theirs`.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** True for a source update on a customized sourced skill. */
-  readonly customizedSourceUpdate: boolean;
+  /** The repository whose update would replace edits made here; null for any other change. */
+  readonly replacedBy: string | null;
   /** The change is on screen: compared and drawn, or for a new skill, read. */
   readonly shown: boolean;
-  /** Extra readiness required before Accept (Decline remains available once shown). */
-  readonly acceptReady: boolean;
   /** The setting Accept leaves the skill with; null keeps the one it has. */
   readonly mode: SkillMode | null;
   readonly onDecided: () => void;
@@ -1337,7 +1196,6 @@ function ReviewerFooter(props: {
   const settle = useSkillSettle(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
-  const acceptUnavailable = unavailable || !props.acceptReady;
   const choose = (settlement: SkillSettlement): void => {
     settle.mutate(settlement, {
       onSuccess: (result) => {
@@ -1347,8 +1205,7 @@ function ReviewerFooter(props: {
     });
   };
   const pending = settle.isPending ? settle.variables.choice : null;
-  const source = sourceUpdateName(props.change);
-  const takeLabel = source === "Traycer" ? "Take Traycer's" : "Take theirs";
+  const { replacedBy } = props;
   const singleReviewPrompt = reviewSelectedWaitingPrompt(
     props.environmentName,
     [{ skill: props.skill, changes: [props.change] }],
@@ -1356,7 +1213,7 @@ function ReviewerFooter(props: {
 
   return (
     <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
-      {props.customizedSourceUpdate ? null : (
+      {replacedBy !== null ? null : (
         <AgentReviewAction
           label="Review with an agent"
           request={singleReviewPrompt}
@@ -1368,7 +1225,7 @@ function ReviewerFooter(props: {
         />
       )}
       <TooltipWrapper
-        label={props.customizedSourceUpdate ? "Keeps yours." : null}
+        label={replacedBy !== null ? "Keeps yours." : null}
         side="top"
         sideOffset={undefined}
         align="center"
@@ -1380,13 +1237,13 @@ function ReviewerFooter(props: {
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
-          {props.customizedSourceUpdate ? "Keep yours" : "Decline"}
+          {replacedBy !== null ? "Keep yours" : "Decline"}
         </Button>
       </TooltipWrapper>
-      {props.customizedSourceUpdate ? (
+      {replacedBy !== null ? (
         <AgentReviewAction
           label="Merge with an agent"
-          request={mergeRequest(props.skill, props.change)}
+          request={mergeRequest(props.change.name, replacedBy)}
           variant="outline"
           quiet={false}
           disabled={unavailable}
@@ -1396,8 +1253,8 @@ function ReviewerFooter(props: {
       ) : null}
       <TooltipWrapper
         label={
-          props.customizedSourceUpdate
-            ? `Replaces yours with ${possessive(source ?? "Traycer")}.`
+          replacedBy !== null
+            ? `Replaces yours with ${possessive(replacedBy)}.`
             : null
         }
         side="top"
@@ -1406,19 +1263,17 @@ function ReviewerFooter(props: {
       >
         <Button
           type="button"
-          disabled={acceptUnavailable}
+          disabled={unavailable}
           onClick={() =>
             choose({
               choice: "accept",
               change: props.change,
-              frozen:
-                props.mode === null ? null : props.mode !== "self_evolving",
               mode: props.mode,
             })
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {props.customizedSourceUpdate ? takeLabel : "Accept"}
+          {replacedBy !== null ? "Take theirs" : "Accept"}
         </Button>
       </TooltipWrapper>
     </DialogFooter>
@@ -1426,19 +1281,13 @@ function ReviewerFooter(props: {
 }
 
 /**
- * The request "Merge with an agent" writes into a new chat for Traycer's
- * update to `skill`: the built-in itself as its owner changed it, or a copy
- * made from it under another name. Uses `change.name` (the shared version's
- * name that Traycer's update is filed over), because the Personal computer and
+ * The request "Merge with an agent" writes into a new chat for a repository's
+ * update to a skill edited here. `name` is the change's own, the shared
+ * version's name the update is filed over, because the Personal computer and
  * the reviewable list name the skill by its shared version even when this
  * environment holds an unapproved local rename.
  */
-function mergeRequest(skill: ListedSkill, change: WaitingChange): string {
-  const name = change.name;
-  const publisher = sourceUpdateName(change) ?? "Traycer";
-  if (publisher === "Traycer" && skill.followsBuiltIn !== null) {
-    return `Traycer updated ${skill.followsBuiltIn}, which ${name} was made from. Merge Traycer's update into ${name} and show me the result before you save it.`;
-  }
+function mergeRequest(name: string, publisher: string): string {
   return `${publisher} updated ${name}, which we changed. Merge ${possessive(publisher)} update into ours and show me the result before you save it.`;
 }
 

@@ -41,7 +41,7 @@ const list = vi.hoisted(() => ({
   current: undefined as SandboxListResponse | undefined,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data: list.current }),
+  useSandboxRows: () => ({ data: list.current?.sandboxes }),
 }));
 
 // The cost view's answer, whose rows' rates set the credits poll.

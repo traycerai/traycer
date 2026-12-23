@@ -61,6 +61,7 @@ export type SettingsSectionId =
   | "machine-setup"
   | "notifications"
   | "permissions"
+  | "message-review"
   | "agents"
   | "fallback"
   | "keybindings"
@@ -378,6 +379,12 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: KeyRound,
     group: "personal",
   },
+  {
+    id: "message-review",
+    label: "Message review",
+    icon: MessageSquareDot,
+    group: "personal",
+  },
   // The selection guide agents read to pick a harness, model and effort.
   // The section `id` (and its `/settings/agents` route) is an internal
   // identifier on the compatibility boundary and stays put.
@@ -387,9 +394,6 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Bot,
     group: "personal",
   },
-  // "Model routing" and not "Route automatically" - the section is the whole
-  // subject, and "Route automatically" is the master toggle INSIDE it, so using
-  // the same words for both would make the rail row read as a switch.
   {
     id: "fallback",
     label: "Model routing",

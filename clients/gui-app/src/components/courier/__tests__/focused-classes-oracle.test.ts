@@ -1269,6 +1269,14 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       reason: "Private connector reason",
       dismissed,
     });
+    const deferredTriggerProposal = (state: "waiting" | "dismissed") => ({
+      catalogueId: "sentry",
+      scopeKey: "project:checkout-web",
+      eventKind: "issue.created",
+      filters: { levels: ["fatal"] },
+      reason: "Private deferred reason",
+      state,
+    });
     const setupProposal = {
       versionId: "00000000-0000-4000-8000-000000000001",
       environmentId: "environment-1",
@@ -1314,6 +1322,11 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("raw-trigger", "traycer_propose_trigger", {}),
         call("trigger", "traycer_propose_trigger", {
           triggerProposal: triggerProposal(nested),
+        }),
+        call("deferred", "traycer_propose_trigger", {
+          deferredTriggerProposal: deferredTriggerProposal(
+            nested ? "dismissed" : "waiting",
+          ),
         }),
         call("connector", "traycer_propose_connector", {
           connectorProposal: connectorProposal(!nested),
@@ -1404,15 +1417,54 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     const expected = [
       "trigger-top",
+      "deferred-top",
       "connector-top",
       "setup-top",
       "mixed-top",
       "sandbox-top",
       "trigger-nested",
+      "deferred-nested",
       "connector-nested",
       "setup-nested",
       "sandbox-nested",
     ];
+    const view = renderHook(
+      (props: RenderedMessagesInput) =>
+        useRenderedMessages(props, DISPLAY_CONTEXT),
+      { initialProps: input },
+    );
+    function deferredState() {
+      return view.result.current.flatMap((row) =>
+        row.role === "assistant"
+          ? row.segments.flatMap((segment) =>
+              segment.kind === "tool" && segment.id === "deferred-top"
+                ? [segment.deferredTriggerProposal?.state]
+                : [],
+            )
+          : [],
+      );
+    }
+    expect(deferredState()).toEqual(["waiting"]);
+    if (assistant.role !== "assistant") throw new Error("missing assistant");
+    const settled = {
+      ...assistant,
+      blocks: assistant.blocks.map((block) =>
+        block.type === "tool_call" &&
+        block.blockId === "deferred-top" &&
+        block.deferredTriggerProposal !== undefined
+          ? {
+              ...block,
+              deferredTriggerProposal: {
+                ...block.deferredTriggerProposal,
+                state: "disconnected" as const,
+              },
+            }
+          : block,
+      ),
+    };
+    view.rerender({ ...input, messages: [messages[0], settled] });
+    expect(deferredState()).toEqual(["disconnected"]);
+    view.unmount();
     const appRow = renderTurn(input);
     expect(appRow.segments.map((segment) => segment.id)).toEqual(expected);
     const descriptors = projectTranscriptRows({
@@ -1422,7 +1474,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(9);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(10);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1446,8 +1498,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         51,
         51,
+        51,
         null,
         51,
+        57,
         57,
         57,
         null,
@@ -1484,6 +1538,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(serialized).not.toContain("PRIVATE-");
     expect(serialized).not.toContain("Private connector reason");
     expect(serialized).not.toContain("Private trigger reason");
+    expect(serialized).not.toContain("Private deferred reason");
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

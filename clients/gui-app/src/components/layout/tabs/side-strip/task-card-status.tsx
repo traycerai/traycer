@@ -188,6 +188,7 @@ function TaskCardDialogs(props: {
     <TabSessionScope snapshot={snapshot}>
       {target.dialog === "dashboard" ? (
         <TaskDashboardMenuDialog
+          viewTabId={target.tabId}
           epicId={target.epicId}
           open
           onOpenChange={onOpenChange}

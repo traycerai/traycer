@@ -1,42 +1,21 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import type { OpenLink } from "@/lib/links/open-link";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
-import type { EnvironmentTransportRequest } from "@traycer-clients/shared/environment/environment-cloud";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
-import { authRecordRegistry } from "@traycer/protocol/auth/registry";
-import { loadRecord } from "@traycer/protocol/framework";
-import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import {
-  LAUNCH_PATH,
-  WIRE_LAUNCH_NONCE,
-  WIRE_PHASE_ID,
-  mountConnectorReturns,
-  wireEnvelope,
-  wireJson,
-  type ConnectorRuntimeFixture,
-} from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  GITHUB_AUTHORIZE_URL,
-  GITHUB_AWAITING_RESULT,
-  GITHUB_CAPABILITY_HEADER,
-  githubAccount,
-  githubConnectedResult,
-  githubRow,
-  githubSelection,
-} from "@/components/settings/environment/__tests__/environment-connectors-support";
+  BRANCH_COMMIT,
+  BRANCH_SCAN_SOURCE,
+  openAddSkillDialog,
+  submitRepoInput,
+} from "./skill-repository-import-test-support";
 import {
   SkillStoreShell,
-  SIGNED_IN_USER,
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
@@ -61,25 +40,11 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillMode,
   type SkillSourceRef,
 } from "./skill-store-test-support";
 
-const linkOpen = vi.hoisted(() => ({
-  openLink: vi.fn<OpenLink>(() => Promise.resolve()),
-}));
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
-
-// The spinner has no accessible name; a marker lets the cases see which control shows it.
-vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/components/ui/agent-spinning-dots")
-  >()),
-  MutedAgentSpinner: () => <span data-testid="pending-spinner" />,
-}));
-
-vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => linkOpen.openLink,
-}));
 
 vi.mock(
   "@/components/settings/host-scope/use-host-scope",
@@ -105,7 +70,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 beforeEach(() => {
   __resetTabNavigationControllerForTesting();
-  linkOpen.openLink.mockClear();
   personalHost.hosts = [];
   window.localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -118,18 +82,7 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
 });
 
-const BRANCH_COMMIT = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
 const PINNED_COMMIT = "1234567890abcdef1234567890abcdef12345678";
-
-const BRANCH_SCAN_SOURCE = {
-  label: "acme/skills",
-  owner: "acme",
-  repo: "skills",
-  refKind: "branch" as const,
-  ref: "main",
-  commitSha: BRANCH_COMMIT,
-  subpath: "",
-};
 
 const PINNED_SCAN_SOURCE = {
   label: "acme/skills",
@@ -167,14 +120,13 @@ function importedSkill(fields: {
   readonly skillId: string;
   readonly name: string;
   readonly version: string;
-  readonly mode: "follows" | "self_evolving" | "frozen";
+  readonly mode: SkillMode;
   readonly customized: boolean;
   readonly source: SkillSourceRef;
   readonly waiting: ListedSkill["waiting"];
 }): ListedSkill {
   return listedSkill({
     skillId: fields.skillId,
-    frozen: fields.mode !== "self_evolving",
     mode: fields.mode,
     customized: fields.customized,
     source: fields.source,
@@ -263,26 +215,6 @@ function skillAt(index: number) {
   };
 }
 
-async function openAddSkillDialog(user: UserEvent): Promise<HTMLElement> {
-  const button = await screen.findByRole("button", { name: "Add skill" });
-  await waitFor(() => {
-    expect(button.hasAttribute("disabled")).toBe(false);
-  });
-  await user.click(button);
-  return screen.findByRole("dialog", { name: "Add skill" });
-}
-
-async function submitRepoInput(
-  user: UserEvent,
-  dialog: HTMLElement,
-  value: string,
-): Promise<void> {
-  const input = within(dialog).getByLabelText("From a repository");
-  await user.clear(input);
-  await user.type(input, value);
-  await user.click(within(dialog).getByRole("button", { name: "Find skills" }));
-}
-
 describe("Add skill from a repository", () => {
   it("renders the or divider, repository input placeholder, and Find skills button", async () => {
     const shell = new SkillStoreShell();
@@ -307,7 +239,7 @@ describe("Add skill from a repository", () => {
 
   it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to and Changes, and highlights all imported rows", async () => {
     const shell = new SkillStoreShell();
-    shell.newSkillsFrozen = true;
+    shell.newSkillsMode = "supervised";
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
@@ -350,7 +282,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-deploy",
           name: "deploy-checks",
           version: "imp-deploy-v1",
-          mode: "follows",
+          mode: "auto_update",
           customized: false,
           source: branchSkillSource("imp-deploy-v1"),
           waiting: [],
@@ -359,7 +291,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-pr",
           name: "pr-checklist",
           version: "imp-pr-v1",
-          mode: "follows",
+          mode: "auto_update",
           customized: false,
           source: branchSkillSource("imp-pr-v1"),
           waiting: [],
@@ -419,14 +351,16 @@ describe("Add skill from a repository", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByText("Everywhere")).toBeNull();
 
-    // Changes presets from newSkillsFrozen (Frozen) and offers all 3 modes for a branch source.
+    // Changes presets to how new skills start here, and offers all four modes for a branch source.
     const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Frozen");
+    expect(modeValue(changes)).toBe("Supervised");
     await user.click(changes);
     expect(
       await screen.findByRole("option", { name: /^Follows acme\/skills/ }),
     ).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(4);
     expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.click(
       screen.getByRole("option", { name: /^Follows acme\/skills/ }),
@@ -455,7 +389,7 @@ describe("Add skill from a repository", () => {
       },
       skillNames: ["deploy-checks", "pr-checklist"],
       appliesTo: { kind: "environment" },
-      mode: "follows",
+      mode: "auto_update",
     });
     expect(useJustAddedSkillStore.getState().skillIds).toEqual(
       new Set(["imp-deploy", "imp-pr"]),
@@ -470,9 +404,8 @@ describe("Add skill from a repository", () => {
     ).toBe(true);
   });
 
-  it("shows the pinned commit note and restricts Changes to 2 modes in both the import dialog and the opened skill", async () => {
+  it("shows the pinned commit note, starts a pinned import Frozen, and never offers it Follows, in the import dialog or the opened skill", async () => {
     const shell = new SkillStoreShell();
-    shell.newSkillsFrozen = false;
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
@@ -494,7 +427,7 @@ describe("Add skill from a repository", () => {
           skillId: "imp-pinned",
           name: "pinned-lint",
           version: "imp-pinned-v1",
-          mode: "self_evolving",
+          mode: "frozen",
           customized: false,
           source: pinnedSkillSource("imp-pinned-v1"),
           waiting: [],
@@ -534,11 +467,12 @@ describe("Add skill from a repository", () => {
       ),
     ).toBeTruthy();
     const importChanges = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(importChanges)).toBe("Self-evolving");
+    expect(modeValue(importChanges)).toBe("Frozen");
     await user.click(importChanges);
-    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
     expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
     await user.keyboard("{Escape}");
 
@@ -546,6 +480,9 @@ describe("Add skill from a repository", () => {
       within(dialog).getByRole("button", { name: "Import 1 skill" }),
     );
     await findNotice("Imported 1 skill.");
+    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+      mode: "frozen",
+    });
 
     await user.click(await findListRow("pinned-lint"));
     const skillDialog = await screen.findByRole("dialog", {
@@ -553,142 +490,84 @@ describe("Add skill from a repository", () => {
     });
     const detailChanges = modeSelectOf(skillDialog);
     await user.click(detailChanges);
-    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByRole("option", { name: /^Follows/ })).toBeNull();
   });
 
-  it("shows Connect GitHub for an admin on an unreadable private repository and omits it for a member", async () => {
-    const adminShell = new SkillStoreShell();
-    adminShell.onRepositoryScan = () =>
-      answered({
-        outcome: "unreadable",
-        owner: "acme",
-        repo: "private-skills",
-        canConnect: true,
+  it.each([
+    {
+      taken: "from a branch",
+      source: BRANCH_SCAN_SOURCE,
+      shown: "Supervised",
+      sent: "supervised",
+    },
+    {
+      taken: "at a commit",
+      source: PINNED_SCAN_SOURCE,
+      shown: "Frozen",
+      sent: "frozen",
+    },
+  ] as const)(
+    "locks Changes to $shown with member tooltip and says Sent for approval when a member imports a skill $taken where new skills start Supervised",
+    async ({ source, shown, sent }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = false;
+      shell.newSkillsMode = "supervised";
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source,
+          truncated: false,
+          skills: [
+            {
+              name: "member-import",
+              description: "Proposed by a member.",
+              path: "skills/member-import",
+              alreadyHere: false,
+              reserved: false,
+            },
+          ],
+        });
+      shell.onRepositoryImport = () =>
+        answered({
+          outcome: "imported",
+          skills: [
+            {
+              skillId: "imp-waiting",
+              name: "member-import",
+              version: "imp-waiting-v1",
+              status: "waiting",
+            },
+          ],
+          skipped: [],
+        });
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, "acme/skills");
+      await within(dialog).findByText("member-import");
+
+      const changes = labeledModeSelectOf(dialog, "Changes");
+      expect(modeValue(changes)).toBe(shown);
+      expect(changes.hasAttribute("disabled")).toBe(true);
+      const tip = modeTooltipTriggerOf(changes);
+      if (tip === null) {
+        throw new Error("Expected member-only tooltip trigger on Changes.");
+      }
+      expect(await tooltipOf(tip)).toBe("Only admins change this.");
+
+      await user.click(
+        within(dialog).getByRole("button", { name: "Import 1 skill" }),
+      );
+
+      await findNotice("Sent for approval");
+      expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+        mode: sent,
       });
-    const { harness } = mountSkillsPage(adminShell, "team", "admin");
-    bindSkillViewer(harness);
-    harness.cloudResponses.set(
-      `GET /api/v3/environments/${adminShell.environmentId}/connector-services`,
-      () => ({
-        status: 200,
-        text: JSON.stringify({ connectors: [githubRow([], false)] }),
-      }),
-    );
-    const user = userEvent.setup();
-    const adminDialog = await openAddSkillDialog(user);
-
-    await submitRepoInput(user, adminDialog, "acme/private-skills");
-
-    expect(
-      await within(adminDialog).findByText(
-        "Traycer can't see this repository. If it is private, connect it.",
-      ),
-    ).toBeTruthy();
-    expect(
-      await within(adminDialog).findByRole("button", {
-        name: "Connect GitHub",
-      }),
-    ).toBeTruthy();
-    expect(linkOpen.openLink).not.toHaveBeenCalled();
-
-    unmountSkillsPage();
-
-    const memberShell = new SkillStoreShell();
-    memberShell.reviewer = false;
-    memberShell.onRepositoryScan = () =>
-      answered({
-        outcome: "unreadable",
-        owner: "acme",
-        repo: "private-skills",
-        canConnect: false,
-      });
-    const { harness: memberHarness } = mountSkillsPage(
-      memberShell,
-      "team",
-      "editor",
-    );
-    const memberDialog = await openAddSkillDialog(user);
-
-    await submitRepoInput(user, memberDialog, "acme/private-skills");
-
-    expect(
-      await within(memberDialog).findByText(
-        "Traycer can't see this repository. If it is private, ask an admin to connect it.",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(memberDialog).queryByRole("button", { name: "Connect GitHub" }),
-    ).toBeNull();
-    expect(
-      memberHarness.cloudRequests.filter((request) => {
-        const path = new URL(request.url).pathname;
-        return (
-          path.endsWith("/connector-services") ||
-          path.includes("/connector-returns/")
-        );
-      }),
-    ).toEqual([]);
-  });
-
-  it("locks Changes to Frozen with member tooltip and says Sent for approval when a member imports under Frozen", async () => {
-    const shell = new SkillStoreShell();
-    shell.reviewer = false;
-    shell.newSkillsFrozen = true;
-    shell.onRepositoryScan = () =>
-      answered({
-        outcome: "ok",
-        source: BRANCH_SCAN_SOURCE,
-        truncated: false,
-        skills: [
-          {
-            name: "member-import",
-            description: "Proposed by a member.",
-            path: "skills/member-import",
-            alreadyHere: false,
-            reserved: false,
-          },
-        ],
-      });
-    shell.onRepositoryImport = () =>
-      answered({
-        outcome: "imported",
-        skills: [
-          {
-            skillId: "imp-waiting",
-            name: "member-import",
-            version: "imp-waiting-v1",
-            status: "waiting",
-          },
-        ],
-        skipped: [],
-      });
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await openAddSkillDialog(user);
-
-    await submitRepoInput(user, dialog, "acme/skills");
-    await within(dialog).findByText("member-import");
-
-    const changes = labeledModeSelectOf(dialog, "Changes");
-    expect(modeValue(changes)).toBe("Frozen");
-    expect(changes.hasAttribute("disabled")).toBe(true);
-    const tip = modeTooltipTriggerOf(changes);
-    if (tip === null) {
-      throw new Error("Expected member-only tooltip trigger on Changes.");
-    }
-    expect(await tooltipOf(tip)).toBe("Only admins change this.");
-
-    await user.click(
-      within(dialog).getByRole("button", { name: "Import 1 skill" }),
-    );
-
-    await findNotice("Sent for approval");
-    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
-      mode: "frozen",
-    });
-    expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
-  });
+      expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
+    },
+  );
 
   it("keeps the scanned repository when a file read that began before Find skills ends after it", async () => {
     const shell = new SkillStoreShell();
@@ -815,6 +694,66 @@ describe("Add skill from a repository", () => {
 
     expect(await within(dialog).findByText(message)).toBeTruthy();
   });
+
+  it.each([
+    {
+      answer: "why it could not read the repository",
+      body: {
+        code: "skill_repository_ref_not_found",
+        error: "There is no branch or tag mian in acme/skills.",
+      },
+      status: 400,
+      shown: "There is no branch or tag mian in acme/skills.",
+    },
+    {
+      answer: "a failure of its own",
+      body: { code: "internal_error", error: "Internal server error" },
+      status: 500,
+      shown: "Couldn't read this repository. Try again in a moment.",
+    },
+  ])(
+    "says what a person can use when the server answers a search with $answer",
+    async ({ body, status, shown }) => {
+      const shell = new SkillStoreShell();
+      shell.onRepositoryScan = () => ({ status, body });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, "acme/skills");
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        shown,
+      );
+    },
+  );
+
+  it("says why the repository could not be read when an import fails", async () => {
+    const cause = "GitHub is limiting requests. Try again later.";
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: [skillAt(0)],
+      });
+    shell.onRepositoryImport = () => ({
+      status: 400,
+      body: { code: "skill_repository_rate_limited", error: cause },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Import 1 skill" }),
+    );
+
+    const notice = await findNotice("Couldn't import these skills.");
+    expect(within(notice).getByText(cause)).toBeTruthy();
+  });
 });
 
 describe("imported skill mode transitions and history restore confirmations", () => {
@@ -823,7 +762,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       skillId: "imp-custom",
       name: "custom-deploy",
       version: "ours-v2",
-      mode: "frozen",
+      mode: "supervised",
       customized: true,
       source: branchSkillSource("src-v1"),
       waiting: [],
@@ -832,7 +771,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       skillId: "imp-clean",
       name: "clean-deploy",
       version: "src-v1",
-      mode: "frozen",
+      mode: "supervised",
       customized: false,
       source: branchSkillSource("src-v1"),
       waiting: [],
@@ -853,13 +792,13 @@ describe("imported skill mode transitions and history restore confirmations", ()
       const skillId = String(operation.skillId);
       shell.skills = shell.skills.map((skill) =>
         skill.skillId === skillId
-          ? { ...skill, mode: "follows", customized: false }
+          ? { ...skill, mode: "auto_update", customized: false }
           : skill,
       );
       return answered({
         outcome: "mode_set",
         skillId,
-        mode: "follows",
+        mode: "auto_update",
         resetFromCustomized: skillId === "imp-custom",
         held: [],
         released: [],
@@ -909,7 +848,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       {
         kind: "set_mode",
         skillId: "imp-custom",
-        mode: "follows",
+        mode: "auto_update",
         reason: "Switched to Follows acme/skills",
       },
     ]);
@@ -933,17 +872,17 @@ describe("imported skill mode transitions and history restore confirmations", ()
     expect(shell.writes()[1]).toEqual({
       kind: "set_mode",
       skillId: "imp-clean",
-      mode: "follows",
+      mode: "auto_update",
       reason: "Switched to Follows acme/skills",
     });
   });
 
-  it("asks Restore this version? before restoring a customized history version onto a Follows skill", async () => {
+  it("asks Restore this version? before restoring a customized history version onto a following skill", async () => {
     const skill = importedSkill({
       skillId: "imp-history",
       name: "deploy-flow",
       version: "src-v2",
-      mode: "follows",
+      mode: "auto_update",
       customized: false,
       source: branchSkillSource("src-v2"),
       waiting: [],
@@ -1000,7 +939,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     });
     expect(
       within(confirm).getByText(
-        "Agents will use these edits again, and this skill will move to Frozen so future changes wait for approval.",
+        "Agents will use these edits again, and this skill will move to Supervised so future changes wait for approval.",
       ),
     ).toBeTruthy();
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -1026,13 +965,13 @@ describe("imported skill mode transitions and history restore confirmations", ()
     ]);
   });
 
-  it("restores a reach-only (customized: false) History version onto a Follows skill without moves-to-Frozen confirmation", async () => {
+  it("restores a reach-only (customized: false) History version onto a following skill without moves-to-Supervised confirmation", async () => {
     reachPersonalComputer();
     const skill = importedSkill({
       skillId: "imp-reach-history",
       name: "deploy-flow",
       version: "src-v2",
-      mode: "follows",
+      mode: "auto_update",
       customized: false,
       source: branchSkillSource("src-v2"),
       waiting: [],
@@ -1105,64 +1044,150 @@ describe("imported skill mode transitions and history restore confirmations", ()
 });
 
 describe("SkillChangeReviewDialog for repository updates and competing changes", () => {
-  it("shows 2 choices (Decline, Accept) and no compare toggle for an uncustomized source update", async () => {
-    reachPersonalComputer();
-    const update = waitingChange({
-      version: "upstream-v2",
-      name: "deploy-checks",
-      by: bySource("acme/skills"),
-      reason: "",
-      at: minutesAgo(15),
-      sourceCommitSha: "fedcba9876543210fedcba9876543210fedcba98",
-    });
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      importedSkill({
-        skillId: "imp-clean",
+  it.each(["supervised", "self_evolving"] as const)(
+    "shows 2 choices (Decline, Accept) and no compare toggle for an uncustomized source update on a %s skill, and takes it in one step",
+    async (mode) => {
+      reachPersonalComputer();
+      const update = waitingChange({
+        version: "upstream-v2",
         name: "deploy-checks",
-        version: "src-v1",
-        mode: "frozen",
-        customized: false,
-        source: branchSkillSource("src-v1"),
-        waiting: [update],
-      }),
-    ];
-    shell.addVersion(
-      "src-v1",
-      { "SKILL.md": "old upstream line\n" },
-      { name: "deploy-checks" },
-    );
-    shell.addVersion(
-      "upstream-v2",
-      { "SKILL.md": "new upstream line\n" },
-      { name: "deploy-checks" },
-    );
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const strip = await screen.findByRole("region", { name: "Needs approval" });
-    await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
-    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
-
-    expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["old upstream line"],
-        added: ["new upstream line"],
+        by: bySource("acme/skills"),
+        reason: "",
+        at: minutesAgo(15),
+        sourceCommitSha: "fedcba9876543210fedcba9876543210fedcba98",
       });
-    });
-    expect(
-      within(review).getByRole("button", { name: "Decline" }),
-    ).toBeTruthy();
-    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(within(review).queryByRole("group", { name: "Compare" })).toBeNull();
-    expect(
-      within(review).queryByRole("button", { name: "Merge with an agent" }),
-    ).toBeNull();
-    expect(
-      within(review).queryByRole("button", { name: "Take theirs" }),
-    ).toBeNull();
-  });
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-clean",
+          name: "deploy-checks",
+          version: "src-v1",
+          mode,
+          customized: false,
+          source: branchSkillSource("src-v1"),
+          waiting: [update],
+        }),
+      ];
+      shell.addVersion(
+        "src-v1",
+        { "SKILL.md": "old upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      shell.addVersion(
+        "upstream-v2",
+        { "SKILL.md": "new upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
+      const review = await screen.findByRole("dialog", {
+        name: "deploy-checks",
+      });
+
+      expect(within(review).getByText(/Update from acme\/skills/)).toBeTruthy();
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["old upstream line"],
+          added: ["new upstream line"],
+        });
+      });
+      expect(
+        within(review).getByRole("button", { name: "Decline" }),
+      ).toBeTruthy();
+      expect(
+        within(review).getByRole("button", { name: "Accept" }),
+      ).toBeTruthy();
+      expect(
+        within(review).queryByRole("group", { name: "Compare" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Merge with an agent" }),
+      ).toBeNull();
+      expect(
+        within(review).queryByRole("button", { name: "Take theirs" }),
+      ).toBeNull();
+      // The update is not in use anywhere until it is taken.
+      expect(within(review).queryByText(/Already in use/)).toBeNull();
+
+      const accept = within(review).getByRole("button", { name: "Accept" });
+      await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
+      await user.click(accept);
+      await waitFor(() => {
+        expect(shell.writes()).toEqual([
+          {
+            kind: "reconcile",
+            skillId: "imp-clean",
+            base: "src-v1",
+            replaced: ["upstream-v2"],
+            result: { version: "upstream-v2" },
+            reason: "Accepted",
+            mode: null,
+          },
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    { mode: "auto_update", warns: true },
+    { mode: "supervised", warns: false },
+  ] as const)(
+    "tells the reviewer that accepting a bot's change moves the skill to Supervised only on a skill that is $mode",
+    async ({ mode, warns }) => {
+      const change = waitingChange({
+        version: "agent-v2",
+        name: "deploy-checks",
+        by: byBot("Scribe"),
+        changes: { text: true, places: false },
+      });
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        importedSkill({
+          skillId: "imp-clean",
+          name: "deploy-checks",
+          version: "src-v1",
+          mode,
+          customized: false,
+          source: branchSkillSource("src-v1"),
+          waiting: [change],
+        }),
+      ];
+      shell.addVersion(
+        "src-v1",
+        { "SKILL.md": "upstream line\n" },
+        { name: "deploy-checks" },
+      );
+      shell.addVersion(
+        "agent-v2",
+        { "SKILL.md": "agent line\n" },
+        { name: "deploy-checks" },
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const strip = await screen.findByRole("region", {
+        name: "Needs approval",
+      });
+      await user.click(needsApprovalRowButton(strip, "deploy-checks", false));
+      const review = await screen.findByRole("dialog", {
+        name: "deploy-checks",
+      });
+      await waitFor(() => {
+        expect(diffLines().added).toEqual(["agent line"]);
+      });
+
+      expect(
+        within(review).queryByText(
+          "Accepting moves this skill to Supervised so future changes wait for approval.",
+        ) !== null,
+      ).toBe(warns);
+    },
+  );
 
   it("shows 3 choices and the Against yours / Their changes toggle for a customized source update", async () => {
     reachPersonalComputer();
@@ -1179,7 +1204,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [update],
@@ -1285,7 +1310,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [update],
@@ -1338,7 +1363,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-competing",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: branchSkillSource("settled-v0"),
         waiting: [agentProposal, upstreamUpdate],
@@ -1450,7 +1475,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         skillId: "imp-pinned-custom",
         name: "deploy-checks",
         version: "ours-v1",
-        mode: "frozen",
+        mode: "supervised",
         customized: true,
         source: pinnedSkillSource("settled-v0"),
         waiting: [scribeProposal, reviewerProposal],
@@ -1483,561 +1508,3 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     );
   });
 });
-
-describe("Connect GitHub from an unreadable private repository", () => {
-  const PRIVATE = "acme/private-skills";
-  const PRIVATE_SCAN = {
-    outcome: "unreadable",
-    owner: "acme",
-    repo: "private-skills",
-    canConnect: true,
-  } as const;
-  const FOUND_SCAN = {
-    outcome: "ok",
-    source: BRANCH_SCAN_SOURCE,
-    truncated: false,
-    skills: [
-      {
-        name: "private-skill",
-        description: "A skill from the private repository.",
-        path: "skills/private-skill",
-        alreadyHere: false,
-        reserved: false,
-      },
-    ],
-  } as const;
-  const RECEIPT = "A".repeat(43);
-  const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
-  const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
-
-  type Redemption = "connected" | "awaiting";
-
-  interface PrivateImport {
-    readonly user: UserEvent;
-    readonly dialog: HTMLElement;
-    readonly harness: TeamPageHarness;
-    readonly runtime: ConnectorRuntimeFixture;
-    readonly scans: () => number;
-    readonly attemptId: () => string;
-    /** Presses Connect GitHub and waits for the one launch the app opens. */
-    readonly press: () => Promise<void>;
-    /** The wire requests since `from`, as "METHOD route" in the order they were sent. */
-    readonly steps: (from: number) => string[];
-    readonly requests: (
-      from: number,
-      method: string,
-      route: string,
-    ) => readonly EnvironmentTransportRequest[];
-    /** Hands the system browser's receipt to the app; false when no attempt owns it. */
-    readonly deliver: () => boolean;
-    readonly setAccounts: (accounts: GithubConnectorAccount[]) => void;
-    readonly redeem: (result: Redemption) => void;
-  }
-
-  function bodyOf(value: unknown): Record<string, unknown> {
-    return typeof value === "object" && value !== null
-      ? Object.fromEntries(Object.entries(value))
-      : {};
-  }
-
-  function only<T>(items: readonly T[]): T {
-    const [item] = items;
-    if (items.length !== 1 || item === undefined) {
-      throw new Error(`Expected one request, saw ${String(items.length)}.`);
-    }
-    return item;
-  }
-
-  function headerOf(
-    request: EnvironmentTransportRequest,
-    name: string,
-  ): string | undefined {
-    return Object.entries(request.headers).find(
-      ([key]) => key.toLowerCase() === name,
-    )?.[1];
-  }
-
-  /**
-   * The Add skill dialog on a private repository: the first scan cannot read
-   * it, the next one can. The cloud is the harness's fake of the v1 connect
-   * wire for the environment the page is on, over the real return runtime.
-   */
-  async function openPrivateImport(
-    environment: "team" | "personal",
-    role: "owner" | "admin",
-  ): Promise<PrivateImport> {
-    const shell = new SkillStoreShell();
-    let scans = 0;
-    shell.onRepositoryScan = () => {
-      scans += 1;
-      return answered(scans === 1 ? PRIVATE_SCAN : FOUND_SCAN);
-    };
-    const { harness } = mountSkillsPage(shell, environment, role);
-    validateSessionAsSkillViewer(harness);
-    const { runtime } = await mountConnectorReturns(harness, {});
-    bindSkillViewer(harness);
-    const base = `/api/v3/environments/${String(shell.environmentId)}`;
-    const returns = `${base}/connector-returns`;
-    let accounts = [githubAccount(1, { status: "disconnected" })];
-    let redemption: Redemption = "connected";
-    let attemptId = "";
-    const committedAccount = githubAccount(1, {
-      status: "connected",
-      revision: 3,
-    });
-    function envelope(request: EnvironmentTransportRequest, result: unknown) {
-      return wireEnvelope(
-        { provider: "github", attemptId, body: bodyOf(request.body) },
-        result,
-        WIRE_PHASE_ID,
-      );
-    }
-    harness.cloudResponses.set(`GET ${base}/connector-services`, () =>
-      wireJson(200, { connectors: [githubRow(accounts, false)] }),
-    );
-    harness.cloudResponses.set(`GET ${returns}/capabilities`, () =>
-      wireJson(200, {
-        version: 1,
-        providers: ["github"],
-        fixedMcpCatalogueIds: [],
-      }),
-    );
-    harness.cloudResponses.set(`POST ${returns}/github/prepare`, (request) => {
-      const prepared = bodyOf(request.body).attemptId;
-      if (typeof prepared !== "string") {
-        throw new Error("The prepare named no attempt.");
-      }
-      attemptId = prepared;
-      harness.cloudResponses.set(
-        `POST ${returns}/${attemptId}/redeem`,
-        (call) =>
-          envelope(
-            call,
-            redemption === "connected"
-              ? githubConnectedResult(committedAccount)
-              : GITHUB_AWAITING_RESULT,
-          ),
-      );
-      harness.cloudResponses.set(
-        `POST ${returns}/${attemptId}/status`,
-        (call) => envelope(call, { kind: "waiting" }),
-      );
-      return wireJson(200, {
-        attemptId,
-        expiresAtMs: Date.now() + 60_000,
-      });
-    });
-    harness.cloudResponses.set(`POST ${returns}/github/start`, (request) =>
-      envelope(request, {
-        kind: "authorize",
-        url: GITHUB_AUTHORIZE_URL,
-        launchNonce: WIRE_LAUNCH_NONCE,
-      }),
-    );
-    const user = userEvent.setup();
-    const dialog = await openAddSkillDialog(user);
-    await submitRepoInput(user, dialog, PRIVATE);
-    return {
-      user,
-      dialog,
-      harness,
-      runtime,
-      scans: () => scans,
-      attemptId: () => attemptId,
-      press: async () => {
-        await user.click(
-          await within(dialog).findByRole("button", { name: "Connect GitHub" }),
-        );
-        await waitFor(() =>
-          expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-        );
-      },
-      steps: (from) =>
-        harness.cloudRequests.slice(from).flatMap((request) => {
-          const path = new URL(request.url).pathname;
-          if (!path.startsWith(`${base}/`)) return [];
-          const route = path
-            .slice(base.length + 1)
-            .replace(
-              /^connector-returns\/(?!capabilities|github\/)[^/]+\//u,
-              "connector-returns/:attempt/",
-            );
-          return route === "connector-services" ||
-            route.startsWith("connector-returns/")
-            ? [`${request.method} ${route}`]
-            : [];
-        }),
-      requests: (from, method, route) =>
-        harness.cloudRequests
-          .slice(from)
-          .filter(
-            (request) =>
-              request.method === method &&
-              new URL(request.url).pathname === `${base}/${route}`,
-          ),
-      deliver: () => {
-        let delivered = false;
-        act(() => {
-          delivered = deliverConnectorReturn({ attemptId, receipt: RECEIPT });
-        });
-        return delivered;
-      },
-      setAccounts: (next) => {
-        accounts = next;
-      },
-      redeem: (next) => {
-        redemption = next;
-      },
-    };
-  }
-
-  /** The return is answered and its fresh read is in: nothing is left in flight. */
-  async function settled(page: PrivateImport, from: number) {
-    await waitFor(() =>
-      expect(page.steps(from)).toContain(
-        "POST connector-returns/:attempt/redeem",
-      ),
-    );
-    await waitFor(() => {
-      expect(page.harness.queryClient.isFetching()).toBe(0);
-      expect(page.harness.queryClient.isMutating()).toBe(0);
-    });
-  }
-
-  const CONNECT_STEPS = [
-    "GET connector-services",
-    "GET connector-returns/capabilities",
-    "POST connector-returns/github/prepare",
-    "POST connector-returns/github/start",
-  ];
-
-  it.each([
-    { environment: "team", role: "admin" },
-    { environment: "personal", role: "owner" },
-  ] as const)(
-    "opens only the launch link, keeps the dialog and the input, and searches again once for the committed account ($environment)",
-    async ({ environment, role }) => {
-      const page = await openPrivateImport(environment, role);
-      const row = githubRow(
-        [githubAccount(1, { status: "disconnected" })],
-        false,
-      );
-      const from = page.harness.cloudRequests.length;
-
-      await page.press();
-
-      // Only the dedicated launcher opens anything, and only the launch link.
-      expect(page.runtime.launchPaths).toEqual([LAUNCH_PATH]);
-      expect(linkOpen.openLink).not.toHaveBeenCalled();
-      expect(page.steps(from)).toEqual(CONNECT_STEPS);
-      const freshRead = only(page.requests(from, "GET", "connector-services"));
-      const prepared = only(
-        page.requests(from, "POST", "connector-returns/github/prepare"),
-      );
-      const started = only(
-        page.requests(from, "POST", "connector-returns/github/start"),
-      );
-      expect(headerOf(freshRead, GITHUB_CAPABILITY_HEADER.name)).toBe(
-        "github-connect,connector-return",
-      );
-      for (const request of [prepared, started]) {
-        expect(headerOf(request, GITHUB_CAPABILITY_HEADER.name)).toBe(
-          "github-connect",
-        );
-      }
-      expect(prepared.body).toEqual({
-        attemptId: page.attemptId(),
-        challenge: verifierShape,
-        scheme: "traycer-dev",
-        purpose: "install",
-        selection: githubSelection(row, "events"),
-      });
-      expect(started.body).toEqual({
-        attemptId: page.attemptId(),
-        verifier: verifierShape,
-      });
-      // The provider's own page never reaches the DOM, the stores or the caches.
-      const kept = JSON.stringify([
-        page.runtime.opened,
-        page.runtime.saved(),
-        page.harness.queryClient
-          .getQueryCache()
-          .getAll()
-          .map((query) => query.state.data),
-        page.harness.queryClient
-          .getMutationCache()
-          .getAll()
-          .map((mutation) => mutation.state.variables),
-      ]);
-      expect(kept).not.toContain(GITHUB_AUTHORIZE_URL);
-      expect(document.body.textContent).not.toContain(GITHUB_AUTHORIZE_URL);
-
-      // Connect stays on the dialog while the visit lasts, held by native `disabled`.
-      expect(
-        within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
-      ).toHaveProperty("disabled", true);
-      // Only the pressed Connect GitHub shows the spinner.
-      expect(
-        within(page.dialog)
-          .getAllByRole("button")
-          .filter(
-            (button) =>
-              button.querySelector('[data-testid="pending-spinner"]') !== null,
-          ),
-      ).toEqual([
-        within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
-      ]);
-      expect(screen.getByLabelText("From a repository")).toHaveProperty(
-        "value",
-        PRIVATE,
-      );
-      expect(page.scans()).toBe(1);
-
-      page.setAccounts([
-        githubAccount(1, { status: "connected", revision: 3 }),
-      ]);
-      expect(page.deliver()).toBe(true);
-
-      expect(
-        await within(page.dialog).findByText("private-skill"),
-      ).toBeTruthy();
-      expect(page.scans()).toBe(2);
-      const steps = page.steps(from);
-      expect(
-        steps.filter((step) => step.endsWith("github/prepare")),
-      ).toHaveLength(1);
-      expect(
-        steps.filter((step) => step.endsWith("github/start")),
-      ).toHaveLength(1);
-      expect(steps.filter((step) => step.endsWith("/redeem"))).toHaveLength(1);
-      // The committed result is proved by a read that begins after it.
-      expect(steps.lastIndexOf("GET connector-services")).toBeGreaterThan(
-        steps.indexOf("POST connector-returns/:attempt/redeem"),
-      );
-    },
-  );
-
-  it("creates no connector timer, reads the status once on a focus and writes nothing while the visit waits", async () => {
-    const page = await openPrivateImport("team", "admin");
-    const connect = await within(page.dialog).findByRole("button", {
-      name: "Connect GitHub",
-    });
-
-    // Only intervals are fake, so waitFor, user-event and the query cache keep real timers.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      const baseline = vi.getTimerCount();
-      const user = userEvent.setup({
-        advanceTimers: async (ms) => {
-          await vi.advanceTimersByTimeAsync(ms);
-        },
-      });
-      await user.click(connect);
-      await waitFor(() =>
-        expect(page.runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
-      );
-      const sent = page.harness.cloudRequests.length;
-      expect(vi.getTimerCount()).toBe(baseline);
-
-      act(() => {
-        window.dispatchEvent(new Event("focus"));
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5001);
-      });
-
-      // A real focus makes the page refetch its own reads, which re-arm the
-      // Skills page's own refetch intervals, so the global timer count says
-      // nothing about the connector. What it must not do is poll: after the
-      // one status read the focus asked for, ten more seconds send neither a
-      // write nor any other connect-wire request.
-      const connectorWire = () =>
-        page.harness.cloudRequests
-          .slice(sent)
-          .map(
-            (request) => `${request.method} ${new URL(request.url).pathname}`,
-          )
-          .filter(
-            (request) =>
-              !request.startsWith("GET ") ||
-              request.includes("/connector-returns/"),
-          );
-      const settled = connectorWire();
-      expect(settled).toHaveLength(1);
-      expect(settled[0]).toMatch(
-        new RegExp(
-          `^POST .*/connector-returns/${page.attemptId()}/status$`,
-          "u",
-        ),
-      );
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_001);
-      });
-      expect(connectorWire()).toEqual(settled);
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(page.scans()).toBe(1);
-  });
-
-  it("does not search again while GitHub is still awaiting approval", async () => {
-    const page = await openPrivateImport("team", "admin");
-    const from = page.harness.cloudRequests.length;
-    await page.press();
-    page.redeem("awaiting");
-    page.setAccounts([githubAccount(1, { status: "awaiting_approval" })]);
-
-    expect(page.deliver()).toBe(true);
-    await settled(page, from);
-
-    expect(page.scans()).toBe(1);
-  });
-
-  it("does not search again when the fresh read names another account than the committed link", async () => {
-    const page = await openPrivateImport("team", "admin");
-    const from = page.harness.cloudRequests.length;
-    await page.press();
-    page.setAccounts([githubAccount(2, { status: "connected" })]);
-
-    expect(page.deliver()).toBe(true);
-    await settled(page, from);
-
-    expect(page.scans()).toBe(1);
-  });
-
-  it("does not search again when the input changed while GitHub was open", async () => {
-    const page = await openPrivateImport("team", "admin");
-    const from = page.harness.cloudRequests.length;
-    await page.press();
-    page.setAccounts([githubAccount(1, { status: "connected", revision: 3 })]);
-
-    await page.user.type(screen.getByLabelText("From a repository"), "x");
-    page.deliver();
-    await settled(page, from);
-
-    expect(page.scans()).toBe(1);
-  });
-
-  it("does not search again, nor update a closed dialog, when the dialog closed before the return", async () => {
-    const errors = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined);
-    try {
-      const page = await openPrivateImport("team", "admin");
-      const from = page.harness.cloudRequests.length;
-      await page.press();
-      page.setAccounts([
-        githubAccount(1, { status: "connected", revision: 3 }),
-      ]);
-
-      await page.user.keyboard("{Escape}");
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull(),
-      );
-      page.deliver();
-      await settled(page, from);
-
-      expect(page.scans()).toBe(1);
-      expect(errors).not.toHaveBeenCalled();
-    } finally {
-      errors.mockRestore();
-    }
-  });
-});
-
-// The skill harness signs the viewer into the store, while connector reads
-// also check the identity on the fake host's current sign-in.
-function bindSkillViewer(harness: TeamPageHarness) {
-  const era = harness.auth.currentAuthEra();
-  vi.spyOn(harness.auth, "currentAuthEra").mockReturnValue({
-    ...era,
-    identity: SIGNED_IN_USER,
-  });
-}
-
-/**
- * The skills harness mounts without a sign-in and without the team harness's
- * fake authn fetch, so the runner could not validate the family-bearing
- * session the return runtime ingests. It answers that session as the viewer
- * the page is signed in as, naming the teams the store holds when it is asked:
- * validation re-projects the shareable teams from the answer, so the mounted
- * team must stay in it.
- */
-function validateSessionAsSkillViewer(harness: TeamPageHarness) {
-  vi.spyOn(harness.runnerHost, "validateAuthTokenIdentity").mockImplementation(
-    () =>
-      Promise.resolve({
-        kind: "valid",
-        user: loadRecord(
-          authRecordRegistry,
-          "authenticated-user-response",
-          {
-            user: {
-              id: SIGNED_IN_USER,
-              name: "Me",
-              providerId: "skill-test-provider",
-              providerHandle: "skill-test-handle",
-              providerType: "GITHUB",
-              email: "me@example.test",
-              avatarUrl: null,
-              activatedAt: null,
-              createdAt: "2024-01-01T00:00:00.000Z",
-              updatedAt: "2024-01-01T00:00:00.000Z",
-              lastSeenAt: null,
-              privacyMode: false,
-              isLearningEnabled: true,
-            },
-            userSubscription: {
-              id: "skill-test-subscription",
-              userID: SIGNED_IN_USER,
-              orgID: null,
-              teamID: null,
-              customerId: "skill-test-customer",
-              createdAt: "2024-01-01T00:00:00.000Z",
-              updatedAt: "2024-01-01T00:00:00.000Z",
-              subscriptionExpiry: null,
-              trialEndsAt: null,
-              subscriptionStatus: "FREE",
-              hasPaymentMethod: false,
-              isInTrial: false,
-              rechargeRateSeconds: 0,
-            },
-            teamSubscriptions: useAuthStore
-              .getState()
-              .shareableTeams.map((team) => ({
-                id: `skill-test-subscription-${team.teamId}`,
-                userID: null,
-                orgID: team.teamId,
-                teamID: team.teamId,
-                customerId: "skill-test-customer",
-                createdAt: "2024-01-01T00:00:00.000Z",
-                updatedAt: "2024-01-01T00:00:00.000Z",
-                subscriptionExpiry: null,
-                trialEndsAt: null,
-                subscriptionStatus: "FREE",
-                hasPaymentMethod: false,
-                isInTrial: false,
-                rechargeRateSeconds: 0,
-                totalPlanCredits: 0,
-                hasActiveBundle: false,
-                bundleSummary: {
-                  bundleTotal: 0,
-                  bundleConsumed: 0,
-                  bundleRemaining: 0,
-                },
-                team: {
-                  id: team.teamId,
-                  slug: team.slug,
-                  avatarUrl: team.avatarUrl,
-                  privacyMode: false,
-                  createdAt: "2024-01-01T00:00:00.000Z",
-                  updatedAt: "2024-01-01T00:00:00.000Z",
-                },
-              })),
-            payAsYouGoUsage: { allowPayAsYouGo: false },
-          },
-          { major: 2, minor: 0 },
-        ),
-      }),
-  );
-}

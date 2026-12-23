@@ -9,6 +9,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -22,6 +23,14 @@ import {
   settleUsageBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  mascotMarkup,
+  warmTask,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 const navigation = vi.hoisted(() => ({
   reject: false,
@@ -55,6 +64,14 @@ const OTHER_BOT = {
   botOwnerKey: "owner-b",
   botChatId: "chat-b",
   title: "Release bot",
+};
+const READ_LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "cat" },
+  color: "#e5484d",
+};
+const ROW_LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "ghost" },
+  color: "#2563eb",
 };
 
 function service(
@@ -149,6 +166,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Linear"
           catalogueId="linear"
+          serverId={null}
+          canEdit
           service={undefined}
           usage={undefined}
           connected={false}
@@ -164,6 +183,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Sentry"
           catalogueId="sentry"
+          serverId={null}
+          canEdit
           service={sentry}
           usage={usage(install("sentry", "sentry-install", [BOT]))}
           connected
@@ -179,6 +200,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Slack"
           catalogueId="slack"
+          serverId={null}
+          canEdit
           service={slack}
           usage={usage(install("slack", "slack-install", [BOT, OTHER_BOT]))}
           connected
@@ -194,6 +217,8 @@ function CatalogueFixture(): ReactNode {
           environmentId={null}
           name="Discord"
           catalogueId="discord"
+          serverId={null}
+          canEdit
           service={discord}
           usage={discordUsage}
           connected
@@ -223,6 +248,8 @@ function UsageLoadingFixture(): ReactNode {
         environmentId={null}
         name="Slack"
         catalogueId="slack"
+        serverId={null}
+        canEdit
         service={service("slack", "slack-install")}
         usage={
           loading ? "loading" : usage(install("slack", "slack-install", [BOT]))
@@ -288,8 +315,63 @@ function row(label: string): HTMLElement {
   return element;
 }
 
+/** The bot's row in its own task, as an open task holds it. */
+function botRow(userId: string, appearance: ChatAppearance | undefined) {
+  return chatProjection(BOT.botChatId, {
+    chatKind: "bot",
+    userId,
+    appearance,
+  });
+}
+
+interface MascotPlaces {
+  readonly button: HTMLElement;
+  readonly listRow: HTMLElement;
+}
+
+/** Renders a connector used by `bot` alone and opens its bot list. */
+async function openUsageOf(bot: UsageBot): Promise<MascotPlaces> {
+  const user = userEvent.setup();
+  const router = routerTree(() => (
+    <ConnectorCatalogueRow
+      environmentId={null}
+      name="Slack"
+      catalogueId="slack"
+      serverId={null}
+      canEdit
+      service={service("slack", "slack-install")}
+      usage={usage(install("slack", "slack-install", [bot]))}
+      connected
+      actions={null}
+    />
+  ));
+  await router.load();
+  render(<RouterProvider router={router} />);
+  const button = screen.getByRole("button", { name: "1 bot" });
+  await user.click(button);
+  return { button, listRow: row(bot.title) };
+}
+
+/** Both places draw the figure `appearance` gives the bot's chat id. */
+function expectDrawn(
+  places: MascotPlaces,
+  appearance: ChatAppearance | null,
+): void {
+  const drawn = (root: HTMLElement) =>
+    within(root)
+      .getByTestId(`bot-mascot-${BOT.botChatId}`)
+      .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
+  expect(drawn(places.button)).toBe(
+    mascotMarkup(BOT.botChatId, appearance, "xs"),
+  );
+  expect(drawn(places.listRow)).toBe(
+    mascotMarkup(BOT.botChatId, appearance, "sm"),
+  );
+}
+
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   closeBotSettings();
   act(() => {
     useEpicCanvasStore
@@ -312,6 +394,8 @@ describe("connector catalogue row", () => {
         environmentId={null}
         name="Linear"
         catalogueId="linear"
+        serverId={null}
+        canEdit
         service={service("linear", "linear-install")}
         usage="loading"
         connected
@@ -575,5 +659,48 @@ describe("connector catalogue row", () => {
       botChatId: "newer-chat",
     });
     act(() => useEpicCanvasStore.getState().closeTabsForEpics(["newer-task"]));
+  });
+
+  it("draws the picture the usage read carried for a task that is not open", async () => {
+    const places = await openUsageOf({ ...BOT, appearance: READ_LOOK });
+
+    expectDrawn(places, READ_LOOK);
+  });
+
+  it("draws the chat id's own figure when the usage read carries no picture", async () => {
+    const places = await openUsageOf(BOT);
+
+    expectDrawn(places, null);
+  });
+
+  it("draws an open task's row over the usage read, and redraws as the row changes", async () => {
+    const handle = warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, ROW_LOOK)]);
+    const places = await openUsageOf({ ...BOT, appearance: READ_LOOK });
+
+    expectDrawn(places, ROW_LOOK);
+
+    const nextLook: ChatAppearance = { ...ROW_LOOK, color: "#f59e0b" };
+    const changed = botRow(BOT.botOwnerKey, nextLook);
+    act(() => {
+      handle.store.setState({
+        chats: { allIds: [changed.id], byId: { [changed.id]: changed } },
+      });
+    });
+
+    expectDrawn(places, nextLook);
+  });
+
+  it("draws the chat id's own figure when the open task's row has no picture", async () => {
+    warmTask(BOT.taskId, [botRow(BOT.botOwnerKey, undefined)]);
+    const places = await openUsageOf({ ...BOT, appearance: READ_LOOK });
+
+    expectDrawn(places, null);
+  });
+
+  it("keeps the usage read's picture when the open task's row is another owner's", async () => {
+    warmTask(BOT.taskId, [botRow("owner-other", ROW_LOOK)]);
+    const places = await openUsageOf({ ...BOT, appearance: READ_LOOK });
+
+    expectDrawn(places, READ_LOOK);
   });
 });

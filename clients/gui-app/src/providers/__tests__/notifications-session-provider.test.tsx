@@ -14,7 +14,6 @@ import {
 } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { setAppSuspended } from "@/lib/notifications/notification-presence";
@@ -54,13 +53,11 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { stageNotificationPartitionFloors as stageSharedNotificationPartitionFloors } from "./notification-partition-floors";
 import { COMPLETE_NOTIFICATION_INDICATORS_REASK_QUIET_MS } from "@/lib/notifications/notification-indicator-cache";
 import {
-  NOTIFICATION_EVENT_TYPES,
-  type NotificationEntry,
-} from "@traycer/protocol/notifications/notification-entry";
-import {
   hostNotificationsSubscribeClientFrameSchema,
   type HostNotificationEntry,
+  type HostNotificationEntryV28,
   type HostNotificationsCloudFeedRow,
+  type HostNotificationsCloudFeedRowV112,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
   type HostNotificationsMarkReadRequest,
@@ -70,11 +67,6 @@ import {
   hostStreamRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import {
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import type { NotificationNavigate } from "@/lib/notifications";
 import {
   HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS,
@@ -85,7 +77,10 @@ import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-clien
 import type { NotificationShow } from "@/hooks/notifications/use-notifications";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetStreamMethodSupportMemo } from "@traycer-clients/shared/host-transport/stream-method-support-registry";
 
 interface HostState {
@@ -111,7 +106,6 @@ interface StreamState {
     readonly reason: Parameters<StatusChangeHandler>[1];
   }>;
   cloudFeedSupport: StreamMethodSupport | null;
-  notificationsRoomSupport: StreamMethodSupport | null;
   useClientSupport: boolean;
 }
 
@@ -139,7 +133,6 @@ const streamState = vi.hoisted<StreamState>(() => ({
   cloudClient: null,
   feedStatusEvents: [],
   cloudFeedSupport: null,
-  notificationsRoomSupport: "supported",
   useClientSupport: false,
 }));
 const servingHostFallbackState = vi.hoisted<ServingHostFallbackState>(() => ({
@@ -213,9 +206,6 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
         method,
       );
       if (streamState.useClientSupport) return liveSupport;
-      if (method === "notifications.subscribe") {
-        return streamState.notificationsRoomSupport;
-      }
       return streamState.cloudFeedSupport;
     },
     useStreamMethodSchemaVersion: (
@@ -239,9 +229,6 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
         method === "host.notifications.feed.subscribe"
       ) {
         return otherOriginTestState.version === null ? "unknown" : "supported";
-      }
-      if (method === "notifications.subscribe") {
-        return streamState.notificationsRoomSupport;
       }
       return streamState.cloudFeedSupport;
     },
@@ -493,14 +480,9 @@ vi.mock("@/lib/notifications/notification-display", async (importActual) => {
 });
 
 import { NotificationsSessionProvider as RoutedNotificationsSessionProvider } from "@/providers/notifications-session-provider";
-import { __setNotificationsStreamFactoryForTests } from "@/providers/notifications-stream-factory-override";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  __resetNotificationsStoreForTests,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -787,10 +769,6 @@ async function renderRealFeedModeClient(options: {
   return { factory, client, cloudFactory, cloudClient };
 }
 
-interface ControlledStream {
-  closeCount: number;
-}
-
 class MockStreamSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusChangeHandler: StatusChangeHandler | null = null;
@@ -1026,27 +1004,6 @@ function resetAuthUnverified(userId: string, email: string): void {
     );
 }
 
-function invitedEntry(id: string, epicId: string): NotificationEntry {
-  return {
-    id,
-    createdAt: 1,
-    readAt: null,
-    event: {
-      kind: NOTIFICATION_EVENT_TYPES.INVITED,
-      epicId,
-      actorName: "Alice",
-    },
-  };
-}
-
-function appendEntry(entry: NotificationEntry): void {
-  const doc = useNotificationsStore.getState().doc;
-  const arr = doc.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  doc.transact(() => {
-    arr.push([createNotificationRoomEntryMap(entry)]);
-  }, "stream");
-}
-
 function hostEntry(input: {
   readonly id: string;
   readonly epicId: string;
@@ -1117,6 +1074,45 @@ function cloudRow(
         taskTitle: "Cloud epic",
         agentName: "Cloud chat",
         outcome: "completed",
+      },
+    },
+    presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
+  };
+}
+
+function cloudRequestRow(input: {
+  readonly entryId: string;
+  readonly requestId: string;
+  readonly updatedAt: number;
+  readonly originHostId: string;
+  readonly chatId: string;
+}): Omit<HostNotificationsCloudFeedRowV112, "entry"> & {
+  readonly entry: Extract<HostNotificationEntryV28, { kind: "request.opened" }>;
+} {
+  const { entryId, requestId, updatedAt, originHostId, chatId } = input;
+  return {
+    entryId,
+    originHostId,
+    coalesceKey: `request.opened:${chatId}:${requestId}`,
+    entry: {
+      id: `request.opened:${chatId}:${requestId}`,
+      updatedAt,
+      readAt: null,
+      kind: "request.opened",
+      sourceRef: requestId,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-cloud",
+      chatId,
+      payload: {
+        kind: "agent_request",
+        epicId: "epic-cloud",
+        chatId,
+        chatTitle: "Cloud chat",
+        taskTitle: "Cloud epic",
+        requestId,
+        requestKind: "input",
       },
     },
     presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
@@ -1938,7 +1934,6 @@ describe("<NotificationsSessionProvider />", () => {
     streamState.cloudClient = null;
     streamState.feedStatusEvents = [];
     streamState.cloudFeedSupport = "unsupported";
-    streamState.notificationsRoomSupport = "supported";
     streamState.useClientSupport = false;
     servingHostFallbackState.hasLocalHost = null;
     servingHostFallbackState.boundHostId = null;
@@ -1958,7 +1953,6 @@ describe("<NotificationsSessionProvider />", () => {
       }),
     );
     activationHookState.navigate = null;
-    __resetNotificationsStoreForTests();
     __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
     __resetOriginStreamNotServedForTests();
@@ -1967,7 +1961,6 @@ describe("<NotificationsSessionProvider />", () => {
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    __setNotificationsStreamFactoryForTests(null);
     resetAuth("signed-out", null, null);
   });
 
@@ -1977,12 +1970,10 @@ describe("<NotificationsSessionProvider />", () => {
     otherOriginTestState.entries = undefined;
     otherOriginTestState.reachability = "reachable";
     otherOriginTestState.lease = null;
-    __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    __setNotificationsStreamFactoryForTests(null);
     resetAuth("signed-out", null, null);
     vi.restoreAllMocks();
     // `negotiated-manifest-registry` is process-global state shared with every
@@ -2043,6 +2034,44 @@ describe("<NotificationsSessionProvider />", () => {
     });
     await waitFor(() => {
       expectFeedMode("cloud:false");
+    });
+  });
+
+  it("reads the chat still in view once settling ends, and not one left meanwhile", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const markReadCalls: Array<HostNotificationsMarkReadRequest> = [];
+    hostState.client = createHostClient(markReadCalls);
+    const { factory } = await renderRealFeedModeClient({});
+    const socketCountBeforeReconnect = factory.sockets.length;
+    act(() =>
+      currentFeedSocket(factory, FEED_METHOD).fireClose(
+        1006,
+        "feed disconnected",
+      ),
+    );
+    await waitFor(() => {
+      expectFeedMode("cloud:true");
+      expect(factory.sockets.length).toBeGreaterThan(
+        socketCountBeforeReconnect,
+      );
+    });
+    act(() => setFocusedChat("epic-a", "chat-left"));
+    act(() => setFocusedChat("epic-a", "chat-in-view"));
+    expect(markReadCalls).toEqual([]);
+
+    act(() => {
+      for (const redial of factory.sockets.slice(socketCountBeforeReconnect)) {
+        completeHandshake(redial);
+      }
+    });
+    await waitFor(() => {
+      expectFeedMode("cloud:false");
+      expect(markReadCalls).toEqual([
+        {
+          kind: "entity",
+          entity: { epicId: "epic-a", chatId: "chat-in-view" },
+        },
+      ]);
     });
   });
 
@@ -2193,64 +2222,6 @@ describe("<NotificationsSessionProvider />", () => {
     }
   });
 
-  it("carries the one room subscription across a cold-start flip from local to cloud", async () => {
-    // A host row seeded while the local feed is the bootstrap one: the flip to
-    // cloud resets the host projection, which the room must survive untouched.
-    useHostNotificationsStore.getState().applySnapshot({
-      attention: { entries: [], nextCursor: null },
-      recent: {
-        entries: [
-          hostEntry({
-            id: "local-feed-row",
-            epicId: "epic-1",
-            chatId: "chat-1",
-            severity: "done",
-          }),
-        ],
-        nextCursor: null,
-      },
-      summary: { unreadCount: 1, attentionCount: 0 },
-    });
-    expect(
-      useHostNotificationsStore.getState().byId["local-feed-row"],
-    ).toBeDefined();
-
-    const { factory } = await renderRealFeedModeClient({
-      withoutCachedCloudFeed: true,
-    });
-
-    // One room subscription on this computer, not one per feed mode.
-    const roomSockets = factory.sockets.filter(
-      (socket) => socketMethod(socket) === "notifications.subscribe",
-    );
-    expect(roomSockets).toHaveLength(1);
-    expect(
-      useHostNotificationsStore.getState().byId["local-feed-row"],
-    ).toBeUndefined();
-
-    // The carried subscription's callbacks still drive the replica.
-    const roomDoc = new Y.Doc();
-    roomDoc
-      .getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY)
-      .push([
-        createNotificationRoomEntryMap(
-          invitedEntry("room-after-flip", "epic-1"),
-        ),
-      ]);
-    act(() => {
-      roomSockets[0].fireText({
-        kind: "snapshot",
-        meta: { schemaVersion: "1.0.0" },
-        hasBinaryPayload: true,
-      });
-      roomSockets[0].fireBinary(Y.encodeStateAsUpdate(roomDoc));
-    });
-    expect(useNotificationsStore.getState().entryIds).toEqual([
-      "room-after-flip",
-    ]);
-    roomDoc.destroy();
-  });
-
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {
     // The entity RPC has no `home` selector: it marks the host's whole origin
     // store, cloud-home replicas included. An `unverified` session is still
@@ -2348,7 +2319,7 @@ describe("<NotificationsSessionProvider />", () => {
     expect(toastSpy).not.toHaveBeenCalled();
   });
 
-  it("keeps local failures and ingests collaboration rows alongside the cloud relay", async () => {
+  it("keeps local failures and activity alongside the cloud relay", async () => {
     const queryClient = new QueryClient();
     const streamClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
@@ -2371,7 +2342,6 @@ describe("<NotificationsSessionProvider />", () => {
       },
       cause: "exit",
     });
-    appendEntry(invitedEntry("global-before-cloud", "epic-1"));
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -2387,47 +2357,16 @@ describe("<NotificationsSessionProvider />", () => {
 
     await waitFor(() => {
       // Mixed mode keeps the host durable-home feed open alongside the cloud
-      // relay. Free-tier local sources (app-local / collaboration room) are
-      // not reopened as streams; retained store rows are ignored by merge.
+      // relay.
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
-      // App-local failure rows survive the transition (no feed can reproduce
-      // them); the v1 room replica is discarded and refilled by the reopened
-      // collaboration stream's own baseline below.
       expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(
         1,
       );
-      expect(useNotificationsStore.getState().entryIds).toEqual([]);
     });
-
-    const collaborationDoc = new Y.Doc();
-    collaborationDoc
-      .getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY)
-      .push([
-        createNotificationRoomEntryMap(
-          invitedEntry("global-after-cloud", "epic-1"),
-        ),
-      ]);
-    act(() => {
-      streamClient.sessionFor("notifications.subscribe").emitBinaryServerFrame(
-        {
-          kind: "snapshot",
-          meta: { schemaVersion: "2" },
-          hasBinaryPayload: true,
-        },
-        Y.encodeStateAsUpdate(collaborationDoc),
-      );
-    });
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entryIds).toEqual([
-        "global-after-cloud",
-      ]);
-    });
-    collaborationDoc.destroy();
 
     act(() => {
       streamClient.sessionFor("agent.activity.subscribe").emitServerFrame({
@@ -2441,9 +2380,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     expect([...getEpicAgentActivity("epic-1").working]).toEqual(["agent-1"]);
-    expect(useNotificationsStore.getState().entryIds).toEqual([
-      "global-after-cloud",
-    ]);
 
     act(() => {
       streamClient.sessionFor("agent.activity.subscribe").emitStatus("closed");
@@ -2476,7 +2412,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(firstClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -2497,7 +2432,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(secondClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -2512,9 +2446,6 @@ describe("<NotificationsSessionProvider />", () => {
     expect(
       firstClient.sessionFor("host.notifications.feed.subscribe").closeCount,
     ).toBe(1);
-    expect(firstClient.sessionFor("notifications.subscribe").closeCount).toBe(
-      1,
-    );
   });
 
   it("opens both partitioned notification streams only after schema versions negotiate", async () => {
@@ -2547,7 +2478,6 @@ describe("<NotificationsSessionProvider />", () => {
       expect([...incompleteClient.subscribedMethods].sort()).toEqual([
         "agent.activity.subscribe",
         "host.notifications.feed.subscribe",
-        "notifications.subscribe",
       ]);
     });
     expect(incompleteClient.subscribedMethods).not.toContain(
@@ -2579,11 +2509,11 @@ describe("<NotificationsSessionProvider />", () => {
         "agent.activity.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
-        // Mixed mode keeps the per-user Notifications room replica live -
-        // collaboration events are still written there, not to the relay.
-        "notifications.subscribe",
       ]);
     });
+    expect(completeClient.subscribedMethods).not.toContain(
+      "notifications.subscribe",
+    );
     streamState.useClientSupport = false;
   });
 
@@ -2629,7 +2559,6 @@ describe("<NotificationsSessionProvider />", () => {
       expect([...streamClient.subscribedMethods].sort()).toEqual([
         "agent.activity.subscribe",
         "host.notifications.feed.subscribe",
-        "notifications.subscribe",
       ]);
     });
     expect(streamClient.subscribedMethods).not.toContain(
@@ -2658,7 +2587,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -2677,7 +2605,6 @@ describe("<NotificationsSessionProvider />", () => {
       });
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
         "agent.activity.subscribe",
@@ -2688,9 +2615,9 @@ describe("<NotificationsSessionProvider />", () => {
           .emitClosed(fatalClose("INCOMPATIBLE"));
         vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
       });
-      // The four initial streams plus the single recoverable reopen above -
+      // The three initial streams plus the single recoverable reopen above -
       // an INCOMPATIBLE close must add nothing more.
-      expect(streamClient.subscribedMethods).toHaveLength(5);
+      expect(streamClient.subscribedMethods).toHaveLength(4);
     } finally {
       vi.useRealTimers();
     }
@@ -2700,9 +2627,6 @@ describe("<NotificationsSessionProvider />", () => {
     { method: "agent.activity.subscribe", doorReason: "enrolment_broken" },
     { method: "agent.activity.subscribe", doorReason: "host_claimed" },
     { method: "agent.activity.subscribe", doorReason: null },
-    { method: "notifications.subscribe", doorReason: "enrolment_broken" },
-    { method: "notifications.subscribe", doorReason: "host_claimed" },
-    { method: "notifications.subscribe", doorReason: null },
     {
       method: "host.notifications.feed.subscribe",
       doorReason: "enrolment_broken",
@@ -2761,7 +2685,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -2815,6 +2738,734 @@ describe("<NotificationsSessionProvider />", () => {
       });
     });
     expect(showNotificationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses an active request.opened toast when resolved on either the host or cloud feed", async () => {
+    const {
+      displayNotificationRows,
+      notificationReplaceKey,
+      resetNotificationFeedDisplayReceiptsForTests,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+
+    const hostRequestRow = {
+      feedId: "host:request.opened:chat-secret-c:secret-c",
+      source: "host" as const,
+      sourceId: "request.opened:chat-secret-c:secret-c",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: { kind: "chat" as const, epicId: "epic-a", chatId: "chat-a" },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: "secret-c",
+      category: "task" as const,
+    };
+    const cloudRequestRow = {
+      ...hostRequestRow,
+      feedId: "cloud:entry-req-cloud-1",
+      source: "cloud" as const,
+      sourceId: "entry-req-cloud-1",
+      payload: {
+        kind: "chat" as const,
+        epicId: "epic-cloud",
+        chatId: "chat-cloud",
+      },
+      sourceRef: "secret-cloud",
+    };
+    const target = {
+      showNotification: vi.fn(() =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+    displayNotificationRows(
+      [hostRequestRow],
+      target,
+      mockLocalHostEntry.hostId,
+    );
+    act(() => {
+      streamClient.session.emitServerFrame({
+        kind: "readStateChanged",
+        hasBinaryPayload: false,
+        ids: ["request.opened:chat-secret-c:secret-c"],
+        entityRefs: [{ epicId: "epic-a", chatId: "chat-a" }],
+        readAt: 20,
+        resolvedAt: 20,
+        removedIds: [],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(hostRequestRow),
+    );
+    const hostRemovedRow = {
+      ...hostRequestRow,
+      feedId: "host:request.opened:chat-secret-rm:secret-rm",
+      sourceId: "request.opened:chat-secret-rm:secret-rm",
+      sourceRef: "secret-rm",
+    };
+    displayNotificationRows(
+      [hostRemovedRow],
+      target,
+      mockLocalHostEntry.hostId,
+    );
+    act(() => {
+      streamClient.session.emitServerFrame({
+        kind: "removed",
+        hasBinaryPayload: false,
+        removedIds: ["request.opened:chat-secret-rm:secret-rm"],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(hostRemovedRow),
+    );
+
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 0,
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    const unresolvedCloudEntry = {
+      entryId: "entry-req-cloud-1",
+      originHostId: mockLocalHostEntry.hostId,
+      coalesceKey: "request.opened:chat-secret-cloud:secret-cloud",
+      entry: {
+        id: "request.opened:chat-secret-cloud:secret-cloud",
+        updatedAt: 10,
+        readAt: null,
+        kind: "request.opened" as const,
+        sourceRef: "secret-cloud",
+        severity: "needs_action" as const,
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-cloud",
+        chatId: "chat-cloud",
+        payload: {
+          kind: "agent_request" as const,
+          epicId: "epic-cloud",
+          chatId: "chat-cloud",
+          chatTitle: "Cloud chat",
+          taskTitle: "Cloud epic",
+          requestId: "secret-cloud",
+          requestKind: "input" as const,
+        },
+      },
+      presentation: { epicTitle: "Cloud epic", chatTitle: "Cloud chat" },
+    };
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 1,
+        rows: [unresolvedCloudEntry],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      });
+    });
+    await waitFor(() => {
+      expect(showNotificationMock).toHaveBeenCalled();
+    });
+    expect(dismissSpy).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      cloudSession.emitServerFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        connectionState: "connected",
+        version: 2,
+        rows: [
+          {
+            ...unresolvedCloudEntry,
+            entry: {
+              ...unresolvedCloudEntry.entry,
+              readAt: 30,
+              resolvedAt: 30,
+            },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    expect(dismissSpy).toHaveBeenCalledWith(
+      notificationReplaceKey(cloudRequestRow),
+    );
+  });
+
+  it("reconciles cloud request toasts through accepted copy deltas and keeps stale or replaced requests", async () => {
+    const { resetNotificationFeedDisplayReceiptsForTests } =
+      await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    const awaitToastDisplayed = async (
+      expectedCalls: number,
+      expectedToastId: string,
+    ): Promise<void> => {
+      await waitFor(() =>
+        expect(showNotificationMock).toHaveBeenCalledTimes(expectedCalls),
+      );
+      const { toast } = await import("sonner");
+      await waitFor(() => {
+        expect(
+          toast.getToasts().some((entry) => entry.id === expectedToastId),
+        ).toBe(true);
+      });
+    };
+    const reportAndApplyDelta = (input: {
+      readonly copyVersion: number;
+      readonly rows: ReadonlyArray<HostNotificationEntryV28>;
+      readonly patches: ReadonlyArray<{
+        readonly entryId: string;
+        readonly readAt: number | null;
+        readonly resolvedAt: number | null;
+      }>;
+      readonly hiddenIds: ReadonlyArray<string>;
+    }): void => {
+      useHostNotificationsStore.setState({ copyReport: input.copyVersion });
+      useHostNotificationsStore.getState().applyCopyDelta({
+        copyVersion: input.copyVersion,
+        rows: [...input.rows],
+        patches: [...input.patches],
+        hiddenIds: [...input.hiddenIds],
+      });
+    };
+
+    publishRows(6, []);
+    const patched = cloudRequestRow({
+      entryId: "entry-patch",
+      requestId: "req-patch",
+      updatedAt: 10,
+      originHostId: "host-a",
+      chatId: "chat-patch",
+    });
+    publishRows(7, [patched]);
+    await awaitToastDisplayed(1, 'host:chat:["epic-cloud","chat-patch"]');
+    expect(useCloudNotificationsStore.getState().rows).toHaveProperty(
+      cloudNotificationFeedId("entry-patch"),
+    );
+    reportAndApplyDelta({
+      copyVersion: 7,
+      rows: [],
+      patches: [{ entryId: "entry-patch", readAt: 11, resolvedAt: 12 }],
+      hiddenIds: [],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-patch"]',
+      ),
+    );
+
+    const hidden = cloudRequestRow({
+      entryId: "entry-hidden",
+      requestId: "req-hidden",
+      updatedAt: 20,
+      originHostId: "host-a",
+      chatId: "chat-hidden",
+    });
+    publishRows(8, [hidden]);
+    await awaitToastDisplayed(2, 'host:chat:["epic-cloud","chat-hidden"]');
+    reportAndApplyDelta({
+      copyVersion: 8,
+      rows: [],
+      patches: [],
+      hiddenIds: ["entry-hidden"],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-hidden"]',
+      ),
+    );
+
+    const replaced = cloudRequestRow({
+      entryId: "entry-replaced",
+      requestId: "req-replaced",
+      updatedAt: 30,
+      originHostId: "host-a",
+      chatId: "chat-replaced",
+    });
+    publishRows(9, [replaced]);
+    await awaitToastDisplayed(3, 'host:chat:["epic-cloud","chat-replaced"]');
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [
+        {
+          ...replaced.entry,
+          id: "request.opened:delta-row:req-replaced",
+          sourceRef: "req-replaced",
+        },
+      ],
+      patches: [],
+      hiddenIds: ["entry-replaced"],
+    });
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      'host:chat:["epic-cloud","chat-replaced"]',
+    );
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [
+        {
+          ...replaced.entry,
+          id: "request.opened:delta-row:req-replaced",
+          sourceRef: "req-replaced",
+          resolvedAt: 35,
+        },
+      ],
+      patches: [],
+      hiddenIds: ["entry-replaced"],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-replaced"]',
+      ),
+    );
+
+    const stale = cloudRequestRow({
+      entryId: "entry-stale",
+      requestId: "req-stale",
+      updatedAt: 40,
+      originHostId: "host-a",
+      chatId: "chat-stale",
+    });
+    publishRows(10, [stale]);
+    await awaitToastDisplayed(4, 'host:chat:["epic-cloud","chat-stale"]');
+    reportAndApplyDelta({
+      copyVersion: 9,
+      rows: [],
+      patches: [{ entryId: "entry-stale", readAt: 41, resolvedAt: 42 }],
+      hiddenIds: [],
+    });
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      'host:chat:["epic-cloud","chat-stale"]',
+    );
+    reportAndApplyDelta({
+      copyVersion: 10,
+      rows: [],
+      patches: [{ entryId: "entry-stale", readAt: 41, resolvedAt: 42 }],
+      hiddenIds: [],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-stale"]',
+      ),
+    );
+
+    const otherOrigin = cloudRequestRow({
+      entryId: "entry-other-origin",
+      requestId: "req-other",
+      updatedAt: 50,
+      originHostId: "host-b",
+      chatId: "chat-other",
+    });
+    publishRows(11, [otherOrigin]);
+    await awaitToastDisplayed(5, 'host:chat:["epic-cloud","chat-other"]');
+    useHostNotificationsStore.getState().noteDeltaOrigin("host-b");
+    useHostNotificationsStore.getState().setOriginReport("host-b", 11);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      copyVersion: 11,
+      rows: [],
+      patches: [{ entryId: "entry-other-origin", readAt: 51, resolvedAt: 51 }],
+      hiddenIds: [],
+    });
+    await waitFor(() =>
+      expect(dismissSpy).toHaveBeenCalledWith(
+        'host:chat:["epic-cloud","chat-other"]',
+      ),
+    );
+  });
+
+  it("dismisses cloud E1 and displays E2 when a replacement shares its coalesceKey", async () => {
+    const { resetNotificationFeedDisplayReceiptsForTests } =
+      await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    streamState.cloudFeedSupport = "supported";
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    const toastId = 'host:chat:["epic-cloud","chat-shared"]';
+    const e1 = {
+      ...cloudRequestRow({
+        entryId: "e1",
+        requestId: "req-1",
+        updatedAt: 10,
+        originHostId: "host-a",
+        chatId: "chat-shared",
+      }),
+      coalesceKey: "request.opened:chat-shared",
+    };
+    const e2 = {
+      ...cloudRequestRow({
+        entryId: "e2",
+        requestId: "req-2",
+        updatedAt: 20,
+        originHostId: "host-a",
+        chatId: "chat-shared",
+      }),
+      coalesceKey: "request.opened:chat-shared",
+    };
+
+    publishRows(0, []);
+    publishRows(1, [e1]);
+    await waitFor(() => expect(showNotificationMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    publishRows(2, [e2]);
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(1));
+    expect(dismissSpy).toHaveBeenCalledWith(toastId);
+    await waitFor(() => expect(showNotificationMock).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    publishRows(3, []);
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it("dismisses a host request.opened toast resolved with a null sourceRef", async () => {
+    const {
+      displayNotificationRows,
+      notificationReplaceKey,
+      resetNotificationFeedDisplayReceiptsForTests,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const hostSession = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const requestRow = {
+      feedId: "host:request.opened:request.opened:null-ref",
+      source: "host" as const,
+      sourceId: "request.opened:null-ref",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: {
+        kind: "chat" as const,
+        epicId: "epic-null",
+        chatId: "chat-null",
+      },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: null,
+      category: "task" as const,
+    };
+    const request = {
+      id: "request.opened:null-ref",
+      updatedAt: 10,
+      readAt: null,
+      kind: "request.opened" as const,
+      sourceRef: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-null",
+      chatId: "chat-null",
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-null",
+        chatId: "chat-null",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId: "request.opened:null-ref",
+        requestKind: "input" as const,
+      },
+    };
+    displayNotificationRows(
+      [requestRow],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    const toastId = 'host:chat:["epic-null","chat-null"]';
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+    act(() => {
+      hostSession.emitServerFrame({
+        kind: "upserted",
+        hasBinaryPayload: false,
+        entry: { ...request, updatedAt: 20, resolvedAt: 20 },
+        removedIds: [],
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    });
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledWith(toastId));
+    expect(notificationReplaceKey(requestRow)).toBe(toastId);
+  });
+
+  it("dismisses a host request toast resolved only by a cloud row with null sourceRef", async () => {
+    const actualDisplay = await vi.importActual<
+      typeof import("@/lib/notifications/notification-display")
+    >("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    actualDisplay.resetNotificationFeedDisplayReceiptsForTests();
+    showNotificationMock.mockClear();
+    streamState.cloudFeedSupport = "supported";
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.cloudFeed.subscribe",
+      );
+    });
+    const cloudSession = streamClient.sessionFor(
+      "host.notifications.cloudFeed.subscribe",
+    );
+    const publishCloudRows = (
+      version: number,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV112>,
+    ): void => {
+      act(() => {
+        cloudSession.emitServerFrame({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [...rows],
+          summary: {
+            totalCount: rows.length,
+            unreadCount: rows.length,
+            attentionCount: rows.length,
+          },
+        });
+      });
+    };
+    publishCloudRows(0, []);
+
+    const requestId = "req-cross-null";
+    const hostRequest = {
+      id: "request.opened:host-wire-null",
+      updatedAt: 10,
+      readAt: null,
+      kind: "request.opened" as const,
+      sourceRef: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-cross-null",
+      chatId: "chat-cross-null",
+      payload: {
+        kind: "agent_request" as const,
+        epicId: "epic-cross-null",
+        chatId: "chat-cross-null",
+        chatTitle: "Chat",
+        taskTitle: "Task",
+        requestId,
+        requestKind: "input" as const,
+      },
+    };
+    await actualDisplay.displayHostChannelEmission(
+      [hostRequest],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    expect(showNotificationMock).toHaveBeenCalledTimes(1);
+    const toastId = showNotificationMock.mock.calls[0][0].replaceKey;
+    if (toastId === null) {
+      throw new Error("Expected the host request toast id");
+    }
+    await waitFor(() =>
+      expect(toast.getToasts().some((entry) => entry.id === toastId)).toBe(
+        true,
+      ),
+    );
+
+    const cloudArrival = {
+      entryId: "cloud-entry-cross-null",
+      originHostId: mockLocalHostEntry.hostId,
+      coalesceKey: hostRequest.id,
+      entry: {
+        ...hostRequest,
+        id: "cloud-entry-cross-null",
+      },
+      presentation: { epicTitle: "Task", chatTitle: "Chat" },
+    };
+    publishCloudRows(1, [cloudArrival]);
+    expect(showNotificationMock).toHaveBeenCalledTimes(1);
+
+    publishCloudRows(2, [
+      {
+        ...cloudArrival,
+        entry: { ...cloudArrival.entry, updatedAt: 30, resolvedAt: 30 },
+      },
+    ]);
+
+    await waitFor(() => expect(dismissSpy).toHaveBeenCalledWith(toastId));
+  });
+
+  it("clears tracked request toasts when the account signs out", async () => {
+    const {
+      displayNotificationRows,
+      dismissResolvedRequestNotificationToasts,
+      resetNotificationFeedDisplayReceiptsForTests,
+      notificationReplaceKey,
+    } = await import("@/lib/notifications/notification-display");
+    const { toast } = await import("sonner");
+    resetNotificationFeedDisplayReceiptsForTests();
+    const dismissSpy = vi.spyOn(toast, "dismiss");
+    const { streamClient } = await renderHostNotificationsProvider();
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const requestRow = {
+      feedId: "host:request.opened:request.opened:chat-signout:req-signout",
+      source: "host" as const,
+      sourceId: "request.opened:chat-signout:req-signout",
+      originHostId: mockLocalHostEntry.hostId,
+      createdAt: 10,
+      readAt: null,
+      title: "Needs you",
+      body: "Question waiting",
+      payload: { kind: "chat" as const, epicId: "epic-a", chatId: "chat-a" },
+      hostKind: "request.opened" as const,
+      appLocalKind: null,
+      severity: "needs_action" as const,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: "req-signout",
+      category: "task" as const,
+    };
+    displayNotificationRows(
+      [requestRow],
+      {
+        showNotification: showNotificationMock,
+        playChime: vi.fn(),
+        onToastClick: vi.fn(),
+        notifies: () => true,
+      },
+      mockLocalHostEntry.hostId,
+    );
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    await waitFor(() => {
+      expect(
+        streamClient.sessionFor("host.notifications.feed.subscribe").closeCount,
+      ).toBeGreaterThan(0);
+    });
+    dismissSpy.mockClear();
+    dismissResolvedRequestNotificationToasts({
+      requestIds: ["req-signout"],
+      cloudEntryIds: [],
+      hostNotificationIds: [],
+    });
+    expect(dismissSpy).not.toHaveBeenCalledWith(
+      notificationReplaceKey(requestRow),
+    );
   });
 
   it("never lets an independently arriving cloud completion consume a local failure", async () => {
@@ -3023,7 +3674,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -3066,11 +3716,9 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -3191,7 +3839,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(firstClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -3214,7 +3861,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(replacementClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -3337,9 +3983,7 @@ describe("<NotificationsSessionProvider />", () => {
       maxBackoffMs: 1_000,
     });
     const subscribeSpy = vi.spyOn(streamClient, "subscribe");
-    // The notification room offers its held state vector and the host's feed
-    // reads its open request, each at every subscribe, so both open through
-    // the params provider.
+    // Each feed open reads the current cursor.
     const providerSubscribeSpy = vi.spyOn(
       streamClient,
       "subscribeWithParamsProvider",
@@ -3378,7 +4022,7 @@ describe("<NotificationsSessionProvider />", () => {
         "agent.activity.subscribe",
       ]);
       expect(providerSubscribeSpy.mock.calls.map(([method]) => method)).toEqual(
-        ["notifications.subscribe", "host.notifications.feed.subscribe"],
+        ["host.notifications.feed.subscribe"],
       );
     });
     expect(
@@ -3393,17 +4037,7 @@ describe("<NotificationsSessionProvider />", () => {
 
   it("reopens the stream and resets the local replica on signed-in user switches", async () => {
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    streamState.client = new MockWsStreamClient();
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3420,17 +4054,6 @@ describe("<NotificationsSessionProvider />", () => {
         .activateIdentity("alice@example.com");
     });
 
-    await waitFor(() => {
-      expect(streams).toHaveLength(1);
-    });
-
-    act(() => {
-      appendEntry(invitedEntry("n-1", "epic-alpha"));
-    });
-
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
-    });
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
       recent: {
@@ -3476,9 +4099,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     await waitFor(() => {
-      expect(streams).toHaveLength(2);
-      expect(streams[0].closeCount).toBe(1);
-      expect(useNotificationsStore.getState().entries).toEqual([]);
       expect(useHostNotificationsStore.getState().byId).toEqual({});
       expect(
         Object.keys(useAppLocalNotificationsStore.getState().byId),
@@ -3486,23 +4106,13 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
-  it("resets collaboration and host replicas on a same-email different-userId switch", async () => {
+  it("resets the host replica on a same-email different-userId switch", async () => {
     // Two distinct canonical userIds sharing one email: an email-keyed
     // identity comparison would misclassify this as an idle re-render and
-    // leave user-a's collaboration/host rows visible to user-b. The provider
+    // leave user-a's host rows visible to user-b. The provider
     // must key off `contextMetadata.userId`, not `profile.email`.
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    streamState.client = new MockWsStreamClient();
 
     render(
       <QueryClientProvider client={queryClient}>
@@ -3517,17 +4127,6 @@ describe("<NotificationsSessionProvider />", () => {
       useAppLocalNotificationsStore.getState().activateIdentity("user-a");
     });
 
-    await waitFor(() => {
-      expect(streams).toHaveLength(1);
-    });
-
-    act(() => {
-      appendEntry(invitedEntry("n-user-a", "epic-alpha"));
-    });
-
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
-    });
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
       recent: {
@@ -3564,9 +4163,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     await waitFor(() => {
-      expect(streams).toHaveLength(2);
-      expect(streams[0].closeCount).toBe(1);
-      expect(useNotificationsStore.getState().entries).toEqual([]);
       expect(useHostNotificationsStore.getState().byId).toEqual({});
       // The provider does not own the app-local bucket: retargeting it by
       // userId is `AppLocalNotificationsPersistLifecycleBridge`'s
@@ -3580,17 +4176,7 @@ describe("<NotificationsSessionProvider />", () => {
 
   it("reopens the stream and resets the local replica on host switches", async () => {
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    streamState.client = new MockWsStreamClient();
 
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -3607,17 +4193,6 @@ describe("<NotificationsSessionProvider />", () => {
         .activateIdentity("alice@example.com");
     });
 
-    await waitFor(() => {
-      expect(streams).toHaveLength(1);
-    });
-
-    act(() => {
-      appendEntry(invitedEntry("n-1", "epic-alpha"));
-    });
-
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
-    });
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
       recent: {
@@ -3660,9 +4235,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     await waitFor(() => {
-      expect(streams).toHaveLength(2);
-      expect(streams[0].closeCount).toBe(1);
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
       expect(useHostNotificationsStore.getState().byId).toEqual({});
       expect(useHostNotificationsStore.getState().summary).toBeNull();
       expect(
@@ -3677,22 +4249,9 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
-  it("resets host replica on host switch while preserving collaboration store identity", async () => {
-    // Integrated boundary: host A rows+summary+cursors reset to the
-    // connecting-to-B empty state, while the global/collaboration store's
-    // projected entries keep the same values and object references.
+  it("resets host rows, counts and cursors on a host switch", async () => {
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    streamState.client = new MockWsStreamClient();
 
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -3708,21 +4267,6 @@ describe("<NotificationsSessionProvider />", () => {
         .getState()
         .activateIdentity("alice@example.com");
     });
-    await waitFor(() => {
-      expect(streams).toHaveLength(1);
-    });
-
-    act(() => {
-      appendEntry(invitedEntry("collab-host-switch", "epic-alpha"));
-    });
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
-    });
-
-    const collabEntriesBefore = useNotificationsStore.getState().entries;
-    const collabEntryBefore = collabEntriesBefore[0];
-    expect(collabEntryBefore).toBeDefined();
-    expect(collabEntryBefore.id).toBe("collab-host-switch");
 
     useHostNotificationsStore.getState().applySnapshot({
       attention: {
@@ -3780,7 +4324,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     await waitFor(() => {
-      expect(streams).toHaveLength(2);
       expect(useHostNotificationsStore.getState().byId).toEqual({});
       expect(useHostNotificationsStore.getState().summary).toBeNull();
     });
@@ -3792,47 +4335,15 @@ describe("<NotificationsSessionProvider />", () => {
     expect(hostAfter.attentionStatus).toBe("idle");
     expect(hostAfter.recentStatus).toBe("idle");
     expect(hostAfter.connectionStatus).toBe("connecting");
-
-    // Collaboration/global store completely untouched - same array and
-    // entry object references, not a copy or rebuild.
-    const collabEntriesAfter = useNotificationsStore.getState().entries;
-    expect(collabEntriesAfter).toBe(collabEntriesBefore);
-    expect(collabEntriesAfter[0]).toBe(collabEntryBefore);
-    expect(collabEntriesAfter).toHaveLength(1);
-    expect(collabEntryBefore.id).toBe("collab-host-switch");
   });
 
-  // THE SINGLE-OWNERSHIP PIN (redesign P4.1).
-  //
-  // The acceptance is "exactly one reconnection policy per transport kind",
-  // and this provider is the single wiring point that makes it true: it
-  // acquires ONE lease for the local host and hands that lease's engine to
-  // every stream it opens. Nothing else in this file - or in the four store
-  // suites - can fail if that ownership is re-scattered, because four stores
-  // each constructing their OWN engine still reconnects perfectly well. That
-  // is exactly what makes the regression silent, and why the acceptance needs
-  // an instrument rather than an assertion in a comment.
-  //
-  // Measured, not argued: the probe that replaces the handed-down engine with
-  // a per-store `createHostReconnectEngine()` leaves all 119 cases across the
-  // provider + store suites green and fails only here.
-  //
-  // Scope, stated so it cannot be over-read: this pins the four PER-LEASE
-  // stream owners. R12's chat-session wake retry is deliberately outside it -
-  // its subject is a handle, not a host, so it uses the process-scoped engine
-  // by ruling D1. "One engine per host" is the claim; "one engine in the
-  // process" is not.
   it("opens every stream's reopen lane off the ONE per-lease reconnect engine", async () => {
     const lease = acquireHostConnection(mockLocalHostEntry.hostId);
     const openReopenLane = vi.spyOn(lease.reconnect, "openReopenLane");
     try {
       await renderHostNotificationsProvider();
-      // Host mode opens three streams - host notifications, collaboration
-      // notifications, agent activity - and each takes its OWN lane off the
-      // SHARED engine. Both halves matter: a single call would mean the
-      // streams had been folded onto one timer (the behavior change ruling D1
-      // forbids), and zero would mean each store built its own engine.
-      expect(openReopenLane).toHaveBeenCalledTimes(3);
+      // Host notifications and activity each need a lane on the same lease.
+      expect(openReopenLane).toHaveBeenCalledTimes(2);
     } finally {
       openReopenLane.mockRestore();
       lease.release();
@@ -3967,17 +4478,8 @@ describe("<NotificationsSessionProvider />", () => {
 
   it("preserves all non-host sources and host rows across disconnect and reconnect", async () => {
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
     const view = render(
       <QueryClientProvider client={queryClient}>
         <NotificationsSessionProvider>
@@ -3991,8 +4493,11 @@ describe("<NotificationsSessionProvider />", () => {
         .getState()
         .activateIdentity("alice@example.com");
     });
-    await waitFor(() => expect(streams).toHaveLength(1));
-    act(() => appendEntry(invitedEntry("disconnect-collab", "epic-alpha")));
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
       recent: {
@@ -4039,7 +4544,6 @@ describe("<NotificationsSessionProvider />", () => {
         useHostNotificationsStore.getState().byId["disconnect-host"],
       ).toBeDefined();
     });
-    expect(useNotificationsStore.getState().entries).toHaveLength(1);
     expect(useAppLocalNotificationsStore.getState().byId).not.toEqual({});
 
     act(() => {
@@ -4052,7 +4556,6 @@ describe("<NotificationsSessionProvider />", () => {
         </QueryClientProvider>,
       );
     });
-    await waitFor(() => expect(streams).toHaveLength(2));
     expect(
       useHostNotificationsStore.getState().byId["disconnect-host"],
     ).toBeDefined();
@@ -4060,17 +4563,8 @@ describe("<NotificationsSessionProvider />", () => {
 
   it("resets the host replica when a different host appears after an intervening disconnect", async () => {
     const queryClient = new QueryClient();
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
     const view = render(
       <QueryClientProvider client={queryClient}>
         <NotificationsSessionProvider>
@@ -4084,7 +4578,11 @@ describe("<NotificationsSessionProvider />", () => {
         .getState()
         .activateIdentity("alice@example.com");
     });
-    await waitFor(() => expect(streams).toHaveLength(1));
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
     useHostNotificationsStore.getState().applySnapshot({
       attention: { entries: [], nextCursor: null },
       recent: {
@@ -4132,9 +4630,6 @@ describe("<NotificationsSessionProvider />", () => {
         </QueryClientProvider>,
       );
     });
-    await waitFor(() => {
-      expect(streams).toHaveLength(2);
-    });
     expect(useHostNotificationsStore.getState().byId).toEqual({});
     expect(useHostNotificationsStore.getState().summary).toBeNull();
   });
@@ -4176,15 +4671,7 @@ describe("<NotificationsSessionProvider />", () => {
     expect([...firstClient.subscribedMethods].sort()).toEqual([
       "agent.activity.subscribe",
       "host.notifications.feed.subscribe",
-      "notifications.subscribe",
     ]);
-
-    act(() => {
-      appendEntry(invitedEntry("n-1", "epic-alpha"));
-    });
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entries).toHaveLength(1);
-    });
 
     // Same host + same user: ONLY the stream client is replaced - the
     // app-wide liveness rebuild after the old client was closed underneath
@@ -4216,19 +4703,70 @@ describe("<NotificationsSessionProvider />", () => {
     expect([...secondClient.subscribedMethods].sort()).toEqual([
       "agent.activity.subscribe",
       "host.notifications.feed.subscribe",
-      "notifications.subscribe",
     ]);
-    expect(firstClient.sessionFor("notifications.subscribe").closeCount).toBe(
-      1,
-    );
     expect(firstClient.sessionFor("agent.activity.subscribe").closeCount).toBe(
       1,
     );
     expect(
       firstClient.sessionFor("host.notifications.feed.subscribe").closeCount,
     ).toBe(1);
-    expect(useNotificationsStore.getState().entries).toHaveLength(1);
   });
+
+  it.each(["below floor", "renegotiating"] as const)(
+    "withholds automatic entity reads on focus and arrival while the peer is %s, then sends the one for the chat in view",
+    async (peer) => {
+      const dispatch = vi.spyOn(MockHostMessenger.prototype, "request");
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { markReadCalls, streamClient } =
+        await renderHostNotificationsProvider();
+      const hostId = mockLocalHostEntry.hostId;
+      const arrive = (id: string): void => {
+        streamClient.session.emitServerFrame({
+          kind: "upserted",
+          hasBinaryPayload: false,
+          entry: hostEntry({
+            id,
+            epicId: "epic-a",
+            chatId: "chat-a",
+            severity: "done",
+          }),
+          removedIds: [],
+          summary: { unreadCount: 1, attentionCount: 0 },
+        });
+      };
+      act(() => {
+        if (peer === "renegotiating") resetNegotiatedManifests();
+        else
+          recordNegotiatedHostManifest(hostId, {
+            "host.notifications.markAllRead": { major: 1, minor: 0 },
+          });
+      });
+      await act(async () => {
+        setFocusedChat("epic-a", "chat-a");
+        focus.mockReturnValue(true);
+        sendPresence();
+        arrive("withheld");
+        await Promise.resolve();
+      });
+      expect(
+        useHostNotificationsStore.getState().byId["withheld"]?.readAt,
+      ).toBeNull();
+      expect(markReadCalls).toEqual([]);
+      act(() => stageNotificationPartitionFloors());
+      await waitFor(() =>
+        expect(markReadCalls).toEqual([
+          { kind: "entity", entity: { epicId: "epic-a", chatId: "chat-a" } },
+        ]),
+      );
+      const sent = dispatch.mock.calls.find(
+        ([method]) => method === "host.notifications.markRead",
+      );
+      expect(sent?.[2].requiredHostMethodVersion).toEqual({
+        method: "host.notifications.markAllRead",
+        version: { major: 1, minor: 1 },
+      });
+    },
+  );
 
   it("consumes an active entity once when a done row is present", async () => {
     const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -5481,7 +6019,7 @@ describe("<NotificationsSessionProvider />", () => {
 
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toContain(
-        "notifications.subscribe",
+        "host.notifications.feed.subscribe",
       );
     });
     const openedSessions = streamClient.subscribedMethods.length;
@@ -5502,9 +6040,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     expect(streamClient.subscribedMethods.length).toBe(openedSessions);
-    expect(streamClient.sessionFor("notifications.subscribe").closeCount).toBe(
-      0,
-    );
   });
 
   // Synchronous by design: the assertion is that NOTHING opens, and awaiting
@@ -5516,17 +6051,6 @@ describe("<NotificationsSessionProvider />", () => {
     // `useHostStreamClientFor` has nothing to build a transport against.
     hostState.id = null;
     streamState.client = null;
-    const streams: ControlledStream[] = [];
-    __setNotificationsStreamFactoryForTests((_callbacks) => {
-      const stream: ControlledStream = { closeCount: 0 };
-      streams.push(stream);
-      return {
-        applyUpdate: () => undefined,
-        close: () => {
-          stream.closeCount += 1;
-        },
-      };
-    });
 
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -5541,8 +6065,7 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     expect(view.getByTestId("child")).not.toBeNull();
-    expect(streams).toHaveLength(0);
-    expect(useNotificationsStore.getState().entries).toEqual([]);
+    expect(streamState.client).toBeNull();
   });
 
   it("closes only the cloud-authorized lanes on a signed-in to unverified demotion, and reopens them on re-promotion", async () => {
@@ -5565,7 +6088,6 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
@@ -5573,9 +6095,6 @@ describe("<NotificationsSessionProvider />", () => {
     const activitySession = streamClient.sessionFor("agent.activity.subscribe");
     const hostFeedSession = streamClient.sessionFor(
       "host.notifications.feed.subscribe",
-    );
-    const collaborationSession = streamClient.sessionFor(
-      "notifications.subscribe",
     );
     const cloudFeedSession = streamClient.sessionFor(
       "host.notifications.cloudFeed.subscribe",
@@ -5617,10 +6136,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
 
     await waitFor(() => {
-      // The three CLOUD-authorized lanes (collaboration room, cloud relay,
-      // and agent activity - served from the cloud union in current host
-      // wiring) close - this is the regression fix.
-      expect(collaborationSession.closeCount).toBe(1);
       expect(cloudFeedSession.closeCount).toBe(1);
       expect(activitySession.closeCount).toBe(1);
     });
@@ -5688,15 +6203,7 @@ describe("<NotificationsSessionProvider />", () => {
           (method) => method === "host.notifications.cloudFeed.subscribe",
         ),
       ).toHaveLength(2);
-      expect(
-        streamClient.subscribedMethods.filter(
-          (method) => method === "notifications.subscribe",
-        ),
-      ).toHaveLength(2);
-      // THREE, not two like its siblings above: activity has an extra open in
-      // the middle of this test that the other two cloud lanes never get - the
-      // demotion's local-only reopen (`reopenedLocalActivitySession` above).
-      // Cloud, then local-only, then cloud again on re-promotion.
+      // Activity has an extra open in the middle for its local-only plane.
       expect(
         streamClient.subscribedMethods.filter(
           (method) => method === "agent.activity.subscribe",
@@ -5737,7 +6244,7 @@ describe("<NotificationsSessionProvider />", () => {
 
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toContain(
-          "notifications.subscribe",
+          "host.notifications.feed.subscribe",
         );
       });
       const openedSessions = streamClient.subscribedMethods.length;
@@ -5758,9 +6265,6 @@ describe("<NotificationsSessionProvider />", () => {
       });
 
       expect(streamClient.subscribedMethods.length).toBe(openedSessions);
-      expect(
-        streamClient.sessionFor("notifications.subscribe").closeCount,
-      ).toBe(0);
     });
 
     it("a relay-only shell opens the streams against the bound host and delivers rows into the store", async () => {
@@ -5786,7 +6290,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -5855,7 +6358,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(firstClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -5930,7 +6432,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(secondClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -6030,7 +6531,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -6069,11 +6569,11 @@ describe("<NotificationsSessionProvider />", () => {
       });
     });
 
-    it("a relay-only shell in cloud feed mode opens the cloud feed, the collaboration replica and the local-home partition feed against the bound host, landing rows into the cloud store", async () => {
+    it("a relay-only shell in cloud feed mode opens the cloud and local-home feeds against the bound host, landing rows into the cloud store", async () => {
       // This is the branch a production relay-only shell actually takes: once
       // the bound host advertises cloud-feed support, `useNotificationFeedMode`
       // resolves to "cloud" and the provider takes the MIXED cloud branch -
-      // collaboration + relay + the host's local-home partition - rather than
+      // relay + the host's local-home partition - rather than
       // the local/v1-only branch that cases (b)-(d) above exercise.
       const queryClient = new QueryClient();
       const streamClient = new MockWsStreamClient();
@@ -6095,8 +6595,7 @@ describe("<NotificationsSessionProvider />", () => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
       });
 
-      // The cloud branch keeps the collaboration (`notifications.subscribe`)
-      // replica live alongside the relay, and opens the cloud feed - all
+      // The cloud branch opens the cloud feed and the local-home feed - all
       // against the BOUND host's client, exactly as case (b) does for the
       // local branch.
       //
@@ -6120,7 +6619,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
         ]);
@@ -6183,7 +6681,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(firstClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -6259,7 +6756,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(secondClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -6291,7 +6787,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(firstClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
@@ -6549,14 +7044,12 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
         ]);
       });
       const sessions = [
         streamClient.sessionFor("agent.activity.subscribe"),
-        streamClient.sessionFor("notifications.subscribe"),
         streamClient.sessionFor("host.notifications.cloudFeed.subscribe"),
         streamClient.sessionFor("host.notifications.feed.subscribe"),
       ];
@@ -6567,10 +7060,10 @@ describe("<NotificationsSessionProvider />", () => {
 
       await waitFor(() => {
         expect(sessions.map((session) => session.closeCount)).toEqual([
-          1, 1, 1, 1,
+          1, 1, 1,
         ]);
       });
-      expect(streamClient.subscribedMethods).toHaveLength(4);
+      expect(streamClient.subscribedMethods).toHaveLength(3);
     });
 
     it("demoting signed-in to unverified closes only the cloud lanes, leaving the local lane open exactly once", async () => {
@@ -6594,7 +7087,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
         ]);
@@ -6613,9 +7105,6 @@ describe("<NotificationsSessionProvider />", () => {
       });
 
       await waitFor(() => {
-        expect(
-          streamClient.sessionFor("notifications.subscribe").closeCount,
-        ).toBe(1);
         expect(
           streamClient.sessionFor("host.notifications.cloudFeed.subscribe")
             .closeCount,
@@ -6642,7 +7131,6 @@ describe("<NotificationsSessionProvider />", () => {
       ).toBe(0);
       expect(streamClient.subscribedMethods).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
         "agent.activity.subscribe",
@@ -6700,7 +7188,6 @@ describe("<NotificationsSessionProvider />", () => {
           "agent.activity.subscribe",
           "host.notifications.feed.subscribe",
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
         ]);
@@ -6738,7 +7225,6 @@ describe("<NotificationsSessionProvider />", () => {
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
-          "notifications.subscribe",
           "host.notifications.cloudFeed.subscribe",
           "host.notifications.feed.subscribe",
         ]);
@@ -7022,158 +7508,6 @@ describe("<NotificationsSessionProvider />", () => {
       expect(streamClient.sessionFor("host.notifications.feed.subscribe")).toBe(
         hostFeedSession,
       );
-    });
-  });
-
-  describe("legacy notifications.subscribe capability gate", () => {
-    it("skips opening notifications.subscribe in cloud mode when the serving host declares it unsupported", async () => {
-      const queryClient = new QueryClient();
-      const streamClient = new MockWsStreamClient();
-      hostState.id = mockLocalHostEntry.hostId;
-      streamState.client = streamClient;
-      streamState.cloudFeedSupport = "supported";
-      streamState.notificationsRoomSupport = "unsupported";
-
-      render(
-        <QueryClientProvider client={queryClient}>
-          <NotificationsSessionProvider>
-            <div />
-          </NotificationsSessionProvider>
-        </QueryClientProvider>,
-      );
-
-      act(() => {
-        resetAuth("signed-in", "alice@example.com", "alice@example.com");
-      });
-
-      await waitFor(() => {
-        expect([...streamClient.subscribedMethods].sort()).toEqual([
-          "agent.activity.subscribe",
-          "host.notifications.cloudFeed.subscribe",
-          "host.notifications.feed.subscribe",
-        ]);
-      });
-      expect(streamClient.subscribedMethods).not.toContain(
-        "notifications.subscribe",
-      );
-    });
-
-    it("disposes an already-open notifications.subscribe lane when support settles to unsupported", async () => {
-      const queryClient = new QueryClient();
-      const streamClient = new MockWsStreamClient();
-      hostState.id = mockLocalHostEntry.hostId;
-      streamState.client = streamClient;
-      streamState.cloudFeedSupport = "supported";
-      streamState.notificationsRoomSupport = "unknown";
-
-      const view = render(
-        <QueryClientProvider client={queryClient}>
-          <NotificationsSessionProvider>
-            <div />
-          </NotificationsSessionProvider>
-        </QueryClientProvider>,
-      );
-
-      act(() => {
-        resetAuth("signed-in", "alice@example.com", "alice@example.com");
-      });
-
-      await waitFor(() => {
-        expect(streamClient.subscribedMethods).toContain(
-          "notifications.subscribe",
-        );
-      });
-      const legacySession = streamClient.sessionFor("notifications.subscribe");
-      expect(legacySession.closeCount).toBe(0);
-
-      act(() => {
-        streamState.notificationsRoomSupport = "unsupported";
-        view.rerender(
-          <QueryClientProvider client={queryClient}>
-            <NotificationsSessionProvider>
-              <div />
-            </NotificationsSessionProvider>
-          </QueryClientProvider>,
-        );
-      });
-
-      await waitFor(() => {
-        expect(legacySession.closeCount).toBe(1);
-      });
-    });
-
-    it("reopens notifications.subscribe if host support returns while sibling lanes stay open", async () => {
-      const queryClient = new QueryClient();
-      const streamClient = new MockWsStreamClient();
-      hostState.id = mockLocalHostEntry.hostId;
-      streamState.client = streamClient;
-      streamState.cloudFeedSupport = "supported";
-      streamState.notificationsRoomSupport = "unknown";
-
-      const view = render(
-        <QueryClientProvider client={queryClient}>
-          <NotificationsSessionProvider>
-            <div />
-          </NotificationsSessionProvider>
-        </QueryClientProvider>,
-      );
-
-      act(() => {
-        resetAuth("signed-in", "alice@example.com", "alice@example.com");
-      });
-
-      await waitFor(() => {
-        expect(streamClient.subscribedMethods).toContain(
-          "notifications.subscribe",
-        );
-      });
-      const firstLegacySession = streamClient.sessionFor(
-        "notifications.subscribe",
-      );
-      const hostFeedSession = streamClient.sessionFor(
-        "host.notifications.feed.subscribe",
-      );
-      const cloudFeedSession = streamClient.sessionFor(
-        "host.notifications.cloudFeed.subscribe",
-      );
-
-      act(() => {
-        streamState.notificationsRoomSupport = "unsupported";
-        view.rerender(
-          <QueryClientProvider client={queryClient}>
-            <NotificationsSessionProvider>
-              <div />
-            </NotificationsSessionProvider>
-          </QueryClientProvider>,
-        );
-      });
-
-      await waitFor(() => {
-        expect(firstLegacySession.closeCount).toBe(1);
-      });
-      expect(hostFeedSession.closeCount).toBe(0);
-      expect(cloudFeedSession.closeCount).toBe(0);
-
-      act(() => {
-        streamState.notificationsRoomSupport = "supported";
-        view.rerender(
-          <QueryClientProvider client={queryClient}>
-            <NotificationsSessionProvider>
-              <div />
-            </NotificationsSessionProvider>
-          </QueryClientProvider>,
-        );
-      });
-
-      await waitFor(() => {
-        expect(
-          streamClient.subscribedMethods.filter(
-            (method) => method === "notifications.subscribe",
-          ),
-        ).toHaveLength(2);
-      });
-      expect(hostFeedSession.closeCount).toBe(0);
-      expect(cloudFeedSession.closeCount).toBe(0);
     });
   });
 });

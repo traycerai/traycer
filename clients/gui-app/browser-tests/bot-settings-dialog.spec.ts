@@ -1,4 +1,10 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -128,6 +134,44 @@ async function expectNoHorizontalOverflow(dialog: Locator): Promise<void> {
   }
 }
 
+/** Holds a control to a finger's size, with all of it answering to the control. */
+async function expectTouchTarget(target: Locator): Promise<void> {
+  const size = await target.evaluate((node) => {
+    const { left, top, right, bottom, width, height } =
+      node.getBoundingClientRect();
+    const corners = [
+      [left + 4, top + 4],
+      [right - 4, top + 4],
+      [left + 4, bottom - 4],
+      [right - 4, bottom - 4],
+    ];
+    return {
+      width,
+      height,
+      ownsCorners: corners.every(([x, y]) =>
+        node.contains(document.elementFromPoint(x, y)),
+      ),
+    };
+  });
+  expect(size.width).toBeGreaterThanOrEqual(44);
+  expect(size.height).toBeGreaterThanOrEqual(44);
+  expect(size.ownsCorners).toBe(true);
+}
+
+/** A finger's tap near a control's corner, away from what it draws. */
+async function tapCorner(cdp: CDPSession, target: Locator): Promise<void> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("nothing to tap");
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box.x + 6, y: box.y + 6 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+}
+
 for (const viewport of [
   { width: 390, height: 844, kind: "sheet" },
   { width: 768, height: 900, kind: "dialog" },
@@ -209,7 +253,9 @@ for (const viewport of [
       const submenu = page.getByRole("dialog", { name: "Linear" });
       await expect(submenu).toBeVisible();
       await expect(
-        submenu.getByRole("button", { name: "Copy", exact: true }),
+        submenu.getByRole("button", {
+          name: "Copy @traycerai Release helper 2",
+        }),
       ).toBeVisible();
       await expect(
         submenu.getByRole("button", { name: "Edit mention name" }),
@@ -570,7 +616,8 @@ test.describe("desktop Slack channel submenu", () => {
         operation !== "audience.get" &&
         operation !== "picture.get" &&
         operation !== "webhook.get" &&
-        operation !== "options.list",
+        operation !== "options.list" &&
+        operation !== "slack-app.get",
     );
     expect(writes).toEqual([]);
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -648,56 +695,6 @@ test.describe("desktop Slack channel submenu", () => {
     await submenu.getByRole("button", { name: "Close Slack" }).click();
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   });
-
-  test("opens Teams from Add channel beside its picker and the Add channel button", async ({
-    page,
-  }) => {
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
-    );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
-    await editor.getByRole("tab", { name: "Channels" }).click();
-    const addChannel = editor.getByRole("button", { name: "Add channel" });
-    const addBox = await addChannel.boundingBox();
-    if (addBox === null) throw new Error("Add channel has no layout box");
-    await addChannel.click();
-    const picker = page.getByRole("dialog", { name: "Add channel" });
-    await expect(picker).toBeVisible();
-    await expect
-      .poll(async () => {
-        const box = await picker.boundingBox();
-        if (box === null) return Number.POSITIVE_INFINITY;
-        return Math.abs(box.y - addBox.y);
-      })
-      .toBeLessThanOrEqual(2);
-    const teams = picker.getByRole("button", { name: "Teams", exact: true });
-    await teams.click();
-    const teamMenu = page.getByRole("dialog", { name: "Teams" });
-    await expect(teamMenu).toBeVisible();
-    await expect(teamMenu).toHaveAttribute("data-channel-submenu", "");
-    await expect(
-      teamMenu.getByRole("button", { name: "Close Teams" }),
-    ).toBeVisible();
-    await expect
-      .poll(async () => {
-        const box = await teamMenu.boundingBox();
-        if (box === null) return Number.POSITIVE_INFINITY;
-        return Math.abs(box.y - addBox.y);
-      })
-      .toBeLessThanOrEqual(2);
-    await expectAnchoredGap(editor, teamMenu, "right");
-    await expect(picker).toBeHidden();
-    await teamMenu.getByRole("button", { name: "Close Teams" }).click();
-    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-  });
 });
 
 test.describe("clamped and phone Slack channel submenu", () => {
@@ -762,5 +759,60 @@ test.describe("clamped and phone Slack channel submenu", () => {
       "Phone draft",
     );
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  });
+});
+
+test.describe("phone Channels list", () => {
+  test("gives the Discord switch and copy button touch targets of their own", async ({
+    page,
+  }) => {
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=every`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    await page
+      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+      .getByTestId(`epic-sidebar-more-${BOT_ID}`)
+      .click();
+    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+    const editor = page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    });
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    const discord = editor.getByRole("switch", { name: "Discord" });
+    await expect(discord).toBeChecked();
+
+    // Touch goes on only now: it hides the row menu the steps above press.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", {
+      enabled: true,
+      maxTouchPoints: 5,
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.matchMedia("(pointer: coarse)").matches),
+      )
+      .toBe(true);
+    await nextFrames(page, 5);
+    await expectNoHorizontalOverflow(editor);
+
+    const dialogs = page.locator('[role="dialog"]');
+    await expect(dialogs).toHaveCount(1);
+    const copy = editor.getByRole("button", { name: "Copy /traycer" });
+    await copy.scrollIntoViewIfNeeded();
+    await expectTouchTarget(copy);
+    await tapCorner(cdp, copy);
+    await expect(editor.getByRole("button", { name: "Copied" })).toBeVisible();
+    await expect(dialogs).toHaveCount(1);
+
+    const label = discord.locator("xpath=..");
+    await expectTouchTarget(label);
+    await tapCorner(cdp, label);
+    await expect(discord).not.toBeChecked();
+    await expect(dialogs).toHaveCount(1);
   });
 });

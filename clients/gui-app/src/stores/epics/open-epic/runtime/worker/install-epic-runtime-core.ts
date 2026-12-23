@@ -114,9 +114,6 @@ export function epicRuntimeCorePortSourceOf(
   runtime: EpicReplicaRuntime,
 ): EpicRuntimeCorePortSource {
   return {
-    hasAttachmentBytes: (hash) => runtime.hasAttachmentBytes(hash),
-    readAttachmentBytes: (hash, signal) =>
-      runtime.readAttachmentBytes(hash, signal),
     acquireBodyLease: (artifactId) =>
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
@@ -129,6 +126,8 @@ export function epicRuntimeCorePortSourceOf(
     readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
     readBodyTakeoverSeed: (input) =>
       runtime.readArtifactBodyTakeoverSeed(input),
+    readBodySessionRecords: (input) =>
+      runtime.readArtifactBodySessionRecords(input),
     acceptBodyCarry: (input, currentTarget) =>
       runtime.acceptArtifactBodyCarry(input, currentTarget),
     cancelBodyCarryAvailability: (docKey) =>
@@ -142,8 +141,6 @@ export function epicRuntimeCorePortSourceOf(
         sourceDocGuid,
         targetDocGuid,
       ),
-    encodeForwardOnly: (docKey) =>
-      runtime.encodeArtifactBodyForwardOnly(docKey),
     observeBodyDoc: (docKey, onUpdate) =>
       runtime.observeArtifactBodyDoc(docKey, onUpdate),
     applyBodyAwareness: (docKey, frame, localClientId, docGuid) => {
@@ -182,7 +179,7 @@ export function epicRuntimeCorePortSourceOf(
       runtime.applyChatRecords(records, issuedAtSeq),
     applyChatRecordTouches: (patches) =>
       runtime.applyChatRecordTouches(patches),
-    applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
+    applyChatRecordDeltas: (deltas) => runtime.applyChatRecordDeltas(deltas),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
     markChatRecordListAuthoritative: () =>

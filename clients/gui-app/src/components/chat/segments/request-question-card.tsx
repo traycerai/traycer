@@ -99,8 +99,9 @@ function isShortField(field: RequestField): boolean {
  * transcript. Open, it takes an answer in the request shell; settled, the same
  * bubble closed to one row, opening to the card frozen with the answer marked.
  * The
- * block's stamp is the record; the chat's `pendingRequests` adds what only a
- * live request has (who may answer, a settlement not yet delivered).
+ * block's stamp is the record; the chat's `pendingRequests` adds who may answer
+ * while it is live, and its `settledRequests` a settlement the held stamp does
+ * not carry yet.
  */
 export function RequestQuestionCard(props: {
   readonly stamp: ChatRequestStamp;
@@ -111,7 +112,7 @@ export function RequestQuestionCard(props: {
   const session = useRequestSession(stamp.requestId, "input");
   const input = stamp.input;
   if (input === null) return null;
-  const settlement = session.live?.settlement ?? stamp.settlement;
+  const settlement = stamp.settlement ?? session.settlement;
   if (settlement === null) {
     return (
       <OpenQuestionCard

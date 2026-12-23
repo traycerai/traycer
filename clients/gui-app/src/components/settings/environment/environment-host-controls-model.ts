@@ -7,6 +7,7 @@ import {
   type HostOverrideSummaryEntryRead,
   type HostOverrideSummaryHostRead,
 } from "@traycer-clients/shared/environment/host-overrides";
+import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { providerIdFromHarnessOrProviderName } from "@traycer-clients/shared/providers/provider-harness-ids";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -30,10 +31,7 @@ import {
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useEnvironmentHostInventoryQuery } from "@/hooks/environment/use-environment-host-inventory-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
-import {
-  providerDisplayName,
-  providerOrderRank,
-} from "@/lib/provider-ordering";
+import { providerOrderRank } from "@/lib/provider-ordering";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -49,9 +47,9 @@ export const OS_LABEL: Readonly<Record<HostOs, string>> = {
   windows: "Windows",
 };
 
-/** Only Claude Code currently provides its own built-in command classifier. */
+/** Providers that supply their own built-in Auto mode command classifier. */
 export function providerHasNativeAutoJudge(providerId: ProviderId): boolean {
-  return providerId === "claude-code";
+  return providerId === "claude-code" || providerId === "antigravity";
 }
 
 export interface EnvironmentOverrideHost {
@@ -81,26 +79,6 @@ export interface OverrideScopeMatch {
   readonly envOs: EnvironmentOs | null;
 }
 
-/**
- * Optional exact multi-clause override match rules supplied by OS-scoped pages
- * (`EnvironmentProviderSource` Env tab and `ServiceShellSettingsPanel`) so
- * inherited rows match visible `(kind, exactKey, effectiveEnvOs)` rows while
- * host-only additions (`host_variable`, `host_env_override`) stay distinct.
- */
-export const EnvironmentScopedMatchContext = createContext<
-  readonly OverrideScopeMatch[] | null
->(null);
-
-/**
- * Loaded tool-backed connector map (`serverId -> displayName`) supplied by
- * `EnvironmentMcpServers` so service-only connectors are excluded and picker
- * rows show human connector labels with zero extra host requests.
- */
-export const EnvironmentConnectorOverridesContext = createContext<ReadonlyMap<
-  string,
-  string
-> | null>(null);
-
 export function entryMatchesScope(
   entry: HostOverrideSummaryEntryRead,
   scope: OverrideScopeMatch,
@@ -112,22 +90,6 @@ export function entryMatchesScope(
   }
   if (scope.keys !== null && !scope.keys.has(entry.key)) return false;
   return scope.envOs === null || entry.effectiveEnvOs === scope.envOs;
-}
-
-export function entryMatchesScopedRules(args: {
-  readonly entry: HostOverrideSummaryEntryRead;
-  readonly scopes: readonly OverrideScopeMatch[];
-  readonly toolBackedConnectors: ReadonlyMap<string, string> | null;
-}): boolean {
-  const { entry, scopes, toolBackedConnectors } = args;
-  if (
-    entry.kind === "mcp_server_toggle" &&
-    toolBackedConnectors !== null &&
-    !toolBackedConnectors.has(overrideKeyName(entry.kind, entry.key))
-  ) {
-    return false;
-  }
-  return scopes.some((scope) => entryMatchesScope(entry, scope));
 }
 
 /** Host IDs from authn's summary that differ in `scope`. */
@@ -166,6 +128,58 @@ export function diffingHostIdsForKeySuffix(
     }
   }
   return ids;
+}
+
+/** An environment row set per OS: the row's OS, and the OSes with their own row for the same setting. */
+export interface OsRow {
+  /** Null is the all-OS row, as authn answers a kind with no per-OS rows. */
+  readonly os: EnvironmentOs | null;
+  readonly specificOses: ReadonlySet<HostOs>;
+}
+
+/** The OSes that have their own row for one setting, beside its `any` row. */
+export function specificOsesOf(
+  items: readonly {
+    readonly kind: string;
+    readonly key: string;
+    readonly os: EnvironmentOs | null;
+  }[],
+  kind: string,
+  key: string,
+): ReadonlySet<HostOs> {
+  const oses = new Set<HostOs>();
+  for (const item of items) {
+    if (item.kind === kind && item.key === key && !isAllOs(item.os)) {
+      oses.add(item.os);
+    }
+  }
+  return oses;
+}
+
+/**
+ * The hosts an environment row reaches. On a host's OS, a row for that OS
+ * wins over the `any` row; a host whose OS is unknown is counted under `any`.
+ */
+export function hostsReachedByRow<
+  T extends Pick<EnvironmentOverrideHost, "os">,
+>(hosts: readonly T[], row: OsRow | null): readonly T[] {
+  if (row === null) return hosts;
+  const rowOs = row.os;
+  if (!isAllOs(rowOs)) return hosts.filter((host) => host.os === rowOs);
+  return hosts.filter(
+    (host) => host.os === null || !row.specificOses.has(host.os),
+  );
+}
+
+/** Formats how many of an environment's hosts use its shared value: `"Used by all 4 hosts"`, `"Used by both hosts"`, `"Used by 3 of 4 hosts"`. */
+export function formatUsedByLabel(total: number, differing: number): string {
+  const using = Math.max(total - differing, 0);
+  if (differing === 0) {
+    if (total === 1) return "Used by 1 host";
+    if (total === 2) return "Used by both hosts";
+    return `Used by all ${total} hosts`;
+  }
+  return `Used by ${using} of ${total} hosts`;
 }
 
 /** Formats `"Differs on Linux VM"` or `"Differs on 11 hosts"` (short ID on duplicate names). */
@@ -219,36 +233,6 @@ function stripSkillKeyPrefix(raw: string): string {
   return raw;
 }
 
-function fieldWordForOverrideEntry(
-  entry: HostOverrideSummaryEntryRead,
-  toolBackedConnectors: ReadonlyMap<string, string> | null,
-): string {
-  switch (entry.kind) {
-    case "cli_path":
-      return "CLI path";
-    case "provider_options":
-      return "CLI & Args";
-    case "provider_auto_judge":
-      return "Permissions";
-    case "shell":
-      return "Shell";
-    case "mcp_server_toggle": {
-      const serverId = overrideKeyName(entry.kind, entry.key);
-      return toolBackedConnectors?.get(serverId) ?? serverId;
-    }
-    case "skill_provider_toggle":
-      return stripSkillKeyPrefix(overrideKeyName(entry.kind, entry.key));
-    case "variable":
-    case "host_variable":
-    case "env_override":
-    case "host_env_override":
-    case "model_provider_config":
-    case "host_mcp_server":
-    case "host_skill":
-      return overrideKeyName(entry.kind, entry.key);
-  }
-}
-
 function focusKeyForOverrideEntry(
   entry: HostOverrideSummaryEntryRead,
 ): string | null {
@@ -282,64 +266,6 @@ function providerIdForOverrideEntry(
     : providerIdFromHarnessOrProviderName(harnessId);
 }
 
-/**
- * Concise field-name summary shown under a differing host in `Set for one host`,
- * never values (`try:964-980`). Cross-provider pages (`groupByProvider: true`)
- * group words under each provider in canonical `ORDERED_PROVIDERS` order.
- */
-export function formatHostOverrideFieldSummary(args: {
-  readonly entries: readonly HostOverrideSummaryEntryRead[];
-  readonly groupByProvider: boolean;
-  readonly toolBackedConnectors: ReadonlyMap<string, string> | null;
-}): string {
-  const { entries, groupByProvider, toolBackedConnectors } = args;
-  if (entries.length === 0) return "";
-  if (!groupByProvider) {
-    const words = new Set<string>();
-    for (const entry of entries) {
-      words.add(fieldWordForOverrideEntry(entry, toolBackedConnectors));
-    }
-    return [...words].join(", ");
-  }
-
-  const groups = new Map<
-    string,
-    {
-      readonly rank: number;
-      readonly label: string;
-      readonly words: Set<string>;
-    }
-  >();
-  for (const entry of entries) {
-    const providerId = providerIdForOverrideEntry(entry);
-    const groupKey = providerId ?? "";
-    let group = groups.get(groupKey);
-    if (group === undefined) {
-      group = {
-        rank:
-          providerId === null
-            ? Number.MAX_SAFE_INTEGER
-            : providerOrderRank(providerId),
-        label: providerId === null ? "" : providerDisplayName(providerId),
-        words: new Set<string>(),
-      };
-      groups.set(groupKey, group);
-    }
-    group.words.add(fieldWordForOverrideEntry(entry, toolBackedConnectors));
-  }
-
-  return [...groups.values()]
-    .toSorted((left, right) => {
-      if (left.rank !== right.rank) return left.rank - right.rank;
-      return left.label.localeCompare(right.label);
-    })
-    .map((group) => {
-      const joined = [...group.words].join(", ");
-      return group.label.length > 0 ? `${group.label} · ${joined}` : joined;
-    })
-    .join(", ");
-}
-
 export interface ResolvedOverrideLandingTarget {
   readonly providerId: ProviderId | null;
   readonly focusKey: string | null;
@@ -350,7 +276,7 @@ export interface ResolvedOverrideLandingTarget {
  * override entries, ranked by canonical `ORDERED_PROVIDERS` order, override
  * kind order, and key.
  */
-export function resolveOverrideLandingTarget(
+function resolveOverrideLandingTarget(
   entries: readonly HostOverrideSummaryEntryRead[],
 ): ResolvedOverrideLandingTarget {
   if (entries.length === 0) {
@@ -559,6 +485,29 @@ function buildOverrideHostEntries(args: {
  * (zero host dials, zero sandbox wakes).
  */
 export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[] {
+  return useEnvironmentOverrideHostList().hosts;
+}
+
+/** The environment's hosts, and how far its host list has answered. */
+export interface EnvironmentOverrideHostList {
+  readonly hosts: readonly EnvironmentOverrideHost[];
+  readonly state: "loading" | "ready" | "failed";
+  /**
+   * Every host is known, this computer included: an exact count ("Used by
+   * all 4 hosts") waits for this, while confirmed hosts stay usable before it.
+   */
+  readonly complete: boolean;
+  /** A listed host whose own status is still unread: it joins `hosts` once read. */
+  readonly pendingHostId: string | null;
+}
+
+/**
+ * Set by a page that shows "Used by" labels from one read of its host list,
+ * so each label does not subscribe to the membership itself.
+ */
+export const EnvironmentHostsCompleteContext = createContext(false);
+
+export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
   const source = useConfigurationSource();
   const environmentId = useConfigurationEnvironmentId();
   const isPool = source.kind === "pool" && environmentId !== null;
@@ -584,7 +533,9 @@ export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
     [sandboxList],
   );
-  return useMemo(() => {
+  const complete =
+    membership.state === "ready" && !membership.thisComputerUnread;
+  const hosts = useMemo(() => {
     if (!isPool) return [];
     return buildOverrideHostEntries({
       isTeamEnvironment,
@@ -603,4 +554,10 @@ export function useEnvironmentOverrideHosts(): readonly EnvironmentOverrideHost[
     listedSandboxes,
     membership.hosts,
   ]);
+  return {
+    hosts,
+    state: membership.state,
+    complete,
+    pendingHostId: membership.unreadListedHostId,
+  };
 }

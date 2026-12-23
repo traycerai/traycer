@@ -112,6 +112,14 @@ export type ScreencastNavInput = StripInputEnvelope<
   >
 >;
 
+/** A selection handle's move or a press on the touch menu (2.8). */
+export type ScreencastTouchGestureInput = StripInputEnvelope<
+  Extract<
+    BrowserScreencastClientFrame,
+    { readonly kind: "touchSelectionHandle" | "touchMenuAction" }
+  >
+>;
+
 export type ScreencastInputFrame =
   | ScreencastPointerInput
   | ScreencastKeyboardInput
@@ -123,7 +131,8 @@ export type ScreencastInputFrame =
         { readonly kind: "textEdit" | "textSelect" | "textRead" }
       >
     >
-  | ScreencastNavInput;
+  | ScreencastNavInput
+  | ScreencastTouchGestureInput;
 
 export interface ScreencastFrameSize {
   readonly width: number;
@@ -195,11 +204,24 @@ interface ScreencastPointerFrameRequest {
   readonly frameSize: ScreencastFrameSize | null;
 }
 
+interface PaintedFrame extends ScreencastFrameSize {
+  readonly left: number;
+  readonly top: number;
+}
+
+export interface MappedPointerFrame {
+  readonly frame: ScreencastPointerInput;
+  /** Host viewport in DIP for native touch, independent of capture density. */
+  readonly logical: ScreencastFrameSize;
+  /** Contain-fit rectangle in viewer CSS pixels, from the same layout read. */
+  readonly painted: PaintedFrame;
+}
+
 export function buildScreencastPointerFrame(
   request: ScreencastPointerFrameRequest,
-): ScreencastPointerInput | null {
+): MappedPointerFrame | null {
   const token = request.correlationToken;
-  if (token === null) return null;
+  if (token === null || request.frameSize === null) return null;
   const normalized = normalizedPointerPosition({
     clientX: request.event.clientX,
     clientY: request.event.clientY,
@@ -209,11 +231,15 @@ export function buildScreencastPointerFrame(
   });
   if (normalized === null) return null;
   const onVideo = request.captureMode === "video";
-  return pointerFrame(request, {
-    castSequence: onVideo ? null : token,
-    viewportEpoch: onVideo ? token : null,
-    ...normalized,
-  });
+  return {
+    logical: request.frameSize,
+    painted: normalized.painted,
+    frame: pointerFrame(request, {
+      castSequence: onVideo ? null : token,
+      viewportEpoch: onVideo ? token : null,
+      ...normalized.aim,
+    }),
+  };
 }
 
 const NO_AIM = {
@@ -420,13 +446,21 @@ function containFit(
   return { width: frameSize.width * scale, height: frameSize.height * scale };
 }
 
-function normalizedPointerPosition(request: {
+/**
+ * A client point as the share of the painted frame's width and height it
+ * sits at: what every aimed input frame carries, with the frame or epoch it
+ * was taken against.
+ */
+export function normalizedPointerPosition(request: {
   readonly clientX: number;
   readonly clientY: number;
   readonly surface: HTMLElement | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly clampToEdge: boolean;
-}): { readonly normalizedX: number; readonly normalizedY: number } | null {
+}): {
+  readonly aim: { readonly normalizedX: number; readonly normalizedY: number };
+  readonly painted: PaintedFrame;
+} | null {
   if (request.surface === null || request.frameSize === null) return null;
   const rect = request.surface.getBoundingClientRect();
   const painted = containFit(rect, request.frameSize);
@@ -439,5 +473,13 @@ function normalizedPointerPosition(request: {
   if (!request.clampToEdge && (x < 0 || x > width || y < 0 || y > height)) {
     return null;
   }
-  return { normalizedX: x / width, normalizedY: y / height };
+  return {
+    painted: {
+      width,
+      height,
+      left: rect.left + (rect.width - width) / 2,
+      top: rect.top + (rect.height - height) / 2,
+    },
+    aim: { normalizedX: x / width, normalizedY: y / height },
+  };
 }

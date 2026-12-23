@@ -19,7 +19,15 @@
  * It drives a real push delta into the store from inside the RPC handler, which
  * is the only place a write genuinely lands mid-flight.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   createElement,
   useEffect,
@@ -1215,11 +1223,13 @@ describe("external metadata waits for a revision-confirmable B list", () => {
         if (viewerId !== "viewer-b" || bDeltaFired.value) return;
         bDeltaFired.value = true;
         beforeBDeltaSeq.value = store.getState().peekChatIngestSeq();
-        store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: bH1Delta,
-        });
+        store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: bH1Delta,
+          },
+        ]);
         streamSeq.value = store.getState().peekChatIngestSeq();
       }, [viewerId]);
     };
@@ -1388,11 +1398,13 @@ describe("R8 - an answer the store did not take whole does not license `unchange
           revision: 9,
           title: "renamed",
         });
-        fixture.handle.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: streamRow,
-        });
+        fixture.handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: streamRow,
+          },
+        ]);
       }
       return {
         kind: "snapshot",
@@ -1520,8 +1532,10 @@ describe("R10 - the push stream's stamp", () => {
       epicId: EPIC_ID,
       record: streamRow,
     };
-    fixture.handle.store.getState().applyChatRecordDelta(delta);
-    fixture.handle.store.getState().applyChatRecordRefDelta(delta, VIEWER_ID);
+    fixture.handle.store.getState().applyChatRecordDeltas([delta]);
+    fixture.handle.store
+      .getState()
+      .applyChatRecordRefDeltas([delta], VIEWER_ID);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
     await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.byId["chat-b"]?.title).toBe(
@@ -1953,11 +1967,13 @@ describe("R10 - the push stream's stamp", () => {
           revision: 9,
           title: "renamed",
         });
-        fixture.handle.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: EPIC_ID,
-          record: streamRow,
-        });
+        fixture.handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: streamRow,
+          },
+        ]);
       }
       return {
         kind: "snapshot",
@@ -3049,11 +3065,13 @@ describe("publication targets follow the real chat-record revision", () => {
   it("retries a same-revision partial map only after another record answer", async () => {
     vi.useFakeTimers();
     const store = fixture.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: chatRow({ chatId: "chat-a" }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: chatRow({ chatId: "chat-a" }),
+      },
+    ]);
     fixture.chatHandler.impl = () => {
       throw new HostRpcError({
         code: "RPC_ERROR",
@@ -3132,11 +3150,13 @@ describe("publication targets follow the real chat-record revision", () => {
   it("re-arms an initial no-data target failure on a later null-revision list answer", async () => {
     vi.useFakeTimers();
     const store = fixture.handle.store;
-    store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: chatRow({ chatId: "chat-a" }),
-    });
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: chatRow({ chatId: "chat-a" }),
+      },
+    ]);
     fixture.targetFailure.value = true;
     fixture.chatHandler.impl = () => {
       throw new HostRpcError({
@@ -3550,11 +3570,13 @@ describe("publication targets follow the real chat-record revision", () => {
         evicted: _evicted,
         ...streamRow
       } = chatRow({ chatId: "chat-x", revision: 9, title: "delta row" });
-      fixture.handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: EPIC_ID,
-        record: streamRow,
-      });
+      fixture.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: streamRow,
+        },
+      ]);
       return {
         kind: "snapshot",
         publicationRedirectRevision: "redirect-r2",
@@ -4163,11 +4185,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-new",
       revision: 9,
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
 
     // The row is here and its home is unknown - the state the whole case is
@@ -4235,11 +4259,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       revision: 9,
       title: "renamed",
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
 
     // No re-read: the home rode forward, so the representation stayed whole.
@@ -4318,11 +4344,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-new",
       revision: 9,
     });
-    fixture.handle.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    fixture.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
     repollChatRecords(fixture.queryClient);
 
@@ -4359,6 +4387,80 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  // The first read of a converted task: its host announces every chat as new
+  // while the list is still being read. Cancelling cannot recall an answer the
+  // host already wrote, so a read per announcement queues whole lists there.
+  it("chats introduced while a snapshot is being read share one further read", async () => {
+    const listed = [chatRow({ chatId: "chat-seed" })];
+    const release: (() => void)[] = [];
+    fixture.chatHandler.impl = () => {
+      const answer = {
+        kind: "snapshot" as const,
+        publicationRedirectRevision: null,
+        listStamp: null,
+        chats: [...listed],
+      };
+      if (release.length === 0 && listed.length === 1) return answer;
+      return new Promise((resolve) => {
+        release.push(() => resolve(answer));
+      });
+    };
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    await waitForRecordEvent(() => {
+      expect(fixture.handle.store.getState().chats.allIds).toContain(
+        "chat-seed",
+      );
+    });
+
+    const introduce = async (chatId: string): Promise<void> => {
+      const row = chatRow({ chatId, revision: 9, docResident: false });
+      listed.push(row);
+      const { docResident: _home, ...streamRow } = row;
+      fixture.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: streamRow,
+        },
+      ]);
+      await waitForRecordEvent(() => {
+        expect(fixture.handle.store.getState().chats.allIds).toContain(chatId);
+      });
+    };
+    await introduce("chat-0");
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(1);
+    });
+    for (const chatId of ["chat-1", "chat-2", "chat-3", "chat-4"]) {
+      await introduce(chatId);
+    }
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+
+    release[0]();
+    await waitForRecordEvent(() => {
+      expect(release).toHaveLength(2);
+    });
+    release[1]();
+    await waitForRecordEvent(() => {
+      const { byId } = fixture.handle.store.getState().chats;
+      expect(listed.map(({ chatId }) => byId[chatId]?.docResident)).toEqual(
+        listed.map(() => false),
+      );
+    });
+    expect(chatCalls(fixture.messenger)).toHaveLength(3);
+    expect(
+      fixture.messenger.calls.filter(
+        (call) =>
+          call.method === "epic.listChatRecords" &&
+          call.authority.abortSignal.aborted,
+      ),
+    ).toHaveLength(0);
+
+    view.unmount();
+  });
+
   // A session's FIRST observed counter is its baseline, not a move. A tab can
   // render before its epic session exists (counter `null`); when the store
   // arrives already carrying a non-zero counter, the null -> N step is the
@@ -4375,11 +4477,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chatId: "chat-early",
       revision: 9,
     });
-    arriving.store.getState().applyChatRecordDelta({
-      kind: "upsert",
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
+    arriving.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: EPIC_ID,
+        record: streamRow,
+      },
+    ]);
     await waitForRecordEventOn(() => {
       expect(arriving.store.getState().chatDeltaIncompleteSeq).toBeGreaterThan(
         0,
@@ -5223,6 +5327,20 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
   ])(
     "after a frame from a client $client, the next dispatch carries revision $sent.revision",
     async ({ builtFor, taken, sent, opens }) => {
+      // The mount applies a frame in a task it posts; here that task runs at once.
+      vi.stubGlobal(
+        "MessageChannel",
+        class {
+          readonly port1: {
+            onmessage: (() => void) | null;
+            close: () => void;
+          } = { onmessage: null, close: () => undefined };
+          readonly port2 = { postMessage: () => this.port1.onmessage?.() };
+        },
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
       fixture.chatHandler.impl = () => ({
         kind: "snapshot",
         publicationRedirectRevision: null,
@@ -5237,7 +5355,9 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
       const view = renderHook(useBothRecordSyncHooks, {
         wrapper: fixture.Wrapper,
       });
-      render(createElement(ChatRecordsStreamMount));
+      render(createElement(ChatRecordsStreamMount), {
+        wrapper: fixture.Wrapper,
+      });
       await waitForRecordEvent(() => {
         expect(fixture.handle.store.getState().chats.allIds).toContain(
           "chat-1",

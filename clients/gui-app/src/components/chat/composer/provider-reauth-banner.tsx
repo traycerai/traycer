@@ -4,6 +4,11 @@ import { AlertTriangle, ExternalLink } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import {
+  canonicalEnvOverrideKey,
+  chooseEnvOverrideRow,
+} from "@traycer/protocol/host/environment/env-override-key";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderCliState,
   type ProviderLoginCapability,
@@ -1160,13 +1165,26 @@ function useEnvironmentTokenSave(enabled: boolean): {
       setIssue({ kind: "refused", line: SAVE_FAILED });
       return true;
     }
-    const row = items.data?.find(
+    if (items.isError || items.data === undefined) {
+      if (items.isError) void items.refetch();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
+    const canonicalKey = canonicalEnvOverrideKey(key);
+    const matchingRows = items.data.filter(
       (item) =>
-        item.kind === "env_override" && item.key === key && isAllOs(item.os),
+        item.kind === "env_override" &&
+        canonicalEnvOverrideKey(item.key) === canonicalKey &&
+        isAllOs(item.os),
     );
+    const row = chooseEnvOverrideRow(matchingRows, null);
     submitted.set(value);
     put.mutate(
-      { environmentId, key, revision: row?.revision ?? null },
+      {
+        environmentId,
+        key: row?.key ?? canonicalKey,
+        revision: row?.revision ?? null,
+      },
       {
         onSuccess: (result) => {
           setIssue(configurationWriteIssue(result));
@@ -1289,7 +1307,13 @@ function TokenReauthForm({
       return;
     }
     setTokenError(null);
-    if (environmentSave.save(`${providerId}:${activeVar}`, trimmed, afterWrite))
+    if (
+      environmentSave.save(
+        `${harnessIdOfProvider(providerId)}:${activeVar}`,
+        trimmed,
+        afterWrite,
+      )
+    )
       return;
     if (apiKeySupported) {
       sentApiKey.current = trimmed;

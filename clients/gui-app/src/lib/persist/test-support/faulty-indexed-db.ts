@@ -17,9 +17,12 @@ export interface FaultyIndexedDb {
   readonly armAfterRead: (fails: (write: number) => boolean) => void;
   /** Write transactions on the store opened since `arm`. */
   readonly writes: () => number;
+  /** What each of those asked for, in their order. */
+  readonly durabilities: () => readonly IDBTransactionDurability[];
   /** Park the next store write inside its transaction until released. */
   readonly holdNextWrite: () => {
     readonly parked: () => boolean;
+    readonly whenParked: Promise<void>;
     readonly release: () => void;
   };
   /** The next `indexedDB.open` ends with its request's error, once. */
@@ -55,6 +58,7 @@ function isDatabase(value: unknown): value is IDBDatabase {
 export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   const real = globalThis.indexedDB;
   let writes = 0;
+  let durabilities: IDBTransactionDurability[] = [];
   let fails: ((write: number) => boolean) | null = null;
   let failsAfterRead: ((write: number) => boolean) | null = null;
   const wrapped = new WeakMap<IDBDatabase, IDBDatabase>();
@@ -65,6 +69,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   let nextWriteGate: {
     released: boolean;
     parked: boolean;
+    readonly onParked: () => void;
   } | null = null;
 
   /** The transaction, aborting when a cursor of its store reaches its end. */
@@ -116,6 +121,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
             );
             if (mode === "readwrite" && touches) {
               writes += 1;
+              durabilities.push(options?.durability ?? "default");
               if (fails?.(writes) === true)
                 queueMicrotask(() => transaction.abort());
               else if (failsAfterRead?.(writes) === true)
@@ -127,7 +133,10 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
                 const keepAlive = (): void => {
                   const request = objectStore.get(0);
                   request.onsuccess = () => {
-                    gate.parked = true;
+                    if (!gate.parked) {
+                      gate.parked = true;
+                      gate.onParked();
+                    }
                     if (!gate.released) keepAlive();
                   };
                 };
@@ -194,18 +203,27 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   return {
     arm: (next) => {
       writes = 0;
+      durabilities = [];
       fails = next;
     },
     armAfterRead: (next) => {
       writes = 0;
+      durabilities = [];
       failsAfterRead = next;
     },
     writes: () => writes,
+    durabilities: () => durabilities,
     holdNextWrite: () => {
-      const gate = { released: false, parked: false };
+      const parkedDeferred = Promise.withResolvers<void>();
+      const gate = {
+        released: false,
+        parked: false,
+        onParked: parkedDeferred.resolve,
+      };
       nextWriteGate = gate;
       return {
         parked: () => gate.parked,
+        whenParked: parkedDeferred.promise,
         release: () => {
           gate.released = true;
         },

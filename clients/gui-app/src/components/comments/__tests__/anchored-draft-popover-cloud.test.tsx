@@ -1,8 +1,8 @@
 // A comment on a canvas tile whose task Traycer cloud holds. The REAL popover
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
-// an element with no id needs an id written into its source first, which is a
-// computer's edit, so it says so and sends nothing.
+// an element with no id has the pool write an id into its source first.
+import { appLogger } from "@/lib/logger";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,6 +14,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -34,6 +35,11 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  epicEditArtboardV10,
+  type EpicEditArtboardRequest,
+} from "@traycer/protocol/host/epic/artboard-edit";
+import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
 import {
   BOARD_PATH,
@@ -62,18 +68,20 @@ const ARTIFACT_ID = "canvas-1";
 const TILE_ID = "tile-1";
 
 const mocks = vi.hoisted(() => ({
-  tileClient: null as HostClient<HostRpcRegistry> | null,
+  taskClient: null as HostClient<HostRpcRegistry> | null,
 }));
 
-// The tile's own client: the pool's requester, as on a cloud-served task.
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => mocks.tileClient,
+// The task's own client: the pool's requester, as on a cloud-served task.
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => mocks.taskClient,
 }));
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
-  useOpenEpicHandle: () => ({ store: createStore(() => ({ chats: {} })) }),
+  useOpenEpicHandle: () => ({
+    store: createStore(() => ({ epicId: EPIC_ID, chats: {} })),
+  }),
 }));
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
@@ -97,18 +105,21 @@ function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
     },
     quotedText: "",
     rect: { x: 10, y: 10, width: 100, height: 20 },
-    selection: quotedSelection("Hello big world", 6, 9, {
-      tid: "t",
-      tagName: "p",
-      marker: 0,
-    }),
+    selection: {
+      ...quotedSelection("Hello big world", 6, 9, {
+        tid: "t",
+        tagName: "p",
+        marker: 0,
+      }),
+      servedSha256: "a".repeat(64),
+    },
     retargeted: false,
     ...overrides,
   });
 }
 
-function renderPopover(): void {
-  render(
+function popover(captureFrameDocument: (path: string) => () => boolean) {
+  return (
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -121,10 +132,17 @@ function renderPopover(): void {
         hostClient={poolClient}
         onCreated={() => undefined}
         onClosed={onClosed}
+        captureFrameDocument={captureFrameDocument}
         sendToChat={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderPopover(
+  captureFrameDocument: (path: string) => () => boolean,
+): void {
+  render(popover(captureFrameDocument));
   typeIntoEditor(composerEditorAt(0), "Needs attention");
   fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
 }
@@ -133,6 +151,7 @@ beforeEach(() => {
   mountTestSelectionAuthority({ hosts: [], readyComputers: [], pool: "ready" });
   recordNegotiatedHostManifest(POOL_HOST_ID, {
     "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+    "epic.editArtboard": epicEditArtboardV10.schemaVersion,
   });
   const queryClient = new QueryClient();
   messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -146,6 +165,12 @@ beforeEach(() => {
       "epic.createCommentThread": () => {
         throw new Error("the pool was asked to save a thread");
       },
+      "epic.editArtboard": () => ({
+        ok: true,
+        tid: "written-id",
+        sha256After: "b".repeat(64),
+        splices: [],
+      }),
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
@@ -168,7 +193,7 @@ beforeEach(() => {
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   poolClient = spine.createRequesterForHostId(POOL_HOST_ID);
-  mocks.tileClient = poolClient;
+  mocks.taskClient = poolClient;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore
     .getState()
@@ -185,7 +210,7 @@ afterEach(() => {
   onClosed.mockReset();
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore.setState({ status: "signed-out" });
-  mocks.tileClient = null;
+  mocks.taskClient = null;
 });
 
 function sentMethods(): string[] {
@@ -208,7 +233,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
     }));
     onTestFinished(() => host.dispose());
     poolClient = host.requester;
-    mocks.tileClient = poolClient;
+    mocks.taskClient = poolClient;
     host.fates.push("dropped-ambiguous");
     const bridge = realBridge();
     onTestFinished(disposeBridges);
@@ -231,7 +256,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         isCurrent: () => true,
       });
     await reopen();
-    renderPopover();
+    renderPopover(() => () => true);
     await waitFor(() => {
       expect(threads).toBe(1);
       expect(
@@ -248,15 +273,26 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
     expect(threads).toBe(1);
   });
 
-  it("on an element with no id says a computer is needed, keeps the draft and sends nothing", async () => {
+  it("on an element with no id has the pool write one, then sends the thread to the pool on that id", async () => {
     storeDraft({});
-    renderPopover();
+    renderPopover(() => () => true);
 
-    await screen.findByTestId("comment-draft-computer-needed");
-
-    expect(sentMethods()).toEqual([]);
-    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
-    expect(onClosed).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(sentMethods()).toEqual([
+        "epic.editArtboard",
+        "epic.createCommentThread",
+      ]);
+    });
+    const [edit, thread] = messenger.calls.filter(
+      (call) => call.method !== "epic.listCollaborators",
+    );
+    expect(edit.params).toMatchObject({ edit: { kind: "insert-tid-only" } });
+    expect(thread.params).toMatchObject({
+      anchor: { kind: "element", elementId: "written-id" },
+    });
+    for (const call of [edit, thread])
+      expect(call.authority.endpoint.hostId).toBe(POOL_HOST_ID);
+    expect(screen.queryByTestId("comment-draft-computer-needed")).toBeNull();
   });
 
   it("on an element with an id sends the thread to the pool", async () => {
@@ -268,7 +304,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         label: "p",
       },
     });
-    renderPopover();
+    renderPopover(() => () => true);
 
     await waitFor(() => {
       expect(sentMethods()).toEqual(["epic.createCommentThread"]);
@@ -277,5 +313,363 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       messenger.calls.find((call) => call.method === "epic.createCommentThread")
         ?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
+  });
+});
+
+it("stops a declined middle press too, which closes a tab, and only that one", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const closed = vi.fn();
+  render(<button onAuxClick={closed}>Tab</button>);
+  storeDraft({});
+  render(popover(() => () => true));
+  typeIntoEditor(composerEditorAt(0), "Needs attention");
+  const middlePress = () =>
+    userEvent.pointer({
+      keys: "[MouseMiddle]",
+      target: screen.getByRole("button", { name: "Tab" }),
+    });
+
+  await middlePress();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(closed).not.toHaveBeenCalled();
+  expect(composerEditorAt(0).getText()).toBe("Needs attention");
+
+  confirm.mockReturnValue(true);
+  await middlePress();
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  onTestFinished(() => confirm.mockRestore());
+  const clicked = vi.fn();
+  render(<button onClick={clicked}>Elsewhere</button>);
+  storeDraft({ submitting: true });
+  renderPopover(() => () => true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+/** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
+async function pick(marker: number, tid: string | null): Promise<void> {
+  const bridge = realBridge();
+  vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
+  await act(() =>
+    openFrameCommentDraft({
+      epicId: EPIC_ID,
+      tileId: TILE_ID,
+      artifactType: "html",
+      selection: {
+        ...textSelection(null, { tid, marker }),
+        artifactId: ARTIFACT_ID,
+        servedSha256: page.sha256,
+      },
+      bridge,
+      frame: document.createElement("iframe"),
+      source: null,
+      queryClient: new QueryClient(),
+      isCurrent: () => true,
+    }),
+  );
+}
+
+/** The page as Traycer cloud stores it, and how often the app loaded it. */
+const page = { sha256: "", ids: new Set<string>(), writes: 0, loads: 0 };
+
+/**
+ * Traycer cloud shows the app the page with the new id before it answers the
+ * request that wrote it, so the app has loaded the page again by then.
+ */
+function cloudThatShowsThePageFirst(afterWrite: () => void) {
+  const saved: (string | null)[] = [];
+  const host = createKeyedLostAnswerHost("pool", (keyed) => ({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.editArtboard": keyed(
+      "epic.editArtboard",
+      ({ locator, servedSha256 }: EpicEditArtboardRequest) => {
+        const answer = (tid: string) => ({
+          ok: true as const,
+          tid,
+          sha256After: page.sha256,
+          splices: [],
+        });
+        const refusal = (reason: string) => ({
+          ok: false as const,
+          reason,
+          detail: "The artboard changed. Select the element again and retry.",
+        });
+        if (locator.kind === "tid")
+          return page.ids.has(locator.tid)
+            ? answer(locator.tid)
+            : refusal("not-found");
+        if (servedSha256 !== page.sha256) return refusal("stale");
+        page.writes += 1;
+        const tid = `written-${String(page.writes)}`;
+        page.ids.add(tid);
+        page.sha256 = String(page.writes).repeat(64);
+        page.loads += 1;
+        afterWrite();
+        return answer(tid);
+      },
+    ),
+    "epic.createCommentThread": keyed(
+      "epic.createCommentThread",
+      ({ anchor }: CreateCommentThreadRequest) => {
+        saved.push(anchor?.kind === "element" ? anchor.elementId : null);
+        return { threadId: `thread-${String(saved.length)}` };
+      },
+    ),
+  }));
+  onTestFinished(() => host.dispose());
+  poolClient = host.requester;
+  mocks.taskClient = poolClient;
+  return { fates: host.fates, saved };
+}
+
+const captureLoads = () => {
+  const { loads } = page;
+  return () => page.loads === loads;
+};
+const pressComment = () =>
+  fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+const pressSettled = () =>
+  waitFor(() =>
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting).toBe(
+      false,
+    ),
+  );
+const SELECT_AGAIN =
+  "The page changed. Select the element again. Your text is kept.";
+
+describe("a comment on a page that loads again before Traycer cloud answers", () => {
+  beforeEach(async () => {
+    Object.assign(page, {
+      sha256: "0".repeat(64),
+      ids: new Set(),
+      writes: 0,
+      loads: 0,
+    });
+    onTestFinished(disposeBridges);
+    await pick(12, null);
+  });
+
+  it("is saved at the first press, once, however often it is pressed", async () => {
+    const { saved } = cloudThatShowsThePageFirst(() => undefined);
+    renderPopover(captureLoads);
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(page.loads).toBe(1);
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  it("is saved once when the answer to saving it is lost", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    // The id is written and found again; then the saving loses its answer.
+    fates.push("answered", "answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    await pressSettled();
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+  });
+
+  it("is saved by the next press when the first one failed after the id was written", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    expect(saved).toEqual([]);
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+  });
+
+  it("keeps the text for the element selected next when someone else removed this one", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const warn = vi.spyOn(appLogger, "warn");
+    const { saved } = cloudThatShowsThePageFirst(() => {
+      page.ids.clear();
+      page.ids.add("other");
+    });
+    renderPopover(captureLoads);
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    expect(warn).toHaveBeenCalledWith("[comments] comment not saved", {
+      artifactId: ARTIFACT_ID,
+      reason: "not-found",
+    });
+    pressComment();
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    expect(saved).toEqual([]);
+
+    await pressSettled();
+    await pick(40, "other");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["other"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("asks to select again when someone else changed the page before the press", async () => {
+    const { saved } = cloudThatShowsThePageFirst(() => undefined);
+    page.sha256 = "f".repeat(64);
+    renderPopover(captureLoads);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    expect(page.writes).toBe(0);
+    expect(saved).toEqual([]);
+    await pressSettled();
+
+    // The same element again: the sentence asks for this, so it must help.
+    const confirm = vi.spyOn(window, "confirm");
+    await pick(12, null);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("is saved after a failed press when the same element is selected again", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    // The page has loaded again, so the element now carries its new id.
+    await pick(12, "written-1");
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps the id when the same element is selected before the page shows it", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const shown = page.sha256;
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    const written = page.sha256;
+    page.sha256 = shown;
+    await pick(12, null);
+    page.sha256 = written;
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  // The page shows the id only after the first pick, or not yet at the second.
+  it.each([
+    { then: "it is pressed", second: undefined, refused: false },
+    { then: "it is selected again", second: null, refused: false },
+    { then: "its id shows and it is selected", second: "id", refused: false },
+    { then: "the server refuses its id", second: undefined, refused: true },
+  ])(
+    "is saved once when the saving lost its answer, the element is selected before the page shows its id, and $then",
+    async ({ second, refused }) => {
+      const shown = page.sha256;
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      renderPopover(captureLoads);
+      await waitFor(() => expect(saved).toHaveLength(1));
+      await pressSettled();
+
+      const written = page.sha256;
+      page.sha256 = shown;
+      await pick(12, null);
+      if (second === null) await pick(12, null);
+      page.sha256 = written;
+      if (second === "id") await pick(12, "written-1");
+      if (refused) page.ids.clear();
+      pressComment();
+
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toEqual(["written-1"]);
+    },
+  );
+
+  it("writes a new id when the same place is selected on a changed page", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+
+    page.sha256 = "e".repeat(64);
+    await pick(12, null);
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-2"]);
+  });
+
+  it("is saved once when a press after the refusal loses its answer and the element is selected again", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    const shown = page.sha256;
+    page.sha256 = "f".repeat(64);
+    renderPopover(captureLoads);
+    expect((await screen.findByRole("alert")).textContent).toBe(SELECT_AGAIN);
+    await pressSettled();
+
+    // The page is back as it was picked in: the press finds the element.
+    page.sha256 = shown;
+    fates.push("answered", "answered", "dropped-ambiguous");
+    pressComment();
+    await waitFor(() => expect(saved).toHaveLength(1));
+    await pressSettled();
+    await pick(12, "written-1");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  it("asks to select again when the answer to writing the id is lost, and keeps the text", async () => {
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("dropped-ambiguous");
+    renderPopover(captureLoads);
+    await screen.findByRole("alert");
+    await pressSettled();
+    pressComment();
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(SELECT_AGAIN),
+    );
+    await pressSettled();
+
+    await pick(12, "written-1");
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+    expect(page.writes).toBe(1);
   });
 });

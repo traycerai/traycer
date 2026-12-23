@@ -9,12 +9,16 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanvasSiblingLayout } from "@/lib/sandbox/canvas-layout-bridge";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { CanvasSavingPreview } from "../canvas-saving-preview";
 import { CanvasStructureOverlay } from "../canvas-structure-overlay";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import {
   BOARD_PATH,
   disposeBridges,
+  failSave,
+  loseAnswer,
   pendingSaves,
+  REFUSED,
   SAVED,
   settleSave,
 } from "./canvas-edit-test-support";
@@ -31,6 +35,7 @@ import {
   settleLayout,
   startedSaves,
   structureDocument,
+  SERVED_SHA,
   structureHarness,
   type FrameGeometry,
   type StructureHarness,
@@ -73,6 +78,7 @@ async function mountOverlay(
         registry={harness.registry}
         document={DOCUMENT}
       />
+      <CanvasSavingPreview boardPath={BOARD_PATH} registry={harness.registry} />
     </TooltipProvider>,
   );
   await settleLayout();
@@ -157,7 +163,7 @@ describe("resizing at canvas zoom", () => {
     },
   );
 
-  it("shows the dashed preview box while dragging and clears it on release", async () => {
+  it("shows the dashed preview box while dragging", async () => {
     const { container } = await mountOverlay(rowLayout(), FRAME_ACTUAL);
     const corner = handle("Resize element bottom right");
     startDrag(corner, { x: 100, y: 100 });
@@ -165,8 +171,6 @@ describe("resizing at canvas zoom", () => {
     expect(
       container.querySelector("[data-canvas-resize-preview]"),
     ).not.toBeNull();
-    release(corner, { x: 130, y: 130 });
-    expect(container.querySelector("[data-canvas-resize-preview]")).toBeNull();
   });
 
   it("treats a movement of under three pixels as a click, not a resize", async () => {
@@ -482,5 +486,198 @@ describe("a save that comes back", () => {
     startDrag(corner, { x: 100, y: 100 });
     release(corner, { x: 130, y: 110 });
     await startedSaves(2);
+  });
+});
+
+describe("the preview after letting go", () => {
+  const RESIZED = { left: "0px", top: "0px", width: "140px", height: "70px" };
+  const shown = (container: HTMLElement): HTMLElement | null =>
+    container.querySelector("[data-canvas-saving-preview]");
+
+  const resizes = async (): Promise<{
+    readonly harness: StructureHarness;
+    readonly container: HTMLElement;
+    readonly corner: HTMLElement;
+  }> => {
+    const mounted = await mountOverlay(rowLayout(), FRAME_ACTUAL);
+    const corner = handle("Resize element bottom right");
+    startDrag(corner, { x: 100, y: 100 });
+    dragTo(corner, { x: 140, y: 120 });
+    expect(shown(mounted.container)).toBeNull();
+    release(corner, { x: 140, y: 120 });
+    return { ...mounted, corner };
+  };
+
+  it("keeps a new size on screen and says that it is being saved", async () => {
+    const { container } = await resizes();
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+    await startedSaves(1);
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+
+    // The board still shows the old size when the answer comes.
+    await settleSave(0, SAVED);
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+  });
+
+  it("keeps the line at a new place, too", async () => {
+    const { container } = await mountOverlay(rowLayout(), FRAME_ACTUAL);
+    const edge = handle("Reorder element (1)");
+    startDrag(edge, { x: 20, y: 5 });
+    dragTo(edge, BEFORE_C);
+    const line = insertionMarker(container)?.getAttribute("style");
+    release(edge, BEFORE_C);
+    await startedSaves(1);
+    await settleSave(0, SAVED);
+    expect(shown(container)?.getAttribute("style")).toBe(line);
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
+  });
+
+  it("goes when the save is refused, and the message says why", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    await settleSave(0, REFUSED);
+    expect(shown(container)).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      REFUSED.ok ? "" : REFUSED.detail,
+    );
+  });
+
+  it("goes when the save fails", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    await failSave(0);
+    expect(shown(container)).toBeNull();
+  });
+
+  it("goes when the page changed meanwhile and nothing is sent", async () => {
+    const { harness, container } = await mountOverlay(
+      rowLayout(),
+      FRAME_ACTUAL,
+    );
+    const corner = handle("Resize element bottom right");
+    startDrag(corner, { x: 100, y: 100 });
+    const answer = harness.hold();
+    release(corner, { x: 140, y: 120 });
+    expect(shown(container)).not.toBeNull();
+    harness.report(null);
+    answer();
+    await settleLayout();
+    expect(shown(container)).toBeNull();
+    expect(pendingSaves).toHaveLength(0);
+  });
+
+  it("goes on Escape before the change is sent", async () => {
+    const { harness, container } = await mountOverlay(
+      rowLayout(),
+      FRAME_ACTUAL,
+    );
+    const corner = handle("Resize element bottom right");
+    startDrag(corner, { x: 100, y: 100 });
+    const answer = harness.hold();
+    release(corner, { x: 140, y: 120 });
+    pressEscape();
+    expect(shown(container)).toBeNull();
+    answer();
+    await settleLayout();
+    expect(pendingSaves).toHaveLength(0);
+  });
+
+  it("goes with the answer when the file did not change", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    await settleSave(0, {
+      ok: true,
+      tid: "t",
+      sha256After: SERVED_SHA,
+      splices: [],
+    });
+    expect(shown(container)).toBeNull();
+  });
+
+  it("stays without an answer, no longer as being saved", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    await loseAnswer(0);
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+    expect(screen.getByRole("status").textContent).toBe(
+      "The change may have been saved. Check the page before making another edit.",
+    );
+  });
+
+  it("stays dashed at a new place, too, without an answer", async () => {
+    const { container } = await mountOverlay(rowLayout(), FRAME_ACTUAL);
+    const edge = handle("Reorder element (1)");
+    startDrag(edge, { x: 20, y: 5 });
+    release(edge, BEFORE_C);
+    await startedSaves(1);
+    expect(shown(container)?.className).not.toContain("border-dashed");
+    await loseAnswer(0);
+    expect(shown(container)?.className).toContain("border-dashed");
+  });
+
+  it("stays without an answer as long as its message, also over a minute", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { container } = await resizes();
+      await startedSaves(1);
+      await loseAnswer(0);
+      act(() => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(shown(container)?.style).toMatchObject(RESIZED);
+      expect(screen.getByRole("status").textContent).toContain(
+        "may have been saved",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays when the change was saved and only the page is late", async () => {
+    const { container } = await resizes();
+    await startedSaves(1);
+    const detail = "The change was saved. Wait for this page to sync.";
+    await settleSave(0, { ok: false, reason: "accepted-pending", detail });
+    expect(shown(container)?.style).toMatchObject(RESIZED);
+    expect(screen.getByRole("status").textContent).toBe(detail);
+  });
+
+  it("gives way to the next drag", async () => {
+    const { container, corner } = await resizes();
+    await startedSaves(1);
+    // Until the answer is there, no second one starts.
+    expect(corner).toHaveProperty("disabled", true);
+    await settleSave(0, SAVED);
+    await waitFor(() => expect(corner).toHaveProperty("disabled", false));
+
+    startDrag(corner, { x: 100, y: 100 });
+    expect(shown(container)).toBeNull();
+    dragTo(corner, { x: 160, y: 130 });
+    release(corner, { x: 160, y: 130 });
+    await startedSaves(2);
+    expect(shown(container)?.style).toMatchObject({
+      width: "160px",
+      height: "80px",
+    });
+  });
+
+  it("goes after a minute at the latest, whatever became of the save", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { container } = await resizes();
+      await startedSaves(1);
+      await settleSave(0, SAVED);
+      act(() => {
+        vi.advanceTimersByTime(55_000);
+      });
+      expect(shown(container)).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(shown(container)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

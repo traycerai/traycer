@@ -51,6 +51,7 @@ import {
   nth,
   isChecked,
   branchValue,
+  openService,
   scopeLoaded,
   removeBinding,
   deferred,
@@ -71,14 +72,16 @@ describe("Triggers create", () => {
     const server = createServer({});
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     expect(saveButton().disabled).toBe(true);
 
     openCombobox("Scope");
     chooseOption("Repo One");
-    expect(saveGateText()).toBe("blocked");
+    // A place alone starts nothing.
+    expect(saveGateText()).toBe("open");
     expect(saveButton().disabled).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    expect(saveGateText()).toBe("blocked");
     expect(saveButton().disabled).toBe(true);
     expect(branchInput().value).toBe("");
     fireEvent.change(branchInput(), { target: { value: "main" } });
@@ -100,22 +103,96 @@ describe("Triggers create", () => {
     });
     expect(Object.hasOwn(created.binding, "environmentId")).toBe(false);
     expect(only(server, "bindings.list")).toHaveLength(2);
+    const next = screen.getByRole("group", { name: "New Linear trigger" });
+    await waitFor(() => {
+      expect(
+        isChecked(within(next).getByRole("checkbox", { name: "Push" })),
+      ).toBe(false);
+    });
+    expect(
+      within(next).getByRole("combobox", { name: "Scope" }).textContent,
+    ).not.toContain("Repo One");
   });
 
   it("keeps Save off while a new trigger has a trigger checked and no scope, rather than dropping it", async () => {
     const server = createServer({});
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    const scope = await scopeLoaded("Linear");
+    expect(scope.getAttribute("aria-invalid")).toBe("false");
 
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "main" } });
 
-    expect(screen.getByTestId("triggers-save-blocked").textContent).toBe(
-      "blocked",
-    );
+    expect(scope.getAttribute("aria-invalid")).toBe("true");
+    expect(saveGateText()).toBe("blocked");
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
+
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+
+    expect(scope.getAttribute("aria-invalid")).toBe("false");
+    expect(saveGateText()).toBe("open");
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("sends the stored parameter keys and values when typing in Assignee account IDs and Emoji", async () => {
+    const server = createServer({});
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: {
+            scopeKinds: ["repo"],
+            triggers: [
+              {
+                kind: "issue_activity",
+                label: "Issue activity",
+                sender: "either",
+                requiresExistingConversation: false,
+                addressesBot: false,
+                parameters: [
+                  {
+                    key: "assigneeAccountIds",
+                    type: "string-list",
+                    required: false,
+                  },
+                  { key: "emoji", type: "string", required: false },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    await scopeLoaded("Linear");
+
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Issue activity" }));
+    // Match both the shown words and the raw key so the write guard runs across label changes.
+    fireEvent.change(
+      screen.getByRole("textbox", { name: /^assignee\s*account\s*ids$/i }),
+      { target: { value: "acc-1, acc-2" } },
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: /^emoji$/i }), {
+      target: { value: "eyes" },
+    });
+    await user.click(saveButton());
+
+    await screen.findByTestId("bot-trigger-remove-id-new");
+    const created = single(only(server, "bindings.create"));
+    expect(created.binding.triggers).toStrictEqual([
+      {
+        kind: "issue_activity",
+        parameters: {
+          assigneeAccountIds: ["acc-1", "acc-2"],
+          emoji: "eyes",
+        },
+      },
+    ]);
   });
 
   it.each(["removed", "not_connected"] as const)(
@@ -127,12 +204,11 @@ describe("Triggers create", () => {
         ...BASE,
         services: [GITHUB, GITHUB_G2],
       });
-      const [cardG1, cardG2] = await githubCards();
-      await within(cardG1).findByRole("combobox", { name: "Scope" });
-      await within(cardG2).findByRole("combobox", { name: "Scope" });
-
-      await user.click(within(cardG1).getByRole("checkbox", { name: "Push" }));
+      await scopeLoaded("GitHub (acme-org)");
+      await user.click(screen.getByRole("checkbox", { name: "Push" }));
       expect(saveGateText()).toBe("blocked");
+      await scopeLoaded("GitHub (octo-org)");
+      const [cardG1, cardG2] = await githubCards();
       if (closure === "removed") {
         rerender({ ...BASE, services: [GITHUB_G2] });
       } else {
@@ -157,7 +233,7 @@ describe("Triggers create", () => {
       chooseOption("Repo One");
       await user.click(within(cardG2).getByRole("checkbox", { name: "Push" }));
       fireEvent.change(
-        within(cardG2).getByRole("textbox", { name: "branch" }),
+        within(cardG2).getByRole("textbox", { name: "Branch" }),
         {
           target: { value: "g2-branch" },
         },
@@ -187,10 +263,10 @@ describe("Triggers create", () => {
         await act(async () => {
           await invalidateOptions(queryClient, server);
         });
-        const push = await within(cardG1).findByRole("checkbox", {
-          name: "Push",
-        });
-        expect(isChecked(push)).toBe(false);
+        const reopened = await openService("GitHub (acme-org)");
+        expect(
+          isChecked(within(reopened).getByRole("checkbox", { name: "Push" })),
+        ).toBe(false);
       }
     },
   );
@@ -207,7 +283,7 @@ describe("Triggers update", () => {
     await waitFor(() =>
       expect(only(server, "descriptors.list")).toHaveLength(1),
     );
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     await removeBinding(user, "b1");
 
     await refreshDescriptors(
@@ -251,7 +327,7 @@ describe("Triggers update", () => {
     await waitFor(() =>
       expect(only(server, "descriptors.list")).toHaveLength(1),
     );
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     await removeBinding(user, "b1");
     await refreshDescriptors(
       queryClient,
@@ -402,7 +478,7 @@ describe("Triggers update", () => {
     const server = createServer({ bindings: [MULTI] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     expect(branchInput().value).toBe("main");
 
     fireEvent.change(branchInput(), { target: { value: "release" } });
@@ -429,7 +505,7 @@ describe("Triggers update", () => {
     const server = createServer({ bindings: [MULTI] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     const existingPush = nth(
       screen.getAllByRole("checkbox", { name: "Push" }),
       0,
@@ -439,7 +515,7 @@ describe("Triggers update", () => {
     await user.click(existingPush);
 
     expect(isChecked(existingPush)).toBe(false);
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     await user.click(saveButton());
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
@@ -462,7 +538,7 @@ describe("Triggers update", () => {
     await waitFor(() =>
       expect(only(server, "descriptors.list")).toHaveLength(1),
     );
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     await user.click(screen.getByTestId("bot-trigger-kind-b1-push"));
 
@@ -484,7 +560,7 @@ describe("Triggers update", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     await user.click(saveButton());
     await waitFor(() => {
@@ -516,7 +592,7 @@ describe("Triggers remove", () => {
     await waitFor(() =>
       expect(only(server, "descriptors.list")).toHaveLength(1),
     );
-    await scopeLoaded();
+    await scopeLoaded("Linear");
 
     await user.click(screen.getByRole("button", { name: "Remove" }));
 
@@ -710,7 +786,7 @@ describe("Triggers write answers", () => {
       ...BASE,
       services: [{ ...LINEAR, descriptor: NOTE_DESCRIPTOR }],
     });
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     const fresh: ConnectorBindingDetails = {
       ...row,
@@ -728,7 +804,7 @@ describe("Triggers write answers", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
       expect(branchInput().value).toBe("release");
-      expect(namedInput("note").value).toBe("theirs");
+      expect(namedInput("Note").value).toBe("theirs");
     });
     expect(
       screen.getByText("Couldn't save Triggers. Save again to retry."),
@@ -765,7 +841,7 @@ describe("Triggers write answers", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     server.state.bindings = [];
     server.state.writeFailure = { kind: "stale" };
@@ -776,7 +852,7 @@ describe("Triggers write answers", () => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
     expect(screen.queryByTestId("bot-trigger-remove-b1")).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(saveButton().disabled).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.create")).toHaveLength(0);
@@ -786,7 +862,7 @@ describe("Triggers write answers", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     server.state.writeFailure = { kind: "unavailable" };
 
@@ -833,7 +909,7 @@ describe("Triggers reads that fail", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();
     const queryClient = mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     server.state.bindingsFailure = { kind: "unavailable" };
     await act(async () => {
@@ -865,7 +941,7 @@ describe("Triggers reads that fail", () => {
   it("keeps a branch edit while the bindings read is in flight", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const queryClient = mount(server, BASE);
-    await scopeLoaded();
+    await scopeLoaded("Linear");
     fireEvent.change(branchInput(), { target: { value: "release" } });
     const gate = Promise.withResolvers<void>();
     server.state.listHold = gate.promise;

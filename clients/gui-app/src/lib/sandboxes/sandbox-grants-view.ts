@@ -6,7 +6,7 @@ import {
   type SandboxGrant,
   type SandboxGrantsSummary,
 } from "@traycer/protocol/host/sandbox-secrets";
-import { sandboxEgressRefusalCopyFor } from "@traycer/protocol/host/sandbox-egress-refusal-copy";
+import { sandboxEgressEventCopyFor } from "@traycer/protocol/host/sandbox-egress-event-copy";
 import {
   grantRotationLine,
   type SecretRotationLine,
@@ -128,7 +128,7 @@ function routeView(
   const copy =
     reported.code === null
       ? null
-      : sandboxEgressRefusalCopyFor(reported.code, {
+      : sandboxEgressEventCopyFor(reported.code, {
           secret: grant.secretName,
           host: route.destination,
           protocol: grant.protocol,

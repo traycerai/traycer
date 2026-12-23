@@ -485,8 +485,8 @@ describe("the open-epic store's chat references", () => {
     store: OpenEpicStoreHandle["store"],
     delta: ChatRecordDelta,
   ): void {
-    store.getState().applyChatRecordDelta(delta);
-    store.getState().applyChatRecordRefDelta(delta, signedInViewerId());
+    store.getState().applyChatRecordDeltas([delta]);
+    store.getState().applyChatRecordRefDeltas([delta], signedInViewerId());
   }
 
   it("keeps an upsert delta written after a list request left, and a removal, against that request's older snapshot", () => {
@@ -709,10 +709,14 @@ describe("the open-epic store's chat references", () => {
       const { store } = openStore();
       signInAs("viewer-b");
 
-      store.getState().applyChatRecordRefDelta(upsertOf("chat-a"), "viewer-a");
+      store
+        .getState()
+        .applyChatRecordRefDeltas([upsertOf("chat-a")], "viewer-a");
       expect(store.getState().chatRecordRefs.byKey).toEqual({});
 
-      store.getState().applyChatRecordRefDelta(upsertOf("chat-b"), "viewer-b");
+      store
+        .getState()
+        .applyChatRecordRefDeltas([upsertOf("chat-b")], "viewer-b");
       expect(Object.keys(store.getState().chatRecordRefs.byKey)).toEqual([
         chatRecordKey("owner-1", HOST_ID, "chat-b"),
       ]);
@@ -734,7 +738,7 @@ describe("the open-epic store's chat references", () => {
       const { store } = openStore();
       const before = store.getState().chatRecordRefs;
 
-      store.getState().applyChatRecordRefDelta(upsertOf("chat-a"), null);
+      store.getState().applyChatRecordRefDeltas([upsertOf("chat-a")], null);
       expect(store.getState().chatRecordRefs).toBe(before);
     },
   );

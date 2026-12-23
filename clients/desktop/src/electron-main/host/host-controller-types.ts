@@ -1,4 +1,5 @@
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
+import type { OlderHostUpdateState } from "@traycer-clients/shared/platform/runner-host";
 import type { HostActivationState } from "./host-state";
 import type {
   HostUpdateAttemptContinuation,
@@ -161,6 +162,8 @@ export interface HostControllerStatus {
   readonly lastEnsureFailure: HostEnsureFailure | null;
   /** See the shared declaration: why the ready update is waiting, or `null`. */
   readonly updateDeferral: HostUpdateDeferral | null;
+  /** See the shared declaration: the update of a host too old for this app. */
+  readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
 
 /**

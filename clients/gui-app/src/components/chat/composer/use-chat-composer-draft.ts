@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -17,6 +18,12 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  draftOwnerLifetimeCurrent,
+  readDraftOwnerLifetimeSnapshot,
+  subscribeDraftOwnerLifetime,
+  type DraftOwnerLifetime,
+} from "@/lib/persist/draft-owner";
 import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -119,15 +126,24 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
           .length ?? 0),
   );
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
+  const ownerLifetime = useSyncExternalStore(
+    subscribeDraftOwnerLifetime,
+    readDraftOwnerLifetimeSnapshot,
+    readDraftOwnerLifetimeSnapshot,
+  );
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      if (awaitingRestoredChat === true) return;
+      if (
+        awaitingRestoredChat === true ||
+        !draftOwnerLifetimeCurrent(ownerLifetime)
+      )
+        return;
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
     },
-    [args.address, awaitingRestoredChat],
+    [args.address, awaitingRestoredChat, ownerLifetime],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -135,10 +151,21 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
-      if (documentChanged || awaitingRestoredChat === true) return;
+      if (
+        documentChanged ||
+        awaitingRestoredChat === true ||
+        !draftOwnerLifetimeCurrent(ownerLifetime)
+      )
+        return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
-    [args.address, args.hostId, awaitingRestoredChat, setSelectionInStore],
+    [
+      args.address,
+      args.hostId,
+      awaitingRestoredChat,
+      ownerLifetime,
+      setSelectionInStore,
+    ],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
@@ -164,6 +191,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
+  // The account whose draft the box last showed. Another account's row
+  // replaces the box whatever its reset epoch: two accounts' rows for one
+  // chat can carry the same epoch.
+  const appliedOwnerRef = useRef(ownerLifetime);
   // Whether the editor has shown the stored draft: a box that took text only
   // has not, until the bridge's first run once it follows the draft, whether
   // or not there is a row to apply then. Nothing typed after that run is the
@@ -181,20 +212,32 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     );
     const clears = appliedClearCount();
     const cleared = clears !== appliedClearRef.current;
+    const owner = readDraftOwnerLifetimeSnapshot();
+    const ownerChanged = !sameDraftOwner(owner, appliedOwnerRef.current);
     const resetEpoch = draft?.resetEpoch ?? -1;
+    // An edit not yet in its account's row holds the box until it lands,
+    // after an account change as before one.
     const locallyEdited = hasPendingEdit?.() === true;
     if (
       !cleared &&
-      (locallyEdited || resetEpoch === appliedResetEpochRef.current)
+      (locallyEdited ||
+        (!ownerChanged && resetEpoch === appliedResetEpochRef.current))
     )
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
-    showDraft(editor, draft, cleared, shown);
+    appliedOwnerRef.current = owner;
+    showDraft(editor, draft, cleared || ownerChanged, shown);
   }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
-  }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
+  }, [
+    applyPendingDraft,
+    args.editorReadyTick,
+    draftResetEpoch,
+    heardClear,
+    ownerLifetime,
+  ]);
   useTakeComposerMention({
     address,
     editorRef,
@@ -295,18 +338,28 @@ function readyEditor(
   return editor !== null && editor.isReady() ? editor : null;
 }
 
+/** Whether two draft-owner lifetimes are the same account's, unchanged since. */
+function sameDraftOwner(
+  a: DraftOwnerLifetime | null,
+  b: DraftOwnerLifetime | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.owner === b.owner && a.transitionEpoch === b.transitionEpoch;
+}
+
 /**
  * Puts the stored draft in the editor. Shown for the first time (not
  * `shown`), it is not an edit the person made in this box: no undo goes back
- * to the box before it.
+ * to the box before it. A clear or another account's draft `replaces` what the
+ * box held, so no undo goes back to that either.
  */
 function showDraft(
   editor: ComposerPromptEditorHandle,
   draft: DraftState | undefined,
-  cleared: boolean,
+  replaces: boolean,
   shown: boolean,
 ): void {
-  if (cleared || draft === undefined) {
+  if (replaces || draft === undefined) {
     editor.resetContent(
       draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
       draft?.selection ?? EMPTY_COMPOSER_SELECTION,
@@ -318,14 +371,22 @@ function showDraft(
   }
 }
 
+/**
+ * Whether the box has to be rewritten to show `draft`. A row never replaced
+ * (`resetEpoch` 0) with the box's own document is the box's first edit saved:
+ * rewriting it would drop the files of the same pick still to be added.
+ */
 function shouldSyncDraft(
   editor: ComposerPromptEditorHandle,
   draft: DraftState,
 ): boolean {
+  if (replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content) {
+    return true;
+  }
   return (
-    draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
-    !editor.hasFocus() ||
-    replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
+    draft.resetEpoch !== 0 &&
+    (draft[COMPOSER_HOST_REFRESH_EPOCH] !== draft.resetEpoch ||
+      !editor.hasFocus())
   );
 }
 

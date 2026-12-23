@@ -672,6 +672,79 @@ describe("RequestQuestionCard settled", () => {
     });
   });
 
+  it("stays answered when the request closes before its settled row is read", () => {
+    const request = inputRequest("closed-first", CURRENCY, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestChanged",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        request: {
+          ...request,
+          settlement: settlement({
+            answers: [
+              {
+                fieldId: "currency",
+                value: { optionIds: ["usd"], text: null },
+              },
+            ],
+          }),
+        },
+      });
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /US dollars/ }),
+    ).toBeDefined();
+  });
+
+  it("stays answered when only a snapshot carried the settlement before the request closed", () => {
+    const request = {
+      ...inputRequest("snapshot-settled", CURRENCY, {}),
+      settlement: settlement({
+        answers: [
+          { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+        ],
+      }),
+    };
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, CURRENCY, null)}
+        />,
+      ),
+    );
+    act(() => {
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+    });
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(
+      screen.getByRole("button", { expanded: false, name: /US dollars/ }),
+    ).toBeDefined();
+  });
+
   it("counts an answer the host refused as not sent", () => {
     const request = inputRequest("refused", CURRENCY, {
       responders: "members",

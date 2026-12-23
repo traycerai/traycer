@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+} from "@testing-library/react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +24,7 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
 import {
+  BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   browserScreencastClientFrameSchema,
   type BrowserScreencastServerFrame,
@@ -215,7 +222,7 @@ function presentLiveFrame(stream: FakeStreamSession): void {
   fireEvent.load(image);
 }
 
-function renderTile(): FakeStreamSession {
+function mountTile(): FakeStreamSession {
   renderPeekTile(
     <BrowserPeekTile
       scope={{ kind: "epic", epicId: "epic-1" }}
@@ -227,7 +234,10 @@ function renderTile(): FakeStreamSession {
       completeMeans="ended"
     />,
   );
-  const stream = liveStream();
+  return liveStream();
+}
+
+function paintTile(stream: FakeStreamSession): void {
   presentLiveFrame(stream);
   const negotiatedLine = stream.negotiatedSchemaVersion;
   if (
@@ -241,6 +251,11 @@ function renderTile(): FakeStreamSession {
       );
     });
   }
+}
+
+function renderTile(): FakeStreamSession {
+  const stream = mountTile();
+  paintTile(stream);
   return stream;
 }
 
@@ -566,6 +581,34 @@ describe("BrowserPeekTile touch translation", () => {
     vi.useRealTimers();
   });
 
+  it("never scrolls from a translated contact begun under the first-picture spinner", async () => {
+    vi.useFakeTimers();
+    const stream = mountTile();
+    const button = overlayButton();
+    const finger = (clientY: number, buttons: number) => ({
+      ...touchInit({ clientX: 400, clientY, buttons }),
+      isPrimary: true,
+    });
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    fireEvent.pointerDown(button, finger(400, 1));
+    // Grant any request the covered down made, so queued scrolls are observable.
+    if (stream.sentFrames.some((frame) => frame.kind === "arm"))
+      emitArmed(stream);
+    paintTile(stream);
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    fireEvent.pointerUp(button, finger(300, 0));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "pointer"),
+    ).toEqual([]);
+    expect(stream.sentFrames.some((frame) => frame.kind === "arm")).toBe(false);
+
+    fireEvent.pointerDown(button, finger(400, 1));
+    emitArmed(stream);
+    fireEvent.pointerUp(button, finger(300, 0));
+    expect(pointerFrames(stream, "wheel")).toMatchObject([{ deltaY: 100 }]);
+  });
+
   it("turns a finger drag into wheel frames instead of a mouse drag", () => {
     const stream = renderTile();
     armViaTouchDown(stream, 400, 400);
@@ -831,6 +874,8 @@ describe("BrowserPeekTile touch translation", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
+    // Open without claiming Fit so the other viewer still holds an uncovered layout.
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
       fitOwnerId: "other-viewer",
       openedBy: "user",
@@ -839,6 +884,8 @@ describe("BrowserPeekTile touch translation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
+    focus.mockRestore();
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
     expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
     const target = overlayButton();
     const frame = screen
@@ -1288,6 +1335,60 @@ describe("BrowserPeekTile touch translation", () => {
         second,
       ]);
       expect(pointerFrames(stream, "wheel")).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      host: "a current host, the first marked",
+      line: CURRENT_SCREENCAST_LINE,
+      marks: [true, undefined],
+    },
+    {
+      host: "a 2.9 host, unmarked",
+      line: { major: 2, minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR },
+      marks: [undefined, undefined],
+    },
+  ])(
+    "sends two fingers' moves at the touchmove to $host",
+    ({ line, marks }) => {
+      const stream = renderNativeTouchTile(line, {});
+      const overlay = overlayButton();
+      const first = {
+        ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+        pointerId: 10,
+        isPrimary: true,
+      };
+      const second = {
+        ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      };
+      fireEvent.pointerDown(overlay, first);
+      emitArmed(stream);
+      fireEvent.pointerDown(overlay, second);
+      // One browser event: the `pointermove`s, then their `touchmove`.
+      const sameEvent = (event: Event): Event => {
+        Object.defineProperty(event, "timeStamp", { value: 500 });
+        return event;
+      };
+
+      fireEvent(
+        overlay,
+        sameEvent(createEvent.pointerMove(overlay, { ...first, clientX: 320 })),
+      );
+      fireEvent(
+        overlay,
+        sameEvent(
+          createEvent.pointerMove(overlay, { ...second, clientX: 600 }),
+        ),
+      );
+      expect(pointerFrames(stream, "touchMove")).toEqual([]);
+      fireEvent(overlay, sameEvent(createEvent.touchMove(overlay)));
+
+      const moves = pointerFrames(stream, "touchMove");
+      expect(moves.map((frame) => frame.normalizedX)).toEqual([0.4, 0.75]);
+      expect(moves.map((frame) => frame.moreTouches)).toEqual(marks);
     },
   );
 

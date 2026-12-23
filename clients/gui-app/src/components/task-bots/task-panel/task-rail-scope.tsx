@@ -11,6 +11,7 @@ import {
   railPanelForTaskPanelView,
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
+import { TaskAttentionScope } from "./task-attention-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./use-add-folder-action";
 import {
@@ -21,7 +22,9 @@ import {
 } from "./task-rail-context";
 import {
   TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
   useTeammateTaskBots,
+  useTeammateThreadsOfOwnBots,
 } from "./use-teammate-task-bots";
 import {
   TaskPanelCanvasScreenProvider,
@@ -44,11 +47,13 @@ export function TaskRailScope(props: {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelCanvasScreenProvider>
-        <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
-          {props.children}
-        </TaskRailBotsScope>
-      </TaskPanelCanvasScreenProvider>
+      <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+        <TaskPanelCanvasScreenProvider>
+          <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
+            {props.children}
+          </TaskRailBotsScope>
+        </TaskPanelCanvasScreenProvider>
+      </TaskAttentionScope>
     </TaskChatIndicatorScope>
   );
 }
@@ -65,6 +70,7 @@ function TaskRailBotsScope(props: {
     handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
+  const threadsOfOwnBots = useTeammateThreadsOfOwnBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -85,11 +91,13 @@ function TaskRailBotsScope(props: {
   return (
     <TaskRailBotsContext value={railBots}>
       <TeammateTaskBotsContext value={teammateBots}>
-        <TaskBotsSearchingContext value={searching}>
-          <NoGitWorktreesActionContext value={addFolder}>
-            {props.children}
-          </NoGitWorktreesActionContext>
-        </TaskBotsSearchingContext>
+        <TeammateThreadsOfOwnBotsContext value={threadsOfOwnBots}>
+          <TaskBotsSearchingContext value={searching}>
+            <NoGitWorktreesActionContext value={addFolder}>
+              {props.children}
+            </NoGitWorktreesActionContext>
+          </TaskBotsSearchingContext>
+        </TeammateThreadsOfOwnBotsContext>
       </TeammateTaskBotsContext>
     </TaskRailBotsContext>
   );

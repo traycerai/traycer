@@ -36,6 +36,8 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   type BoundedHostLoad,
@@ -568,27 +570,59 @@ function displayedCloneListing(input: {
   );
 }
 
-function useQualifiedReplicaCopy(
+interface ReplicaReadArgs {
+  readonly cloudUnpublished: boolean;
+  readonly qualified: boolean;
+  readonly retryId: string | undefined;
+}
+
+/**
+ * The replica read. Only a computer can answer it, so a tab bound to Traycer
+ * cloud asks the computer that serves the app. The computer that answered is
+ * kept: text on screen must not disappear when that computer goes away.
+ */
+function useReplicaRead(
   node: PublishedChatTileRef,
   epicId: string,
-  client: HostClient<HostRpcRegistry> | null,
-  read: {
-    readonly cloudUnpublished: boolean;
-    readonly qualified: boolean;
-    readonly retryId: string | undefined;
-  },
+  read: ReplicaReadArgs,
 ) {
-  const { cloudUnpublished, qualified } = read;
-  const replicaQuery = useChatReplicaRead({
-    client,
+  const tabHostId = useTabHostId();
+  const servingHostId = useServingPeerHostId();
+  const [computerId, setComputerId] = useState<string | null>(null);
+  const answererId =
+    tabHostId === POOL_HOST_ID && computerId !== null ? computerId : tabHostId;
+  const query = useChatReplicaRead({
+    client: useHostClientForHostId(answererId),
     retryId: read.retryId,
-    epicId: epicId,
+    epicId,
     chatId: node.chatId,
-    enabled: cloudUnpublished,
-    expectedOwner: qualified
+    enabled: read.cloudUnpublished,
+    expectedOwner: read.qualified
       ? { userId: node.ownerUserId, hostId: node.ownerHostId }
       : undefined,
   });
+  if (
+    query.data === undefined &&
+    servingHostId !== null &&
+    servingHostId !== POOL_HOST_ID &&
+    servingHostId !== computerId
+  ) {
+    setComputerId(servingHostId);
+  }
+  return { query, answererId };
+}
+
+function useQualifiedReplicaCopy(
+  node: PublishedChatTileRef,
+  epicId: string,
+  read: ReplicaReadArgs,
+) {
+  const { cloudUnpublished, qualified } = read;
+  const { query: replicaQuery, answererId: replicaHostId } = useReplicaRead(
+    node,
+    epicId,
+    read,
+  );
   const replicaOutcome = replicaQuery.data?.outcome;
   const replicaMismatch =
     cloudUnpublished &&
@@ -634,6 +668,7 @@ function useQualifiedReplicaCopy(
 
   return {
     replicaQuery,
+    replicaHostId,
     replicaMismatch,
     replicaConversion,
     replicaHandle,
@@ -795,12 +830,17 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
   });
-  const { replicaQuery, replicaMismatch, replicaConversion, replicaHandle } =
-    useQualifiedReplicaCopy(node, props.epicId, client, {
-      cloudUnpublished,
-      qualified,
-      retryId: props.retryId,
-    });
+  const {
+    replicaQuery,
+    replicaHostId,
+    replicaMismatch,
+    replicaConversion,
+    replicaHandle,
+  } = useQualifiedReplicaCopy(node, props.epicId, {
+    cloudUnpublished,
+    qualified,
+    retryId: props.retryId,
+  });
   useLayoutEffect(() => {
     if (reportCloneListing === null) return;
     reportCloneListing(replicaMismatch ? null : cloneListing);
@@ -860,6 +900,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
         <TileHostLoadState
           load={boundedLoad}
           subject="agent"
+          pendingMessage="Loading a copy of this chat…"
           onRetry={retry}
           testId={`published-chat-tile-load-${node.id}`}
         />
@@ -892,6 +933,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               isLiveSession={false}
               preContent={null}
               handle={replicaHandle}
+              attachmentHostId={replicaHostId}
               node={{
                 id: node.chatId,
                 instanceId: node.instanceId,

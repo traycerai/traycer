@@ -100,7 +100,12 @@ function publishedHandle(): PublishedChatSessionHandle {
     title: "Published chat",
     createdAt: 1,
     updatedAt: 2,
-    conversion: { messages: [], events: [], unreadableCount: 0 },
+    conversion: {
+      messages: [],
+      events: [],
+      unreadableCount: 0,
+      settings: null,
+    },
   });
 }
 
@@ -190,6 +195,7 @@ function findUnitsFor(
     queuePauseReasonProtocolSupported:
       handle.store.getState().queuePauseReasonProtocolSupported,
     splitLongTurns: true,
+    drawnReplyQuote: null,
   }).flatMap((row) => row.units);
 }
 

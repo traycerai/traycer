@@ -2987,6 +2987,31 @@ describe("AuthService", () => {
     ]);
   });
 
+  it("forwards a forced manual suspend with answerOnceRecorded to the runner host", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "wake-token", refreshToken: "wake-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    await service.start();
+    const run = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      state: "suspended",
+      settled: true,
+    });
+
+    await service.runSandboxVerb(
+      "sbx_1",
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      5_000,
+    );
+
+    expect(run.mock.calls).toEqual([
+      ["wake-token", "sbx_1", "suspend", null, 5_000, false, true, true],
+    ]);
+  });
+
   it("returns unauthorized when the person signs out during wake cancellation", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(

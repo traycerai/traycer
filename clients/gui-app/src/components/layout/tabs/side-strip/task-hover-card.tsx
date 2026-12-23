@@ -81,10 +81,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import {
-  GUI_PROJECTS_EPIC_DOC_REPLICA,
-  isChatVisibleToUser,
-} from "@/stores/epics/open-epic/projection-helpers";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
@@ -202,7 +199,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     method: "epic.listChatRecords",
     params: {
       epicId: props.task.id,
-      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      hasDocReplica: false,
       knownRevision: null,
     },
     options: { enabled: viewerId.length > 0, staleTime: 10_000 },
@@ -288,6 +285,7 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
         task.id,
         taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
         handle.hostId,
+        null,
       );
     },
     {

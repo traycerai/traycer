@@ -46,6 +46,7 @@ import {
 import { SideSplitIcon, SideSplitRow } from "./side-split-row";
 import { SideStripTabRow } from "./side-strip-tab-row";
 import {
+  NO_TILE_COUNTS,
   SIDE_SPLIT_CAPTION_CLASS,
   SIDE_SPLIT_DETAIL_INSET_CLASS,
   SIDE_SPLIT_HALF_EMPTY_CLASS,
@@ -324,7 +325,7 @@ interface SideSplitMemberProps {
   readonly member: HeaderStripMember;
   /** The agents nested under this half's task, drawn after the pair. */
   readonly group: StripTaskGroup | null;
-  /** What this half draws in the Activity view's section; `null` in the Layered view. */
+  /** What this half draws in its section; `null` in a list with no sections. */
   readonly section: StripTaskRow | null;
   /** The other half's tab, which scopes an empty half's own menu. */
   readonly partner: HeaderTab | null;
@@ -435,6 +436,7 @@ function SideFillableMember(
       titleIcon={unavailable ? null : <Plus className="size-3.5 me-1" />}
       tile={{ kind: "icon", icon }}
       badge={null}
+      counts={NO_TILE_COUNTS}
       agents={NO_LIVE_AGENTS}
       status={null}
       section={null}

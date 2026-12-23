@@ -37,9 +37,11 @@ import {
   FIRST_MESSAGE_WITHOUT_TIME,
 } from "../types";
 import {
+  chatProjectionsEq,
   chatRecordsSlice,
   chatSlicesEq,
   isChatVisibleToUser,
+  spliceIdSlice,
 } from "../projection-helpers";
 import {
   unionPendingChatCreations,
@@ -126,6 +128,8 @@ export interface ChatRecordTable {
     patches: readonly RecordListRecencyPatch[],
   ): ChatRecordPublication | null;
   applyDelta(delta: ChatRecordDelta): ChatRecordPublication | null;
+  /** Runs several of these writes, in order, and publishes once at the end. */
+  applyTogether(writes: () => void): ChatRecordPublication | null;
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
   ): ChatRecordPublication | null;
@@ -653,7 +657,14 @@ function landedChatRow(
     ...candidate,
     firstMessageAt: mergeFirstMessageAt(candidate, held),
     chatKind:
-      external !== null && external !== undefined && held.chatKind !== "thread"
+      (held.chatKind === "thread" &&
+        candidate.chatKind === "bot" &&
+        candidate.parentChatId === null &&
+        candidate.threadOf === undefined &&
+        !held.external) ||
+      (external !== null &&
+        external !== undefined &&
+        held.chatKind !== "thread")
         ? candidate.chatKind
         : (held.chatKind ?? candidate.chatKind),
     external,
@@ -1027,8 +1038,8 @@ export function createChatRecordTable(
           currentUserId !== null &&
           currentUserId === answeredForViewer
         )
-          return next;
-        return {
+          return keepPublishedRows(next);
+        return keepPublishedRows({
           ...next,
           byId: Object.fromEntries(
             next.allIds.map((id) => [
@@ -1036,7 +1047,7 @@ export function createChatRecordTable(
               { ...next.byId[id], external: undefined },
             ]),
           ),
-        };
+        });
       },
       slicesEq: chatSlicesEq,
       emptySlice: EMPTY_CHATS_SLICE,
@@ -1053,6 +1064,14 @@ export function createChatRecordTable(
       onUpsertAdmitted: expirePendingCreationForRecord,
     },
   );
+
+  /**
+   * Every recompute builds all rows afresh. A row that says what it said before
+   * keeps its object, since only rows whose reference changed are sent to main.
+   */
+  function keepPublishedRows(next: ChatsSlice): ChatsSlice {
+    return spliceIdSlice(next, table.current(), chatProjectionsEq);
+  }
 
   // Invalidate on the first operation observing a new viewer, before it can
   // retain that viewer's facts. The snapshot still controls publication.
@@ -1450,6 +1469,8 @@ export function createChatRecordTable(
       }
       return published(table.republish());
     },
+
+    applyTogether: (writes) => published(table.applyTogether(writes)),
 
     applyDelta: (delta) => {
       observeViewer();

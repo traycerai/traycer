@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { HostVersionPolicyResult } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
-import type { EnvironmentHostListResponseV13 } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
@@ -40,9 +40,9 @@ export function noteHostListReadStarted(): number {
  * host and retires the answer.
  */
 export function withAnsweredVersionPolicies(
-  response: EnvironmentHostListResponseV13,
+  response: EnvironmentHostSummaries,
   readOrder: number,
-): EnvironmentHostListResponseV13 {
+): EnvironmentHostSummaries {
   if (answeredPolicies.size === 0) return response;
   return withHosts(
     response,
@@ -92,9 +92,10 @@ export function recordAnsweredVersionPolicy(
   }
 }
 
-function withPolicy<
-  Host extends EnvironmentHostListResponseV13["hosts"][number],
->(host: Host, policy: AnsweredVersionPolicy): Host {
+function withPolicy<Host extends EnvironmentHostSummaries["hosts"][number]>(
+  host: Host,
+  policy: AnsweredVersionPolicy,
+): Host {
   if (
     host.updatePolicy === policy.updatePolicy &&
     host.desiredVersion === policy.desiredVersion
@@ -110,17 +111,15 @@ function withPolicy<
 
 /** The response with these hosts; the same response when none changed, so the cache keeps it. */
 function withHosts(
-  response: EnvironmentHostListResponseV13,
-  hosts: EnvironmentHostListResponseV13["hosts"],
-): EnvironmentHostListResponseV13 {
+  response: EnvironmentHostSummaries,
+  hosts: EnvironmentHostSummaries["hosts"],
+): EnvironmentHostSummaries {
   return hosts.some((host, index) => host !== response.hosts[index])
     ? { ...response, hosts }
     : response;
 }
 
-function isHostListResponse(
-  data: unknown,
-): data is EnvironmentHostListResponseV13 {
+function isHostListResponse(data: unknown): data is EnvironmentHostSummaries {
   if (typeof data !== "object" || data === null || !("hosts" in data)) {
     return false;
   }

@@ -13,6 +13,7 @@ import type {
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 
 export const USER = "user-first-send";
@@ -84,6 +85,7 @@ export const BOT_TARGET = {
   thread: null,
   fork: null,
   anchorTitle: null,
+  anchorText: null,
 } as const;
 export const THREAD_TARGET = {
   ...BOT_TARGET,
@@ -119,6 +121,7 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   const bot = draft.thread === null;
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
+    threadIsAway: false,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
     flushLocalDraft: null,
     readPendingEdit: null,
@@ -167,5 +170,6 @@ export function rpcError(
 /** What every first Send case starts from: no stored drafts, and no spy left from the last. */
 export function startFirstSendTest(): void {
   localStorage.clear();
+  localStorage.setItem(phoneDraftLifetimeKey, crypto.randomUUID());
   vi.restoreAllMocks();
 }

@@ -337,6 +337,20 @@ describe("toastFromHostError", () => {
     );
   });
 
+  it("says to open a task first when the host refuses a rename for it", () => {
+    toastFromHostError(
+      makeError(
+        "RPC_ERROR",
+        "Open this task in Traycer first, then try again.",
+      ),
+      "Couldn't rename task.",
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      "Open this task in Traycer first, then try again.",
+    );
+  });
+
   it("keeps generic permission copy for other FORBIDDEN errors", () => {
     toastFromHostError(
       makeError("FORBIDDEN", "User cannot revoke someone else"),

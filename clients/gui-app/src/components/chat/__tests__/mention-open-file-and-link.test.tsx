@@ -14,6 +14,12 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import {
+  WORKSPACE_FILE_DND_TYPE,
+  type EpicCanvasDragSourceData,
+} from "@/components/epic-canvas/dnd/dnd";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -52,6 +58,7 @@ const spies = vi.hoisted(() => ({
   openLink: vi.fn(),
   toast: vi.fn(),
   toastError: vi.fn(),
+  dragged: vi.fn<(source: EpicCanvasDragSourceData | null) => void>(),
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -134,30 +141,32 @@ function inChat(computerOutOfReach: boolean, children: ReactNode): QueryClient {
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <EpicSessionContext.Provider value={handle}>
-        <EpicViewTabContext value={VIEW_TAB}>
-          <ChatAttachmentScopeContext
-            value={{
-              epicId: OPEN_TASK,
-              chatId: "chat-1",
-              hostId: HOST_ID,
-              servingHostId: POOL_HOST_ID,
-              computerOutOfReach,
-              hostVersion: null,
-              client: null,
-            }}
-          >
-            <ChatMarkdownLinkProvider
-              tabId={tabId}
-              workspaceRoots={["/repo", "/other"]}
+    <DragSurface onDrag={spies.dragged}>
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicViewTabContext value={VIEW_TAB}>
+            <ChatAttachmentScopeContext
+              value={{
+                epicId: OPEN_TASK,
+                chatId: "chat-1",
+                hostId: HOST_ID,
+                servingHostId: POOL_HOST_ID,
+                computerOutOfReach,
+                hostVersion: null,
+                client: null,
+              }}
             >
-              {children}
-            </ChatMarkdownLinkProvider>
-          </ChatAttachmentScopeContext>
-        </EpicViewTabContext>
-      </EpicSessionContext.Provider>
-    </QueryClientProvider>,
+              <ChatMarkdownLinkProvider
+                tabId={tabId}
+                workspaceRoots={["/repo", "/other"]}
+              >
+                {children}
+              </ChatMarkdownLinkProvider>
+            </ChatAttachmentScopeContext>
+          </EpicViewTabContext>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>
+    </DragSurface>,
   );
   return queryClient;
 }
@@ -302,6 +311,70 @@ describe("a sent mention of a file", () => {
     });
     expect(spies.toast).not.toHaveBeenCalled();
   });
+});
+
+describe("dragging a sent mention of a file", () => {
+  /** Points at the file's chip and waits for its lookup to end. */
+  async function pointAtFile(queryClient: QueryClient): Promise<HTMLElement> {
+    const [chip] = chips();
+    await userEvent.hover(chip);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    return chip;
+  }
+
+  function fileMessage(): ReactNode {
+    if (FILE === null) throw new Error("not a mention");
+    return message(`See @${FILE.path} now`, [FILE]);
+  }
+
+  it("carries the file the host finds, as the click opens it", async () => {
+    host.result = true;
+    const chip = await pointAtFile(inChat(false, fileMessage()));
+    await waitFor(() => {
+      expect(chip.classList).toContain("cursor-grab");
+    });
+
+    dragWithMouse(chip, document.body);
+
+    expect(spies.dragged.mock.calls).toMatchObject([
+      [
+        {
+          kind: WORKSPACE_FILE_DND_TYPE,
+          epicId: OPEN_TASK,
+          ref: { workspacePath: "/repo", filePath: "src/app.tsx" },
+        },
+      ],
+    ]);
+    expect(spies.openTile).not.toHaveBeenCalled();
+    await userEvent.click(chip);
+    await waitFor(() => {
+      expect(spies.openTile.mock.calls).toMatchObject([
+        [{ node: { workspacePath: "/repo", filePath: "src/app.tsx" } }, "user"],
+      ]);
+    });
+  });
+
+  it.each([
+    { file: "the host finds nowhere", answer: false, unreachable: false },
+    { file: "the host cannot read", answer: "rejected", unreachable: false },
+    { file: "on an unreachable computer", answer: true, unreachable: true },
+  ] as const)(
+    "offers no drag, and says nothing, for a file $file",
+    async ({ answer, unreachable }) => {
+      host.result = answer;
+      const chip = await pointAtFile(inChat(unreachable, fileMessage()));
+
+      dragWithMouse(chip, document.body);
+
+      expect(chip.classList).not.toContain("cursor-grab");
+      expect(spies.dragged).not.toHaveBeenCalled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toastError).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("a sent mention of a pull request after one of a file", () => {

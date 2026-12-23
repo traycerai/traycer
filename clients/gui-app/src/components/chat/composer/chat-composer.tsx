@@ -1,19 +1,16 @@
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
-  useHostMethodSchemaVersion,
-  useHostMethodSupport,
-} from "@/hooks/host/use-host-supports-method";
-import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import {
-  catalogSettledFor,
   settingsFromDerived,
   withoutDefaultAccount,
-  type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  prestartCatalogReady,
+  useChatComposerPrestart,
+} from "@/components/chat/composer/use-chat-composer-prestart";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
@@ -206,7 +203,6 @@ import { useComposerPickerItems } from "./picker/use-composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
 import { recordFocusedChat } from "@/stores/chat/last-focused-chat-store";
 import { ComposerAttachmentDropZone } from "./composer-attachment-drop-zone";
 import { useComposerDropScopeTarget } from "./composer-drop-scope";
@@ -596,22 +592,6 @@ type ChatComposerToolbarInput = Pick<
   readonly settingsPending: boolean;
 };
 
-function prestartCatalogReady(
-  toolbar: ComposerToolbarState,
-  hostId: string | null,
-): boolean {
-  const { catalog, selection } = toolbar;
-  return (
-    catalog.defaultsSignedOutAccount !== true ||
-    catalogSettledFor(toolbar, hostId) ||
-    (catalog.hostId === hostId &&
-      catalog.modelsFailed &&
-      catalog.modelsHarnessId === selection.harnessId &&
-      catalog.modelsProfileId === selection.profileId &&
-      selection.modelSlug.length > 0)
-  );
-}
-
 /**
  * Binds this chat's toolbar to its saved settings and target host. Reauth
  * consumes the same seed source; Ultracode interaction additionally requires
@@ -900,14 +880,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () => restoredDraft !== undefined && pendingEdit.current !== null,
     [restoredDraft],
   );
-  const epicImagePresence = useEpicAttachmentBytesPresence();
+  const taskLoaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
   const hasPastedImageBytes = useCallback(
-    (hash: string) => {
-      if (hasLandingImageBytes(hash)) return true;
-      if (epicImagePresence === null) return !landingImageWithheld(hash);
-      return epicImagePresence(hash);
-    },
-    [epicImagePresence],
+    (hash: string) =>
+      hasLandingImageBytes(hash) ||
+      (!taskLoaded && !landingImageWithheld(hash)),
+    [taskLoaded],
   );
   // Counts editor-ready transitions (a counter, not a boolean, so a torn-down
   // and re-created editor re-fires). The draft-reset bridge keys its
@@ -1027,88 +1005,19 @@ function ChatComposerImpl(props: ChatComposerProps) {
     resting,
     settingsPending: restoredSettingsPending(restoredDraft),
   });
-  const prestartSupport = useHostMethodSupport(
-    tabHostId,
-    "chat.prestartRuntime",
-  );
-  const { mutate: prestart } = useChatPrestartRuntime(
+  const { deferPrestart, handleUserInput } = useChatComposerPrestart({
     hostClient,
-    tabHostId,
-    taskId,
-  );
-  const deferredPrestartChatId = useRef<string | null>(null);
-  const requestPrestart = useCallback(
-    (settings: ChatRunSettings) => {
-      if (!focused || resting || prestartSupport !== true) return;
-      if (restoredDraft !== undefined) return;
-      if (
-        readStagedWorktreeIntent({
-          surface: "owner",
-          hostId: tabHostId,
-          epicId: currentEpicId,
-          ownerKind: "chat",
-          ownerId: taskId,
-        }) !== null
-      )
-        return;
-      // The account can update in layout before the catalog observer renders.
-      const toolbar = toolbarStore.getState();
-      if (!prestartReady || !prestartCatalogReady(toolbar, tabHostId)) {
-        deferredPrestartChatId.current = taskId;
-        return;
-      }
-      deferredPrestartChatId.current = null;
-      if (settings.model.length === 0) return;
-      prestart({
-        epicId: currentEpicId,
-        chatId: taskId,
-        settings,
-        accountContext: useAccountContextStore.getState().accountContext,
-      });
-    },
-    [
-      focused,
-      resting,
-      restoredDraft,
-      currentEpicId,
-      prestartSupport,
-      tabHostId,
-      taskId,
-      prestart,
-      prestartReady,
-      toolbarStore,
-    ],
-  );
-  useEffect(() => {
-    if (!prestartReady || deferredPrestartChatId.current !== taskId) return;
-    if (!draftHasText && !draftHasImages) {
-      deferredPrestartChatId.current = null;
-      return;
-    }
-    requestPrestart(settingsFromDerived(toolbarStore.getState()));
-  }, [
+    hostId: tabHostId,
+    epicId: currentEpicId,
+    chatId: taskId,
+    focused,
+    resting,
+    storedDraft: restoredDraft === undefined,
     prestartReady,
-    draftHasImages,
-    draftHasText,
-    requestPrestart,
-    taskId,
     toolbarStore,
-  ]);
-  const handleUserInput = useCallback(
-    (wasEmpty: boolean) => {
-      if (wasEmpty && !draftHasText && !draftHasImages)
-        requestPrestart(settingsFromDerived(toolbarStore.getState()));
-    },
-    [requestPrestart, toolbarStore, draftHasText, draftHasImages],
-  );
-  useEffect(() => {
-    const onUserSettingsChange = () => {
-      if (draftHasText || draftHasImages)
-        requestPrestart(settingsFromDerived(toolbarStore.getState()));
-    };
-    toolbarStore.setState({ onUserSettingsChange });
-    return () => toolbarStore.setState({ onUserSettingsChange: undefined });
-  }, [toolbarStore, draftHasText, draftHasImages, requestPrestart]);
+    draftHasText,
+    draftHasImages,
+  });
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
   const selectedModel = useStore(toolbarStore, (s) =>
@@ -1323,7 +1232,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       if (restoredDraft?.unsent !== undefined) {
         // This window's slot is all the box has: nothing is stored.
         noteUnsentEdit(content, selection);
-        deferredPrestartChatId.current = taskId;
+        deferPrestart();
         return;
       }
       if (restoredDraft !== undefined) {
@@ -1348,7 +1257,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
             content: { type: "doc", content: images },
           }),
         );
-        deferredPrestartChatId.current = taskId;
+        deferPrestart();
       } else {
         authority.noteEdit();
         handleDocumentChange(content, selection);
@@ -1365,7 +1274,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       handleDocumentChange,
       restoredDraft,
       noteContentImages,
-      taskId,
+      deferPrestart,
       noteUnsentEdit,
     ],
   );
@@ -1634,6 +1543,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                 viewTabId={viewTabId}
                 hostId={tabHostId}
                 chatId={taskId}
+                mentionRoots={resolvedMentionRoots}
                 editorRef={editorRef}
               >
                 <ComposerShell

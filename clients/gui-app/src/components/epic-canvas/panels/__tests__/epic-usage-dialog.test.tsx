@@ -512,6 +512,8 @@ function renderSurface(
   const dialog = (): ReactNode =>
     viewKind === "dashboard" ? (
       <TaskDashboardDialog
+        hostId={mockLocalHostEntry.hostId}
+        viewTabId={"view-tab"}
         epicId="epic-1"
         client={client}
         open
@@ -3352,12 +3354,9 @@ describe("<EpicUsageDialog />", () => {
       renderSurface("dashboard", usageSummaryResponse, undefined);
 
       const messages = await screen.findByTestId("factory-widget-messages");
-      await within(messages).findByTestId("factory-bar-human");
-      expect(
-        within(within(messages).getByTestId("factory-bar-human")).getByText(
-          "3",
-        ),
-      ).toBeDefined();
+      const human = await within(messages).findByTestId("factory-bar-human");
+      expect(within(human).getByText("3")).toBeDefined();
+      expect(human.closest(".usage-chart-root")).not.toBeNull();
       expect(metrics).toHaveBeenCalledTimes(1);
       // The inherited messages widget starts on external traffic.
       expect(

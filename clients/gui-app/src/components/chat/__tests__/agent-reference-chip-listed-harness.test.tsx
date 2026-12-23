@@ -86,18 +86,20 @@ function taskListingBothOwners(): OpenEpicStoreHandle {
     }),
   ]);
   act(() => {
-    handle.store.getState().applyChatRecordRefDelta(
-      {
-        kind: "upsert",
-        epicId: handle.epicId,
-        record: {
-          ...streamedChatRecord(CHAT_A_ID, TEAMMATE, "Teammate copy"),
-          visibility: "task",
-          origin: "foreign",
-          runSettingsSummary: "claude",
-          publicId: PUBLIC_TEAMMATE,
+    handle.store.getState().applyChatRecordRefDeltas(
+      [
+        {
+          kind: "upsert",
+          epicId: handle.epicId,
+          record: {
+            ...streamedChatRecord(CHAT_A_ID, TEAMMATE, "Teammate copy"),
+            visibility: "task",
+            origin: "foreign",
+            runSettingsSummary: "claude",
+            publicId: PUBLIC_TEAMMATE,
+          },
         },
-      },
+      ],
       signedInViewerId(),
     );
   });
@@ -182,19 +184,21 @@ describe("a listed agent reference", () => {
     expect(drawnMark(chip)).toBe(harnessMark("claude"));
 
     act(() => {
-      handle.store.getState().applyChatRecordRefDelta(
-        {
-          kind: "upsert",
-          epicId: handle.epicId,
-          record: {
-            ...streamedChatRecord(CHAT_A_ID, TEAMMATE, "Teammate copy"),
-            visibility: "task",
-            origin: "foreign",
-            runSettingsSummary: "cursor",
-            publicId: PUBLIC_TEAMMATE,
-            revision: 2,
+      handle.store.getState().applyChatRecordRefDeltas(
+        [
+          {
+            kind: "upsert",
+            epicId: handle.epicId,
+            record: {
+              ...streamedChatRecord(CHAT_A_ID, TEAMMATE, "Teammate copy"),
+              visibility: "task",
+              origin: "foreign",
+              runSettingsSummary: "cursor",
+              publicId: PUBLIC_TEAMMATE,
+              revision: 2,
+            },
           },
-        },
+        ],
         signedInViewerId(),
       );
     });

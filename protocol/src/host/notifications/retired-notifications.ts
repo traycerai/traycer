@@ -3,6 +3,7 @@ import {
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
+  HOST_OPERATION_TASK_UPDATED,
   HOST_OPERATION_WORKTREE_AUTO_CLEANUP,
   HOST_OPERATION_WORKTREE_DELETION,
 } from "@traycer/protocol/host/notifications/payloads";
@@ -23,7 +24,8 @@ const RETIRED_KINDS: ReadonlySet<string> = new Set(
  * Their results stay where the operation shows them. The kind itself still
  * carries agent rows (a parked delivery, a chat fork, a bot's answer), so a
  * row is retired by its payload's `operation`, never by its kind. Every
- * payload these producers wrote carried its `operation`.
+ * payload these producers wrote carried its `operation`. The one for an updated
+ * task is written today, for 1.5.x alone, which has its own list.
  */
 export const RETIRED_HOST_OPERATIONS: readonly string[] = [
   HOST_OPERATION_WORKTREE_DELETION,
@@ -32,6 +34,7 @@ export const RETIRED_HOST_OPERATIONS: readonly string[] = [
   "provider.pack.update_available",
   "provider.pack.security_floor",
   "provider.pack.pin_lifecycle",
+  HOST_OPERATION_TASK_UPDATED,
 ];
 
 const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
@@ -40,19 +43,18 @@ const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
 
 /**
  * Kinds every surface holds and shows without announcing: no toast, no chime,
- * no phone alert. Role changes, retired read-only access, a team's review
- * decisions on a person's agent messages and the count of messages waiting
- * for a team's review are records for the center: that count is a new entry
- * on every change, down as well as up.
+ * no phone alert. Role and access changes, resolved and deleted comment
+ * threads, a team's review decisions on a person's agent messages and the
+ * count of messages waiting for a team's review are records for the center:
+ * that count is a new entry on every change, down as well as up. An
+ * invitation, a mention in a comment and a reply announce, each under its
+ * severity's switch.
  */
 export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "team.role.changed",
   "access.readonly.retired",
-  "collab.invited",
   "collab.role.changed",
   "collab.revoked",
-  "collab.thread.created",
-  "collab.comment.added",
   "collab.thread.resolved",
   "collab.thread.deleted",
   "a2a.review.decided",

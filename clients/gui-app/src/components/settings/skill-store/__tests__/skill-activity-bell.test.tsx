@@ -17,6 +17,8 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-lines-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
 import {
@@ -79,6 +81,9 @@ afterEach(() => {
   __resetHostNotificationsStoreForTests();
   useSkillChangeLinesStore.setState({ userId: null, lines: [] });
   useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
+  useSettingsStore.setState({
+    notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+  });
 });
 
 function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
@@ -512,7 +517,24 @@ describe("while a changed-without-approval line's read is on its way", () => {
 });
 
 describe("the bell's Changed without approval line", () => {
-  it("names one skill, gives the bell its quiet dot and no number, opens Activity, and then the line is gone", async () => {
+  it("lists a line and gives the bell no dot while Info is switched off", async () => {
+    const { shell } = shellWithLinesInBothEnvironments();
+    knownEmptyFeed();
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Integration head updated checks",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
+    expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
+  });
+
+  it("names one skill, gives the bell its quiet dot and no number while Info is on, opens Activity, and then the line is gone", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -591,6 +613,9 @@ describe("the bell's Changed without approval line", () => {
   });
 
   it("draws two skills as one line, and leaves out a change that does not count", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
@@ -728,6 +753,9 @@ describe("the bell's Changed without approval line", () => {
   });
 
   it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     const restored = environmentNamed("env-restored", "Restored", false);

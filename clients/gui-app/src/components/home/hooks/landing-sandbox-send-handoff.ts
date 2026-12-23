@@ -3,7 +3,6 @@ import {
   confirmPendingSandboxSendEpic,
   dropLeftMarkedSendsForDraft,
   handPendingSandboxSend,
-  pendingSandboxSendChatId,
   returnPendingSandboxSend,
   returnPendingSandboxSendToDraft,
   stagedSandboxDestination,
@@ -23,10 +22,6 @@ import {
   type DesktopLandingHandoff,
   type PreparedDesktopLandingSource,
 } from "./desktop-landing-handoff";
-import {
-  readNewBotsDetailedView,
-  startNewBotInView,
-} from "@/stores/courier/courier-detailed-view-store";
 import {
   readStagedSandbox,
   type StagedSandbox,
@@ -196,7 +191,6 @@ export function handLandingSandboxSend(
       ? null
       : preflightDesktopHandoff(desktopSource, pendingInput, ports);
   if (desktopSource !== null && expected === null) return refuseHand(null, 3);
-  const detailedView = readNewBotsDetailedView();
   let unwind = (): boolean => false;
   // Written by the issue's capture callback, which control flow cannot see.
   const preConsume: { text: string | null; revision: number | null } = {
@@ -272,12 +266,6 @@ export function handLandingSandboxSend(
   if (desktopSource !== null && desktop === null) {
     unwindDesktop();
     return refuseHand(issued.id, 7);
-  }
-  // The task's first bot uses the view chosen at this Send.
-  try {
-    startNewBotInView(pendingSandboxSendChatId(issued.id), detailedView);
-  } catch (error) {
-    return refuseDesktop(error);
   }
   if (desktop !== null && !desktop.current()) {
     unwindDesktop();

@@ -19,6 +19,7 @@ import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectScrollableDialogLayout } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -58,6 +59,8 @@ interface TestState {
     readonly refetch: Mock;
   };
   sharingDefaultSupported: boolean;
+  privacyHierarchyHost: boolean;
+  sharingDefault: "private" | "task" | undefined;
   sharingInFlight: boolean;
   setSharingDefault: {
     readonly mutate: Mock;
@@ -68,6 +71,17 @@ interface TestState {
     readonly isOwnedByViewer: boolean;
   }>;
   cloudChatListSuccess: boolean;
+  moveAvailable: boolean | null;
+  moveTeams: {
+    readonly targets: ReadonlyArray<{
+      readonly teamId: string;
+      readonly environmentId: string;
+      readonly name: string;
+    }>;
+    readonly adminOf: ReadonlySet<string>;
+  };
+  moveAvailabilityAsked: Array<string | null>;
+  cloudChatListError: boolean;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -90,10 +104,16 @@ const testState = vi.hoisted<TestState>(() => ({
     refetch: vi.fn(),
   },
   sharingDefaultSupported: false,
+  privacyHierarchyHost: false,
+  sharingDefault: undefined,
   sharingInFlight: false,
   setSharingDefault: { mutate: vi.fn(), isPending: false },
   ownCloudChats: [],
   cloudChatListSuccess: true,
+  moveAvailable: false,
+  moveTeams: { targets: [], adminOf: new Set() },
+  moveAvailabilityAsked: [],
+  cloudChatListError: false,
 }));
 
 vi.mock("sonner", () => ({
@@ -152,6 +172,7 @@ vi.mock("@/hooks/epic/use-epic-shareable-teams", () => ({
 vi.mock("@/hooks/epic/use-chat-sharing-support", () => ({
   useChatSharingDefaultSupported: () => testState.sharingDefaultSupported,
   useCloudChatVisibilitySupported: () => false,
+  useChatPrivacyHierarchyHost: () => testState.privacyHierarchyHost,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-visibility-mutations", () => ({
@@ -170,12 +191,17 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   return {
     ...actual,
     useCloudChatList: () =>
-      testState.cloudChatListSuccess
+      testState.cloudChatListSuccess || testState.cloudChatListError
         ? {
-            data: { chats: testState.ownCloudChats },
+            data: {
+              chats: testState.ownCloudChats,
+              ...(testState.sharingDefault === undefined
+                ? {}
+                : { sharingDefault: testState.sharingDefault }),
+            },
             isEnabled: true,
-            isSuccess: true,
-            isError: false,
+            isSuccess: testState.cloudChatListSuccess,
+            isError: testState.cloudChatListError,
           }
         : {
             data: undefined,
@@ -191,6 +217,16 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => ({ getActiveHostId: () => "active-host" }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({ getActiveHostId: () => "active-host" }),
+}));
+
+vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
+  useTaskMoveAvailable: (taskId: string | null) => {
+    testState.moveAvailabilityAsked.push(taskId);
+    return testState.moveAvailable;
+  },
+}));
+vi.mock("@/hooks/task-move/use-task-move-teams", () => ({
+  useTaskMoveTeams: () => ({ ...testState.moveTeams, known: true }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
@@ -325,10 +361,20 @@ function resetTestState(): void {
     refetch: vi.fn(),
   };
   testState.sharingDefaultSupported = false;
+  testState.privacyHierarchyHost = false;
+  testState.sharingDefault = undefined;
   testState.sharingInFlight = false;
   testState.setSharingDefault = { mutate: vi.fn(), isPending: false };
   testState.ownCloudChats = [];
   testState.cloudChatListSuccess = true;
+  testState.moveAvailable = false;
+  testState.moveTeams = { targets: [], adminOf: new Set() };
+  testState.moveAvailabilityAsked = [];
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
+  testState.cloudChatListError = false;
 }
 
 function renderSharingPanel(): void {
@@ -1014,6 +1060,200 @@ describe("<SharingPanel /> My agents", () => {
     expect(testState.setSharingDefault.mutate).not.toHaveBeenCalled();
   });
 
+  describe("the Share my agents hint", () => {
+    async function hintText(): Promise<string> {
+      renderSharingPanel();
+      act(() => {
+        screen.getByTestId("epic-sharing-my-agents-hint").focus();
+      });
+      const tooltip = await screen.findByRole("tooltip");
+      return tooltip.textContent;
+    }
+
+    it("describes bots, threads and workers when the host gate holds and the list states a sharing default", async () => {
+      testState.sharingDefaultSupported = true;
+      testState.privacyHierarchyHost = true;
+      testState.sharingDefault = "task";
+
+      expect(await hintText()).toContain("including their threads and workers");
+    });
+
+    it.each([
+      {
+        why: "the host is below the hierarchy versions",
+        host: false,
+        sharingDefault: "task" as const,
+      },
+      {
+        why: "the list states no sharing default",
+        host: true,
+        sharingDefault: undefined,
+      },
+    ])("keeps today's hint when $why", async ({ host, sharingDefault }) => {
+      testState.sharingDefaultSupported = true;
+      testState.privacyHierarchyHost = host;
+      testState.sharingDefault = sharingDefault;
+
+      const text = await hintText();
+      expect(text).toContain("makes all of your agents on this task private");
+      expect(text).not.toContain("threads and workers");
+    });
+  });
+
+  describe("the task's sharing default", () => {
+    function switchState(): string | null {
+      return screen
+        .getByTestId("epic-sharing-my-agents-switch")
+        .getAttribute("data-state");
+    }
+
+    it("reads the switch from the stated default, not from the rows", () => {
+      testState.sharingDefaultSupported = true;
+      testState.sharingDefault = "task";
+      testState.ownCloudChats = [
+        { visibility: "private", isOwnedByViewer: true },
+      ];
+
+      renderSharingPanel();
+
+      expect(switchState()).toBe("checked");
+    });
+
+    it("reads the switch off when the stated default is private, whatever the rows hold", () => {
+      testState.sharingDefaultSupported = true;
+      testState.sharingDefault = "private";
+      testState.ownCloudChats = [{ visibility: "task", isOwnedByViewer: true }];
+
+      renderSharingPanel();
+
+      expect(switchState()).toBe("unchecked");
+    });
+
+    it("derives the switch from the rows when the list states no default", () => {
+      testState.sharingDefaultSupported = true;
+      testState.ownCloudChats = [{ visibility: "task", isOwnedByViewer: true }];
+
+      renderSharingPanel();
+
+      expect(switchState()).toBe("checked");
+    });
+
+    it.each([
+      {
+        why: "default task with several own private agents",
+        sharingDefault: "task" as const,
+        rows: ["private", "private", "task"] as const,
+        note: "2 of your agents are private.",
+        action: "Share all",
+        sent: "task",
+      },
+      {
+        why: "default task with one own private agent",
+        sharingDefault: "task" as const,
+        rows: ["private"] as const,
+        note: "1 of your agents is private.",
+        action: "Share all",
+        sent: "task",
+      },
+      {
+        why: "default private with own shared agents",
+        sharingDefault: "private" as const,
+        rows: ["task", "task", "private"] as const,
+        note: "2 of your agents are shared.",
+        action: "Make all private",
+        sent: "private",
+      },
+    ])(
+      "offers to bring every agent in line: $why",
+      ({ sharingDefault, rows, note, action, sent }) => {
+        testState.sharingDefaultSupported = true;
+        testState.sharingDefault = sharingDefault;
+        testState.ownCloudChats = rows.map((visibility) => ({
+          visibility,
+          isOwnedByViewer: true,
+        }));
+
+        renderSharingPanel();
+
+        const row = screen.getByTestId("epic-sharing-my-agents-apply");
+        expect(row.textContent).toBe(action);
+        expect(row.parentElement?.textContent).toContain(note);
+
+        fireEvent.click(row);
+        fireEvent.click(
+          screen.getByTestId("epic-sharing-my-agents-confirm-action"),
+        );
+        expect(testState.setSharingDefault.mutate.mock.calls[0]?.[0]).toEqual({
+          taskId: "epic-1",
+          defaultVisibility: sent,
+          applyToExisting: true,
+        });
+      },
+    );
+
+    it.each([
+      {
+        why: "no own agent differs from the default",
+        sharingDefault: "task" as const,
+        rows: [{ visibility: "task" as const, isOwnedByViewer: true }],
+      },
+      {
+        why: "the list states no default",
+        sharingDefault: undefined,
+        rows: [
+          { visibility: "private" as const, isOwnedByViewer: true },
+          { visibility: "task" as const, isOwnedByViewer: true },
+        ],
+      },
+      {
+        why: "only a collaborator's agent differs",
+        sharingDefault: "task" as const,
+        rows: [{ visibility: "private" as const, isOwnedByViewer: false }],
+      },
+    ])("offers no override when $why", ({ sharingDefault, rows }) => {
+      testState.sharingDefaultSupported = true;
+      testState.sharingDefault = sharingDefault;
+      testState.ownCloudChats = rows;
+
+      renderSharingPanel();
+
+      expect(screen.queryByTestId("epic-sharing-my-agents-apply")).toBeNull();
+    });
+
+    it("disables the override while a sharing write is in flight", () => {
+      testState.sharingDefaultSupported = true;
+      testState.sharingDefault = "task";
+      testState.ownCloudChats = [
+        { visibility: "private", isOwnedByViewer: true },
+      ];
+      testState.sharingInFlight = true;
+
+      renderSharingPanel();
+
+      const apply = screen.getByTestId("epic-sharing-my-agents-apply");
+      expect(apply.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(apply);
+      expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+    });
+
+    it("disables the override if a failed refresh retains the previous list", () => {
+      testState.sharingDefaultSupported = true;
+      testState.sharingDefault = "task";
+      testState.ownCloudChats = [
+        { visibility: "private", isOwnedByViewer: true },
+      ];
+      testState.cloudChatListSuccess = false;
+      testState.cloudChatListError = true;
+
+      renderSharingPanel();
+
+      const apply = screen.getByTestId("epic-sharing-my-agents-apply");
+      expect(apply.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(apply);
+      expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+    });
+  });
+
   it("shows the section to a reader holding no role and derives on from any task-visible own row", () => {
     testState.role = null;
     testState.sharingDefaultSupported = true;
@@ -1093,5 +1333,130 @@ describe("<SharingPanel /> My agents", () => {
     ).toBe(true);
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
     expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+  });
+});
+
+describe("<SharingPanel /> task move entry points", () => {
+  const PLATFORM = {
+    teamId: "team-2",
+    environmentId: "env-platform",
+    name: "platform",
+  };
+
+  function offerMoveToPlatform(): void {
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: null,
+      teams: [],
+      flatRows: [DIRECT_USER],
+    };
+    testState.shareableTeams = [
+      { teamId: "team-2", slug: "platform", avatarUrl: null },
+    ];
+    testState.moveTeams = { targets: [PLATFORM], adminOf: new Set() };
+    testState.moveAvailable = true;
+  }
+
+  beforeEach(() => {
+    resetTestState();
+    useAuthStore.setState({ status: "signed-in" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState({ status: "signed-out" });
+  });
+
+  it("offers Move here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
+    offerMoveToPlatform();
+    renderSharingPanel();
+    fireEvent.click(screen.getByTestId("team-move-button"));
+    expect(useTaskMoveDialogStore.getState().target).toEqual({
+      taskId: "epic-1",
+      taskTitle: null,
+      environmentId: "env-platform",
+      teamName: "platform",
+    });
+  });
+
+  it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: OWNER_TEAM,
+      teams: [],
+      flatRows: [...OWNER_TEAM.members],
+    };
+    testState.shareableTeams = [
+      { teamId: "team-owner", slug: "acme-bots", avatarUrl: null },
+      { teamId: "team-2", slug: "platform", avatarUrl: null },
+    ];
+    testState.moveTeams = {
+      targets: [PLATFORM],
+      adminOf: new Set(["team-owner"]),
+    };
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-share-button")).toBeNull();
+    fireEvent.click(screen.getByTestId("team-move-button"));
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-platform",
+    );
+  });
+
+  it("offers nothing to someone who does not own the task", () => {
+    offerMoveToPlatform();
+    testState.role = "editor";
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+  });
+
+  it("offers nothing while the server's answer is no or not known yet", () => {
+    offerMoveToPlatform();
+    testState.moveAvailable = false;
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+    cleanup();
+
+    testState.moveAvailable = null;
+    renderSharingPanel();
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
+  });
+
+  it("asks the server about no task when the person has no team to move to", () => {
+    offerMoveToPlatform();
+    testState.moveTeams = { targets: [], adminOf: new Set() };
+    renderSharingPanel();
+    expect(testState.moveAvailabilityAsked).not.toContain("epic-1");
+    expect(testState.moveAvailabilityAsked).toContain(null);
+  });
+
+  it("says a lent task is still the person's and opens the move to the team that holds it", () => {
+    testState.collaborators = {
+      directUsers: [DIRECT_USER],
+      ownerTeam: { ...OWNER_TEAM, role: "editor" },
+      teams: [],
+      flatRows: [DIRECT_USER, ...OWNER_TEAM.members],
+    };
+    testState.moveTeams = {
+      targets: [
+        {
+          teamId: "team-owner",
+          environmentId: "env-acme-bots",
+          name: "Acme Bots",
+        },
+      ],
+      adminOf: new Set(),
+    };
+    testState.moveAvailable = true;
+    renderSharingPanel();
+    expect(screen.getByTestId("epic-sharing-lent-line").textContent).toContain(
+      "You still own this task.",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make it Acme Bots’s task" }),
+    );
+    expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
+      "env-acme-bots",
+    );
   });
 });

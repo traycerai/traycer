@@ -23,6 +23,7 @@ import type {
   BotSendReceipt,
   ChatRequestStamp,
   ExternalReplyStamp,
+  ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatActiveTurn,
@@ -92,6 +93,7 @@ import {
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isSkillChangeToolName } from "@/lib/chat/skill-change-tools";
+import { traycerToolName } from "@/lib/chat/traycer-tool-name";
 import { skillCallDisplayInput } from "@/lib/chat/skill-tool-call";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
@@ -131,7 +133,10 @@ import {
   singleSnapshotSourceBlockId,
 } from "@/lib/chat/snapshot-source-block-ids";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  personMessageOf,
+  personReactionOf,
+} from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildSetupCardRows,
   type SetupCardWindows,
@@ -436,7 +441,10 @@ function externalReplyVersion(
 
 /** A request stamp lands, and settles, without a status change. */
 function requestStampVersion(
-  block: Extract<OpenContentBlock, { type: "approval" | "file_change" }>,
+  block: Extract<
+    OpenContentBlock,
+    { type: "tool_call" | "approval" | "file_change" }
+  >,
 ): number {
   // A record from before the stamp may hold no key at all.
   const stamp: unknown = block.request;
@@ -450,10 +458,12 @@ function requestStampVersion(
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. A setup proposal stamp lands the same way and is
- * hashed too. Dismissing a connector proposal flips `dismissed` on the same
- * block without a status change, so that stamp is hashed too. Every other
- * tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp, a trigger proposal stamp,
+ * and an async request stamp (`block.request`, which opens and settles without
+ * a status change) land the same way and are included too. Dismissing a
+ * connector proposal flips `dismissed` on the same block without a status
+ * change, so that stamp is hashed too. Every other tool call keeps the cheap
+ * `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -462,7 +472,9 @@ function toolCallBlockContentVersion(
   const receipt = absentAsNull(block.agentMessageReceipt);
   const proposal = block.sandboxSetupProposal;
   const connectorProposal = block.connectorProposal;
-  const triggerProposal = block.triggerProposal;
+  const triggerProposal =
+    block.triggerProposal ?? block.deferredTriggerProposal;
+  const requestVersion = requestStampVersion(block);
   if (
     delivery === null &&
     receipt === null &&
@@ -470,7 +482,7 @@ function toolCallBlockContentVersion(
     connectorProposal === undefined &&
     triggerProposal === undefined
   ) {
-    return 0;
+    return requestVersion;
   }
   let hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
@@ -485,6 +497,9 @@ function toolCallBlockContentVersion(
   }
   if (triggerProposal !== undefined) {
     hash = hashStringField(hash, JSON.stringify(triggerProposal));
+  }
+  if (requestVersion !== 0) {
+    hash = hashNumberField(hash, requestVersion);
   }
   return hash;
 }
@@ -3137,10 +3152,7 @@ function mergeBotRowFields(
 
 /** A tool block that is one of the bot's messages to the person. */
 function isPersonSendBlock(block: OpenContentBlock): boolean {
-  return (
-    block.type === "tool_call" &&
-    block.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
-  );
+  return block.type === "tool_call" && personMessageOf(block) !== null;
 }
 
 function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
@@ -3665,16 +3677,19 @@ function renderAssistantTurnRows(
   );
   // Stamp the recovery-action anchor last: completion/run-state passes rebuild
   // row objects, so they must finish before its single owner is selected.
-  const completedRows = withTurnCompletion(
-    plan.split
-      ? attachRunStateToTrailingAssistantSlice(
-          visibleRows,
-          input,
-          plan,
-          rowIdByBlockId,
-        )
-      : visibleRows,
-    input,
+  const completedRows = withSavedReactionOrder(
+    withTurnCompletion(
+      plan.split
+        ? attachRunStateToTrailingAssistantSlice(
+            visibleRows,
+            input,
+            plan,
+            rowIdByBlockId,
+          )
+        : visibleRows,
+      input,
+    ),
+    blocks,
   );
   const { feedbackDraft } = input.acc;
   if (feedbackDraft === null) return withManualRungAnchor(completedRows);
@@ -3686,6 +3701,31 @@ function renderAssistantTurnRows(
     completedRows.map((row, index) =>
       index === firstAssistantIndex ? { ...row, feedbackDraft } : row,
     ),
+  );
+}
+
+/**
+ * Gives a turn's rows the bot's reactions in saved block order
+ * (`ChatMessage.savedReactions`) where the drawn order loses it: a reaction
+ * made inside a card is drawn at the card's place, in the card's row. A turn
+ * with none keeps its rows by reference: they are drawn in saved order.
+ */
+function withSavedReactionOrder(
+  rows: ReadonlyArray<ChatMessageModel>,
+  blocks: ReadonlyArray<OpenContentBlock>,
+): ReadonlyArray<ChatMessageModel> {
+  const savedReactions: ToolCallPersonReaction[] = [];
+  let insideCard = false;
+  for (const block of blocks) {
+    if (block.type !== "tool_call") continue;
+    const reaction = personReactionOf(block);
+    if (reaction === null) continue;
+    savedReactions.push(reaction);
+    if ((block.parentBlockId ?? null) !== null) insideCard = true;
+  }
+  if (!insideCard) return rows;
+  return rows.map((row) =>
+    row.role === "assistant" ? { ...row, savedReactions } : row,
   );
 }
 
@@ -6045,6 +6085,9 @@ function toolCallSegment(
     ...(block.connectorProposal === undefined
       ? {}
       : { connectorProposal: block.connectorProposal }),
+    ...(block.deferredTriggerProposal === undefined
+      ? {}
+      : { deferredTriggerProposal: block.deferredTriggerProposal }),
     ...(block.triggerProposal === undefined
       ? {}
       : { triggerProposal: block.triggerProposal }),
@@ -6131,9 +6174,8 @@ const BLOCK_HANDLERS: {
     // The host stamps a separate card. Never render the agent's arguments
     // as a second proposal alongside it.
     (block.triggerProposal === undefined &&
-      /^(?:mcp__traycer_a2a__|traycer_a2a(?:__|[/._]))?traycer_propose_trigger$/.test(
-        block.toolName,
-      ))
+      block.deferredTriggerProposal === undefined &&
+      traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),
   file_change: (block) => ({

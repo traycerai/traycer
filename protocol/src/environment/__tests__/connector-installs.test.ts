@@ -604,6 +604,62 @@ describe("credential-free combined environment connector response", () => {
   });
 });
 
+describe("the Teams row's add-to-team link", () => {
+  const row = {
+    catalogueId: "teams",
+    tools: null,
+    events: {
+      status: "awaiting_approval",
+      installs: [
+        {
+          ...install,
+          id: INSTALL_KEY,
+          provider: "teams",
+          botAddress: null,
+          status: "awaiting_approval",
+        },
+      ],
+    },
+    actionSnapshot: { tools: null, install: installSnapshot },
+  } as const;
+  const link =
+    "https://teams.microsoft.com/l/app/7c9e6679?tenantId=vendor-account-1";
+  const elsewhere = "https://teams.microsoft.com.example.test/l/app/7c9e6679";
+
+  it("is accepted by the strict schema on Teams' own host and refused on another", () => {
+    const response = { connectors: [{ ...row, teamsAddUrl: link }] };
+    expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+      response,
+    );
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [{ ...row, teamsAddUrl: elsewhere }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("is kept by the reader when good", () => {
+    const response = { connectors: [{ ...row, teamsAddUrl: link }] };
+    expect(environmentConnectorsResponseReaderSchema.parse(response)).toEqual(
+      response,
+    );
+  });
+
+  it.each([
+    { label: "on another host", teamsAddUrl: elsewhere },
+    { label: "not a string", teamsAddUrl: 7 },
+  ])(
+    "is dropped by the reader when $label, keeping the row",
+    ({ teamsAddUrl }) => {
+      expect(
+        environmentConnectorsResponseReaderSchema.parse({
+          connectors: [{ ...row, teamsAddUrl }],
+        }),
+      ).toEqual({ connectors: [row] });
+    },
+  );
+});
+
 describe("GitHub account connector summaries", () => {
   it("aggregates every account status, giving connected precedence over approval", () => {
     const cases = [

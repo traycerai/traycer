@@ -675,7 +675,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
 
     const operation = screen.getByTestId("sandbox-details-operation-failure");
     expect(operation.textContent).toContain(
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
     );
   });
 
@@ -706,9 +706,7 @@ describe("<SandboxDetailsDrawerHost />", () => {
 
     expect(
       screen.getByTestId("sandbox-details-operation-failure").textContent,
-    ).toContain(
-      "No room to start this sandbox right now. Try again in a few minutes.",
-    );
+    ).toContain("No room to start this sandbox right now. Its files are safe.");
   });
 
   it("keeps lifecycle details and setup diagnostics available in the drawer", () => {

@@ -4,7 +4,6 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
-  type SyntheticEvent,
 } from "react";
 import { ChevronRight, LayoutTemplate } from "lucide-react";
 import { InspectorBackRow } from "@/components/layout-editor/inspector/inspector-back-row";
@@ -33,11 +32,7 @@ import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-g
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import type { RegionId } from "@/lib/layout/region-id";
-import {
-  useLayoutEditorStore,
-  type LayoutSettingId,
-} from "@/stores/layout/layout-editor-store";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 
 /**
@@ -310,10 +305,7 @@ export function LayoutAreaLevel(props: {
       onPointerOver={hoverRowUnder}
       onPointerLeave={() => {
         useLayoutEditorStore.getState().setHovered(null);
-        useLayoutEditorStore.getState().setHoveredSetting(null);
       }}
-      onPointerDownCapture={selectSettingRowUnder}
-      onFocusCapture={selectSettingRowUnder}
     >
       <InspectorBackRow label="All settings" onBack={showAllSettings} />
       <div className="px-3.5 pt-3 pb-2">
@@ -349,29 +341,7 @@ function hoverRowUnder(event: PointerEvent<HTMLDivElement>): void {
     owner?.getAttribute("data-sortable-id") ??
     owner?.getAttribute("data-region-section");
   const region = LAYOUT_REGION_LIST.find((entry) => entry.id === id);
-  const store = useLayoutEditorStore.getState();
-  store.setHovered(region?.id ?? null);
-  store.setHoveredSetting(settingRowOf(event.target));
-}
-
-/**
- * A press or a focus inside a setting's row selects it, which rings its part
- * on the canvas - the row has no disclosure to open as a region's row does.
- */
-function selectSettingRowUnder(event: SyntheticEvent<HTMLDivElement>): void {
-  if (!(event.target instanceof Element)) return;
-  const setting = settingRowOf(event.target);
-  if (setting !== null) useLayoutEditorStore.getState().selectSetting(setting);
-}
-
-/** The setting whose row holds `target`, by the row's Settings-search anchor. */
-function settingRowOf(target: Element): LayoutSettingId | null {
-  const anchor = target
-    .closest("[data-settings-anchor]")
-    ?.getAttribute("data-settings-anchor");
-  return anchor === LAYOUT.definitions.sideStripView.anchor
-    ? "sideStripView"
-    : null;
+  useLayoutEditorStore.getState().setHovered(region?.id ?? null);
 }
 
 function showAllSettings(): void {

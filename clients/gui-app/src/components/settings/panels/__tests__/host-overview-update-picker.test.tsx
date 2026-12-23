@@ -429,12 +429,14 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
         }),
       ).toHaveProperty("disabled", false);
     });
-    // The failure line is the task sentence, and the other version's row is
-    // not affected by a refusal that named no version of its own.
-    expect(
-      (await screen.findByTestId("host-overview-version-install-refused"))
-        .textContent,
-    ).toMatch(
+    // The failure line is the task sentence, uses destructive foreground text contrast,
+    // and leaves the other version's row unaffected.
+    const refusedAlert = await screen.findByTestId(
+      "host-overview-version-install-refused",
+    );
+    expect(refusedAlert.className).toContain("text-destructive");
+    expect(refusedAlert.className).not.toContain("text-destructive-foreground");
+    expect(refusedAlert.textContent).toMatch(
       /^Can't install 1\.4\.2: it reads an older task store format than this device has/,
     );
     expect(

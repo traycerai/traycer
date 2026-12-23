@@ -5,6 +5,12 @@ import { failedWords, needsYouReadingWords, needsYouWords } from "./ping-words";
 import type { TaskFailures } from "./task-failures";
 import type { NeedsYouReading } from "./task-needs-you-counts";
 
+/** A task's two counts: conversations waiting on the person, and failed. */
+export interface TaskCounts {
+  readonly needsYou: NeedsYouReading | null;
+  readonly failed: TaskFailures | null;
+}
+
 /** A ping's tone: amber for what needs the person, red for what failed. */
 type PingTone = "needs-you" | "failed";
 

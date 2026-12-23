@@ -9,8 +9,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * `chatMatches` holds chats whose TITLE matches; `messageMatches` holds chats
  * whose message text matches. The client draws the divider between them from
- * the structure rather than inferring it, and a chat never appears in both: a
- * title match carries `messageMatchCount` instead of being repeated below.
+ * the structure rather than inferring it. A request that asks for both lists
+ * gets each chat in one: a title match carries `messageMatchCount` instead of
+ * being repeated below. A request for the messages alone (`1.2`) gets every
+ * chat whose text matches, whatever its title.
  *
  * ## Owner rows only
  *
@@ -132,9 +134,15 @@ export const chatSearchRequestSchema = lazySchema(() =>
     harness: z.string().min(1).nullable(),
     mode: chatSearchModeSchema,
     chatCursor: cursorSchema,
-    chatLimit: pageSizeSchema,
+    /** `null` (`1.2`) leaves the list out: it comes back empty, no cursor. */
+    chatLimit: pageSizeSchema.nullable(),
+    /**
+     * A page goes on as the first one began: it leaves out the chats whose
+     * title matches exactly when the first page did.
+     */
     messageCursor: cursorSchema,
-    messageLimit: pageSizeSchema,
+    /** `null` (`1.2`) as above; title matches are still counted. */
+    messageLimit: pageSizeSchema.nullable(),
   }),
 );
 export type ChatSearchRequest = z.infer<typeof chatSearchRequestSchema>;
@@ -228,6 +236,14 @@ export const chatSearchResponseSchema = lazySchema(() =>
 );
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
 
+/** `chat.search@1.1`: every request asks for both lists. */
+export const chatSearchRequestSchemaV11 = lazySchema(() =>
+  chatSearchRequestSchema.extend({
+    chatLimit: pageSizeSchema,
+    messageLimit: pageSizeSchema,
+  }),
+);
+
 /**
  * `chat.search@1.0`: the request and the answer with the tiers and role
  * filters 1.0 names, before `reply` and `person`. A 1.0 request cannot name
@@ -235,7 +251,7 @@ export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
  * `reply` hit to send a 1.0 caller.
  */
 export const chatSearchRequestSchemaV10 = lazySchema(() =>
-  chatSearchRequestSchema.extend({
+  chatSearchRequestSchemaV11.extend({
     tiers: z.array(chatSearchTierSchemaV10).min(1).nullable(),
     roleFilter: chatSearchRoleFilterSchemaV10,
   }),

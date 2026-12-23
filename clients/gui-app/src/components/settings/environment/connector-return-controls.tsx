@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
+  canCancelReturn,
   returnActions,
   returnView,
   type ConnectorPreview,
@@ -208,6 +209,22 @@ function PickerFooter({
   );
 }
 
+/** Linear's admin-only page never returns here. The next Connect avoids it. */
+function LinearAdminHint({ view }: { view: ReturnView }) {
+  if (
+    view.catalogueId !== "linear" ||
+    !view.asksForEvents ||
+    view.state.kind !== "waiting" ||
+    view.busy
+  )
+    return null;
+  return (
+    <span className="w-full text-ui-xs text-muted-foreground">
+      Not a Linear admin? Cancel, then connect again.
+    </span>
+  );
+}
+
 function PhaseControls({ view }: { view: ReturnView }) {
   const [typing, setTyping] = useState(false);
   const actions = returnActions(view);
@@ -225,6 +242,16 @@ function PhaseControls({ view }: { view: ReturnView }) {
         >
           Refresh{view.busy ? <MutedAgentSpinner /> : null}
         </Button>
+        {canCancelReturn(view) ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={actions.cancel}
+          >
+            Cancel
+          </Button>
+        ) : null}
       </>
     );
   }
@@ -287,6 +314,7 @@ function PhaseControls({ view }: { view: ReturnView }) {
     <>
       <span role="status">
         {view.github ? GITHUB_ACCOUNT_COPY.waiting : `Waiting for ${view.name}`}
+        {view.workspace === null ? null : ` · ${view.workspace}`}
       </span>
       {view.github && state.kind === "waiting" ? (
         <Button
@@ -308,6 +336,7 @@ function PhaseControls({ view }: { view: ReturnView }) {
       ) : (
         <WaitingButtons view={view} onEnterCode={() => setTyping(true)} />
       )}
+      <LinearAdminHint view={view} />
     </>
   );
 }
@@ -342,7 +371,11 @@ export function ConnectorReturnControls({ view }: { view: ReturnView }) {
       className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-ui-sm"
       data-find-skip=""
     >
-      <PhaseControls key={view.phase} view={view} />
+      {view.state.kind === "rereading" ? (
+        <MutedAgentSpinner />
+      ) : (
+        <PhaseControls key={view.phase} view={view} />
+      )}
       {view.line !== null ? (
         <span role="alert" className="w-full text-destructive">
           {view.line}

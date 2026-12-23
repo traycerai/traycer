@@ -162,11 +162,6 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
       ].includes(entry.id),
     why: "Mobile simulators draws where a machine can run one or the task holds one, and neither window has either, so the shipped Browsers stack already draws as Browsers alone; removing it or unstacking either member changes nothing on screen",
   },
-  {
-    id: "side-tab-view-tabs-only",
-    matches: (entry) => entry.id === "surface-row:sideStripView:layered",
-    why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",
-  },
 ];
 
 // ── The sweep ───────────────────────────────────────────────────────────────
@@ -518,7 +513,6 @@ const DEFINITION_SWEEP: Record<
   presets: SWEPT,
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
-  sideStripView: SWEPT,
   taskTabLayout: SWEPT,
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
@@ -571,7 +565,6 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   tabStripPlacement: SWEPT,
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
-  sideStripView: SWEPT,
   taskTabLayout: SWEPT,
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,

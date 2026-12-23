@@ -17,7 +17,7 @@ import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { holdDrawing } from "./diff-drawing-gate";
 import {
   ACME_PLACE,
-  BY_TRAYCER,
+  bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
@@ -40,6 +40,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  type SkillSource,
 } from "./skill-store-test-support";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -68,7 +69,7 @@ function newSkillProposal(
   return listedSkill({
     skillId,
     shared: null,
-    frozen: true,
+    mode: "supervised",
     inUse: null,
     waiting: [
       waitingChange({
@@ -93,7 +94,7 @@ function ordinaryChangeSkill(
   return listedSkill({
     skillId,
     shared: `${skillId}-v1`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-v1`,
       name: skillId,
@@ -114,30 +115,43 @@ function ordinaryChangeSkill(
   });
 }
 
-function customizedBuiltInUpdate(input: {
+/** A skill imported from acme/skills, the repository's own text at `settled`. */
+function importedFrom(settled: string): SkillSource {
+  return {
+    label: "acme/skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: "4f2a9c1000000000000000000000000000000000",
+    subpath: "",
+    settled,
+  };
+}
+
+function customizedRepositoryUpdate(input: {
   readonly at: number;
   readonly owner: ListedSkill["owner"];
 }): ListedSkill {
   const skillId = "copy-changed";
-  const name = "traycer-changed";
+  const name = "imported-notes";
   return listedSkill({
     skillId,
     owner: input.owner,
-    builtIn: { name, settled: `${skillId}-settled` },
+    customized: true,
+    source: importedFrom(`${skillId}-settled`),
     shared: `${skillId}-ours`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-ours`,
       name,
-      description: "Team customized built-in.",
+      description: "Team edits of an import.",
       places: [WHOLE_ENVIRONMENT],
       changedAt: minutesAgo(180),
     },
     waiting: [
       waitingChange({
-        version: "changed-traycer-v2",
+        version: "changed-source-v2",
         name,
-        by: BY_TRAYCER,
+        by: bySource("acme/skills"),
         reason: "",
         at: input.at,
       }),
@@ -145,17 +159,18 @@ function customizedBuiltInUpdate(input: {
   });
 }
 
-function competingBuiltInSkill(input: {
+function competingImportedSkill(input: {
   readonly reviewer: boolean;
 }): ListedSkill {
   const skillId = "copy-review";
-  const name = "traycer-review";
+  const name = "review-rules";
   return listedSkill({
     skillId,
     reviewer: input.reviewer,
-    builtIn: { name, settled: `${skillId}-settled` },
+    customized: true,
+    source: importedFrom(`${skillId}-settled`),
     shared: `${skillId}-ours`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-ours`,
       name,
@@ -172,9 +187,9 @@ function competingBuiltInSkill(input: {
         at: minutesAgo(25),
       }),
       waitingChange({
-        version: "review-traycer-w2",
+        version: "review-source-w2",
         name,
-        by: BY_TRAYCER,
+        by: bySource("acme/skills"),
         reason: "",
         at: minutesAgo(40),
       }),
@@ -191,7 +206,7 @@ function competingOrdinarySkill(
   return listedSkill({
     skillId,
     shared: `${skillId}-v1`,
-    frozen: true,
+    mode: "supervised",
     inUse: {
       version: `${skillId}-v1`,
       name: skillId,
@@ -266,7 +281,7 @@ describe("Needs approval rows and Variation A header", () => {
     const removalSkill = listedSkill({
       skillId: "legacy-hook",
       shared: "legacy-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "legacy-v1",
         name: "legacy-hook",
@@ -287,7 +302,7 @@ describe("Needs approval rows and Variation A header", () => {
     const scopeSkill = listedSkill({
       skillId: "scope-only",
       shared: "scope-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "scope-v1",
         name: "scope-only",
@@ -308,16 +323,22 @@ describe("Needs approval rows and Variation A header", () => {
     });
     const updateSkill = listedSkill({
       skillId: "copy-bundled",
-      builtIn: { name: "bundled", settled: "bundled-v0" },
+      source: importedFrom("bundled-v0"),
       shared: "bundled-v0",
-      frozen: true,
-      inUse: null,
+      mode: "supervised",
+      inUse: {
+        version: "bundled-v0",
+        name: "bundled",
+        description: null,
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
       waiting: [
         waitingChange({
           version: "bundled-v1",
           name: "bundled",
-          description: "Fresh shipped rules.",
-          by: BY_TRAYCER,
+          description: "Fresh upstream rules.",
+          by: bySource("acme/skills"),
           at: minutesAgo(60),
         }),
       ],
@@ -338,7 +359,7 @@ describe("Needs approval rows and Variation A header", () => {
       removalSkill,
       scopeSkill,
       updateSkill,
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
 
@@ -368,16 +389,16 @@ describe("Needs approval rows and Variation A header", () => {
     expect(within(scopeRow).getByText("Only Checkout")).toBeTruthy();
     expect(
       within(needsApprovalRowOf(strip, "bundled")).getByText(
-        "Update · Traycer",
+        "Update · acme/skills",
       ),
     ).toBeTruthy();
 
-    const competingRow = needsApprovalRowOf(strip, "traycer-review");
+    const competingRow = needsApprovalRowOf(strip, "review-rules");
     const kind = within(competingRow).getByText("2 changes");
     expect(kind.className).toContain("text-warning-foreground");
     expect(within(competingRow).getByText("Customized")).toBeTruthy();
     expect(within(competingRow).getByText("Team review rules.")).toBeTruthy();
-    expect(said(competingRow)).toContain("Release bot, Traycer · 25m");
+    expect(said(competingRow)).toContain("Release bot, acme/skills · 25m");
   });
 
   it("drives Variation A header selection states and keeps row-body clicks separate from checkboxes", async () => {
@@ -513,18 +534,24 @@ describe("Needs approval rows and Variation A header", () => {
 });
 
 describe("Needs approval bulk Accept and Decline", () => {
-  it("accepts straightforward changes (including a new skill as frozen and an uncustomized built-in update) immediately without confirmation", async () => {
-    const uncustomizedBuiltIn = listedSkill({
+  it("accepts straightforward changes (including a new skill on how new skills start here and an uncustomized repository update) immediately without confirmation", async () => {
+    const uncustomizedImport = listedSkill({
       skillId: "copy-bundled",
-      builtIn: { name: "bundled", settled: "bundled-v0" },
+      source: importedFrom("bundled-v0"),
       shared: "bundled-v0",
-      frozen: true,
-      inUse: null,
+      mode: "supervised",
+      inUse: {
+        version: "bundled-v0",
+        name: "bundled",
+        description: null,
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
       waiting: [
         waitingChange({
           version: "bundled-v1",
           name: "bundled",
-          by: BY_TRAYCER,
+          by: bySource("acme/skills"),
           at: minutesAgo(45),
         }),
       ],
@@ -532,7 +559,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      uncustomizedBuiltIn,
+      uncustomizedImport,
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -555,7 +582,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["deploy-w1"],
         result: { version: "deploy-w1" },
         reason: "Accepted",
-        frozen: true,
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -564,7 +591,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
@@ -573,7 +600,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["bundled-v1"],
         result: { version: "bundled-v1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -585,18 +612,18 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("opens the 2 changes review dialog directly when a single competing row is ticked alone", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
 
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     expect(within(dialog).getByRole("tablist")).toBeTruthy();
     expect(
@@ -609,7 +636,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      customizedBuiltInUpdate({
+      customizedRepositoryUpdate({
         at: minutesAgo(30),
         owner: { kind: "team", name: "Acme" },
       }),
@@ -628,11 +655,11 @@ describe("Needs approval bulk Accept and Decline", () => {
     const confirm = await screen.findByRole("dialog", {
       name: "Accept 3 selected changes?",
     });
-    expect(within(confirm).getByText("traycer-changed")).toBeTruthy();
+    expect(within(confirm).getByText("imported-notes")).toBeTruthy();
     expect(within(confirm).getByText("Customized")).toBeTruthy();
     expect(
       within(confirm).getByText(
-        "Accepting replaces your team's edits with Traycer's version.",
+        "Accepting replaces your team's edits with acme/skills's version.",
       ),
     ).toBeTruthy();
     expect(
@@ -665,7 +692,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["deploy-w1"],
         result: { version: "deploy-w1" },
         reason: "Accepted",
-        frozen: true,
+        mode: "self_evolving",
       },
       {
         kind: "reconcile",
@@ -674,16 +701,16 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
         skillId: "copy-changed",
         base: "copy-changed-ours",
-        replaced: ["changed-traycer-v2"],
-        result: { version: "changed-traycer-v2" },
+        replaced: ["changed-source-v2"],
+        result: { version: "changed-source-v2" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -695,7 +722,7 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("uses personal wording in the customized update confirmation on Personal", async () => {
     const shell = shellWithSettlement([
-      customizedBuiltInUpdate({
+      customizedRepositoryUpdate({
         at: minutesAgo(30),
         owner: { kind: "user", name: null },
       }),
@@ -704,7 +731,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await tickSkill(user, strip, "traycer-changed");
+    await tickSkill(user, strip, "imported-notes");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
 
     const confirm = await screen.findByRole("dialog", {
@@ -712,7 +739,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     });
     expect(
       within(confirm).getByText(
-        "Accepting replaces your edits with Traycer's version.",
+        "Accepting replaces your edits with acme/skills's version.",
       ),
     ).toBeTruthy();
     expect(
@@ -724,7 +751,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -740,11 +767,11 @@ describe("Needs approval bulk Accept and Decline", () => {
     const confirm = await screen.findByRole("dialog", {
       name: "Accept selected changes?",
     });
-    expect(within(confirm).getByText("traycer-review")).toBeTruthy();
+    expect(within(confirm).getByText("review-rules")).toBeTruthy();
     expect(within(confirm).getByText("2 changes")).toBeTruthy();
     expect(
       within(confirm).getByText(
-        "Both Release bot's change and Traycer's update are waiting. Choose one or merge them before settling.",
+        "Both Release bot's change and acme/skills's update are waiting. Choose one or merge them before settling.",
       ),
     ).toBeTruthy();
     expect(
@@ -766,18 +793,18 @@ describe("Needs approval bulk Accept and Decline", () => {
       expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull();
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull();
     });
-    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
     expect(within(strip).getByText("Needs approval")).toBeTruthy();
   });
 
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
-      customizedBuiltInUpdate({
+      customizedRepositoryUpdate({
         at: minutesAgo(60),
         owner: { kind: "team", name: "Acme" },
       }),
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -797,7 +824,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     expect(within(confirm).getByText("Customized")).toBeTruthy();
     expect(
       within(confirm).getByText(
-        "Ready to accept now: triage (change) and traycer-changed (update from Traycer).",
+        "Ready to accept now: triage (change) and imported-notes (update from acme/skills).",
       ),
     ).toBeTruthy();
 
@@ -816,28 +843,28 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
         skillId: "copy-changed",
         base: "copy-changed-ours",
-        replaced: ["changed-traycer-v2"],
-        result: { version: "changed-traycer-v2" },
+        replaced: ["changed-source-v2"],
+        result: { version: "changed-source-v2" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
-    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
   });
 
   it("offers only Cancel and Review with an agent (no blind Accept) when multiple 2 changes rows are ticked alone", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
       competingOrdinarySkill("notes", "notes-w1", "notes-w2", minutesAgo(70)),
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -869,7 +896,7 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("declines ordinary and customized source updates immediately without confirmation", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      customizedBuiltInUpdate({
+      customizedRepositoryUpdate({
         at: minutesAgo(30),
         owner: { kind: "team", name: "Acme" },
       }),
@@ -895,16 +922,16 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-v1" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
         skillId: "copy-changed",
         base: "copy-changed-ours",
-        replaced: ["changed-traycer-v2"],
+        replaced: ["changed-source-v2"],
         result: { version: "copy-changed-ours" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -917,21 +944,21 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("confirms bulk Decline when a 2 changes row is included, offering Decline both alone or Decline all N with other rows", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     // Single 2 changes row ticked alone -> Decline both.
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Decline" }));
     const soloConfirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });
     expect(
       within(soloConfirm).getByText(
-        "Declining drops both Release bot's change and Traycer's update.",
+        "Declining drops both Release bot's change and acme/skills's update.",
       ),
     ).toBeTruthy();
     expect(
@@ -964,16 +991,16 @@ describe("Needs approval bulk Accept and Decline", () => {
         replaced: ["triage-w1"],
         result: { version: "triage-v1" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
       {
         kind: "reconcile",
         skillId: "copy-review",
         base: "copy-review-ours",
-        replaced: ["review-agent-w1", "review-traycer-w2"],
+        replaced: ["review-agent-w1", "review-source-w2"],
         result: { version: "copy-review-ours" },
         reason: "Declined",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -986,15 +1013,15 @@ describe("Needs approval bulk Accept and Decline", () => {
 
 describe("2 changes competing review dialog", () => {
   it("switches tabs between competing diffs and settles all waiting versions with the active tab or Decline both", async () => {
-    const competing = competingBuiltInSkill({ reviewer: true });
+    const competing = competingImportedSkill({ reviewer: true });
     const shell = shellWithSettlement([competing]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     expect(within(dialog).getByText("2 changes waiting")).toBeTruthy();
     expect(
@@ -1006,7 +1033,9 @@ describe("2 changes competing review dialog", () => {
     const releaseTab = within(tablist).getByRole("tab", {
       name: /Release bot/,
     });
-    const traycerTab = within(tablist).getByRole("tab", { name: /Traycer/ });
+    const sourceTab = within(tablist).getByRole("tab", {
+      name: /acme\/skills/,
+    });
     expect(releaseTab.getAttribute("aria-selected")).toBe("true");
     expect(
       (await within(dialog).findByTestId("diff-patch")).textContent,
@@ -1016,43 +1045,43 @@ describe("2 changes competing review dialog", () => {
       within(dialog).getByRole("button", { name: "Accept Release bot's" }),
     ).toBeTruthy();
 
-    await user.click(traycerTab);
-    expect(traycerTab.getAttribute("aria-selected")).toBe("true");
+    await user.click(sourceTab);
+    expect(sourceTab.getAttribute("aria-selected")).toBe("true");
     expect(
       (await within(dialog).findByTestId("diff-patch")).textContent,
-    ).toContain("Proposed review-traycer-w2 for copy-review.");
-    const acceptTraycer = within(dialog).getByRole("button", {
-      name: "Accept Traycer's",
+    ).toContain("Proposed review-source-w2 for copy-review.");
+    const acceptSource = within(dialog).getByRole("button", {
+      name: "Accept acme/skills's",
     });
     await waitFor(() =>
-      expect(acceptTraycer.hasAttribute("disabled")).toBe(false),
+      expect(acceptSource.hasAttribute("disabled")).toBe(false),
     );
-    await user.click(acceptTraycer);
+    await user.click(acceptSource);
 
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
     expect(shell.writes()[0]).toEqual({
       kind: "reconcile",
       skillId: "copy-review",
       base: "copy-review-ours",
-      replaced: ["review-agent-w1", "review-traycer-w2"],
-      result: { version: "review-traycer-w2" },
+      replaced: ["review-agent-w1", "review-source-w2"],
+      result: { version: "review-source-w2" },
       reason: "Accepted",
-      frozen: null,
+      mode: null,
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("declines both competing changes while keeping the shared version", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     await within(dialog).findByTestId("diff-patch");
     const declineBoth = within(dialog).getByRole("button", {
@@ -1068,25 +1097,25 @@ describe("2 changes competing review dialog", () => {
       kind: "reconcile",
       skillId: "copy-review",
       base: "copy-review-ours",
-      replaced: ["review-agent-w1", "review-traycer-w2"],
+      replaced: ["review-agent-w1", "review-source-w2"],
       result: { version: "copy-review-ours" },
       reason: "Declined",
-      frozen: null,
+      mode: null,
     });
   });
 
   it("lets a member inspect both tabs of a 2 changes dialog with Waiting for an admin and Close", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: false }),
+      competingImportedSkill({ reviewer: false }),
     ]);
     shell.reviewer = false;
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     expect(within(dialog).getByText("Waiting for an admin")).toBeTruthy();
     expect(
@@ -1105,29 +1134,29 @@ describe("2 changes competing review dialog", () => {
     expect(
       (await within(dialog).findByTestId("diff-patch")).textContent,
     ).toContain("Proposed review-agent-w1 for copy-review.");
-    await user.click(within(dialog).getByRole("tab", { name: /Traycer/ }));
+    await user.click(within(dialog).getByRole("tab", { name: /acme\/skills/ }));
     expect(
       (await within(dialog).findByTestId("diff-patch")).textContent,
-    ).toContain("Proposed review-traycer-w2 for copy-review.");
+    ).toContain("Proposed review-source-w2 for copy-review.");
   });
 
   it("renders a matching tabpanel for the active tab, locks tabs while settling, and advances cleanly without a stale notice", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     const releaseTab = within(dialog).getByRole("tab", {
       name: /Release bot/,
     });
-    const traycerTab = within(dialog).getByRole("tab", { name: /Traycer/ });
+    const sourceTab = within(dialog).getByRole("tab", { name: /acme\/skills/ });
     const panelId = releaseTab.getAttribute("aria-controls");
     expect(panelId).toBeTruthy();
     const panel = within(dialog).getByRole("tabpanel");
@@ -1146,8 +1175,8 @@ describe("2 changes competing review dialog", () => {
       await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
 
       expect(releaseTab.hasAttribute("disabled")).toBe(true);
-      expect(traycerTab.hasAttribute("disabled")).toBe(true);
-      await user.click(traycerTab);
+      expect(sourceTab.hasAttribute("disabled")).toBe(true);
+      await user.click(sourceTab);
       expect(releaseTab.getAttribute("aria-selected")).toBe("true");
       expect(
         within(dialog)
@@ -1262,7 +1291,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const releaseSkill = listedSkill({
       skillId: "release-skill",
       shared: "release-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "release-v1",
         name: "release-skill",
@@ -1282,7 +1311,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const hotfixSkill = listedSkill({
       skillId: "hotfix-skill",
       shared: "hotfix-v1",
-      frozen: true,
+      mode: "supervised",
       inUse: {
         version: "hotfix-v1",
         name: "hotfix-skill",
@@ -1420,14 +1449,14 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       "Sort bugs.",
       minutesAgo(60),
     );
-    const competing = competingBuiltInSkill({ reviewer: true });
+    const competing = competingImportedSkill({ reviewer: true });
     const shell = shellWithSettlement([triage, competing]);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     await screen.findByRole("dialog", { name: "Accept selected changes?" });
 
@@ -1449,14 +1478,14 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
   it("keeps the Accept 1, skip 1 button steady during the post-write reread, then closes and clears selection", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-review");
+    await tickSkill(user, strip, "review-rules");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByRole("dialog", {
       name: "Accept selected changes?",
@@ -1485,7 +1514,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
-    expect(needsApprovalRowButton(strip, "traycer-review", false)).toBeTruthy();
+    expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
     expect(within(strip).getByText("Needs approval")).toBeTruthy();
   });
 
@@ -1559,7 +1588,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
   it("shows an error notice and keeps selection and confirmation dialog intact when every write fails", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
-      customizedBuiltInUpdate({
+      customizedRepositoryUpdate({
         at: minutesAgo(30),
         owner: { kind: "team", name: "Acme" },
       }),
@@ -1683,15 +1712,15 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
   it("shows the active change's reason in a competing diff tab and keeps Accept and Decline disabled across tab switches until redrawn", async () => {
     const shell = shellWithSettlement([
-      competingBuiltInSkill({ reviewer: true }),
+      competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     expect(within(dialog).getByText("Added release checks.")).toBeTruthy();
     await within(dialog).findByTestId("diff-patch");
@@ -1710,10 +1739,12 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     const releaseDraw = holdDrawing();
     try {
-      await user.click(within(dialog).getByRole("tab", { name: /Traycer/ }));
+      await user.click(
+        within(dialog).getByRole("tab", { name: /acme\/skills/ }),
+      );
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Traycer's" })
+          .getByRole("button", { name: "Accept acme/skills's" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(
@@ -1866,7 +1897,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       "Sort bugs.",
       minutesAgo(60),
     );
-    const customized = customizedBuiltInUpdate({
+    const customized = customizedRepositoryUpdate({
       at: minutesAgo(30),
       owner: { kind: "team", name: "Acme" },
     });
@@ -1876,7 +1907,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-changed");
+    await tickSkill(user, strip, "imported-notes");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
 
@@ -1886,9 +1917,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         ...customized,
         waiting: [
           waitingChange({
-            version: "changed-traycer-v3",
-            name: "traycer-changed",
-            by: BY_TRAYCER,
+            version: "changed-source-v3",
+            name: "imported-notes",
+            by: bySource("acme/skills"),
             reason: "",
             at: minutesAgo(5),
           }),
@@ -1911,7 +1942,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBe("true");
     expect(
       within(strip)
-        .getByRole("checkbox", { name: "Select traycer-changed" })
+        .getByRole("checkbox", { name: "Select imported-notes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
   });
@@ -1923,7 +1954,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       "Sort bugs.",
       minutesAgo(60),
     );
-    const customized = customizedBuiltInUpdate({
+    const customized = customizedRepositoryUpdate({
       at: minutesAgo(30),
       owner: { kind: "team", name: "Acme" },
     });
@@ -1933,7 +1964,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
     await tickSkill(user, strip, "triage");
-    await tickSkill(user, strip, "traycer-changed");
+    await tickSkill(user, strip, "imported-notes");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
 
@@ -1964,7 +1995,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBe("true");
     expect(
       within(strip)
-        .getByRole("checkbox", { name: "Select traycer-changed" })
+        .getByRole("checkbox", { name: "Select imported-notes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
   });
@@ -2041,7 +2072,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         replaced: ["beta-w1"],
         result: { version: "beta-w1" },
         reason: "Accepted",
-        frozen: null,
+        mode: null,
       },
     ]);
     await waitFor(() =>
@@ -2051,20 +2082,20 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
   });
 
   it("keeps competing Accept and Decline disabled until the comparison redraws against a newer shared version", async () => {
-    const competing = competingBuiltInSkill({ reviewer: true });
+    const competing = competingImportedSkill({ reviewer: true });
     const shell = shellWithSettlement([competing]);
     shell.addVersion(
       "copy-review-ours-v2",
       { "SKILL.md": "Updated team text for copy-review.\n" },
-      { name: "traycer-review" },
+      { name: "review-rules" },
     );
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
 
-    await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+    await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const dialog = await screen.findByRole("dialog", {
-      name: "traycer-review",
+      name: "review-rules",
     });
     await within(dialog).findByTestId("diff-patch");
     await waitFor(() => {
@@ -2137,7 +2168,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const closedBot = byBotChat("chat-closed", null, null);
     const competing = listedSkill({
       skillId: "notes",
-      frozen: true,
+      mode: "supervised",
       shared: "notes-v1",
       inUse: {
         version: "notes-v1",
@@ -2201,12 +2232,12 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       readonly user: UserEvent;
       readonly dialog: HTMLElement;
     }> {
-      const competing = competingBuiltInSkill({ reviewer: true });
+      const competing = competingImportedSkill({ reviewer: true });
       const shell = shellWithSettlement([competing]);
       shell.addVersion(
-        "review-traycer-w3",
-        { "SKILL.md": "Proposed review-traycer-w3 for copy-review.\n" },
-        { name: "traycer-review" },
+        "review-source-w3",
+        { "SKILL.md": "Proposed review-source-w3 for copy-review.\n" },
+        { name: "review-rules" },
       );
       const { harness } = mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -2214,9 +2245,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Needs approval",
       });
 
-      await user.click(needsApprovalRowButton(strip, "traycer-review", false));
+      await user.click(needsApprovalRowButton(strip, "review-rules", false));
       const dialog = await screen.findByRole("dialog", {
-        name: "traycer-review",
+        name: "review-rules",
       });
       await waitFor(() => {
         expect(
@@ -2232,9 +2263,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
           waiting: [
             competing.waiting[0],
             waitingChange({
-              version: "review-traycer-w3",
-              name: "traycer-review",
-              by: BY_TRAYCER,
+              version: "review-source-w3",
+              name: "review-rules",
+              by: bySource("acme/skills"),
               reason: "",
               at: minutesAgo(30),
             }),
@@ -2248,7 +2279,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       });
       await waitFor(() => {
         expect(
-          within(dialog).getByRole("tab", { name: /Traycer.*30m/ }),
+          within(dialog).getByRole("tab", { name: /acme\/skills.*30m/ }),
         ).toBeTruthy();
       });
 
@@ -2264,7 +2295,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         expect.objectContaining({
           kind: "reconcile",
           skillId: "copy-review",
-          replaced: ["review-agent-w1", "review-traycer-w2"],
+          replaced: ["review-agent-w1", "review-source-w2"],
           reason: "Declined",
         }),
       ]);
@@ -2273,25 +2304,27 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     const second = await mountAndReplaceInactiveTab();
     await second.user.click(
-      within(second.dialog).getByRole("tab", { name: /Traycer/ }),
+      within(second.dialog).getByRole("tab", { name: /acme\/skills/ }),
     );
     await waitFor(() => {
       expect(
         within(second.dialog)
-          .getByRole("button", { name: "Accept Traycer's" })
+          .getByRole("button", { name: "Accept acme/skills's" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
     await second.user.click(
-      within(second.dialog).getByRole("button", { name: "Accept Traycer's" }),
+      within(second.dialog).getByRole("button", {
+        name: "Accept acme/skills's",
+      }),
     );
     await waitFor(() => {
       expect(second.shell.writes()).toEqual([
         expect.objectContaining({
           kind: "reconcile",
           skillId: "copy-review",
-          replaced: ["review-agent-w1", "review-traycer-w3"],
-          result: { version: "review-traycer-w3" },
+          replaced: ["review-agent-w1", "review-source-w3"],
+          result: { version: "review-source-w3" },
           reason: "Accepted",
         }),
       ]);

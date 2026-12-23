@@ -46,6 +46,7 @@ import { EnvironmentPickUpkeep } from "@/components/settings/environment/environ
 import { EnvironmentsPage } from "@/components/settings/environments/environments-page";
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
+import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -98,7 +99,7 @@ export function SettingsModalContent(
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
           data-settings-panel-pane
-          className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
           <SettingsPanelForSection
             section={section === "host" ? requested : section}
@@ -139,6 +140,7 @@ const SETTINGS_PANELS = {
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
+  "message-review": TeamMessageReview,
   agents: AgentsSettingsPanel,
   fallback: FallbackSettingsPanel,
   keybindings: KeybindingsSettingsPanel,

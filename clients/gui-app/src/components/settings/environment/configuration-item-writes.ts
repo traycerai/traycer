@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   isAllOs,
@@ -15,7 +15,7 @@ import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   configurationShellValueSchema,
-  configurationTextValueSchema,
+  configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
 import { useConfigurationSource } from "./configuration-source";
 
@@ -36,6 +36,7 @@ export interface ConfigurationItemWriteFailure {
 
 interface AcceptedWrite {
   readonly revision: number | null;
+  readonly sentKey: string;
   readonly checking: boolean;
   readonly readSucceeded: boolean;
 }
@@ -251,9 +252,32 @@ function acceptedValueMatches(
     );
   }
   return (
-    configurationTextValueSchema.parse(write.value).value ===
-    configurationTextValueSchema.parse(row.value).value
+    configurationVariableValueSchema.parse(write.value).value ===
+    configurationVariableValueSchema.parse(row.value).value
   );
+}
+
+/** The key the service stores the listed row under, else the write's own. */
+function storedKeyOf(
+  items: readonly ConfigurationItem[] | undefined,
+  write: ConfigurationItemWrite,
+): string {
+  const row = items?.find((item) => sameConfigurationItemAddress(item, write));
+  return row?.storedKey ?? write.key;
+}
+
+function reconcileRemoval(
+  receipt: AcceptedWrite,
+  row: ConfigurationItem | undefined,
+): "waiting" | "confirmed" | "changed" {
+  if (row === undefined) return receipt.readSucceeded ? "confirmed" : "waiting";
+  if (receipt.readSucceeded && (row.storedKey ?? row.key) !== receipt.sentKey) {
+    return "changed";
+  }
+  if (receipt.revision !== null && row.revision > receipt.revision) {
+    return "changed";
+  }
+  return "waiting";
 }
 
 function reconciliation(
@@ -265,13 +289,12 @@ function reconciliation(
   const row = items.find((item) =>
     sameConfigurationItemAddress(item, pending.write),
   );
-  if (row === undefined)
-    return pending.write.action === "remove" && receipt.readSucceeded
-      ? "confirmed"
-      : "waiting";
+  if (pending.write.action === "remove") {
+    return reconcileRemoval(receipt, row);
+  }
+  if (row === undefined) return "waiting";
   if (receipt.revision === null) {
     if (
-      pending.write.action === "remove" ||
       !receipt.readSucceeded ||
       row.revision <= (pending.write.original?.revision ?? -1)
     )
@@ -279,8 +302,6 @@ function reconciliation(
     return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
   }
   if (row.revision < receipt.revision) return "waiting";
-  if (pending.write.action === "remove")
-    return row.revision > receipt.revision ? "changed" : "waiting";
   return acceptedValueMatches(pending.write, row) ? "confirmed" : "changed";
 }
 
@@ -311,6 +332,14 @@ export function useConfigurationItemWrites(
     });
   }
   const pending = state.scope === scope ? state.pending : null;
+  const rendered = useMemo(
+    () => ({ scope, items: query.data, drafts: state.drafts }),
+    [scope, query.data, state.drafts],
+  );
+  const latest = useRef(rendered);
+  useLayoutEffect(() => {
+    latest.current = rendered;
+  }, [rendered]);
   if (
     pending?.accepted !== null &&
     pending !== null &&
@@ -421,9 +450,14 @@ export function useConfigurationItemWrites(
       (typedOn === null || !typedOn.onOriginSignIn())
     )
       return;
-    const basis = writeBasis(asked, trigger, state.drafts);
+    // A row saving as it unmounts still holds the render before it. Newer
+    // reads apply only while they are of the environment it was typed on.
+    const { items, drafts } =
+      latest.current.scope === scope ? latest.current : rendered;
+    const basis = writeBasis(asked, trigger, drafts);
     if (basis === null) return;
     const { write, revision } = basis;
+    const requestKey = storedKeyOf(items, write);
     active.current = write;
     // Submitted drafts survive a failed or refused write and any read that
     // remounts its editor.
@@ -438,7 +472,7 @@ export function useConfigurationItemWrites(
     const request = {
       environmentId: source.environmentId,
       kind: write.kind,
-      key: write.key,
+      key: requestKey,
       os: write.os,
       revision,
     };
@@ -490,6 +524,7 @@ export function useConfigurationItemWrites(
         write,
         accepted: {
           revision: result.revision,
+          sentKey: requestKey,
           checking: true,
           readSucceeded: false,
         },

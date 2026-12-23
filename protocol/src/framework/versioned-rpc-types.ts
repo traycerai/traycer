@@ -441,6 +441,11 @@ export const RPC_ERROR_CODES = [
   "CHAT_NOT_CHECKED",
   "CHAT_KIND_CONFLICT",
   "CHAT_ACCESS_UNAVAILABLE",
+  // A person's write to a task that is moving to another owner: nothing was
+  // written, and the same write can be made again once the move is done.
+  // The task move's cloud routes refuse with the same code. Additive, as
+  // above.
+  "TASK_MOVING",
   // ─── A whole draft saved or deleted through the pool ───────────────────
   //
   // `drafts.mutateWhole`: the person's drafts scope moved on before the
@@ -470,6 +475,11 @@ export const RPC_ERROR_CODES = [
   "THREAD_BOT_INVALID",
   // This Records host cannot create threads (409).
   "NATIVE_THREADS_UNAVAILABLE",
+  // `epic.setCloudChatVisibility` asked to share a thread or worker whose bot
+  // or thread is private (409). Nothing was written; sharing the bot first
+  // lets it through. The cloud's own code, passed through. Additive, as
+  // above: an older peer narrows it to RPC_ERROR and keeps the status.
+  "CHAT_PARENT_PRIVATE",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

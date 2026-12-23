@@ -1,3 +1,4 @@
+import { ArtifactAttentionCount } from "@/components/task-bots/task-panel/task-attention-scope";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
@@ -614,7 +615,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
-      Count: null,
+      Count: ArtifactAttentionCount,
       Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,

@@ -19,6 +19,7 @@ vi.mock(
 
 const olderHostUpdate = vi.hoisted(() => ({
   update: vi.fn(),
+  stopWork: null,
   pending: false,
   writable: true,
   remotePending: false,

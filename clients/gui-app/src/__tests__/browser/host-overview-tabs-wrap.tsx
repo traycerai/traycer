@@ -6,10 +6,7 @@ import {
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { Button } from "@/components/ui/button";
 import type { HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
-import {
-  HostOverrideCountBadge,
-  HostOverviewTabs,
-} from "@/components/settings/panels/host-overview-tabs";
+import { HostOverviewTabs } from "@/components/settings/panels/host-overview-tabs";
 import {
   NO_HOST_OVERVIEW_TAB_BADGES,
   type HostOverviewTabBodies,
@@ -21,8 +18,8 @@ import "@/index.css";
 /**
  * The desktop host tab strip inside the chrome that gives it its width:
  * the app side strip, the Settings rail, the capped settings shell, and the
- * Hosts list beside the detail. Eight tabs, two of them badged, with the
- * provider menu as the first control of the Providers body.
+ * Hosts list beside the detail. Seven machine tool tabs, with the provider menu
+ * as the first control of the Providers body.
  */
 
 function emptyBody(tab: HostOverviewTab): ReactNode {
@@ -49,6 +46,7 @@ function providersBody(): ReactNode {
 function bodies(): HostOverviewTabBodies {
   return {
     overview: emptyBody("overview"),
+    updates: emptyBody("updates"),
     providers: providersBody(),
     variables: emptyBody("variables"),
     worktrees: emptyBody("worktrees"),
@@ -94,27 +92,13 @@ export function Fixture(): ReactNode {
                 aria-label="Hosts"
                 className="flex min-h-0 w-[clamp(13rem,30%,17.5rem)] shrink-0 flex-col border-r border-border/60"
               />
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col p-4">
-                <div className="flex min-h-0 min-w-0 flex-col rounded-xl border border-border/60 bg-card/40">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="flex min-h-0 min-w-0 flex-col">
                   <HostOverviewTabs
                     tab="providers"
                     onSelectTab={() => undefined}
                     isMobile={false}
-                    badges={{
-                      ...NO_HOST_OVERVIEW_TAB_BADGES,
-                      providers: (
-                        <HostOverrideCountBadge
-                          count={2}
-                          testId="host-overview-providers-count"
-                        />
-                      ),
-                      variables: (
-                        <HostOverrideCountBadge
-                          count={1}
-                          testId="host-overview-variables-count"
-                        />
-                      ),
-                    }}
+                    badges={NO_HOST_OVERVIEW_TAB_BADGES}
                     bodies={bodies()}
                   />
                 </div>

@@ -1,78 +1,45 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FetchResolveArtifactByPathArgs } from "@/lib/host/resolve-artifact-by-path";
-import type { ProjectedSidebarNodeOpenArgs } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { HtmlArtifactLinks } from "../html-artifact-links";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
 
-// Only the host boundary is mocked: the RPCs, the tile-open seam and the
-// toast. The resolver that turns a link into an artifact path is the real one.
+// The tile-open seam and the toast are stood in for. The artifact list is the
+// real store's. `request` is the tab's host RPC, which a page link never calls.
 const mocks = vi.hoisted(() => ({
   tabClient: { request: vi.fn() },
-  openTile: vi.fn(),
-  toast: vi.fn(),
-  resolveArtifactByPath:
+  openTile:
     vi.fn<
-      (
-        args: FetchResolveArtifactByPathArgs,
-      ) => Promise<ResolveArtifactByPathResult | null>
+      (intent: TileOpenIntent, provenance: NestedFocusProvenance) => void
     >(),
-  fetchWorkspaceFileExists:
-    vi.fn<(args: { readonly workspacePath: string }) => Promise<boolean>>(),
-  openProjectedSidebarNodeInTabWhenAvailable:
-    vi.fn<(args: ProjectedSidebarNodeOpenArgs) => () => void>(),
-  worktrees: vi.fn<() => WorktreeList>(),
+  toast: vi.fn(),
 }));
-
-interface WorktreeList {
-  readonly data:
-    | {
-        readonly rows: readonly {
-          readonly runningDir: string;
-          readonly disabledReason: null;
-        }[];
-      }
-    | undefined;
-  readonly isError: boolean;
-}
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => mocks.tabClient,
-}));
-vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
-  useWorktreeListBindingsForEpicForClient: () => mocks.worktrees(),
-}));
-vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
-  fetchWorkspaceFileExists: (args: { readonly workspacePath: string }) =>
-    mocks.fetchWorkspaceFileExists(args),
-}));
-vi.mock("@/lib/host/resolve-artifact-by-path", () => ({
-  fetchResolveArtifactByPath: (args: FetchResolveArtifactByPathArgs) =>
-    mocks.resolveArtifactByPath(args),
-}));
-vi.mock("@/components/epic-canvas/sidebar/open-projected-sidebar-node", () => ({
-  openProjectedSidebarNodeInTabWhenAvailable: (
-    args: ProjectedSidebarNodeOpenArgs,
-  ) => mocks.openProjectedSidebarNodeInTabWhenAvailable(args),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => {
   const navigation = { openTile: mocks.openTile };
   return { useEpicTileNavigation: () => navigation };
 });
-vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => vi.fn(() => Promise.resolve()),
-  useOpenLinkWithPending: () => ({
-    isPending: false,
-    openLink: vi.fn(() => Promise.resolve()),
-  }),
-}));
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 const PAGE_PATH = "a/b/index.html";
@@ -91,7 +58,60 @@ const linkAt = (href: string, pageUrl: string) => ({
 });
 const linkOn = (href: string) => linkAt(href, TRAYCER_PAGE);
 
-const epicSession = {} as React.ContextType<typeof EpicSessionContext>;
+/** An html artifact of the open task, at `relativePath` in the tree. */
+const htmlAt = (id: string, relativePath: string): ArtifactProjection => ({
+  ...artifactProjection(id),
+  kind: "html",
+  relativePath,
+});
+
+/**
+ * The open task's artifacts. The page is `a1`, at `a/b`, inside the html
+ * artifact `parent`.
+ */
+const TREE: readonly ArtifactProjection[] = [
+  htmlAt("parent", "a"),
+  htmlAt("a1", "a/b"),
+  htmlAt("sibling", "a/sibling"),
+  htmlAt("report", "a/report"),
+  htmlAt("top", "top"),
+  htmlAt("research-top", "research/top"),
+  htmlAt("my-doc", "a/b/my doc"),
+  // Nested in the page's artifact: one placed by its parent and folder name,
+  // one by its whole path.
+  {
+    ...artifactProjection("child-by-parent"),
+    kind: "html",
+    parentId: "a1",
+    folderName: "2-child",
+  },
+  htmlAt("child-by-path", "a/b/3-child"),
+  // Loose files, each an artifact of its own.
+  {
+    ...artifactProjection("notes"),
+    layout: "file",
+    parentId: "sibling",
+    relativePath: "notes.md",
+  },
+  { ...htmlAt("loose-page", "a/sibling/report.html"), layout: "file" },
+  // What some refused hrefs would name if they were read another way.
+  htmlAt("x", "x"),
+  htmlAt("release", "release"),
+];
+
+/** The open task's session. */
+let openEpic: OpenedStoreForTest;
+
+function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
+  openEpic.store.setState({
+    artifacts: {
+      byId: Object.fromEntries(
+        artifacts.map((artifact) => [artifact.id, artifact]),
+      ),
+      allIds: artifacts.map((artifact) => artifact.id),
+    },
+  });
+}
 
 /** Renders the provider around a frame stand-in and returns what the frame calls on a click. */
 function mountFrame(options: {
@@ -107,17 +127,14 @@ function mountFrame(options: {
     opener.current = useHtmlArtifactLinkOpener();
     return null;
   }
-  const queryClient = new QueryClient();
   render(
-    <QueryClientProvider client={queryClient}>
-      <TabHostContext value={options.tileHost}>
-        <EpicSessionContext value={options.epicSession ? epicSession : null}>
-          <HtmlArtifactLinks epicId="epic-1" viewTabId={options.viewTabId}>
-            <Frame />
-          </HtmlArtifactLinks>
-        </EpicSessionContext>
-      </TabHostContext>
-    </QueryClientProvider>,
+    <TabHostContext value={options.tileHost}>
+      <EpicSessionContext value={options.epicSession ? openEpic : null}>
+        <HtmlArtifactLinks epicId="epic-1" viewTabId={options.viewTabId}>
+          <Frame />
+        </HtmlArtifactLinks>
+      </EpicSessionContext>
+    </TabHostContext>,
   );
   if (opener.current === null) throw new Error("the frame never rendered");
   return opener.current;
@@ -130,180 +147,247 @@ const IN_EPIC_TAB = {
   epicSession: true,
 } as const;
 
-afterEach(cleanup);
+/** The click opened exactly this artifact's tile, and said nothing. */
+function expectOpened(artifactId: string): void {
+  expect(mocks.openTile.mock.calls.map(([intent]) => intent.node.id)).toEqual([
+    artifactId,
+  ]);
+  expect(mocks.toast).not.toHaveBeenCalled();
+}
+
+/** The click opened no tile, and said this. */
+function expectToastOnly(message: string): void {
+  expect(mocks.toast.mock.calls).toEqual([[message]]);
+  expect(mocks.openTile).not.toHaveBeenCalled();
+}
+
+afterEach(() => {
+  cleanup();
+  openEpic.dispose();
+});
 
 beforeEach(() => {
-  mocks.worktrees.mockReset();
-  mocks.worktrees.mockReturnValue({
-    data: { rows: [{ runningDir: "/tab/repo", disabledReason: null }] },
-    isError: false,
+  openEpic = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
   });
+  projectArtifacts(TREE);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  mocks.tabClient.request.mockClear();
   mocks.openTile.mockReset();
   mocks.toast.mockClear();
-  mocks.resolveArtifactByPath.mockReset();
-  mocks.resolveArtifactByPath.mockResolvedValue(null);
-  mocks.fetchWorkspaceFileExists.mockReset();
-  mocks.fetchWorkspaceFileExists.mockResolvedValue(false);
-  mocks.openProjectedSidebarNodeInTabWhenAvailable.mockReset();
-  mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(
-    (args) => {
-      args.openNode({
-        id: "artifact-target",
-        instanceId: "instance-target",
-        type: "html",
-        name: "Target",
-        hostId: "tab-host",
-      });
-      return () => undefined;
-    },
-  );
 });
 
 describe("HtmlArtifactLinks", () => {
-  const FOUND: ResolveArtifactByPathResult = {
-    artifactId: "artifact-target",
-    kind: "html",
-  };
+  it("opens the tile in the click itself, in a tab of its own, asking no host", () => {
+    const open = mountFrame(IN_EPIC_TAB);
+
+    open(linkOn("../sibling/"));
+
+    // Nothing is awaited: the app's own list answered before the click returned.
+    expect(mocks.openTile.mock.calls).toEqual([
+      [
+        {
+          node: {
+            id: "sibling",
+            instanceId: expect.any(String) as string,
+            type: "html",
+            name: "A spec",
+            hostId: "tab-host",
+          },
+          target: { tabId: "tab-1" },
+          gesture: "explicit",
+          modifiers: null,
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        "user",
+      ],
+    ]);
+    expect(mocks.tabClient.request).not.toHaveBeenCalled();
+  });
 
   it.each([
-    ["../sibling/index.html", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["../../top/", "epics/epic-1/artifacts/top/index.md"],
-    [
-      "../sibling/canvas.json?v=2#part",
-      "epics/epic-1/artifacts/a/sibling/index.md",
-    ],
-    ["../sibling/?v=2", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["../sibling/#intro", "epics/epic-1/artifacts/a/sibling/index.md"],
-    ["/research/top/", "epics/epic-1/artifacts/research/top/index.md"],
-    ["my doc/", "epics/epic-1/artifacts/a/b/my doc/index.md"],
-    ["my%20doc/", "epics/epic-1/artifacts/a/b/my doc/index.md"],
+    ["../sibling/index.html", "sibling"],
+    ["../../top/", "top"],
+    ["../sibling/canvas.json?v=2#part", "sibling"],
+    ["../sibling/?v=2", "sibling"],
+    ["../sibling/#intro", "sibling"],
+    ["/research/top/", "research-top"],
+    ["my doc/", "my-doc"],
+    ["my%20doc/", "my-doc"],
   ])(
-    "opens the artifact %s names from page a/b/index.html in a tile",
-    async (href, resolvedPath) => {
-      mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
+    "opens the artifact %s names from page a/b/index.html",
+    (href, artifactId) => {
       const open = mountFrame(IN_EPIC_TAB);
 
       open(linkOn(href));
-      await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
 
-      expect(mocks.resolveArtifactByPath).toHaveBeenCalledWith(
-        expect.objectContaining({
-          hostId: "tab-host",
-          epicId: "epic-1",
-          filePath: resolvedPath,
-        }),
-      );
-      expect(mocks.openTile).toHaveBeenCalledWith(
-        expect.objectContaining({ target: { tabId: "tab-1" } }),
-        "user",
-      );
-      expect(mocks.toast).not.toHaveBeenCalled();
+      expectOpened(artifactId);
     },
   );
 
   it.each([
-    ["still loading", false],
-    ["failing", true],
-  ])(
-    "opens a link while the Epic's worktree list is %s, which the tree lookup never reads",
-    async (_label, isError) => {
-      mocks.worktrees.mockReturnValue({ data: undefined, isError });
-      mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
-      const open = mountFrame(IN_EPIC_TAB);
-
-      open(linkOn("../sibling/index.html"));
-      await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
-
-      expect(mocks.toast).not.toHaveBeenCalled();
-    },
-  );
-
-  it("toasts when the link names nothing in the tree", async () => {
-    const open = mountFrame(IN_EPIC_TAB);
-
-    open(linkOn("../missing/index.html"));
-    await vi.waitFor(() =>
-      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-    );
-
-    expect(mocks.openTile).not.toHaveBeenCalled();
-  });
-
-  it("opens an href written out in full on the page's own origin, read from the tree root", async () => {
-    mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
-    const open = mountFrame(IN_EPIC_TAB);
-
-    open(linkOn("traycer-artifact://artifact-a1--m1/a/sibling/index.html"));
-    await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
-
-    expect(mocks.resolveArtifactByPath).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filePath: "epics/epic-1/artifacts/a/sibling/index.md",
-      }),
-    );
-  });
-
-  it("opens the same on the Android origin", async () => {
-    mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
-    const open = mountFrame(IN_EPIC_TAB);
-
-    open(
-      linkAt(
-        "https://artifact-a1--m1.traycer-artifact.invalid/a/sibling/",
-        ANDROID_PAGE,
-      ),
-    );
-    await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
-
-    expect(mocks.resolveArtifactByPath).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filePath: "epics/epic-1/artifacts/a/sibling/index.md",
-      }),
-    );
-  });
-
-  it.each([
-    ["a relative href", "../sibling/index.html"],
-    ["a rooted href", "/a/sibling/"],
     [
-      "an href written out in full through the page's mount",
+      "in full on the page's own origin",
+      "traycer-artifact://artifact-a1--m1/a/sibling/index.html",
+      TRAYCER_PAGE,
+    ],
+    [
+      "protocol-relative on the page's own origin",
+      "//artifact-a1--m1/a/sibling/",
+      TRAYCER_PAGE,
+    ],
+    [
+      "in full on the Android origin",
+      "https://artifact-a1--m1.traycer-artifact.invalid/a/sibling/",
+      ANDROID_PAGE,
+    ],
+    [
+      "relative on the desktop's site, where the mount comes before the tree path",
+      "../sibling/index.html",
+      DESKTOP_PAGE,
+    ],
+    ["rooted on the desktop's site", "/a/sibling/", DESKTOP_PAGE],
+    [
+      "in full through the desktop page's mount",
       "traycer-sandbox://artifact-a1/m/m1/a/sibling/index.html",
+      DESKTOP_PAGE,
     ],
     [
-      "an href written out in full from the site's root",
+      "in full from the desktop site's root",
       "traycer-sandbox://artifact-a1/a/sibling/",
+      DESKTOP_PAGE,
     ],
+  ])("opens the sibling an href %s names", (_label, href, pageUrl) => {
+    const open = mountFrame(IN_EPIC_TAB);
+
+    open(linkAt(href, pageUrl));
+
+    expectOpened("sibling");
+  });
+
+  it.each([
+    ["by its parent and folder name", "2-child/", "child-by-parent"],
+    ["by its whole path", "3-child/", "child-by-path"],
   ])(
-    "opens %s on the desktop's site, where the mount comes before the tree path",
-    async (_label, href) => {
-      mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
+    "opens a nested artifact the list places %s",
+    (_label, href, artifactId) => {
       const open = mountFrame(IN_EPIC_TAB);
 
-      open(linkAt(href, DESKTOP_PAGE));
-      await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
+      open(linkOn(href));
 
-      expect(mocks.resolveArtifactByPath).toHaveBeenCalledWith(
-        expect.objectContaining({
-          filePath: "epics/epic-1/artifacts/a/sibling/index.md",
-        }),
-      );
+      expectOpened(artifactId);
     },
   );
 
-  it("opens a protocol-relative href on the page's own origin", async () => {
-    mocks.resolveArtifactByPath.mockResolvedValue(FOUND);
+  it.each([
+    ["a loose markdown file", "../sibling/notes.md", "notes"],
+    ["a loose html file", "../sibling/report.html", "loose-page"],
+    [
+      "the html artifact that holds a linked file",
+      "../report/shots/a.png",
+      "report",
+    ],
+  ])("opens %s", (_label, href, artifactId) => {
     const open = mountFrame(IN_EPIC_TAB);
 
-    open(linkOn("//artifact-a1--m1/a/sibling/"));
-    await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
+    open(linkOn(href));
 
-    expect(mocks.resolveArtifactByPath).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filePath: "epics/epic-1/artifacts/a/sibling/index.md",
-      }),
-    );
+    expectOpened(artifactId);
   });
 
+  it.each([
+    ["nothing", "/nowhere/"],
+    ["only the page's own artifact, as for a deleted child", "2-gone/"],
+    ["only an enclosing artifact, as for a deleted sibling", "../gone/"],
+    ["nothing, for a page file", "../../gone.html"],
+    [
+      "only the page's own artifact, for a page of its own that is gone",
+      "old/gone.html",
+    ],
+  ])(
+    "says the artifact doesn't exist when the link finds %s",
+    (_label, href) => {
+      const open = mountFrame(IN_EPIC_TAB);
+
+      open(linkOn(href));
+
+      expectToastOnly("This artifact doesn't exist");
+    },
+  );
+
+  it.each([
+    ["a file in the page's own artifact", "shots/a.png"],
+    ["a missing file that is not a page", "../../gone.png"],
+    [
+      "a rooted drive path, which names nothing in this task's tree",
+      "/C:/repo/secret.txt",
+    ],
+  ])("says the link couldn't be opened for %s", (_label, href) => {
+    const open = mountFrame(IN_EPIC_TAB);
+
+    open(linkOn(href));
+
+    expectToastOnly("Couldn't open link");
+  });
+
+  it("says the link couldn't be opened, not that the artifact is gone, while the list does not hold the page's artifact", () => {
+    projectArtifacts([]);
+    const open = mountFrame(IN_EPIC_TAB);
+
+    open(linkOn("../sibling/"));
+
+    expectToastOnly("Couldn't open link");
+  });
+
+  it("keeps the page the pane is previewing open when its link opens another artifact", () => {
+    // The real tile opening, without the route write.
+    const openForReal = (
+      intent: TileOpenIntent,
+      provenance: NestedFocusProvenance,
+    ): void => {
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      });
+    };
+    mocks.openTile.mockImplementation(openForReal);
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Links");
+    // The page, as one click on its row leaves it: the pane's preview tab.
+    openForReal(
+      {
+        node: {
+          id: "a1",
+          instanceId: "instance-page",
+          type: "html",
+          name: "Page",
+          hostId: "tab-host",
+        },
+        target: { tabId },
+        gesture: "single",
+        modifiers: null,
+        placement: null,
+        dedupe: true,
+        source: "direct_ui",
+      },
+      "user",
+    );
+    const open = mountFrame({ ...IN_EPIC_TAB, viewTabId: tabId });
+
+    open(linkOn("../sibling/index.html"));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).map((tile) => tile?.id),
+    ).toEqual(["a1", "sibling"]);
+  });
+
+  // With the page's artifact listed, a lookup that found nothing would say the
+  // artifact doesn't exist, so this toast means no lookup was made.
   it.each([
     [
       "another artifact's address",
@@ -325,112 +409,8 @@ describe("HtmlArtifactLinks", () => {
       "traycer-artifact://artifact-a1--m1/../x/",
       TRAYCER_PAGE,
     ],
-  ])(
-    "toasts for %s, with no probe, lookup or tile",
-    async (_label, href, pageUrl) => {
-      mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-      const open = mountFrame(IN_EPIC_TAB);
-
-      open(linkAt(href, pageUrl));
-      await vi.waitFor(() =>
-        expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-      );
-
-      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
-      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["../../../x/", "/../x/"])(
-    "toasts %s, which walks above the artifacts root, without the resolver or a workspace probe, even where a file of that name exists",
-    async (href) => {
-      mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-      const open = mountFrame(IN_EPIC_TAB);
-
-      open(linkOn(href));
-      await vi.waitFor(() =>
-        expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-      );
-
-      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    },
-  );
-
-  // The host does not resolve a loose markdown file from the `notes.md/index.md`
-  // spelling the resolver sends (T199), so the request is made and answers null.
-  it("toasts for a loose markdown file, asking for exactly the spelling the host cannot resolve, without racing a workspace file", async () => {
-    mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-    const open = mountFrame(IN_EPIC_TAB);
-
-    open(linkOn("../sibling/notes.md"));
-    await vi.waitFor(() =>
-      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-    );
-
-    expect(mocks.resolveArtifactByPath.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          filePath: "epics/epic-1/artifacts/a/sibling/notes.md/index.md",
-        }),
-      ],
-    ]);
-    expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-    expect(mocks.openTile).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["a loose html file", "../sibling/report.html", "a/sibling/report.html"],
-    [
-      "a file inside an html artifact's folder, which the host answers with the owning artifact",
-      "../report/shots/a.png",
-      "a/report/shots/a.png",
-    ],
-  ])(
-    "opens %s, asking the host for exactly its spelling and not probing the workspace",
-    async (_label, href, treePath) => {
-      const filePath = `epics/epic-1/artifacts/${treePath}/index.md`;
-      mocks.resolveArtifactByPath.mockImplementation((args) =>
-        Promise.resolve(args.filePath === filePath ? FOUND : null),
-      );
-      mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-      const open = mountFrame(IN_EPIC_TAB);
-
-      open(linkOn(href));
-      await vi.waitFor(() => expect(mocks.openTile).toHaveBeenCalled());
-
-      expect(mocks.resolveArtifactByPath.mock.calls).toEqual([
-        [expect.objectContaining({ filePath })],
-      ]);
-      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-      expect(mocks.toast).not.toHaveBeenCalled();
-    },
-  );
-
-  it("asks only this task's tree about a rooted drive path, and toasts when it is missing", async () => {
-    mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-    const open = mountFrame(IN_EPIC_TAB);
-
-    open(linkOn("/C:/repo/secret.txt"));
-    await vi.waitFor(() =>
-      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-    );
-
-    expect(mocks.resolveArtifactByPath.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          epicId: "epic-1",
-          filePath: "epics/epic-1/artifacts/C:/repo/secret.txt/index.md",
-        }),
-      ],
-    ]);
-    expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-    expect(mocks.openTile).not.toHaveBeenCalled();
-  });
-
-  it.each([
+    ["a path that walks above the artifacts root", "../../../x/", TRAYCER_PAGE],
+    ["a rooted path that walks above the root", "/../x/", TRAYCER_PAGE],
     [
       "a backslash after the origin",
       "https://artifact-a1--m1.traycer-artifact.invalid\\research/top/index.html",
@@ -464,7 +444,7 @@ describe("HtmlArtifactLinks", () => {
     ],
     [
       "a leading no-break space, which the frame keeps as a name",
-      " /research/top/index.html",
+      "\u00a0/research/top/index.html",
       TRAYCER_PAGE,
     ],
     [
@@ -502,30 +482,13 @@ describe("HtmlArtifactLinks", () => {
       "/Users/u/.traycer/epics/epic-2/artifacts/x/index.html",
       TRAYCER_PAGE,
     ],
-  ])(
-    "toasts for %s, with no lookup, probe or tile",
-    async (_label, href, pageUrl) => {
-      mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
-      const open = mountFrame(IN_EPIC_TAB);
-
-      open(linkAt(href, pageUrl));
-      await vi.waitFor(() =>
-        expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link"),
-      );
-
-      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
-      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    },
-  );
-
-  it("toasts for a href that names no file", () => {
+    ["an href that names no file", "#", TRAYCER_PAGE],
+  ])("refuses %s", (_label, href, pageUrl) => {
     const open = mountFrame(IN_EPIC_TAB);
 
-    open(linkOn("#"));
+    open(linkAt(href, pageUrl));
 
-    expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
-    expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
+    expectToastOnly("Couldn't open link");
   });
 
   it.each([
@@ -539,9 +502,7 @@ describe("HtmlArtifactLinks", () => {
 
       open(linkOn("../sibling/index.html"));
 
-      expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
-      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
-      expect(mocks.openTile).not.toHaveBeenCalled();
+      expectToastOnly("Couldn't open link");
     },
   );
 });

@@ -216,6 +216,7 @@ describe("collaboration anchor reports after an editor opens", () => {
         artifactType="spec"
         artifactId={ARTIFACT_ID}
         thread={missingAnchorThread()}
+        pinNumber={null}
         currentUserId={null}
         canModerate={false}
         isExpanded={false}

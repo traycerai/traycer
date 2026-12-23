@@ -110,6 +110,7 @@ function stage(
       sources: [{ ...source, cutId: "cut" }],
       edits: [],
       previous: null,
+      records: new Map([["source", [Y.emptySnapshot]]]),
     })?.update;
   }
   const update = stageUpdate();

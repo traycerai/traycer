@@ -99,6 +99,7 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     canCopyImages: true,
     systemBack: null,
     statusBarTap: null,
+    haptics: null,
     deviceDictation: null,
     appBadge: null,
     deliveredNotifications: null,

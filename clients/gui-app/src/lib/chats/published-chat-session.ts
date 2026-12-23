@@ -10,8 +10,13 @@ import {
   openContentBlockSchema,
   openMessageSchema,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
+import {
+  chatRunSettingsSchema,
+  type ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import type { PresentedChat } from "@traycer/protocol/persistence/chat-sync/presentation";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import type {
   ChatSessionState,
@@ -78,6 +83,12 @@ export interface PublishedChatConversion {
    * than dropped silently.
    */
   readonly unreadableCount: number;
+  /**
+   * The run settings the chat was last configured with. A message that wakes a
+   * resting computer runs on them, so the copy has to carry them. `null` when
+   * the chat has none, or names an agent or a mode this build does not know.
+   */
+  readonly settings: ChatRunSettings | null;
 }
 
 /**
@@ -107,7 +118,13 @@ export function convertPublishedChat(
     if (parsed.success) events.push(parsed.data);
     else unreadableCount += 1;
   }
-  return { messages, events, unreadableCount };
+  const settings = chatRunSettingsSchema.safeParse(presented.settings);
+  return {
+    messages,
+    events,
+    unreadableCount,
+    settings: settings.success ? settings.data : null,
+  };
 }
 
 /**
@@ -201,7 +218,8 @@ export function convertReplicaChat(
     if (parsed.success) events.push(parsed.data);
     else unreadableCount += 1;
   }
-  return { messages, events, unreadableCount };
+  // The document replica states no run settings.
+  return { messages, events, unreadableCount, settings: null };
 }
 
 /**
@@ -315,7 +333,7 @@ export function publishedChatSessionState(
       createdAt: input.createdAt,
       updatedAt: input.updatedAt,
       isTitleEditedByUser: false,
-      settings: null,
+      settings: input.conversion.settings,
       pinnedUserProviderHandle: null,
       activeSessionChain: null,
       claudePendingWakes: [],
@@ -364,6 +382,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    deferredTriggerProtocolSupported: false,
     requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,
     // Not a claim about a protocol line - a copy has none - but this read-only
@@ -379,6 +398,7 @@ export function publishedChatSessionState(
     pendingFileEditApprovals: [],
     pendingInterviews: [],
     pendingRequests: [],
+    settledRequests: new Map(),
     refusedInterruptRequestIds: [],
     accumulatedFileChanges: [],
     // A published copy is a FULL-materialized transcript, so it is on the
@@ -567,8 +587,8 @@ export interface PublishedChatConversionUpdate {
  */
 export interface PublishedChatSessionHandle extends ChatSessionStoreHandle {
   /**
-   * Replaces `messages`, `events`, `title` and `updatedAt` with a newer
-   * publication's, keeping this store - and therefore every subscription the
+   * Replaces `messages`, `events`, `title`, `updatedAt` and the run settings
+   * with a newer publication's, keeping this store - and therefore every subscription the
    * rendered surface holds on it - exactly where it is.
    *
    * ## Row identity is preserved where the row did not change
@@ -645,10 +665,15 @@ export function createPublishedChatSessionHandle(
         (event) => event.eventId,
       );
       const chat = current.chat;
+      const settings = keepHeldValues(
+        chat?.settings,
+        update.conversion.settings,
+      );
       const metadataUnchanged =
         chat !== null &&
         chat.title === update.title &&
-        chat.updatedAt === update.updatedAt;
+        chat.updatedAt === update.updatedAt &&
+        chat.settings === settings;
       if (
         metadataUnchanged &&
         messages.rows === current.messages &&
@@ -665,7 +690,12 @@ export function createPublishedChatSessionHandle(
         chat:
           chat === null
             ? null
-            : { ...chat, title: update.title, updatedAt: update.updatedAt },
+            : {
+                ...chat,
+                title: update.title,
+                updatedAt: update.updatedAt,
+                settings,
+              },
       });
     },
   };

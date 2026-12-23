@@ -21,7 +21,9 @@ function landingPinKey(windowId: string): string {
  * The hosts a window's landing composer keeps `draft` on, by the renderer's
  * precedence: the host the draft is named for, else the window's pin while
  * the authority honors it, else both the computer that serves the app and the
- * authority's pick. The composer shows the serving computer, and the pick is
+ * authority's pick, and a pin the authority does not honor: the composer
+ * keeps it, but a sandbox asleep there leaves the task to the serving
+ * computer. The composer shows the serving computer, and the pick is
  * where it returns after a failover, so a failover alone releases neither.
  * `null` is a placement still unresolved: nothing serves, or the cloud does.
  * No pick while a computer serves is not unresolved - the draft is shown on
@@ -47,7 +49,8 @@ function landingPlacements(
       ? selection.servingPeer.hostId
       : null;
   const pick = selection?.effectiveHostId ?? null;
-  return pick === null ? [serving] : [serving, pick];
+  const following = pick === null ? [serving] : [serving, pick];
+  return pin === undefined ? following : [pin, ...following];
 }
 
 /** Whether an open window still shows the draft on this slot's host. */

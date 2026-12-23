@@ -46,7 +46,9 @@ import {
   authnMcpServerItemValueSchema,
   authnMcpServerResponseSchema,
   authnMcpServersResponseSchema,
-  authnSecretsListSchema,
+  authnConnectorSecretsSchema,
+  hasMcpServerOwnCredential,
+  isMcpServerOAuthConnected,
   type AuthnHarnessConnection,
   type AuthnItemRow,
   type AuthnMcpServer,
@@ -429,25 +431,35 @@ function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
   );
 }
 
-interface ListedSecret {
-  readonly name: string;
-  readonly kind: string;
+/** Only the picker and the removal preview need credential metadata. */
+export async function readConnectorSecrets(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  secretId: string | null,
+) {
+  const query = new URLSearchParams({ view: "connector" });
+  if (secretId !== null) query.set("secretId", secretId);
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    `${environmentPath(environmentId)}/secrets?${query}`,
+    null,
+  );
+  const { secrets } = parseSettings(answer, authnConnectorSecretsSchema);
+  // An older server ignores the filter. Keep unrelated rows out of a preview.
+  return secrets
+    .filter((row) => secretId === null || row.id === secretId)
+    .map((row) => ({
+      secretId: row.id,
+      name: row.name,
+      kind: row.kind,
+      destinations: row.hosts,
+      revoked: false,
+    }));
 }
 
-/**
- * authn writes a server's own copy as an `mcp_credential` named after it and
- * revokes it with the server; a picked secret is only unbound.
- */
-function ownCopyOf(server: AuthnMcpServer, secret: ListedSecret): boolean {
-  const prefix = `MCP_${server.id.replace(/-/g, "").toUpperCase()}_`;
-  return secret.kind === "mcp_credential" && secret.name.startsWith(prefix);
-}
-
-/** Which secret holds it, never its value. */
-function listedCredential(
-  server: AuthnMcpServer,
-  secrets: ReadonlyMap<string, ListedSecret>,
-): {
+/** The catalogue needs the binding id, never its label or value. */
+function listedCredential(server: AuthnMcpServer): {
   kind: "none" | "secret" | "oauth";
   secretId: string | null;
   secretName: string | null;
@@ -466,15 +478,11 @@ function listedCredential(
     ? server.credentials.customHeaders
     : server.credentials.pat;
   if (held.present) {
-    if (held.secretId === null) {
-      return { kind: "secret", secretId: null, secretName: null, owned: true };
-    }
-    const secret = secrets.get(held.secretId);
     return {
       kind: "secret",
       secretId: held.secretId,
-      secretName: secret?.name ?? null,
-      owned: secret !== undefined && ownCopyOf(server, secret),
+      secretName: null,
+      owned: held.secretId === null,
     };
   }
   return { kind: "none", secretId: null, secretName: null, owned: false };
@@ -536,6 +544,7 @@ export type ConfigurationConnectorServer =
     managedGithub?: AuthnMcpServer["managedGithub"];
     oauthConnected: boolean;
     oauthPresent: boolean;
+    ownCredential: boolean;
   };
 
 async function readMcpServers(
@@ -555,20 +564,10 @@ export async function listConfigurationMcpServers(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<{ servers: ConfigurationConnectorServer[] }> {
-  const path = environmentPath(environmentId);
-  const [listed, items, secrets] = await Promise.all([
+  const [listed, items] = await Promise.all([
     readMcpServers(cloud, environmentId),
     readMcpServerItems(cloud, environmentId),
-    sendSettings(cloud, "GET", `${path}/secrets`, null).then((answer) =>
-      parseSettings(answer, authnSecretsListSchema),
-    ),
   ]);
-  const secretsById = new Map(
-    secrets.secrets.map((secret) => [
-      secret.id,
-      { name: secret.name, kind: secret.kind },
-    ]),
-  );
   return {
     servers: listed.map((server) => {
       const item = items.find((row) => row.mcpServerId === server.id);
@@ -586,13 +585,9 @@ export async function listConfigurationMcpServers(
           ? {}
           : { managedGithub: server.managedGithub }),
         oauthPresent: server.credentials.oauth.present,
-        oauthConnected:
-          server.status === "CONNECTED" &&
-          server.authType === "OAUTH" &&
-          server.credentials.oauth.present &&
-          server.credentials.pat.present &&
-          !server.credentials.customHeaders.present,
-        credential: listedCredential(server, secretsById),
+        oauthConnected: isMcpServerOAuthConnected(server),
+        ownCredential: hasMcpServerOwnCredential(server),
+        credential: listedCredential(server),
         item:
           item === undefined
             ? null

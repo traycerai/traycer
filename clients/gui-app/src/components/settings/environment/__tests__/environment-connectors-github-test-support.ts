@@ -2,7 +2,7 @@ import { createElement } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -16,6 +16,10 @@ import type {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   mountSignedInTeamPage,
   poolSource,
@@ -26,6 +30,7 @@ import {
   GITHUB_CAPABILITY_HEADER,
   GITHUB_SELECTION_VERSION,
   MCP_SERVERS_PATH,
+  githubAccount,
   githubRow,
   releasedGithubRow,
 } from "./environment-connectors-support";
@@ -37,15 +42,12 @@ import {
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
 
-/** The closest element around a server's name and its Remove button, inside the GitHub row. */
+/** A server's card inside the GitHub row: its name button's line, and what sits under it. */
 export function serverCard(scope: HTMLElement, name: string): HTMLElement {
-  let node = within(scope).getByRole("button", {
-    name: `Remove ${name}`,
-  }).parentElement;
-  while (node !== null && within(node).queryByText(name) === null)
-    node = node.parentElement;
-  if (node === null) throw new Error(`No card around ${name}.`);
-  return node;
+  const card = within(scope).getByText(name, { exact: true }).closest("button")
+    ?.parentElement?.parentElement;
+  if (!card) throw new Error(`No card around ${name}.`);
+  return card;
 }
 
 /** The buttons of `scope` that show the pending spinner. */
@@ -54,6 +56,27 @@ export function spinningButtons(scope: HTMLElement): HTMLElement[] {
     .getAllByRole("button")
     .filter((button) => button.querySelector(SPINNER) !== null);
 }
+
+/** The muted spinners of `scope`, whether or not a button holds them. */
+export function spinners(scope: HTMLElement): Element[] {
+  return [...scope.querySelectorAll(SPINNER)];
+}
+
+/** One account GitHub has not connected yet: a request waiting for an owner. */
+export const WAITING_ACCOUNT = githubAccount(1, {
+  status: "awaiting_approval",
+  statusReason: "github_install_requested",
+});
+/** One account a GitHub owner approved, not yet connected here. */
+export const APPROVED_ACCOUNT = githubAccount(1, {
+  status: "awaiting_approval",
+  statusReason: "github_install_approved",
+});
+/** One account that was connected and is not now. */
+export const DISCONNECTED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  statusReason: "github_reproving",
+});
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
 // The approved lines of the wording page (#6861 lands them before T13C).
@@ -213,8 +236,44 @@ export function mountGithub(
   declared: readonly EnvironmentMcpServerDeclaration[],
   hostServers: readonly ProviderMcpServer[],
 ): TeamPageHarness {
+  return mountGithubOver(world, {
+    source: poolSource(role),
+    declared,
+    hostServers,
+    extra: {},
+  });
+}
+
+/**
+ * The page over `world` with `list` as the environment list the real
+ * `ConfigurationSourceBoundary` reads: its seat reads (`.../members`) and its
+ * registry read stay the test's to answer, so a source is whatever they make it.
+ */
+export function mountGithubBoundary(
+  world: World,
+  list: () => EnvironmentListResponseV11,
+): TeamPageHarness {
+  return mountGithubOver(world, {
+    source: poolSource("editor"),
+    declared: [],
+    hostServers: [],
+    extra: { "environment.list": list },
+  });
+}
+
+function mountGithubOver(
+  world: World,
+  setup: {
+    readonly source: ConfigurationSource;
+    readonly declared: readonly EnvironmentMcpServerDeclaration[];
+    readonly hostServers: readonly ProviderMcpServer[];
+    /** Host handlers that replace the defaults. */
+    readonly extra: MockHandlerMap<HostRpcRegistry>;
+  },
+): TeamPageHarness {
+  const { source, declared, hostServers, extra } = setup;
   negotiateMethods(ALL_METHODS);
-  const harness = mountSignedInTeamPage(poolSource(role), {
+  const harness = mountSignedInTeamPage(source, {
     ...handlers({
       servers: () => [...declared],
       hostServers,
@@ -225,6 +284,7 @@ export function mountGithub(
       await world.holdPut;
       return { outcome: "saved" as const, revision: 5 };
     },
+    ...extra,
   });
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
     world.released
@@ -252,6 +312,21 @@ export function renderPage(harness: TeamPageHarness): void {
   render(createElement(EnvironmentMcpServersPage), {
     wrapper: harness.Wrapper,
   });
+}
+
+/** The same page as a focused Connect visit of GitHub in env-a. */
+export function renderVisit(harness: TeamPageHarness): void {
+  render(
+    createElement(EnvironmentMcpServersPage, {
+      visit: {
+        environmentId: "env-a",
+        catalogueId: "github",
+        onReturn: vi.fn<(connected: boolean) => void>(),
+        onConnected: vi.fn<(key: string | null) => void>(),
+      },
+    }),
+    { wrapper: harness.Wrapper },
+  );
 }
 
 /** Answers env-b's connector-services read from `world` and counts its reads. */

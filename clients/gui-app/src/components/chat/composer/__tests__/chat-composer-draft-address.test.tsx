@@ -1,3 +1,5 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 /**
  * Ordinary typing into the real `ChatComposer` saves one draft, under the
  * composer's own task and its chat: never under a missing or empty task. The
@@ -13,10 +15,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type {
-  SandboxCatalogue,
-  SandboxSummary,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -26,7 +25,6 @@ const answers = vi.hoisted(() => ({
   catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
   refetchCatalogue: vi.fn(),
-  sandboxes: [] as ReadonlyArray<SandboxSummary>,
   /** Whether the tab host answers its model lists; a resting sandbox doesn't. */
   tabHostAnswersModels: true,
   /** The cloud catalog's Traycer models, `undefined` while unread. */
@@ -92,11 +90,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: answers.refetchCatalogue,
   }),
 }));
-// The cloud's sandbox list, which names an awake sandbox host's sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({
-    data: { sandboxes: answers.sandboxes },
-  }),
+  useSandboxRow: () => undefined,
 }));
 // The tile-open seam: the terminal the refusal opens is recorded, not drawn.
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -197,9 +192,7 @@ vi.mock(
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
 }));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
-}));
+vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
 }));
@@ -287,15 +280,24 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { ChatComposer } from "../chat-composer";
 
 const BY_TASK_KEY = "traycer-gui-app:composer-drafts-by-task";
 const TASK = "task-typing";
 const CHAT = "chat-typing";
+const USER = "user-typing";
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: USER, username: USER },
+  });
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -303,13 +305,13 @@ beforeEach(() => {
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [];
   answers.catalogue = undefined;
-  answers.sandboxes = [];
   answers.cloudTraycerModels = undefined;
 });
 
 afterEach(() => {
   cleanup();
   resetDraftMirrorCoordinatorForTests();
+  useAuthStore.getState().setSignedOut();
   window.localStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
@@ -376,9 +378,17 @@ describe("typing into a chat's composer", () => {
           .object({
             state: z.object({ drafts: z.record(z.string(), z.unknown()) }),
           })
-          .parse(JSON.parse(window.localStorage.getItem(BY_TASK_KEY) ?? "{}"))
-          .state.drafts,
+          .parse(
+            JSON.parse(
+              window.localStorage.getItem(
+                recordMapStorageKey(
+                  recordMapStorageKey(BY_TASK_KEY, USER),
+                  JSON.stringify(["drafts", stampDraftKey(USER, key)]),
+                ),
+              ) ?? "{}",
+            ),
+          ).state.drafts,
       ),
-    ).toEqual([key]);
+    ).toEqual([stampDraftKey(USER, key)]);
   });
 });

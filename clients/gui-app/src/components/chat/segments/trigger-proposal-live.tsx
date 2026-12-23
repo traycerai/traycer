@@ -43,11 +43,12 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
-import { REQUEST_END_TARGET, REQUEST_PRIMARY_TARGET } from "./request-look";
+import { REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
-import { TriggerProposalCard } from "./trigger-proposal-card";
+import { TriggerProposalCard, DeclineProposal } from "./trigger-proposal-card";
 import {
   NEW_PROPOSAL_NEEDED,
+  eventTitle,
   SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
@@ -63,11 +64,6 @@ interface CardProps {
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly blockId: string;
   readonly proposal: TriggerProposalStamp;
-}
-
-function eventTitle(kind: string) {
-  const words = kind.replace(/[._]/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function TriggerProposalLive(props: CardProps) {
@@ -584,25 +580,6 @@ function ProposalActions({
       ) : null}
       {focused ? declineButton : null}
     </>
-  );
-}
-
-function DeclineProposal(props: {
-  readonly focused: boolean;
-  readonly canPress: boolean;
-  readonly decline: () => void;
-}) {
-  return (
-    <Button
-      type="button"
-      size="sm"
-      variant="ghost"
-      className={props.focused ? REQUEST_END_TARGET : undefined}
-      disabled={!props.canPress}
-      onClick={props.decline}
-    >
-      {props.focused ? "Dismiss" : "Not now"}
-    </Button>
   );
 }
 

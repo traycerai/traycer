@@ -4,21 +4,22 @@
  * The client scan (`chat-find-adapter.ts`) is exact over the rows the tile
  * holds, and it stays the only answer for them: live rows, and every rendered
  * unit - reasoning, subagent bodies, tool output included. The rows it cannot
- * see are the unhydrated ones, and for those the host's chat search index
- * answers instead: the chat-scoped `substring` query over the same text.
+ * see are the unhydrated ones, and for those the host answers instead, from
+ * the chat's records (`chat.find`). What the host names is called the INDEX
+ * here: the matching older messages, not a search index.
  *
- * A hybrid rather than a switch, because the index is a different corpus. It
- * holds user text, assistant prose, notices and card text (plans, interviews,
- * tool command lines) and excludes reasoning, subagent bodies, file changes,
+ * A hybrid rather than a switch, because the host looks in less text. It reads
+ * user text, assistant prose, notices and card text (plans, interviews, tool
+ * command lines) and leaves out reasoning, subagent bodies, file changes,
  * artifact operations and tool output by design, so a pure switch would drop
  * matches the client scan finds today. The price of the hybrid is stated in
  * the caveat instead: an older match in excluded text is not found until its
  * row is hydrated.
  *
  * An index hit is only ever a MESSAGE-level claim ("this older message
- * contains the text"), and not one find repeats unread: the index holds text
+ * contains the text"), and not one find repeats unread: the host matches text
  * the transcript never paints (a hidden notice, an approval's input summary,
- * a link's target, a `$` chip indexed as `/name`), so a hit is a CANDIDATE
+ * a link's target, a `$` chip read as `/name`), so a hit is a CANDIDATE
  * until its record has been read. Stepping onto one reads its rows without
  * moving the viewport (`ChatFindIndexRead`), and the client scan - the same
  * projection that decides what paints - confirms it into exact matches or
@@ -27,7 +28,6 @@
  */
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { findTextMatches } from "@/lib/find-engine/find-text";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -41,12 +41,11 @@ export interface ChatFindSearch {
 /**
  * How much of the index one search may read.
  *
- * Pages are fetched on demand, never walked: every chat-scoped `substring` page
- * is three `LIKE` passes over the chat's documents on the host's shared pool,
- * and `OFFSET` re-scans every earlier match. So page 1 is asked per settled
- * query, and a further page only when the reader steps back from the OLDEST
- * stop - an older hit or, when none is loaded yet, a loaded match - while the
- * index has more (`pages` grows then).
+ * Pages are fetched on demand, never walked: a page can read much of a large
+ * chat on the host. So page 1 is asked per settled query, and a further page
+ * only when the reader steps back from the OLDEST stop - an older hit or, when
+ * none is loaded yet, a loaded match - while the index has more (`pages` grows
+ * then).
  */
 export interface ChatFindIndexDemand {
   readonly search: ChatFindSearch;
@@ -127,20 +126,18 @@ export interface ChatFindIndexRead {
   readonly target: string;
 }
 
-/** One matching index document, reduced to what find reads. */
+/** One older message the host says contains the text. */
 export interface ChatFindIndexHit {
   /** The persisted message id - a record id, not a row id. */
   readonly messageId: string;
   /** The message body's own timestamp. */
   readonly createdAt: number;
-  /** The index's snippet around its first match. */
-  readonly snippet: string;
 }
 
 export type ChatFindIndexAnswer =
   /**
    * Every way the index cannot answer: no query, nothing unhydrated, a host
-   * without the index, a refused or failed request, or one still in flight.
+   * that does not serve it, a refused request, or one still in flight.
    * One state on purpose - find then behaves exactly as it did without the
    * index, caveat included, and no error reaches the bar.
    */
@@ -461,19 +458,10 @@ export interface ChatFindOlderHit {
  * The index's hits that describe text the client scan could NOT see, one per
  * message, in transcript order.
  *
- * - A hit on a fully loaded record is dropped: the client scan counted it,
- *   exactly, so keeping it would count it twice. (A HELD record with rows
- *   still unhydrated is kept here; the adapter drops it only when the client
- *   scan found a match in the rows it does have.)
- * - One message can match in up to three documents (prose, notice, card text);
- *   it is one older match.
- * - A hit is kept only when the bar's own matcher finds the query in its
- *   snippet. The index folds ASCII case only and trims the query, so without
- *   this a match-case search, or a query with a leading or trailing space,
- *   would count messages the client scan will not match once they hydrate.
- *   The snippet is a window around the index's first occurrence, so a
- *   case-exact occurrence far from a differently-cased first one is lost -
- *   the conservative direction.
+ * A hit on a fully loaded record is dropped: the client scan counted it,
+ * exactly, so keeping it would count it twice. (A HELD record with rows still
+ * unhydrated is kept here; the adapter drops it only when the client scan
+ * found a match in the rows it does have.)
  */
 export function olderChatFindIndexHits(input: {
   readonly answer: ChatFindIndexAnswer;
@@ -492,11 +480,6 @@ export function olderChatFindIndexHits(input: {
   const seen = new Set<string>();
   for (const hit of answer.hits) {
     if (seen.has(hit.messageId)) continue;
-    if (
-      findTextMatches(hit.snippet, search.query, search.matchCase).length === 0
-    ) {
-      continue;
-    }
     seen.add(hit.messageId);
     const placed = placement.placeHit(hit);
     if (placed.kind === "loaded") continue;
@@ -518,9 +501,9 @@ export function olderChatFindIndexHits(input: {
 /**
  * The bar's caveat once the index has named older messages that have not been
  * read. It replaces the "not loaded" caveat. "May" because an unread hit is a
- * candidate, not a match: the index holds text the transcript does not paint.
- * The tail still has a job: the index does not hold every kind of text, so
- * the count is over a narrower corpus than the loaded rows were scanned in.
+ * candidate, not a match: the host matches text the transcript does not paint.
+ * The tail still has a job: the host does not read every kind of text, so the
+ * count is over a narrower corpus than the loaded rows were scanned in.
  *
  * `more` is "the index has pages past the last one read": the count is then
  * a floor, and says so.
@@ -532,7 +515,7 @@ export function chatFindIndexCoverageMessage(
   const count = olderMessages.toLocaleString();
   const noun = olderMessages === 1 ? "message" : "messages";
   const lead = more ? `At least ${count}` : count;
-  return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not indexed.`;
+  return `${lead} older ${noun} may match; older reasoning, subagent and tool output are not searched.`;
 }
 
 /** The caveat while a step waits on a candidate's read. */

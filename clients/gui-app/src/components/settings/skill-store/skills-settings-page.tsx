@@ -3,7 +3,6 @@ import { SettingsPageLoading } from "@/components/settings/settings-page-loading
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { useEnvironmentReachLine } from "@/components/settings/environment/environment-reach-line";
-import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { SkillsLocalSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { CloudPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -228,35 +227,7 @@ function PickedSkillsPageShell(props: {
   return (
     <SkillsPageShell
       description={reachLine}
-      actions={
-        <div className="flex items-center gap-2">
-          {props.pick.kind === "environment" ? (
-            <SetForOneHostButton
-              tab="providers"
-              providerId={null}
-              segment="skills"
-              focusKey={null}
-              returnTo={{
-                section: "skills",
-                label: "Skills",
-                providerId: null,
-              }}
-              scope={{
-                kinds: ["skill_provider_toggle", "host_skill"],
-                exactKey: null,
-                keyPrefix: null,
-                keys: null,
-                envOs: null,
-              }}
-              hostFilterLabel="Skills"
-              providerOff={false}
-              providerDisplayName={null}
-              selectedOs="any"
-            />
-          ) : null}
-          <AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />
-        </div>
-      }
+      actions={<AddSkillButton onAdd={props.canAdd ? props.onAdd : null} />}
     >
       {props.pick.kind === "bot" ? (
         // Each pick, whoever stored it, is compared with a read made after

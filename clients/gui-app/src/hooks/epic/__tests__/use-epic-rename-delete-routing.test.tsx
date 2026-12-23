@@ -40,6 +40,7 @@ import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -607,6 +608,9 @@ describe("useEpicRenameChat routing", () => {
       },
     ]);
     expect(fixture.remoteRecords[0]?.title).toBe("Renamed remotely");
+    // The bot's mention names are read again until they follow this title.
+    const noted = renderHook(() => useRecentBotRename(EPIC_ID, REMOTE_CHAT_ID));
+    expect(noted.result.current?.title).toBe("Renamed remotely");
     // The viewing host's own replica was never written to.
     expect(fixture.localRecords).toEqual([]);
     expect(invalidateQueries).toHaveBeenCalledWith({

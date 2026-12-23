@@ -76,6 +76,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  ClipboardItem,
   dialog,
   nativeImage,
   shell,
@@ -183,7 +184,7 @@ export function registerPlatformIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.fileDropReadNativeClipboardPaths,
-    (): readonly string[] => {
+    async (): Promise<readonly string[]> => {
       if (process.platform !== "darwin") return [];
       return readNativeClipboardFilePaths(clipboard);
     },
@@ -242,7 +243,7 @@ export function registerPlatformIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.clipboardWriteImage,
-    (_event, input: unknown): void => {
+    (_event, input: unknown): Promise<void> => {
       const image = parseClipboardImageInput(input);
       const native = nativeImage.createFromBuffer(
         Buffer.from(new Uint8Array(image.bytes)),
@@ -256,7 +257,10 @@ export function registerPlatformIpc(
       ) {
         throw new Error("clipboard image bytes are invalid");
       }
-      clipboard.writeImage(native);
+      const png = new Blob([new Uint8Array(native.toPNG())], {
+        type: "image/png",
+      });
+      return clipboard.write([new ClipboardItem({ "image/png": png })]);
     },
   );
 

@@ -11,6 +11,7 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "../host-client/bot-connector-settings";
+import type { TaskMoveCall, TaskMoveResult } from "../host-client/task-move";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -379,6 +380,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * Never throws: transport failures collapse into the discriminated result.
    */
   listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  /** Desktop verifies against its own session and confirms in a native prompt. */
+  verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
   /**
    * Fetches the signed-in user's account sessions from authn-v3. Desktop shells
@@ -599,6 +602,11 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult>;
   /**
+   * One call to a task move route on traycer-server (`/api/tasks/move/*`)
+   * with the user bearer. Never throws.
+   */
+  taskMove(bearerToken: string, call: TaskMoveCall): Promise<TaskMoveResult>;
+  /**
    * `POST /api/skills/<route>` with `body` as JSON: the Skills settings page's
    * one call to the team's skill store. The shell checks `route` against
    * `SKILLS_ROUTES` and never takes an address from the window. Never throws.
@@ -703,6 +711,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     timeoutMs: number,
     waitForCapacity: boolean | void,
     answerOnceRecorded: boolean | void,
+    force: boolean | void,
   ): Promise<SandboxLifecycleVerbFetchResult>;
   supportsCapacityWait?(): boolean;
   cancelSandboxWake?(
@@ -1227,6 +1236,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * shell; `null` everywhere else, since no other platform has the gesture.
    */
   readonly statusBarTap: IStatusBarTapHost | null;
+  /**
+   * The phone's long-press feedback: what the platform gives when a long
+   * press opens a menu or a selection. Present on the iOS and Android shells;
+   * `null` on desktop and in the browser, which have none to give.
+   */
+  readonly haptics: IHapticsHost | null;
 
   /** Follows no redirect. Never throws. */
   getTeamChatAutoArchive(
@@ -1499,6 +1514,11 @@ export interface ISystemBackHost {
 export interface IStatusBarTapHost {
   /** Fires once per tap on the status bar; carries nothing. */
   onTap(handler: () => void): Disposable;
+}
+
+export interface IHapticsHost {
+  /** One long-press feedback. Never throws; a device without haptics feels none. */
+  longPress(): void;
 }
 
 /**
@@ -3040,7 +3060,28 @@ export interface HostControllerStatus {
    * and none for another user's.
    */
   readonly updateDeferral: HostUpdateDeferral | null;
+  /**
+   * What became of the last update while the host running here is too old for
+   * this app, or `null`. In every state but `failed` desktop main keeps trying
+   * by itself.
+   */
+  readonly olderHostUpdate?: OlderHostUpdateState | null;
 }
+
+/** See `HostControllerStatus.olderHostUpdate`. */
+export type OlderHostUpdateState =
+  /** The host has work in progress. `message` is the refusal, for the prompt to end it. */
+  | { readonly kind: "host-busy"; readonly message: string }
+  /** Whether there is a newer host could not be found out. */
+  | { readonly kind: "check-failed" }
+  /** The release list has no newer host for this computer. */
+  | { readonly kind: "no-update" }
+  /** An attempt desktop main made by itself failed; it makes no more. */
+  | {
+      readonly kind: "failed";
+      readonly message: string;
+      readonly errorCode: string | null;
+    };
 
 /** See `HostControllerStatus.updateDeferral`. */
 export interface HostUpdateDeferral {

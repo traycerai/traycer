@@ -140,7 +140,7 @@ export function SideTabStrip(props: {
           onTransitionEnd={widthEasing.settle}
           onTransitionCancel={widthEasing.settle}
           className={cn(
-            "relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
+            "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
             collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
             // and the expanded strip never narrower than the lights plus the title
@@ -189,13 +189,13 @@ export function SideTabStrip(props: {
                     // The phone shell switches and starts tasks from its rows,
                     // so it keeps the open tabs, collapsed or not. Its rows
                     // read their tasks' failures as the desktop list's do.
-                    <PhoneStripChatIndicatorScope tabs={controller.tabs}>
+                    <StripChatIndicatorScope tabs={controller.tabs}>
                       <SideStripRowList
                         controller={controller}
                         edge={edge}
                         variant={variant}
                       />
-                    </PhoneStripChatIndicatorScope>
+                    </StripChatIndicatorScope>
                   ) : (
                     <TaskListBody
                       controller={controller}
@@ -214,7 +214,10 @@ export function SideTabStrip(props: {
           <div
             aria-hidden
             data-testid="side-strip-drag-spacer"
-            className={cn("min-h-0 flex-1", dragClass)}
+            className={cn(
+              "min-h-0 flex-1 group-has-[[data-task-list-stacked]]/strip:flex-none",
+              dragClass,
+            )}
           />
           <SideStripFoot variant={variant} />
           {/* The joined tab's run onto its task's sheet, anchored to the joined
@@ -254,11 +257,13 @@ function TaskListBody(props: {
   }
   if (props.variant === "collapsed") {
     return (
-      <SideStripRowList
-        controller={props.controller}
-        edge={props.edge}
-        variant="collapsed"
-      />
+      <StripChatIndicatorScope tabs={props.controller.tabs}>
+        <SideStripRowList
+          controller={props.controller}
+          edge={props.edge}
+          variant="collapsed"
+        />
+      </StripChatIndicatorScope>
     );
   }
   return <TaskList controller={props.controller} edge={props.edge} />;
@@ -349,10 +354,11 @@ function useCollapseWidthEasing(stripRef: RefObject<HTMLElement | null>): {
 }
 
 /**
- * The phone strip's tasks' chat indicators, asked of each chat's own host,
- * and their needs-you counts, counted once for the whole list.
+ * The strip's tasks' chat indicators, asked of each chat's own host, and
+ * their needs-you counts, counted once for the whole list: the phone's rows
+ * and the desktop rail's tiles read them as the desktop list's rows do.
  */
-function PhoneStripChatIndicatorScope(props: {
+function StripChatIndicatorScope(props: {
   readonly tabs: ReadonlyArray<HeaderTab>;
   readonly children: ReactNode;
 }): ReactNode {

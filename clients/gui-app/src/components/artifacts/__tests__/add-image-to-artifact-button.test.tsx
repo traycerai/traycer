@@ -23,6 +23,7 @@ import {
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 const bound = vi.hoisted(
   (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
@@ -495,4 +496,56 @@ describe("AddImageToArtifactButton", () => {
       signIn.dispose();
     }
   });
+
+  it.each(["commit-succeeds", "commit-rolls-back"] as const)(
+    "holds an unsyncable owed write while image commit is pending and releases once settled (%s)",
+    async (outcome) => {
+      const signIn = await createRealSignInBinding();
+      const registry = __getOpenEpicRegistryForTests();
+      try {
+        bound.binding = signIn.binding;
+        const heldCommit = Promise.withResolvers<unknown>();
+        commit.mockReturnValueOnce(heldCommit.promise);
+        const queryClient = new QueryClient({
+          defaultOptions: { mutations: { retry: false } },
+        });
+        render(
+          <QueryClientProvider client={queryClient}>
+            <AddImageToArtifactButton
+              source={{ kind: "client", url: "blob:http://localhost/img" }}
+              alt="from chat"
+              className={undefined}
+            />
+          </QueryClientProvider>,
+        );
+
+        fireEvent.click(
+          screen.getByRole("button", { name: /add image to artifact/i }),
+        );
+        fireEvent.click(await screen.findByRole("button", { name: /spec a/i }));
+        await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+
+        expect(registry.getUnsyncedEdits()).toEqual([
+          expect.objectContaining({
+            epicId: "epic-1",
+            isDirty: true,
+            unsyncable: true,
+          }),
+        ]);
+
+        if (outcome === "commit-succeeds") {
+          heldCommit.resolve(
+            artifactImageFinishResponseFixtures.commit.committed,
+          );
+        } else {
+          heldCommit.reject(new Error("commit failed"));
+        }
+        await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect(registry.getUnsyncedEdits()).toEqual([]);
+        expect(imageNodeCount()).toBe(outcome === "commit-succeeds" ? 1 : 0);
+      } finally {
+        signIn.dispose();
+      }
+    },
+  );
 });

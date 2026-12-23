@@ -4,6 +4,7 @@ import { createContext, useContext } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type { BotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import type { WaitingTriggers } from "@/stores/chats/waiting-triggers";
 
 export interface ConnectRequest {
   readonly blockId: string;
@@ -22,6 +23,7 @@ export interface ProposalConfirmation {
 export interface TriggerProposalSession {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
+  readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly canEdit: boolean;
   readonly connecting: boolean;
   readonly connect: (request: ConnectRequest) => void;

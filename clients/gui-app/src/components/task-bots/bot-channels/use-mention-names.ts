@@ -24,6 +24,7 @@ import {
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
 import type {
+  MentionListing,
   MentionService,
   MentionWorkspace,
   MentionProvider,
@@ -83,6 +84,8 @@ export interface MentionNames {
   readonly editing: NameEdit | null;
   readonly failed: ReadonlySet<string>;
   readonly pending: boolean;
+  /** A name is being read for editing, and nothing can leave it yet. */
+  readonly opening: boolean;
   readonly dirty: boolean;
   readonly unavailable: boolean;
   readonly lostTarget: boolean;
@@ -146,25 +149,34 @@ export function useMentionNames(input: {
     name: ConnectorMentionNameResponse,
   ) {
     const queryKey = botConnectorQueryKeys.mentions(viewer, bot);
-    client.setQueryData<readonly ConnectorMentionChoice[]>(
+    function recorded<
+      T extends Pick<ConnectorMentionChoice, "names"> & {
+        readonly provider: MentionProvider;
+      },
+    >(choice: T): T {
+      if (choice.provider !== provider || !choice.names) return choice;
+      return {
+        ...choice,
+        names: choice.names.map((entry) =>
+          entry.workspaceKey === name.workspaceKey
+            ? {
+                ...entry,
+                mentionName: name.mentionName,
+                workspaceLabel: name.workspaceLabel,
+                followsDisplayName: name.followsDisplayName,
+              }
+            : entry,
+        ),
+      };
+    }
+    client.setQueryData<MentionListing>(
       queryKey,
-      (choices) =>
-        choices?.map((choice) => {
-          if (choice.provider !== provider || !choice.names) return choice;
-          return {
-            ...choice,
-            names: choice.names.map((entry) =>
-              entry.workspaceKey === name.workspaceKey
-                ? {
-                    ...entry,
-                    mentionName: name.mentionName,
-                    workspaceLabel: name.workspaceLabel,
-                    followsDisplayName: name.followsDisplayName,
-                  }
-                : entry,
-            ),
-          };
-        }),
+      (listing) =>
+        listing && {
+          ...listing,
+          mentions: listing.mentions.map(recorded),
+          chatMentions: listing.chatMentions?.map(recorded) ?? null,
+        },
     );
   }
 
@@ -381,6 +393,7 @@ export function useMentionNames(input: {
     lostTarget,
     editingService,
     pending: begin.isPending || check.isPending,
+    opening: begin.isPending,
     begin: (service, workspace) => begin.mutate({ service, workspace }),
     change: (text) =>
       update((current) =>

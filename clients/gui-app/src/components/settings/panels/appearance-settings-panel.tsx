@@ -219,6 +219,7 @@ export function AppearanceSettingsPanel() {
         className="flex flex-col md:h-full md:min-h-0"
       >
         <SettingsMasterDetail
+          phoneDetailHidden={false}
           railLabel="Appearance areas"
           mobileSelect={
             <SettingsMasterSelect

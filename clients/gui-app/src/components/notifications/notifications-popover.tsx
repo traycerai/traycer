@@ -93,10 +93,12 @@ import {
   AnalyticsEvent,
   analyticsCountBucket,
 } from "@/lib/analytics";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
 import { useNotificationFeedKeyboardNavigation } from "@/hooks/notifications/use-notification-feed-keyboard-navigation";
 import { activationResultHandler } from "@/lib/notifications/notification-activation-result";
@@ -105,6 +107,7 @@ import {
   type MergedNotificationRow,
   useAttentionNotificationIds,
   useCloudModeHostUnreadCount,
+  useLoadedHostAttentionCount,
   useMergedNotificationOccurrenceEntries,
   useMergedNotificationUnreadCount,
   useMergedNotificationsActions,
@@ -173,7 +176,7 @@ interface NotificationFeedStatusPresentation {
   /**
    * `degraded` is the amber reading: the cloud feed is not delivering, but
    * the popover is still usable - rows already on this device (the retained
-   * cloud snapshot, app-local and collaboration rows) keep rendering. It is
+   * cloud snapshot, app-local rows) keep rendering. It is
    * never red: nothing is lost, and the relay retries on its own.
    * `neutral` is bootstrap, which claims nothing about health.
    */
@@ -191,9 +194,7 @@ function isAttentionSectionVisible(input: {
 }
 
 /**
- * Mark all acts on what is listed, not on what is counted: the counted
- * `unreadCount` leaves invitations and app-local rows out
- * (`notificationCountsTowardUnread`), and a control disabled beside an
+ * The unread total omits app-local rows. A control disabled beside an
  * unread row would be broken. So every leg reads the listed unread rows
  * (`useListedNotificationUnreadCounts`); `unreadCount` adds the cloud's
  * unread rows this client lists none of (kinds it cannot render), and
@@ -220,30 +221,26 @@ function isMarkAllReadDisabled(input: {
     // fan-out was added for: a local `needs_action` row already read via
     // navigation, still dismissable, and the only thing left to act on.
     //
-    // Everything on the CLOUD-INDEPENDENT side of the fan-out counts here:
-    // the host plane's own unread rows (its liveness is the notification
-    // host's, not the relay's), plus the app-local and collaboration rows,
-    // which are client-side state.
     const cloudIndependentWork =
       actionableHostAttention +
       (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
-      listed.appLocal +
-      listed.global;
+      listed.appLocal;
     const cloudWork = input.unreadCount + listed.cloud;
     if (cloudWork === 0 && cloudIndependentWork === 0) return true;
-    // Only the cloud LEG needs its connection: with no cloud-independent work
-    // left, a disconnected relay is the one thing standing between the click
-    // and a no-op.
+    // Without the cloud's connection a listed row's read is kept and sent
+    // later. Only a server-ended row, and one this client lists none of, need
+    // the connection.
     return (
-      cloudIndependentWork === 0 && input.cloudConnectionState !== "connected"
+      cloudIndependentWork === 0 &&
+      listed.cloud === listed.cloudServerEnded &&
+      input.cloudConnectionState !== "connected"
     );
   }
   return (
     input.unreadCount === 0 &&
     actionableHostAttention === 0 &&
     listed.host === 0 &&
-    listed.appLocal === 0 &&
-    listed.global === 0
+    listed.appLocal === 0
   );
 }
 
@@ -346,7 +343,7 @@ function isClearAllDisabled(input: {
   // fans out over every lane the feed renders, so the button is live while
   // ANY of them still holds a row. Gating mixed mode on the cloud lane alone
   // disabled it in exactly the case the fan-out exists for - a populated
-  // host/app-local/global feed behind an empty or unreachable relay.
+  // host/app-local feed behind an empty or unreachable relay.
   //
   // The renderer-local lanes need no connection at all; the host lane needs
   // the notification host, whose liveness is independent of the relay's.
@@ -412,16 +409,36 @@ export function NotificationsPopover(
   } = props;
   const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
-  const needsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
+  const severities = useNotificationsPopoverStore((state) => state.severities);
+  const categories = useNotificationsPopoverStore((state) => state.categories);
+  const setUnreadOnly = useNotificationsPopoverStore(
+    (state) => state.setUnreadOnly,
+  );
+  const toggleSeverity = useNotificationsPopoverStore(
+    (state) => state.toggleSeverity,
+  );
+  const toggleCategory = useNotificationsPopoverStore(
+    (state) => state.toggleCategory,
+  );
+  const resetFilters = useNotificationsPopoverStore(
+    (state) => state.resetFilters,
+  );
+  const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
+  const allNeedsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  const needsYouItems = useMemo(
+    () =>
+      filterNeedsYouItems(allNeedsYouItems, severities, categories, unreadOnly),
+    [allNeedsYouItems, severities, categories, unreadOnly],
+  );
   // No notification row stands for a skill request: its rows are placed by
   // time among a section's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
   // Unread waiting rows arrive in Recent activity, unless the switch keeps
   // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
   const skillRowTimes = useMemo(
-    () =>
-      WAITING_ROWS_IN_RECENT ? [] : skillRows.unread.map(skillReviewRowTime),
-    [skillRows.unread],
+    () => attentionSkillRowTimes(skillRows.unread, severities, categories),
+    [skillRows.unread, severities, categories],
   );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
@@ -501,37 +518,22 @@ export function NotificationsPopover(
   // buttons are bound to, and `null` during a disconnect even though the
   // runtime binding is retained.
   const notificationHostId = useNotificationResolveHostId();
-  // Loaded HOST Attention rows (feed ids are `host:<id>`); app-local/global
-  // attention is locally actionable and already reflected in `unreadCount`.
-  const loadedHostAttentionCount = allAttentionIds.filter((feedId) =>
-    feedId.startsWith("host:"),
-  ).length;
+  // Unfiltered loaded HOST Attention rows (feed ids are `host:<id>`): Mark all
+  // acts on the whole feed whatever the filter hides.
+  const loadedHostAttentionCount = useLoadedHostAttentionCount();
   const { activate } = useNotificationActivation();
   const { openSettings } = useSystemTabModalActions();
-  const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
-  const categories = useNotificationsPopoverStore((state) => state.categories);
-  const skillNews = useSkillNewsInFeed(
-    skillChangeLines,
-    skillRows,
+  const skillNews = useSkillNewsInFeed(skillChangeLines, skillRows, {
+    severities,
     categories,
     unreadOnly,
-  );
+  });
   const relocatedIds = useRelocatedNotificationIds(attentionIds, recentIds);
   const recentItems = useRecentFeedItems(
     recentIds,
     skillNews.times,
     relocatedIds,
   );
-  const setUnreadOnly = useNotificationsPopoverStore(
-    (state) => state.setUnreadOnly,
-  );
-  const toggleCategory = useNotificationsPopoverStore(
-    (state) => state.toggleCategory,
-  );
-  const resetFilters = useNotificationsPopoverStore(
-    (state) => state.resetFilters,
-  );
-  const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
   const handleFilterPointerDownOutside = useCallback(
     (point: { readonly clientX: number; readonly clientY: number }) => {
       const shell = shellRef.current;
@@ -618,14 +620,9 @@ export function NotificationsPopover(
   // disconnected: the action intentionally skips an unbound host RPC.
   const hasRetainedHostRows =
     notificationHostId === null && hasLoadedHostNotifications;
-  // Renderer-local lanes - app-local failures and the collaboration room -
-  // are client state, so "Clear all" can always act on them. Read off the
-  // UNFILTERED order for the same reason the host probe above is: the action
-  // clears the whole feed, not the current filter's slice of it.
-  const hasRendererLocalRows = fullOccurrenceOrder.some(
-    (entry) =>
-      entry.feedId.startsWith("app-local:") ||
-      entry.feedId.startsWith("global:"),
+  // Clear all includes app-local failures hidden by the current filter.
+  const hasRendererLocalRows = fullOccurrenceOrder.some((entry) =>
+    entry.feedId.startsWith("app-local:"),
   );
   const occurrenceKeyByFeedId = useMemo(
     () =>
@@ -772,6 +769,17 @@ export function NotificationsPopover(
     [setUnreadOnly],
   );
 
+  const handleToggleSeverity = useCallback(
+    (severity: HostNotificationSeverity) => {
+      Analytics.getInstance().track(AnalyticsEvent.NotificationFilterChanged, {
+        filter: severity,
+        enabled: !severities.has(severity),
+      });
+      toggleSeverity(severity);
+    },
+    [severities, toggleSeverity],
+  );
+
   const handleToggleCategory = useCallback(
     (category: NotificationCategory) => {
       Analytics.getInstance().track(AnalyticsEvent.NotificationFilterChanged, {
@@ -892,8 +900,16 @@ export function NotificationsPopover(
     });
   }, [onNavigate, openSettings]);
 
-  const isFiltered =
-    unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
+  const isFiltered = isNotificationFilterActive(
+    unreadOnly,
+    severities,
+    categories,
+  );
+  const canLoadMoreAttention = attentionContinuationVisible(
+    actions.canLoadMoreAttention,
+    severities,
+    categories,
+  );
   const isEmpty = fullOccurrenceOrder.length === 0;
   const skillItemCount =
     skillRows.unread.length + skillRows.read.length + skillChangeLines.length;
@@ -943,8 +959,10 @@ export function NotificationsPopover(
           title={chrome.title}
           headingRef={headingRef}
           unreadOnly={unreadOnly}
+          severities={severities}
           categories={categories}
           onUnreadOnlyChange={handleUnreadOnlyChange}
+          onToggleSeverity={handleToggleSeverity}
           onToggleCategory={handleToggleCategory}
           onFilterMenuOpenChange={onFilterMenuOpenChange}
           onFilterPointerDownOutside={handleFilterPointerDownOutside}
@@ -1008,7 +1026,7 @@ export function NotificationsPopover(
               drawSkillRow={drawSkillRow}
               recentItems={recentItems}
               drawRecentOther={drawRecentOther}
-              canLoadMoreAttention={actions.canLoadMoreAttention}
+              canLoadMoreAttention={canLoadMoreAttention}
               isLoadingMoreAttention={actions.isLoadingMoreAttention}
               hasAttentionLoadError={actions.hasAttentionLoadError}
               isRecentFilteredEmpty={isRecentFilteredEmpty}
@@ -1143,8 +1161,10 @@ interface NotificationsPopoverHeaderProps {
   readonly title: string;
   readonly headingRef: RefObject<HTMLHeadingElement | null>;
   readonly unreadOnly: boolean;
+  readonly severities: ReadonlySet<HostNotificationSeverity>;
   readonly categories: ReadonlySet<NotificationCategory>;
   readonly onUnreadOnlyChange: (next: boolean) => void;
+  readonly onToggleSeverity: (severity: HostNotificationSeverity) => void;
   readonly onToggleCategory: (category: NotificationCategory) => void;
   readonly onFilterMenuOpenChange: (open: boolean) => void;
   readonly onFilterPointerDownOutside: (point: {
@@ -1168,8 +1188,10 @@ function NotificationsPopoverHeader({
   title,
   headingRef,
   unreadOnly,
+  severities,
   categories,
   onUnreadOnlyChange,
+  onToggleSeverity,
   onToggleCategory,
   onFilterMenuOpenChange,
   onFilterPointerDownOutside,
@@ -1197,8 +1219,10 @@ function NotificationsPopoverHeader({
         <div className="flex shrink-0 items-center gap-0.5">
           <NotificationFilterMenu
             unreadOnly={unreadOnly}
+            severities={severities}
             categories={categories}
             onUnreadOnlyChange={onUnreadOnlyChange}
+            onToggleSeverity={onToggleSeverity}
             onToggleCategory={onToggleCategory}
             onOpenChange={onFilterMenuOpenChange}
             onPointerDownOutside={onFilterPointerDownOutside}
@@ -1310,7 +1334,7 @@ function notificationFeedStatus(input: {
   if (input.feedMode === "local") return null;
   // Every non-bootstrap branch below is worded about the CLOUD feed, not
   // "notifications": in cloud mode the merged list keeps rendering the
-  // retained cloud snapshot plus app-local and collaboration rows while the
+  // retained cloud snapshot plus app-local rows while the
   // relay is down, so a whole-capability "unavailable" would overclaim. The
   // host-origin (v1) stream is deliberately not opened in cloud mode, which is
   // why the copy says "already on this device" rather than promising new
@@ -1596,6 +1620,56 @@ function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
   return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
 }
 
+function filterNeedsYouItems(
+  items: ReadonlyArray<NeedsYouItemData>,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+  unreadOnly: boolean,
+): ReadonlyArray<NeedsYouItemData> {
+  return items.filter(
+    (item) =>
+      severities.has(item.row.severity) &&
+      categories.has(item.row.category) &&
+      (!unreadOnly || item.row.readAt === null),
+  );
+}
+
+function attentionSkillRowTimes(
+  unreadRows: readonly SkillReviewRow[],
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): readonly TimedFeedRow[] {
+  return WAITING_ROWS_IN_RECENT ||
+    !severities.has("needs_action") ||
+    !categories.has("collaboration")
+    ? []
+    : unreadRows.map(skillReviewRowTime);
+}
+
+function isNotificationFilterActive(
+  unreadOnly: boolean,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): boolean {
+  return (
+    unreadOnly ||
+    severities.size < ALL_NOTIFICATION_SEVERITIES.size ||
+    categories.size < ALL_NOTIFICATION_CATEGORIES.size
+  );
+}
+
+function attentionContinuationVisible(
+  canLoadMoreAttention: boolean,
+  severities: ReadonlySet<HostNotificationSeverity>,
+  categories: ReadonlySet<NotificationCategory>,
+): boolean {
+  return (
+    canLoadMoreAttention &&
+    categories.size > 0 &&
+    (severities.has("needs_action") || severities.has("failure"))
+  );
+}
+
 const NO_SKILL_ROWS: readonly SkillReviewRow[] = [];
 
 /**
@@ -1632,9 +1706,13 @@ function seenMovesLeft(
 function useSkillNewsInFeed(
   lines: readonly SkillChangeLine[],
   rows: BellSkillReviewRows,
-  categories: ReadonlySet<NotificationCategory>,
-  unreadOnly: boolean,
+  filters: {
+    readonly severities: ReadonlySet<HostNotificationSeverity>;
+    readonly categories: ReadonlySet<NotificationCategory>;
+    readonly unreadOnly: boolean;
+  },
 ): SkillNewsInFeed {
+  const { severities, categories, unreadOnly } = filters;
   const { userId } = useSkillStoreViewer();
   const { mutate: markLineSeen } = useSkillSeenMutation("bell-line");
   const { mutate: markWaitingSeen } = useSkillSeenMutation("bell-waiting");
@@ -1652,15 +1730,17 @@ function useSkillNewsInFeed(
     useIsMutatingOf({
       mutationKey: skillStoreMutationKeys.seen(userId, "bell-clear"),
     }) > 0;
-  // Skills changed by other people's bots, and changes waiting on skills,
-  // are collaboration news. A line is always unread, so of the filters only
-  // the category can hide it; Unread only also hides a read waiting row.
+  // Changed-without-approval lines are informational collaboration news;
+  // waiting rows are collaboration decisions (`needs_action`, matching
+  // `useBellState`). A line is always unread, so Unread only also hides a read
+  // waiting row.
   const collaboration = categories.has("collaboration");
-  const shown = collaboration ? lines : NO_CHANGE_LINES;
+  const shown =
+    collaboration && severities.has("info") ? lines : NO_CHANGE_LINES;
+  const needsAction = collaboration && severities.has("needs_action");
   const unreadRowsShown =
-    WAITING_ROWS_IN_RECENT && collaboration ? rows.unread : NO_SKILL_ROWS;
-  const readRowsShown =
-    collaboration && !unreadOnly ? rows.read : NO_SKILL_ROWS;
+    WAITING_ROWS_IN_RECENT && needsAction ? rows.unread : NO_SKILL_ROWS;
+  const readRowsShown = needsAction && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
     // A move covers what it reads up to, not the whole environment: under the
     // one seen moment it reads every older line or row there, never a newer one.

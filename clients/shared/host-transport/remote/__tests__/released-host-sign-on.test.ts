@@ -28,6 +28,11 @@ import {
 } from "../../released-sign-on";
 import type { RevalidateOutcome } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { RemoteSession, type RemoteReleasedSignOn } from "../remote-session";
+import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
+import { defineVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
 import { emptyStreamRegistry, FakeRelayHost } from "./fake-relay-host";
 
 const USER_ID = AUTHENTICATED_USER_FIXTURE_ID;
@@ -171,8 +176,20 @@ function openSessionWithGrants(
   door: HostDoorObserver,
   grantProvider: AttachGrantProvider,
 ): RemoteSession<typeof emptyRpcRegistry, typeof emptyStreamRegistry> {
-  let nextRequestId = 0;
   return new RemoteSession({
+    ...sessionOptions(relay, releasedSignOn, door, grantProvider),
+    streamRegistry: emptyStreamRegistry,
+  });
+}
+
+function sessionOptions(
+  relay: FakeRelayHost,
+  releasedSignOn: RemoteReleasedSignOn | null,
+  door: HostDoorObserver,
+  grantProvider: AttachGrantProvider,
+) {
+  let nextRequestId = 0;
+  return {
     hostId: "host-1",
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
@@ -185,13 +202,12 @@ function openSessionWithGrants(
     door,
     clock: null,
     rpcRegistry: emptyRpcRegistry,
-    streamRegistry: emptyStreamRegistry,
     webSocketFactory: relay.factory,
     requestId: () => `req-${(nextRequestId += 1)}`,
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: TEST_CLIENT_IDENTITY,
     livenessProbe: null,
-  });
+  };
 }
 
 function signOnFor(
@@ -745,6 +761,67 @@ describe("released personal host, remote door", () => {
     },
     20_000,
   );
+
+  it("carries a rejected sign-in through the remote adapter to a pending canvas", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const relay = new FakeRelayHost();
+    relay.decideOpen = () => ({ kind: "fatal", details: releasedRefusal() });
+    const base = signOnFor(
+      PERSONAL_ROW,
+      new MutableBearerLease(SIGN_IN, USER_ID),
+    );
+    if (base === null) throw new Error("personal row must open released");
+    const { door } = recordingDoor();
+    const streamRegistry = defineVersionedStreamRpcRegistry({
+      [canvasSubscribeV10.method]: {
+        1: {
+          latestMinor: 0,
+          versions: { 0: { contract: canvasSubscribeV10 } },
+        },
+      },
+    });
+    relay.streamManifest = buildStreamManifest(
+      streamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const session = new RemoteSession({
+      ...sessionOptions(
+        relay,
+        {
+          ...base,
+          recovery: {
+            revalidateForReconnect: () =>
+              Promise.resolve({
+                kind: "sign-in-rejected",
+                signIn: "sign-in-key",
+              } as const),
+          },
+        },
+        door,
+        () => Promise.resolve(OK_GRANT),
+      ),
+      streamRegistry,
+    });
+    try {
+      const stream = session.subscribe(canvasSubscribeV10.method, {
+        epicId: "task",
+        artifactId: "canvas",
+      });
+      const closed = new Promise<StreamCloseReason | null>((resolve) => {
+        stream.onStatusChange((status, reason) => {
+          if (status === "closed") resolve(reason);
+        });
+      });
+      expect(await closed).toMatchObject({
+        kind: "fatalError",
+        details: { code: "UNAUTHORIZED" },
+        signInVerdict: { signIn: "sign-in-key" },
+      });
+    } finally {
+      session.close();
+      vi.useRealTimers();
+    }
+  }, 20_000);
 
   it("ends the session and tells the door nothing when the personal host refuses the sign-in too", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

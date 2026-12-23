@@ -26,6 +26,7 @@ import {
   type EpicCanvasLeftPanelRailDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
+import type { TaskCounts } from "@/components/layout/tabs/side-strip/count-ping";
 import type { HeaderTabAppearance, TabRef } from "@/stores/tabs/types";
 import type {
   DropPosition,
@@ -41,6 +42,22 @@ import {
 export interface HeaderTabDragGhost {
   readonly appearance: HeaderTabAppearance | null;
   readonly indicatorState: NotificationIndicatorState;
+  /**
+   * The counts the source tile showed as the drag began, read under its
+   * strip's per-chat scopes, which the overlay is outside of; `null` for a
+   * source that draws none.
+   */
+  readonly tileCounts: TaskCounts | null;
+}
+
+/**
+ * A ghost as its draggable attaches it: the tile's counts are a box the tile
+ * keeps current, read once, at drag start, by {@link readHeaderTabDragGhost}.
+ */
+export interface HeaderTabDragGhostSource {
+  readonly appearance: HeaderTabAppearance | null;
+  readonly indicatorState: NotificationIndicatorState;
+  readonly tileCounts: { readonly current: TaskCounts | null };
 }
 
 // Exactly `HeaderTabAppearance`'s fields. This guard once checked a richer
@@ -55,6 +72,25 @@ function isHeaderTabAppearance(value: unknown): value is HeaderTabAppearance {
     Array.isArray(value.colors) &&
     value.colors.every((color) => typeof color === "string")
   );
+}
+
+function isCountReading(
+  value: unknown,
+): value is { readonly count: number; readonly counted: boolean } {
+  return (
+    isRecord(value) &&
+    typeof value.count === "number" &&
+    typeof value.counted === "boolean"
+  );
+}
+
+function readTileCounts(value: unknown): TaskCounts | null {
+  if (!isRecord(value) || !isRecord(value.current)) return null;
+  const { needsYou, failed } = value.current;
+  return {
+    needsYou: isCountReading(needsYou) ? needsYou : null,
+    failed: isCountReading(failed) ? failed : null,
+  };
 }
 
 function isNotificationIndicatorState(
@@ -81,12 +117,13 @@ export function readHeaderTabDragGhost(
   value: unknown,
 ): HeaderTabDragGhost | null {
   if (!isRecord(value) || !isRecord(value.ghost)) return null;
-  const { appearance, indicatorState } = value.ghost;
+  const { appearance, indicatorState, tileCounts } = value.ghost;
   return {
     appearance: isHeaderTabAppearance(appearance) ? appearance : null,
     indicatorState: isNotificationIndicatorState(indicatorState)
       ? indicatorState
       : EMPTY_NOTIFICATION_INDICATOR_STATE,
+    tileCounts: readTileCounts(tileCounts),
   };
 }
 
@@ -746,7 +783,7 @@ export function useTaskBotRowDragActive(
 export function useTaskBotOrderLineEdge(
   listId: string,
   rowKey: string,
-): "top" | "bottom" | null {
+): "top" | "bottom" | "inside" | null {
   return useEpicDndStore((s) =>
     s.dropPreview?.kind === TASK_BOT_ORDER_DROP_TARGET_TYPE &&
     s.dropPreview.listId === listId &&

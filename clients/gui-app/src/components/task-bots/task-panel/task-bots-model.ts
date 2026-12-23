@@ -10,10 +10,12 @@ import {
   censusOf,
   classifiableChat,
   classifyTaskChat,
+  isSettledBot,
   settledTaskChatRole,
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
+import { keepHeldValues } from "@/stores/epics/open-epic/runtime/keep-held-values";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
@@ -48,7 +50,8 @@ export interface TaskChatRow {
   readonly anchorMessageId?: string | undefined;
   /**
    * The chat id of the thread this thread was started from, which the Bots
-   * list draws it under; `null` or absent when it was not started from one.
+   * list draws it under and its header path names; `null` or absent when it
+   * was not started from one.
    */
   readonly originThreadId?: string | null | undefined;
 }
@@ -159,7 +162,7 @@ export interface TaskThreadSummary {
   readonly failedHostIds: ReadonlyArray<string>;
 }
 
-/** Known authorities must match; legacy rows may not state their identity. */
+/** Known owners must match; legacy rows may not state one. */
 function hasThreadParent(
   thread: TaskChatRow,
   bot: TaskChatRow | undefined,
@@ -222,7 +225,8 @@ export function taskChatRowOf(
 /**
  * The id of the thread `chat` was started from; `null` when it was not
  * started from one. The only place the app reads where that is stored: the
- * projection's `originThreadId` (`chatProjectionFromRecord`).
+ * projection's `originThreadId` (`chatProjectionFromRecord`), for the Bots
+ * list and a thread's header path.
  */
 function threadOriginOf(chat: ChatProjection): string | null {
   return chat.originThreadId ?? null;
@@ -397,6 +401,60 @@ export function writtenThreadsOnly(
     ...bot,
     threads: bot.threads.filter((thread) => threadWritten(thread.chat)),
   }));
+}
+
+/**
+ * `bots` with `next` in the place of `held`, the same chat's earlier row. A
+ * title, a look and the time of the last change only show on the chat's own
+ * line. `null` when the change can move more than that line, so the bots have
+ * to be derived again.
+ */
+export function summariesWithRow(
+  bots: ReadonlyArray<TaskBotSummary>,
+  held: TaskChatRow,
+  next: TaskChatRow,
+): ReadonlyArray<TaskBotSummary> | null {
+  const { title, appearance, updatedAt } = held;
+  const line = { ...next, title, appearance, updatedAt };
+  if (keepHeldValues(held, line) !== held) return null;
+  const lists = (bot: TaskBotSummary): boolean =>
+    bot.chat.id === next.id || bot.chat.id === next.threadOf;
+  const listing = bots.filter(lists);
+  if (listing.length === 0) return bots;
+  if (listing.some((bot) => movesThread(bot.threads, held, next))) return null;
+  const inPlace = (chat: TaskChatRow): TaskChatRow =>
+    chat.id === next.id ? next : chat;
+  return bots.map((bot) =>
+    lists(bot)
+      ? {
+          ...bot,
+          chat: inPlace(bot.chat),
+          threads: bot.threads.map((thread) =>
+            thread.chat.id === next.id ? { ...thread, chat: next } : thread,
+          ),
+          archivedThreads: bot.archivedThreads.map(inPlace),
+        }
+      : bot,
+  );
+}
+
+/**
+ * Whether `next` can take another place among `threads`, which are listed
+ * newest first, and those of the same time in the chats' order.
+ */
+function movesThread(
+  threads: ReadonlyArray<TaskThreadSummary>,
+  held: TaskChatRow,
+  next: TaskChatRow,
+): boolean {
+  if (next.updatedAt === held.updatedAt) return false;
+  const index = threads.findIndex(({ chat }) => chat.id === next.id);
+  if (index === -1) return false;
+  return threads.some(({ chat }, at) =>
+    at < index
+      ? chat.updatedAt <= next.updatedAt
+      : at > index && chat.updatedAt >= next.updatedAt,
+  );
 }
 
 /** One of a bot's agents, as the Agents tab lists it. */
@@ -776,6 +834,39 @@ function archivedThreadsByBot(
     );
   }
   return byBot;
+}
+
+/**
+ * The threads of the bot `botId` a thread's header path can name, in the
+ * order of `chats`: each the Bots list lists under that bot, a written one
+ * that is not archived or an archived one, whoever started it, and the
+ * thread `threadId` itself. None while the bot is not listed. Where each sits
+ * is the list's own rule (`threadDisplayParents`), so an archived thread,
+ * which the list draws apart, can still be named above a thread it started.
+ */
+export function threadPathCandidates(input: {
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly census: TaskChatCensus;
+  readonly botId: string;
+  readonly threadId: string;
+}): ReadonlyArray<TaskChatRow> {
+  const { census, botId, threadId } = input;
+  const bot = input.chats.find((chat) => chat.id === botId);
+  if (
+    bot === undefined ||
+    bot.archivedAt !== null ||
+    !isSettledBot(classifiableChat(bot), census)
+  ) {
+    return [];
+  }
+  return input.chats.filter((chat) => {
+    if (chat.threadOf !== botId || !hasThreadParent(chat, bot)) return false;
+    if (chat.id === threadId) return true;
+    if (chat.archivedAt !== null) {
+      return settledTaskChatRole(classifiableChat(chat), census) === "thread";
+    }
+    return roleOf(chat, census) === "thread" && threadWritten(chat);
+  });
 }
 
 /** Threads whose bot is not among the task's bots stay out. */

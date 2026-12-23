@@ -27,6 +27,8 @@ import { jsonObjectSchema } from "@traycer/protocol/persistence/chat-sync/json";
 import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
+  canCarryDeferredTrigger,
+  deferredTriggerProposalStampSchema,
 } from "./connector-proposal";
 
 /**
@@ -1549,10 +1551,25 @@ export const toolCallBlockSchemaPreTriggerProposal = lazySchema(() =>
   }),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   toolCallBlockSchemaPreTriggerProposal.extend({
     triggerProposal: triggerProposalStampSchema.optional(),
   }),
+);
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreDeferredTriggerProposal
+    .extend({
+      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+    })
+    .refine(
+      (value) =>
+        value.deferredTriggerProposal === undefined ||
+        (value.status === "completed" &&
+          value.error === null &&
+          canCarryDeferredTrigger(value)),
+      "Expected a standalone deferred trigger proposal",
+    ),
 );
 
 export type ToolCallBlock = z.infer<typeof toolCallBlockSchema>;

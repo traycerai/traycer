@@ -22,7 +22,9 @@ import {
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   isNewSkill,
-  skillDisplaySourceOf,
+  modeOnceAccepted,
+  type NewSkillsMode,
+  skillIsCustomized,
   skillName,
   type SkillInUse,
   type SkillPlace,
@@ -36,6 +38,7 @@ import {
   possessive,
   reviewAllWaitingPrompt,
   reviewSelectedWaitingPrompt,
+  skillModeLabel,
   sourceUpdateName,
   waitingRowKindLabel,
   waitingSkillSummary,
@@ -44,11 +47,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
-import {
-  CUSTOMIZED_MARK,
-  FROZEN,
-  customizedTooltipFor,
-} from "./skill-dialog-words";
+import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
@@ -114,16 +113,22 @@ function pruneSelected(
   return next;
 }
 
+/** An update from the repository `source` that would replace edits made here. */
+interface CustomizedUpdate {
+  readonly row: WaitingRow;
+  readonly source: string;
+}
+
 interface PartitionedRows {
   readonly competing: readonly WaitingRow[];
-  readonly customizedUpdates: readonly WaitingRow[];
+  readonly customizedUpdates: readonly CustomizedUpdate[];
   readonly straightforward: readonly WaitingRow[];
   readonly unambiguous: readonly WaitingRow[];
 }
 
 function partitionWaitingRows(rows: readonly WaitingRow[]): PartitionedRows {
   const competing: WaitingRow[] = [];
-  const customizedUpdates: WaitingRow[] = [];
+  const customizedUpdates: CustomizedUpdate[] = [];
   const straightforward: WaitingRow[] = [];
   const unambiguous: WaitingRow[] = [];
   for (const row of rows) {
@@ -132,8 +137,9 @@ function partitionWaitingRows(rows: readonly WaitingRow[]): PartitionedRows {
       continue;
     }
     unambiguous.push(row);
-    if (row.customized && sourceUpdateName(row.changes[0]) !== null) {
-      customizedUpdates.push(row);
+    const source = sourceUpdateName(row.changes[0]);
+    if (source !== null && skillIsCustomized(row.skill)) {
+      customizedUpdates.push({ row, source });
     } else {
       straightforward.push(row);
     }
@@ -156,12 +162,18 @@ function headerCheckboxState(
   return "indeterminate";
 }
 
-function acceptTargetsFor(rows: readonly WaitingRow[]): SkillBulkSettleInput {
+function acceptTargetsFor(
+  rows: readonly WaitingRow[],
+  newSkillsMode: NewSkillsMode,
+): SkillBulkSettleInput {
   return {
     choice: "accept",
     targets: rows.map((row) => ({
       skill: row.skill,
       change: row.changes[0],
+      mode: isNewSkill(row.skill)
+        ? modeOnceAccepted(row.skill, newSkillsMode)
+        : null,
     })),
   };
 }
@@ -183,7 +195,7 @@ export function NeedsApproval(props: {
   readonly pickKey: string;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
-  readonly newSkillsFrozen: boolean;
+  readonly newSkillsMode: NewSkillsMode;
   readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
@@ -191,7 +203,8 @@ export function NeedsApproval(props: {
   if (props.rows.length === 0) return null;
   const selectableRows = props.rows.filter((row) => row.skill.reviewer);
   const explainsNewSkills =
-    props.newSkillsFrozen && props.rows.some((row) => isNewSkill(row.skill));
+    props.newSkillsMode === "supervised" &&
+    props.rows.some((row) => isNewSkill(row.skill));
   if (selectableRows.length === 0) {
     return (
       <MemberNeedsApproval
@@ -208,6 +221,7 @@ export function NeedsApproval(props: {
       environment={props.environment}
       rows={props.rows}
       selectableRows={selectableRows}
+      newSkillsMode={props.newSkillsMode}
       explainsNewSkills={explainsNewSkills}
       newSkillsDisabled={props.newSkillsDisabled}
       onChangeNewSkills={props.onChangeNewSkills}
@@ -224,8 +238,8 @@ function NeedsApprovalNewSkillsLine(props: {
 }): ReactNode {
   return (
     <p className="px-3 pb-1.5 text-ui-xs text-muted-foreground wrap-anywhere">
-      New skills in {props.environmentName} start {FROZEN}, so new ones wait
-      here.
+      New skills in {props.environmentName} start{" "}
+      {skillModeLabel("supervised", null)}, so new ones wait here.
       {props.reviewer ? (
         <>
           {" "}
@@ -301,6 +315,7 @@ function AdminNeedsApproval(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly selectableRows: readonly WaitingRow[];
+  readonly newSkillsMode: NewSkillsMode;
   readonly explainsNewSkills: boolean;
   readonly newSkillsDisabled: boolean;
   readonly onChangeNewSkills: () => void;
@@ -397,7 +412,7 @@ function AdminNeedsApproval(props: {
       return;
     }
     if (parts.competing.length === 0 && parts.customizedUpdates.length === 0) {
-      runBulk(acceptTargetsFor(selectedRows));
+      runBulk(acceptTargetsFor(selectedRows, props.newSkillsMode));
       return;
     }
     setConfirmState({ kind: "accept", snapshotRows: selectedRows });
@@ -483,7 +498,7 @@ function AdminNeedsApproval(props: {
             });
             runBulk(
               activeConfirm.kind === "accept"
-                ? acceptTargetsFor(targets)
+                ? acceptTargetsFor(targets, props.newSkillsMode)
                 : declineTargetsFor(targets),
             );
           }}
@@ -618,9 +633,7 @@ function NeedsApprovalRow(props: {
   const kindLabel = waitingRowKindLabel(row.skill, row.changes);
   const competing = row.changes.length > 1;
   const reachPlaces = nonEmptyPlaces(row.places);
-  const customizedTooltip = customizedTooltipFor(
-    skillDisplaySourceOf(row.skill),
-  );
+  const { source } = row.skill;
   return (
     <div
       className={cn(
@@ -652,15 +665,15 @@ function NeedsApprovalRow(props: {
         </span>
         <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 @min-[47.5rem]/approval:col-span-1 @min-[47.5rem]/approval:col-start-2 @min-[47.5rem]/approval:row-start-1 @min-[47.5rem]/approval:flex-nowrap">
           <span className="min-w-0 truncate font-medium">{name}</span>
-          {row.customized ? (
+          {source !== null && source.customized ? (
             <TooltipWrapper
-              label={customizedTooltip}
+              label={customizedMark(source, row.skill.mode).tooltip}
               side="top"
               sideOffset={undefined}
               align="center"
             >
               <Badge variant="warning" className="shrink-0">
-                {CUSTOMIZED_MARK.label}
+                {CUSTOMIZED}
               </Badge>
             </TooltipWrapper>
           ) : null}
@@ -716,7 +729,7 @@ interface BulkConfirmSpec {
   readonly primaryLabel: string | null;
   readonly primaryTargets: readonly WaitingRow[];
   readonly competing: readonly WaitingRow[];
-  readonly customizedCallouts: readonly WaitingRow[];
+  readonly customizedCallouts: readonly CustomizedUpdate[];
   readonly summaryLead: string | null;
   readonly summaryRows: readonly WaitingRow[];
 }
@@ -869,21 +882,18 @@ function BulkSettleConfirmDialog(props: {
               body={competingCalloutBody(props.kind, row)}
             />
           ))}
-          {spec.customizedCallouts.map((row) => {
-            const source = sourceUpdateName(row.changes[0]) ?? "Traycer";
-            return (
-              <WarningCallout
-                key={row.skill.skillId}
-                name={skillName(row.skill)}
-                badge={CUSTOMIZED_MARK.label}
-                body={
-                  props.personal
-                    ? `Accepting replaces your edits with ${possessive(source)} version.`
-                    : `Accepting replaces your team's edits with ${possessive(source)} version.`
-                }
-              />
-            );
-          })}
+          {spec.customizedCallouts.map(({ row, source }) => (
+            <WarningCallout
+              key={row.skill.skillId}
+              name={skillName(row.skill)}
+              badge={CUSTOMIZED}
+              body={
+                props.personal
+                  ? `Accepting replaces your edits with ${possessive(source)} version.`
+                  : `Accepting replaces your team's edits with ${possessive(source)} version.`
+              }
+            />
+          ))}
           {spec.summaryLead === null ? null : (
             <p className="text-ui-sm text-muted-foreground">
               {spec.summaryLead}{" "}

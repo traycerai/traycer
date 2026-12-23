@@ -19,6 +19,7 @@ import {
 import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxEgressEvent } from "@traycer/protocol/host/sandbox-egress";
+import type { SandboxPolicyObservation } from "@/hooks/sandboxes/use-sandbox-egress-events";
 import type {
   SandboxGrant,
   SandboxGrantsSummary,
@@ -87,7 +88,10 @@ const mocks = vi.hoisted(() => ({
   costs: null as UserSandboxCost | null,
   warning: { kind: "none" } as SandboxRunwayWarning,
   /** What `useSandboxEgressEvents` returns; the hook spy records its argument. */
-  egressEvents: [] as readonly SandboxEgressEvent[],
+  egressEvents: {
+    events: [] as readonly SandboxEgressEvent[],
+    applied: null as SandboxPolicyObservation | null,
+  },
   useEgressEvents: vi.fn<(hostId: string | null) => void>(),
   /** What `useHostSupportsMethod` answers for every method. */
   supportsMethod: false,
@@ -100,7 +104,13 @@ const mocks = vi.hoisted(() => ({
   grantsError: false,
   grantsFetchStatus: "idle" as "idle" | "paused" | "fetching",
   grantsFetching: false,
-  grantsRefetch: vi.fn<() => void>(),
+  grantsSuccess: false,
+  grantsRefetch: vi.fn<
+    () => Promise<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>
+  >(),
   useGrants:
     vi.fn<(environmentId: string | null, hostId: string | null) => void>(),
   openEnvironmentPage:
@@ -155,6 +165,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
       isError: mocks.grantsError,
       fetchStatus: mocks.grantsFetchStatus,
       isFetching: mocks.grantsFetching,
+      isSuccess: mocks.grantsSuccess,
+      isEnabled: true,
       refetch: mocks.grantsRefetch,
     };
   },
@@ -239,8 +251,8 @@ function expectGithubLines(lines: readonly string[]): void {
   ).toEqual(lines);
 }
 
-function renderCard(sandbox: HostScopeSandbox): void {
-  renderCardOnHost(sandbox, null, "online");
+function renderCard(sandbox: HostScopeSandbox): () => void {
+  return renderCardOnHost(sandbox, null, "online");
 }
 
 function renderCardDestroyed(
@@ -254,11 +266,11 @@ function renderCardOnHost(
   sandbox: HostScopeSandbox,
   onDestroyed: (() => void) | null,
   hostState: HostHealthState,
-): void {
+): () => void {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <SandboxHeaderActions
         hostName="Host name"
@@ -274,8 +286,10 @@ function renderCardOnHost(
       {sandbox.summary === null ? null : (
         <HostOverviewSecretsTab hostState={hostState} sandbox={sandbox} />
       )}
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
 }
 
 function renderSandboxHeaderActions(
@@ -381,14 +395,19 @@ beforeEach(() => {
   mocks.catalogue = null;
   mocks.costs = null;
   mocks.warning = { kind: "none" };
-  mocks.egressEvents = [];
+  mocks.egressEvents = {
+    events: [],
+    applied: null,
+  };
   mocks.supportsMethod = false;
   mocks.repairPending = false;
   mocks.grantsData = undefined;
   mocks.grantsError = false;
   mocks.grantsFetchStatus = "idle";
   mocks.grantsFetching = false;
-  mocks.grantsRefetch.mockClear();
+  mocks.grantsSuccess = false;
+  mocks.grantsRefetch.mockReset();
+  mocks.grantsRefetch.mockResolvedValue({ data: undefined, isSuccess: false });
   mocks.openEnvironmentPage.mockClear();
   mocks.useGrants.mockClear();
   mocks.useEgressEvents.mockClear();
@@ -540,7 +559,11 @@ describe("per state", () => {
   it.each([
     [
       "start:firecracker-node-slot-unavailable",
-      "No room to start this sandbox right now. Try again in a few minutes.",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "start:provider-timeout",
@@ -894,6 +917,32 @@ describe("per state", () => {
     expect(
       screen.queryByTestId("sandbox-card-guest-config-failure"),
     ).toBeNull();
+  });
+
+  it.each([
+    [{ lowDiskFreeMb: 3072 }, "3 GB"],
+    [{ lowDiskFreeMb: 450 }, "450 MB"],
+  ])("warns of an almost full disk: %o", (overrides, left) => {
+    renderCard(sandboxOf("suspended", false, overrides));
+    expect(screen.getByTestId("sandbox-card-low-disk").textContent).toBe(
+      `This sandbox's disk is almost full: ${left} left.`,
+    );
+  });
+
+  it.each([
+    ["there is room", { lowDiskFreeMb: null }],
+    ["the server doesn't say", {}],
+    [
+      "the disk is full",
+      {
+        lowDiskFreeMb: 0,
+        guestConfigured: false,
+        guestConfigFailureReason: "disk-full",
+      },
+    ],
+  ])("shows no almost-full warning when %s", (_when, overrides) => {
+    renderCard(sandboxOf("awake", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
   });
 
   // The day the notice names is pinned where it is formatted, against both
@@ -1662,7 +1711,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -1678,7 +1727,7 @@ describe("verbs", () => {
 
     expect(
       await screen.findByText(
-        /No room to start this sandbox right now\. Try again in a few minutes\./,
+        /No room to start this sandbox right now\. Its files are safe\./,
       ),
     ).toBeTruthy();
   });
@@ -2249,7 +2298,10 @@ describe("inline secrets readiness", () => {
 });
 
 describe("secrets section", () => {
-  function untrustedRefusalEvent(): SandboxEgressEvent {
+  function untrustedRefusalEvent(): Extract<
+    SandboxEgressEvent,
+    { kind: "egress.refused" }
+  > {
     return {
       kind: "egress.refused",
       id: "ev-refused",
@@ -2304,7 +2356,10 @@ describe("secrets section", () => {
 
   it("shows a refused network event inline", () => {
     mocks.grantsData = { version: 3, grants: [], github: null };
-    mocks.egressEvents = [untrustedRefusalEvent()];
+    mocks.egressEvents = {
+      events: [untrustedRefusalEvent()],
+      applied: null,
+    };
 
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
@@ -2317,6 +2372,22 @@ describe("secrets section", () => {
     const item = screen.getByTestId("sandbox-card-egress-event");
     expect(item.getAttribute("data-tone")).toBe("refused");
     expect(item.textContent).toContain("reported by the sandbox");
+  });
+
+  it("shows an allowed connection without a warning", () => {
+    mocks.egressEvents = {
+      events: [{ ...untrustedRefusalEvent(), code: "egress_unlisted" }],
+      applied: null,
+    };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const item = screen.getByTestId("sandbox-card-egress-event");
+    expect(item.className).not.toContain("warning");
+    expect(item.textContent).toContain("Not on your allowed list");
+    expect(item.textContent).toContain(
+      "A connection to db.internal was allowed.",
+    );
   });
 
   it("subscribes to the egress events of the summary's host while awake", () => {
@@ -2570,7 +2641,7 @@ describe("egress events without refusals", () => {
       "Connection held while waking",
     ],
   ] as const)("shows inline events for a %s list", (_name, event, headline) => {
-    mocks.egressEvents = [event];
+    mocks.egressEvents = { events: [event], applied: null };
 
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
@@ -2678,6 +2749,74 @@ describe("inline secrets and network", () => {
       configurationId: "personal",
       pageId: "secrets",
     });
+  });
+
+  it("waits for a fresh grants read after observation and recovers on a later matching read", async () => {
+    const target = {
+      policyRevision: 12,
+      bindingGeneration: 4,
+      sharingGeneration: 8,
+      registrationGen: 3,
+    };
+    const freshTarget = { ...target };
+    const summary = { ...grantsOf([]), policyTarget: target };
+    const pendingInitial = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    const pendingCheck = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    mocks.grantsData = undefined;
+    mocks.grantsFetchStatus = "fetching";
+    mocks.grantsFetching = true;
+    mocks.grantsRefetch
+      .mockImplementationOnce(() => pendingInitial.promise)
+      .mockImplementationOnce(() => pendingCheck.promise);
+    mocks.egressEvents = {
+      events: [],
+      applied: { ...target, isFresh: () => true, remainingMs: () => 90_000 },
+    };
+    const rerender = renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+    expect(mocks.grantsRefetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mocks.grantsData = summary;
+      mocks.grantsFetchStatus = "idle";
+      mocks.grantsFetching = false;
+      mocks.grantsSuccess = true;
+      pendingInitial.resolve({ data: summary, isSuccess: true });
+      await pendingInitial.promise;
+      rerender();
+    });
+    await waitFor(() => expect(mocks.grantsRefetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    await act(async () => {
+      mocks.grantsError = true;
+      mocks.grantsSuccess = false;
+      pendingCheck.resolve({ data: summary, isSuccess: false });
+      await pendingCheck.promise;
+      rerender();
+    });
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    // A successful focus read can first lack the mirror's target.
+    mocks.grantsError = false;
+    mocks.grantsSuccess = true;
+    mocks.grantsData = grantsOf([]);
+    rerender();
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    mocks.grantsData = { ...summary, policyTarget: freshTarget };
+    rerender();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Network policy · Last confirmed revision 12"),
+      ).toBeTruthy(),
+    );
   });
 
   it("shows failed routes inline and keeps Manage available", () => {
@@ -3006,30 +3145,33 @@ describe("inline secrets and network", () => {
 
   it("joins a known route address for an inline event beside a refusal", () => {
     mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
-    mocks.egressEvents = [
-      {
-        kind: "egress.teardown",
-        id: "ev-closed",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "gateway",
-        untrusted: false,
-        route: "route-1",
-        reason: "secret_rotated",
-      },
-      {
-        kind: "egress.refused",
-        id: "ev-refused",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "reporter",
-        untrusted: true,
-        code: "grant_missing",
-        route: null,
-        host: "db.internal",
-        protocol: "postgres",
-        secret: "PROD_DB",
-        howToRequest: null,
-      },
-    ];
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.teardown",
+          id: "ev-closed",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "gateway",
+          untrusted: false,
+          route: "route-1",
+          reason: "secret_rotated",
+        },
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
     renderCard(sandboxOf("awake", false, { phase: "ready" }));
 
     expect(
@@ -3342,21 +3484,24 @@ describe("Overview Costs and Secrets tabs", () => {
       ],
       github: null,
     };
-    mocks.egressEvents = [
-      {
-        kind: "egress.refused",
-        id: "ev-refused",
-        at: new Date(2026, 9, 1, 12).getTime(),
-        emitter: "reporter",
-        untrusted: true,
-        code: "grant_missing",
-        route: null,
-        host: "db.internal",
-        protocol: "postgres",
-        secret: "PROD_DB",
-        howToRequest: null,
-      },
-    ];
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
     const sandbox = sandboxOf("awake", false, {
       phase: "ready",
       routes: [{ route: "route-1", state: "ready", code: null }],

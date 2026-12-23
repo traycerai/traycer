@@ -11,6 +11,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { caretAwareness } from "./awareness/cursor-text-position";
 import type { CollabUser } from "./awareness/derive-collab-user";
 import {
   artifactCollaborationRebindKey,
@@ -105,7 +106,8 @@ export function prepareGuardedCollaborationTransaction(
   };
   associate(candidate, transaction.doc);
   const sync: unknown = ySyncPlugin(binding.fragment, { mapping });
-  const cursor: unknown = yCursorPlugin(binding.awareness, {
+  const caret = caretAwareness(binding.awareness, binding.fragment);
+  const cursor: unknown = yCursorPlugin(caret, {
     cursorBuilder: (value: Record<string, unknown>) =>
       CollaborationCaret.options.render(value),
     selectionBuilder: (value: Record<string, unknown>) =>
@@ -125,6 +127,7 @@ export function prepareGuardedCollaborationTransaction(
     cursor,
     awareness: createArtifactCaretAwarenessPlugin(
       binding.awareness,
+      binding.fragment,
       user,
       editor.storage.collaborationCaret,
     ),

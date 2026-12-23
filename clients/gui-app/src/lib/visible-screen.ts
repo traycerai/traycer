@@ -53,6 +53,7 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   simulator: "simulator",
   "comm-graph": "graph",
   blank: "task",
+  dashboard: "other",
   "deleted-artifacts": "other",
   "agent-conversation": "other",
   "chat-draft": "other",

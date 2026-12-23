@@ -8,8 +8,11 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { cn } from "@/lib/utils";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
@@ -53,6 +56,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useChatOriginalComputerRetry } from "./use-chat-original-computer-retry";
+import { useChatRefusalUnsettled } from "./use-reopen-refused-chat";
 
 // The chat tile's body before it has a transcript. Kept separate from
 // chat-tile.tsx so Fast Refresh stays intact: components only here. The arms
@@ -232,6 +236,7 @@ function useChatPreContentInput(
   const hostEntry = useHostDirectoryEntry(servingHostId);
   const ended = useEndedSandboxHost(servingHostId);
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
+  const refusalUnsettled = useChatRefusalUnsettled(session?.fatalClose ?? null);
   const retries = session?.retries ?? null;
   const waitBeganAt =
     frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries);
@@ -254,8 +259,11 @@ function useChatPreContentInput(
       session === null
         ? null
         : {
-            fatalClose: session.fatalClose,
-            connectionStatus: session.connectionStatus,
+            // The refused chat opens again by itself: still a wait.
+            fatalClose: refusalUnsettled ? null : session.fatalClose,
+            connectionStatus: refusalUnsettled
+              ? "reconnecting"
+              : session.connectionStatus,
             retries,
             attemptsThisWait:
               frame.wait === null
@@ -484,6 +492,7 @@ function ChatTilePreContentActions(props: {
         <ChatOriginalComputerRetryButton
           key={props.originalComputerRetry.hostId}
           action={props.originalComputerRetry}
+          label="Retry original computer"
           row={false}
         />
       )}
@@ -498,10 +507,12 @@ function ChatTilePreContentActions(props: {
   );
 }
 
-function ChatOriginalComputerRetryButton(props: {
+export function ChatOriginalComputerRetryButton(props: {
   readonly action: ChatOriginalComputerRetry;
+  readonly label: string;
   readonly row: boolean;
 }): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   const action = useChatOriginalComputerRetry(props.action);
   if (action === null) return null;
   const { retry, pending } = action;
@@ -521,11 +532,22 @@ function ChatOriginalComputerRetryButton(props: {
           variant={undefined}
         />
       ) : null}
-      Retry original computer
+      {props.label}
     </Button>
   );
   return props.row ? (
-    <div className="flex shrink-0 justify-end px-3 py-1">{button}</div>
+    <div
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex shrink-0 items-center gap-3 py-1.5",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
+    >
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      {button}
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+    </div>
   ) : (
     button
   );
@@ -539,6 +561,7 @@ export function ChatOriginalComputerRetryRow(props: {
     <ChatOriginalComputerRetryButton
       key={props.action.hostId}
       action={props.action}
+      label="Retry"
       row
     />
   );

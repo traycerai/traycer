@@ -78,7 +78,7 @@ async function prepareLateKeyHandoff(
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
@@ -111,7 +111,7 @@ async function expectPlacedOnce(rig: ReleaseRig, line: string): Promise<void> {
   ).toEqual([]);
 }
 
-async function expectUnansweredBranches(
+async function expectUnansweredWordsOnce(
   rig: FocusRig,
   suffixes: readonly string[],
 ): Promise<void> {
@@ -119,16 +119,8 @@ async function expectUnansweredBranches(
     await rig.servers.drive();
     const lines = rig.text();
     const snapshot = rig.servers.snapshot();
-    expect(lines).toHaveLength(2);
-    expect(
-      lines.some(
-        (line) =>
-          line.includes("published words vn2a vn2b") && !line.includes("vn2c"),
-      ),
-    ).toBe(true);
-    expect(
-      lines.some((line) => suffixes.every((suffix) => line.includes(suffix))),
-    ).toBe(true);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("published words vn2a vn2b");
     const allText = lines.join(" ");
     for (const suffix of suffixes) {
       expect(allText.split(suffix)).toHaveLength(2);
@@ -314,7 +306,7 @@ it("late C stays dirty until the returned computer covers position 73", async ()
     name: "late-key-second-answer",
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   rig.otherWindowTypesOnPool("vn2a");
   const lagging = rig.poolSavedUpdate();
@@ -371,7 +363,7 @@ it("keeps grouped unanswered keys through a second move before the first answer"
     name: "grouped-keys-two-moves",
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   rig.otherWindowTypesOnPool("vn2a");
   await rig.type(edits.append(0, "vn2b"));
@@ -441,9 +433,13 @@ it.each([
       name: "real-editor-late-tail-after-prepare",
       paragraphs: ["published words"],
       staysOnComputer: false,
-      minors: { pool: 5, computer: 5 },
+      minors: { pool: 7, computer: 7 },
     });
     const servers = rig.servers;
+    const expectWordsOnce = (suffixes: readonly string[]): Promise<void> =>
+      answerAll
+        ? rig.reaches([`published words vn2a vn2b ${suffixes.join(" ")}`])
+        : expectUnansweredWordsOnce(rig, suffixes);
     servers.otherWindowTypesOnPool("vn2a");
     const lagging = servers.poolSavedUpdate();
     await rig.clickInto(0, rig.text()[0]?.length ?? 0);
@@ -454,6 +450,7 @@ it.each([
       inFlight: !answerAll,
       owed: !answerAll,
     });
+    if (!answerAll) servers.serversRecordWhatArrived("answered");
     await servers.poolLeaves();
     const prepare = holdNextPrepareResult();
     await servers.computerSeeds({
@@ -488,20 +485,12 @@ it.each([
       prepare.release();
     }
     await servers.drive();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d"]);
-    } else {
-      await expectUnansweredBranches(rig, ["vn2c", "vn2d"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d"]);
     expect(rig.editorRoot()).toBe(root);
     expect(servers.snapshot().computerWrites).toBe(1);
     await rig.typeKeys(" vn2e");
     await servers.send();
-    if (answerAll) {
-      await rig.reaches(["published words vn2a vn2b vn2c vn2d vn2e"]);
-    } else {
-      await expectUnansweredBranches(rig, ["vn2c", "vn2d", "vn2e"]);
-    }
+    await expectWordsOnce(["vn2c", "vn2d", "vn2e"]);
     expect(rig.editorRoot()).toBe(root);
   },
   20_000,
@@ -515,7 +504,7 @@ async function openHeldSuccessor(
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   await rig.clickInto(0, "published words".length);
   await rig.typeKeys(" vn3a");
@@ -593,7 +582,7 @@ it("keeps the editor writable when the pool seals during a pending return", asyn
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   await rig.clickInto(0, "published words".length);
   const root = rig.editorRoot();
@@ -646,7 +635,7 @@ it("stops the editor when access is revoked during a pending return", async () =
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   await rig.clickInto(0, "published words".length);
   await rig.servers.beginComputerReturn();
@@ -669,7 +658,7 @@ it("keeps an already read-only editor read-only when a return starts", async () 
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   await rig.servers.sealPool();
   expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false");
@@ -690,7 +679,7 @@ it("honors the pool's read-only state when the pending return is abandoned", asy
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   const source = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
   assertTestFixture(source, "expected the pool source");
@@ -716,7 +705,7 @@ it("shows a served read-only successor as read-only", async () => {
     name,
     paragraphs: ["published words"],
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   const registry = __getOpenEpicRegistryForTests();
   const source = registry.peek(`epic-${name}`);

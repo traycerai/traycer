@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -13,7 +13,6 @@ import {
   useMergedNotificationUnreadCount,
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   const actual =
@@ -53,8 +52,8 @@ const APPLY_FAILED_PAYLOAD = {
 const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
-  entry: HostNotificationsCloudFeedRowV112["entry"],
-): HostNotificationsCloudFeedRowV112 {
+  entry: HostNotificationsCloudFeedRowV113["entry"],
+): HostNotificationsCloudFeedRowV113 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -168,7 +167,6 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
     __resetAppLocalNotificationsStoreForTests();
-    __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     applyHost([], { unreadCount: 0, attentionCount: 0 });
   });

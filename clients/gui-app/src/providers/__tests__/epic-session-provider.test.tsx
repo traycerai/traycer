@@ -332,7 +332,6 @@ import {
   type ArtifactAttachmentScopeValue,
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
-import { readHeldEpicAttachmentBytes } from "@/lib/epic-replica-reads";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 
 /**
@@ -1277,14 +1276,7 @@ describe("<TestEpicSessionTab />", () => {
     const fixture = createEpicSessionFixture();
     const sourceHash = "c".repeat(64);
     const sourceTitle = "A2 source root";
-    const sourceBytes = Uint8Array.from([1, 2, 3]);
     fixture.sourceRoot.getMap("epic").set("title", sourceTitle);
-    fixture.sourceRoot
-      .getMap<Uint8Array>("attachments")
-      .set(sourceHash, sourceBytes);
-    expect(
-      fixture.sourceRoot.getMap<Uint8Array>("attachments").get(sourceHash),
-    ).toEqual(sourceBytes);
     const requests: Array<{
       readonly method: "epic.fetchArtifactAttachment";
       readonly params: {
@@ -1336,25 +1328,13 @@ describe("<TestEpicSessionTab />", () => {
           expect(seenHandles.at(-1)?.store.getState().snapshotLoaded).toBe(
             true,
           );
-          // Positive boundary control: the projected title came from this
-          // fixture's source root, so the attachment absence below is not a
-          // fresh, unrelated replica that never consumed that source.
           expect(seenHandles.at(-1)?.store.getState().epic.title).toBe(
             sourceTitle,
           );
           expect(seenFetchers.length).toBeGreaterThan(0);
         });
-        const handle = seenHandles.at(-1);
         const fetcher = seenFetchers.at(-1);
-        if (handle === undefined || fetcher === undefined) {
-          throw new Error("expected a loaded lane handle and image fetcher");
-        }
-        // The SOURCE root has the bytes, but lane state does not seed that
-        // root map into the worker's local replica.
-        await expect(
-          readHeldEpicAttachmentBytes(handle, sourceHash),
-        ).resolves.toBe(null);
-
+        if (fetcher === undefined) throw new Error("expected an image fetcher");
         const resolved = await fetcher.fetch(
           sourceHash,
           new AbortController().signal,

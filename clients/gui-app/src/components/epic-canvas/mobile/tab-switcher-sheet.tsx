@@ -24,11 +24,9 @@ interface TabSwitcherSheetProps {
 /**
  * The mobile tab switcher as a drag-dismissable drawer, the task's list in every form. {@link TileSwitcherList} is its content.
  *
- * Opened from a tile's own header in the `pane` form; in the `bar` form the
- * task's drawer is the list instead. Only meaningful on phones - it is
- * mounted from `MobileEpicTileView`, which itself renders only under the
- * `useIsMobileViewport()` canvas branch - and self-gates on
- * `useIsMobileViewport()` as defence.
+ * Nothing mounts it: the task's drawer (`MobileTaskPanelDrawer`) is what every
+ * form opens. Only meaningful on phones, so it self-gates on
+ * `useIsMobileViewport()`.
  */
 export function TabSwitcherSheet(props: TabSwitcherSheetProps) {
   const { epicId, tabId, open, onOpenChange, target } = props;

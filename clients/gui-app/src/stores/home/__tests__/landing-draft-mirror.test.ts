@@ -417,6 +417,11 @@ describe("landing draft host-mirror bookkeeping", () => {
     useTabRecoveryHistory.setState({ entries: [], ready: true });
     resetLandingDraftRetirementsForTests();
     resetDraftMirrorCoordinatorForTests();
+    useAuthStore.setState({
+      status: "signed-out",
+      contextMetadata: null,
+      profile: null,
+    });
   });
 
   it("keeps same-line Claude intent across a frozen settings echo", async () => {

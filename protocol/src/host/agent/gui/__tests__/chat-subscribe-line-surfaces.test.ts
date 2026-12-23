@@ -136,9 +136,10 @@ const CLAUDE_PARITY_MINOR = 20;
 // proposal, `1.63` per-subscriber chat role, access verdict and publication,
 // `1.64` the revisioned chat history fact, `1.65` a steer with other
 // settings ending the turn and the active turn's `midTurnSettings`, `1.66`
-// forwards on any port from 1, and `1.67` a Codex chat's goal. Every earlier
+// forwards on any port from 1, `1.67` a Codex chat's goal, `1.68` a waiting
+// trigger card, and `1.69` the delivery's sender. Every earlier
 // threshold still reads `>=` against the live line.
-const LIVE_MINOR = 67;
+const LIVE_MINOR = 69;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -199,6 +200,18 @@ const HELD_RECORDS_CLIENT_NEEDLES = ['"held":'];
 // no client frame names them.
 const CODEX_GOAL_MINOR = 67;
 const CODEX_GOAL_NEEDLES = ['"codexGoal":', '"codexGoalChanged"'];
+// `1.68`: a waiting-trigger card. Server frames carry `deferredTriggerProposal`,
+// `waitingTriggerStatus` and the dismiss ack; client frames carry the two requests.
+const DEFERRED_TRIGGER_MINOR = 68;
+const DEFERRED_TRIGGER_SERVER_NEEDLES = [
+  '"deferredTriggerProposal":',
+  '"waitingTriggerStatus"',
+  '"dismissWaitingTrigger"',
+];
+const DEFERRED_TRIGGER_CLIENT_NEEDLES = [
+  '"resolveWaitingTriggers"',
+  '"dismissWaitingTrigger"',
+];
 // `1.26`: the task check-in surface - the queue item's discriminant. The item
 // is content-free (it carries no key of its own beside the shared queue-item
 // fields), so the discriminant is its one needle.
@@ -473,7 +486,7 @@ function actionAckPropertyNames(serverFrameSchema: z.ZodType): string[] {
 }
 
 describe("chat.subscribe line surfaces", () => {
-  it("covers chat.subscribe@1.0 through @1.67 (a line added later cannot drop out)", () => {
+  it("covers chat.subscribe@1.0 through @1.69 (a line added later cannot drop out)", () => {
     // RESTATED on purpose: this is the change-detector for the line SET, so a
     // derived list would assert the registry against itself. When a new minor
     // lands, extending this by hand is the acknowledgement.
@@ -481,7 +494,7 @@ describe("chat.subscribe line surfaces", () => {
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
       21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
       39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-      57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+      57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69,
     ]);
     expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
   });
@@ -762,6 +775,23 @@ describe("chat.subscribe line surfaces", () => {
         expect(
           CODEX_GOAL_NEEDLES.filter((needle) => text.includes(needle)),
         ).toEqual([]);
+      });
+
+      const carriesDeferredTrigger = minor >= DEFERRED_TRIGGER_MINOR;
+
+      it(`frames ${carriesDeferredTrigger ? "carry" : "hold back"} the waiting-trigger card`, () => {
+        const found = (needles: string[], schema: z.ZodType) =>
+          needles.filter((needle) => schemaText(schema).includes(needle));
+        expect(
+          found(DEFERRED_TRIGGER_SERVER_NEEDLES, contract.serverFrameSchema),
+        ).toEqual(
+          carriesDeferredTrigger ? DEFERRED_TRIGGER_SERVER_NEEDLES : [],
+        );
+        expect(
+          found(DEFERRED_TRIGGER_CLIENT_NEEDLES, contract.clientFrameSchema),
+        ).toEqual(
+          carriesDeferredTrigger ? DEFERRED_TRIGGER_CLIENT_NEEDLES : [],
+        );
       });
 
       const carriesTaskCheckin = minor >= TASK_CHECKIN_MINOR;

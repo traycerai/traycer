@@ -1,3 +1,4 @@
+import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
@@ -40,7 +41,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 9;
+export const BOTS_VIEW_RULE_VERSION = 10;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 type SandboxCardSource = Pick<
@@ -67,7 +68,7 @@ export function focusedSandboxCard(
   if (
     (call.sandbox ?? null) === null ||
     (call.artifact ?? null) !== null ||
-    call.personReaction !== undefined ||
+    personReactionOf(call) !== null ||
     call.toolName === "image_generation" ||
     (call.feedbackDraft ?? null) !== null ||
     (call.mcpApp ?? null) !== null

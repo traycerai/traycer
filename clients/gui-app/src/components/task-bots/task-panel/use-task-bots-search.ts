@@ -16,7 +16,6 @@ import type {
   ChatSearchPageError,
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TaskBotSummary } from "./task-bots-model";
@@ -26,15 +25,17 @@ import {
   type TaskSearchMessageSource,
   type TaskSearchResults,
 } from "./task-bots-search-model";
-import { useOpenTaskChatRows } from "./use-task-bots";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
-import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
+import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
 
 /** The message half of the search: the one answer the panel asks for. */
 export type TaskBotsMessageSearch =
   | { readonly kind: "absent" }
   | { readonly kind: "computer-needed" }
-  | { readonly kind: "loading" }
+  | { readonly kind: "loading"; readonly failing: boolean }
   | { readonly kind: "error"; readonly message: string }
   | {
       readonly kind: "ready";
@@ -110,12 +111,14 @@ export function useTaskBotsSearch(input: {
     scope,
     tiers: conversation.tiers,
     roleFilter: conversation.roleFilter,
+    // Titles are matched here, over what the panel lists.
+    lists: "messages",
   });
   const chats = useOpenTaskChatRows();
-  const artifacts = useEpicStore((state) => state.artifacts);
-  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
-  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  const { artifacts, deletedArtifacts, uncheckedChatIds } =
+    useOpenTaskHoldings();
   const teammates = use(TeammateTaskBotsContext);
+  const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const ownMatches = readyMatches(ownWords.status);
   // What the task holds, read once for every keystroke over it.
   const index = useMemo(
@@ -126,6 +129,7 @@ export function useTaskBotsSearch(input: {
         uncheckedChatIds,
         bots,
         teammates,
+        threadsOfOwnBots,
         showArchived,
       }),
     [
@@ -135,6 +139,7 @@ export function useTaskBotsSearch(input: {
       deletedArtifacts,
       showArchived,
       teammates,
+      threadsOfOwnBots,
       uncheckedChatIds,
     ],
   );
@@ -162,7 +167,7 @@ export function useTaskBotsSearch(input: {
 function readyMatches(
   status: ChatSearchMessageHitsStatus,
 ): ReadonlyArray<ChatSearchMessageMatch> {
-  return status.kind === "ready" ? status.messages : NO_MESSAGES;
+  return status.kind === "ready" ? status.results.messageMatches : NO_MESSAGES;
 }
 
 function expansionBaseOf(
@@ -181,12 +186,16 @@ function messageSearchOf(
     case "loading":
     case "absent":
       return status;
-    case "ready":
+    case "ready": {
+      const { loadMoreError, results, showMoreMessages } = status;
+      const cursor = results.messageNextCursor;
       return {
         kind: "ready",
-        showMore: status.showMore,
+        showMore: cursor === null ? null : () => showMoreMessages(cursor),
         loadingMore: status.loadingMore,
-        loadMoreError: status.loadMoreError,
+        loadMoreError:
+          loadMoreError?.section === "messages" ? loadMoreError : null,
       };
+    }
   }
 }

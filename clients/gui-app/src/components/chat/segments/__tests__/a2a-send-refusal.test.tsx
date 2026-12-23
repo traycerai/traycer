@@ -52,7 +52,10 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
-  useRegisteredEpicLiveAgents: () => [],
+  // One entry for each ref asked, as the real selector answers.
+  useRegisteredEpicLiveAgents: (refs: ReadonlyArray<unknown>) =>
+    refs.map(() => null),
+  useRegisteredEpicSessionHostId: () => null,
   useEpicAgentReference: (referenceId: string) => {
     if (referenceId === "agent-receiver-1") {
       return {
@@ -218,7 +221,6 @@ function renderSend(error: string, variant: "card" | "row"): void {
         artifact={null}
         mcpApp={null}
         feedbackDraft={null}
-        sandbox={null}
         skillChange={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}

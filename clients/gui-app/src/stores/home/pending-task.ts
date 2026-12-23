@@ -46,7 +46,6 @@ export interface TaskLaunch extends TaskLaunchIds {
  * (`reserved`), then until its tab's own route is showing (`adopted`).
  */
 export interface TaskReservation extends TaskLaunchIds {
-  readonly detailedView: boolean;
   readonly draftId: string;
   readonly hostId: string;
   readonly userId: string | null;
@@ -104,7 +103,6 @@ export interface TaskReservationStores {
 
 /** What a press reserves: the destination and its first message's record. */
 export interface TaskBeginInput {
-  readonly detailedView: boolean;
   /** The draft's document, as the attempt will carry it. */
   readonly content: JsonContent;
   readonly hostId: string;
@@ -203,16 +201,6 @@ export function taskReservationsSnapshot(): ReadonlyMap<
   TaskReservation
 > {
   return taskReservations.getState();
-}
-
-/** The draft's choice applies before dispatch can save the chat's own view. */
-export function useReservedChatDetailedView(chatId: string): boolean | null {
-  return useStore(taskReservations, (reservations) => {
-    for (const task of reservations.values()) {
-      if (task.chatId === chatId) return task.detailedView;
-    }
-    return null;
-  });
 }
 
 /** The Send that opened `tabId`, until its tab's own route shows it. */
@@ -339,7 +327,6 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
-  readonly detailedView: boolean;
   readonly tab: EpicViewTab;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
@@ -419,7 +406,6 @@ export class PendingTask {
   ): TaskReservation {
     return {
       ...reservation.ids,
-      detailedView: reservation.detailedView,
       draftId: this.draftId,
       hostId: reservation.hostId,
       userId: reservation.userId,
@@ -448,6 +434,14 @@ export class PendingTask {
     return () => {
       if (this.retryPress === retry) this.retryPress = null;
     };
+  }
+
+  settleOpening(epicId: string, unsent: JsonContent[]): void {
+    if (this.issued?.ids.epicId === epicId) {
+      this.issued = null;
+      this.dismiss();
+    }
+    if (unsent.length > 0) this.restoreText(unsent);
   }
 
   retry(): void {
@@ -494,7 +488,6 @@ export class PendingTask {
     this.shown = true;
     this.hold({
       ids,
-      detailedView: input.detailedView,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
@@ -673,7 +666,12 @@ export class PendingTask {
     this.view.setState({ deliveryError: step.message });
   }
 
-  refused(attempt: DraftSubmissionAttempt, kind: string): void {
+  /** `message` is the host's own refusal, where it gave one. */
+  refused(
+    attempt: DraftSubmissionAttempt,
+    kind: string,
+    message: string | null,
+  ): void {
     if (this.attempt !== attempt) return;
     if (kind === "mismatch") {
       // These IDs belong to the original. Return follow-ups without making
@@ -687,6 +685,7 @@ export class PendingTask {
     this.madeNothing(attempt);
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
+    else if (message !== null) this.view.setState({ deliveryError: message });
   }
 
   finish(attempt: DraftSubmissionAttempt): void {

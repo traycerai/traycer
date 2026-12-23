@@ -1,3 +1,6 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import {
   mountTestSelectionAuthority,
@@ -110,7 +113,10 @@ const DIRTY_CONTENT: JsonContent = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "dirty" }] }],
 };
 
-const NEW_CHAT_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.newConversationDraft);
+const NEW_CHAT_DRAFT_STORAGE_KEY = recordMapStorageKey(
+  recordMapStorageKey(persistKey(STORE_KEYS.newConversationDraft), "user-1"),
+  JSON.stringify(["draftPatchesByEpicId", stampDraftKey("user-1", "epic-1")]),
+);
 
 const STAGING_KEY = newConversationModalStagingKey("host-a", "epic-1", null);
 const STAGING_KEY_ID = worktreeStagingKeyString(STAGING_KEY);
@@ -942,7 +948,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
   const actual =
@@ -1308,6 +1313,8 @@ function draftSurvived(): boolean {
     useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
   return patch?.content !== undefined && patch.content !== null;
 }
+
+beforeEach(installDraftStorageLock);
 
 beforeEach(() => {
   poolHostBinding = null;
@@ -1774,6 +1781,15 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   });
 
   it("rehydrates text and workspace under the pool and keeps both on computer return", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const folder: WorkspaceFolderInfo = {
       path: "/repo",
       name: "repo",
@@ -1810,6 +1826,17 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
     window.localStorage.setItem(NEW_CHAT_DRAFT_STORAGE_KEY, persistedBytes);
     vi.resetModules();
+    const { useAuthStore: freshAuthStore } =
+      await import("@/stores/auth/auth-store");
+    freshAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+      profile: {
+        userId: "user-1",
+        userName: "user-1",
+        email: "user-1@example.test",
+      },
+    });
     const freshNewChatStoreModule =
       await import("@/stores/epics/new-conversation-modal-store");
     expect(freshNewChatStoreModule.useNewConversationModalStore).not.toBe(
@@ -2128,6 +2155,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       status: "signed-in",
       contextMetadata: { userId: "fake-user", username: "fake-user" },
     });
+    useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
     const authority = prepareRealPoolPlacement({
       hosts: [],
       sessionHostId: POOL_HOST_ID,

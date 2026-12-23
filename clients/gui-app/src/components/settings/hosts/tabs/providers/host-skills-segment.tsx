@@ -7,12 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  queryOptions,
-  skipToken,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   HostMethodVersionUnsatisfiedError,
   toHostRpcError,
@@ -29,7 +24,6 @@ import {
   SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
   SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
-import type { EnvironmentBuiltInSkillsListResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
   providerSkillRemovalIdSchema,
@@ -92,7 +86,6 @@ import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated
 import {
   type HostQueryResult,
   useHostMutation,
-  useHostQuery,
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
 import {
@@ -123,16 +116,16 @@ import {
   nativeSkillsListParams,
   providersNativeQueryKeys,
 } from "@/lib/query-keys/providers-native-query-keys";
-import {
-  builtInIdOf,
-  type ListedSkill,
-} from "@/lib/skill-store/skill-store-answers";
 import { cn } from "@/lib/utils";
 import {
   HostOverrideWriteNotice,
   type HostOverrideWriteFailure,
 } from "./host-env-segment";
 import type { HostLiveReadiness } from "./use-host-live-readiness";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 const hostSkillValueSchema = z.strictObject({
   enabled: z.boolean(),
@@ -451,9 +444,8 @@ function useFolderSkillRemoveController(args: {
 }
 
 function EnvSkillHostCard(props: {
-  readonly skill: ListedSkill;
+  readonly skill: SwitchedSkill;
   readonly envEnabled: boolean | null;
-  readonly rowKeys: readonly string[];
   readonly isCloudHost: boolean;
   readonly providerName: string;
   readonly hostDisplayName: string;
@@ -469,8 +461,7 @@ function EnvSkillHostCard(props: {
   readonly onReset: (revision: string) => void;
 }): ReactNode {
   const { skill, isCloudHost, overrideRow, canEdit, pending } = props;
-  const name = skill.inUse?.name ?? skill.builtIn?.name ?? skill.skillId;
-  const description = skill.inUse?.description ?? "";
+  const { name, description } = skill;
   const effectiveEnabled = resolveEffectiveSkillToggle(
     overrideRow,
     props.envEnabled,
@@ -478,14 +469,14 @@ function EnvSkillHostCard(props: {
 
   return (
     <li
-      ref={(node) => props.onRegisterRow(props.rowKeys, node)}
+      ref={(node) => props.onRegisterRow(skill.rowKeys, node)}
       tabIndex={-1}
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
         "flex w-full flex-col gap-2 rounded-lg border border-border/60 px-3 py-2.5",
         overrideRow !== null && "pl-4",
       )}
-      data-testid={`host-skill-card-${skill.skillId}`}
+      data-testid={`host-skill-card-${skill.id}`}
     >
       <div className="flex w-full items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -511,24 +502,52 @@ function EnvSkillHostCard(props: {
         </div>
       </div>
       {overrideRow !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span data-host-override-only-tag="">
-            {props.providerName} on {props.hostDisplayName} only
-          </span>
-          {canEdit && isCloudHost ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => props.onReset(overrideRow.revision)}
-            >
-              Use {props.environmentName}&apos;s value
-            </Button>
-          ) : null}
-        </div>
+        <EnvSkillOverrideLine
+          skillName={name}
+          hostDisplayName={props.hostDisplayName}
+          environmentName={props.environmentName}
+          enabled={effectiveEnabled}
+          environmentEnabled={props.envEnabled ?? true}
+          canReset={canEdit ? isCloudHost : false}
+          pending={pending}
+          onReset={() => props.onReset(overrideRow.revision)}
+        />
       ) : null}
     </li>
+  );
+}
+
+function EnvSkillOverrideLine(props: {
+  readonly skillName: string;
+  readonly hostDisplayName: string;
+  readonly environmentName: string;
+  readonly enabled: boolean;
+  readonly environmentEnabled: boolean;
+  readonly canReset: boolean;
+  readonly pending: boolean;
+  readonly onReset: () => void;
+}): ReactNode {
+  const fallback = props.environmentEnabled ? "On" : "Off";
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <HostValueSource
+        kind="overridden"
+        environmentName={props.environmentName}
+        className={undefined}
+      />
+      {props.canReset ? (
+        <UseDefaultButton
+          hostName={props.hostDisplayName}
+          environmentName={props.environmentName}
+          settingName={props.skillName}
+          current={{ text: props.enabled ? "On" : "Off", mono: false }}
+          fallback={{ text: fallback, mono: false }}
+          confirmLabel={`Turn ${fallback.toLowerCase()} for ${props.hostDisplayName}`}
+          disabled={props.pending}
+          onConfirm={props.onReset}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -586,9 +605,11 @@ function AddedSkillHostCard(props: {
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <span data-host-override-only-tag="">
-          {props.providerName} on {props.hostDisplayName} only
-        </span>
+        <HostValueSource
+          kind="host-only"
+          environmentName=""
+          className={undefined}
+        />
         {canEdit && isCloudHost ? (
           <Button
             type="button"
@@ -637,7 +658,6 @@ function LocalFolderSkillHostCard(props: {
   readonly skill: ProviderSkill;
   readonly providerId: ProviderId;
   readonly providerName: string;
-  readonly hostDisplayName: string;
   readonly isCloudHost: boolean;
   readonly hostRunsEnvironments: boolean | null;
   readonly removeScopes: readonly ProviderNativeScope[];
@@ -645,7 +665,7 @@ function LocalFolderSkillHostCard(props: {
   readonly removePending: boolean;
   readonly onRequestRemove: (skill: ProviderSkill, isPersonal: boolean) => void;
 }): ReactNode {
-  const { skill, isCloudHost, providerName, hostDisplayName } = props;
+  const { skill, isCloudHost, providerName } = props;
   const { personal, canRemove: canRemoveHere } = useFolderSkillAccess(
     skill,
     props.providerId,
@@ -688,9 +708,11 @@ function LocalFolderSkillHostCard(props: {
       {isCloudHost || canRemoveHere ? (
         <div className="flex flex-wrap items-center gap-2">
           {isCloudHost ? (
-            <span data-host-override-only-tag="">
-              {providerName} on {hostDisplayName} only
-            </span>
+            <HostValueSource
+              kind="host-only"
+              environmentName=""
+              className={undefined}
+            />
           ) : null}
           {canRemoveHere ? (
             <FolderSkillRemoveAction
@@ -852,56 +874,46 @@ function HostSkillAddSection(props: {
   );
 }
 
-// A frozen copy is delivered from the store even when the person's list
-// shows no edited text. Before places were sent a copy applied everywhere.
-function followsWholeEnvironment(skill: ListedSkill): boolean {
-  return (
-    skill.mode !== "frozen" &&
-    skill.inUse === null &&
-    skill.builtIn !== null &&
-    skill.builtIn.places.every(
-      (place) =>
-        place.kind === "environment" || place.kind === "all_environments",
-    )
-  );
+/** A skill the environment has, with its switch for one provider on this host. */
+interface SwitchedSkill {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  /** What names the skill in the switch's key, after the provider. */
+  readonly suffix: string;
+  /** Every key a link may ask for the row by. */
+  readonly rowKeys: readonly string[];
 }
 
-function resolveEnvSkillKeys(
-  skill: ListedSkill,
-  catalog: EnvironmentBuiltInSkillsListResponse | undefined,
-) {
-  const storeSuffix = `store:${skill.skillId}`;
-  const { builtIn, inUse } = skill;
-  const name = inUse?.name ?? builtIn?.name ?? skill.skillId;
-  if (builtIn === null) {
-    return {
-      suffix: storeSuffix,
-      follows: false,
-      rowKeys: [storeSuffix, skill.skillId, name],
-    };
-  }
-
-  // An app rename leaves the copy under its old name, delivered by store ID.
-  // Without a host catalog, keep the offline default for a following copy.
-  const builtInId = builtInIdOf(builtIn);
-  const follows = followsWholeEnvironment(skill);
-  const shipped =
-    follows &&
-    (catalog?.outcome !== "listed" ||
-      catalog.skills.some(
-        (app) => app.id === builtInId && app.name === builtIn.name,
-      ));
-  return {
-    suffix: shipped ? `builtin:${builtIn.name}` : storeSuffix,
-    follows,
-    rowKeys: [
-      storeSuffix,
-      skill.skillId,
-      name,
-      `builtin:${builtInId}`,
-      builtInId,
-    ],
-  };
+/** The environment's skills in use, then Traycer's that are on: a store skill is switched by its id, Traycer's by name. */
+function switchedSkills(
+  list: SkillListAnswer | undefined,
+): readonly SwitchedSkill[] {
+  if (list === undefined || list === null) return [];
+  return [
+    ...list.skills.flatMap(({ skillId, inUse }): SwitchedSkill[] => {
+      if (inUse === null) return [];
+      const suffix = `store:${skillId}`;
+      return [
+        {
+          id: skillId,
+          name: inUse.name,
+          description: inUse.description ?? "",
+          suffix,
+          rowKeys: [suffix, skillId, inUse.name],
+        },
+      ];
+    }),
+    ...list.traycerSkills.flatMap(
+      ({ name, description, off }): SwitchedSkill[] => {
+        if (off !== null) return [];
+        const suffix = `builtin:${name}`;
+        return [
+          { id: name, name, description, suffix, rowKeys: [suffix, name] },
+        ];
+      },
+    ),
+  ];
 }
 
 interface SkillListWriteGate {
@@ -944,9 +956,8 @@ function HostSkillsCombinedList(props: {
   readonly canEdit: boolean;
   readonly pending: boolean;
   readonly envItems: readonly ConfigurationItem[];
-  readonly envSkills: readonly ListedSkill[];
+  readonly envSkills: readonly SwitchedSkill[];
   readonly envGate: SkillListWriteGate;
-  readonly readiness: HostLiveReadiness;
   readonly addedSkills: readonly HostOverrideRow[];
   readonly localFolderSkills: readonly ProviderSkill[];
   readonly toggleOverrideBySuffix: ReadonlyMap<string, HostOverrideRow>;
@@ -966,79 +977,10 @@ function HostSkillsCombinedList(props: {
   ) => void;
 }): ReactNode {
   const { environmentId, hostId, prefix } = props;
-  const client = useQueryClient();
-  const live =
-    environmentId !== null &&
-    props.readiness.liveReadable &&
-    props.envSkills.some(followsWholeEnvironment)
-      ? props.readiness.client
-      : null;
-  const { userId } = useSkillStoreViewer();
-  const method = "environment.builtInSkills.list";
-  const params = { environmentId: environmentId ?? "" };
-  // The host ships one catalog across provider accounts. Going offline
-  // clears the selected account while the same viewer still needs its names.
-  const cacheKeyIdentity = [userId];
-  // A null requester has no host in its key. Observe the original host's
-  // entry across offline remounts without providing any way to dial it.
-  const catalogKey = [
-    ...hostQueryKeys.method<HostRpcRegistry, typeof method>(
-      hostId,
-      method,
-      params,
-    ),
-    ...cacheKeyIdentity,
-  ];
-  const cached = useQuery(
-    queryOptions<EnvironmentBuiltInSkillsListResponse>({
-      queryKey: catalogKey,
-      queryFn: skipToken,
-      subscribed: !props.readiness.liveReadable && environmentId !== null,
-    }),
-  );
-  const shipped = useHostQuery<HostRpcRegistry, typeof method>({
-    client: live,
-    method,
-    params,
-    cacheKeyIdentity,
-    options: { enabled: live !== null },
-  });
-  const catalog = live === null ? cached.data : shipped.data;
-  const subscribe = useQueryEntrySubscribe(catalogKey);
-  const catalogCurrent = (): boolean => {
-    const state =
-      client.getQueryState<EnvironmentBuiltInSkillsListResponse>(catalogKey);
-    if (live === null) return state?.data === catalog;
-    return (
-      state?.status === "success" &&
-      state.fetchStatus === "idle" &&
-      !state.isInvalidated &&
-      catalog?.outcome === "listed" &&
-      state.data === catalog
-    );
-  };
-  const catalogReady = useSyncExternalStore(subscribe, catalogCurrent);
-  const catalogFailed =
-    live !== null &&
-    (shipped.isError ||
-      (shipped.isSuccess && shipped.data.outcome === "not_served"));
   return (
     <ul className="flex w-full flex-col gap-2">
-      {catalogFailed ? (
-        <li>
-          <TeamReadFailed
-            message="Couldn't read this host's built-in skills."
-            onRetry={() => void shipped.refetch()}
-          />
-        </li>
-      ) : null}
       {props.envSkills.map((skill) => {
-        const { suffix, rowKeys, follows } = resolveEnvSkillKeys(
-          skill,
-          catalog,
-        );
-        const canWrite = (): boolean =>
-          props.envGate.current() && (!follows || catalogCurrent());
+        const { suffix } = skill;
         const envToggle = readSkillProviderToggle(
           props.envItems,
           props.providerId,
@@ -1047,24 +989,33 @@ function HostSkillsCombinedList(props: {
         const overrideRow = props.toggleOverrideBySuffix.get(suffix) ?? null;
         return (
           <EnvSkillHostCard
-            key={skill.skillId}
+            key={skill.id}
             skill={skill}
             envEnabled={envToggle.enabled}
-            rowKeys={rowKeys}
             isCloudHost={props.isCloudHost}
             providerName={props.providerName}
             hostDisplayName={props.hostDisplayName}
             environmentName={props.environmentName}
             overrideRow={overrideRow}
             canEdit={props.canEdit}
-            pending={
-              props.pending ||
-              !props.envGate.ready ||
-              (follows && !catalogReady)
-            }
+            pending={props.pending || !props.envGate.ready}
             onRegisterRow={props.onRegisterRow}
             onToggle={(checked) => {
-              if (environmentId === null || !canWrite()) return;
+              if (environmentId === null || !props.envGate.current()) return;
+              // Back at the environment's value, the host follows it again.
+              if (
+                overrideRow !== null &&
+                checked === (envToggle.enabled ?? true)
+              ) {
+                props.onDeleteOverride({
+                  environmentId,
+                  hostId,
+                  kind: "skill_provider_toggle",
+                  key: `${prefix}${suffix}`,
+                  revision: overrideRow.revision,
+                });
+                return;
+              }
               props.onPutOverride({
                 environmentId,
                 hostId,
@@ -1075,7 +1026,7 @@ function HostSkillsCombinedList(props: {
               });
             }}
             onReset={(revision) => {
-              if (environmentId === null || !canWrite()) return;
+              if (environmentId === null || !props.envGate.current()) return;
               props.onDeleteOverride({
                 environmentId,
                 hostId,
@@ -1129,7 +1080,6 @@ function HostSkillsCombinedList(props: {
           skill={skill}
           providerId={props.providerId}
           providerName={props.providerName}
-          hostDisplayName={props.hostDisplayName}
           isCloudHost={props.isCloudHost}
           hostRunsEnvironments={props.hostRunsEnvironments}
           removeScopes={props.removeScopes}
@@ -1211,7 +1161,7 @@ function useHostSkillsFocusEffect(args: {
   readonly prefix: string;
   readonly hostId: string;
   readonly providerId: ProviderId;
-  readonly envSkills: readonly ListedSkill[];
+  readonly envSkills: readonly SwitchedSkill[];
   readonly addedSkills: readonly HostOverrideRow[];
   readonly rowRefs: React.RefObject<Map<string, HTMLLIElement>>;
 }): void {
@@ -1275,7 +1225,7 @@ interface HostSkillsSegmentProps {
 
 /**
  * Full-width combined Host Skills cards:
- * - Environment Skill Store skills (cloud-authoritative, works offline/suspended)
+ * - The environment's skills and Traycer's (cloud-authoritative, works offline/suspended)
  * - Host-added `host_skill` overrides (cloud-authoritative)
  * - Live local provider-folder skills (ONLY when host is online/awake, zero wakes!)
  */
@@ -1478,9 +1428,7 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
     [overrides, prefix],
   );
 
-  const envSkills = (envSkillsQuery.data?.skills ?? []).filter(
-    (skill) => skill.inUse !== null || skill.builtIn !== null,
-  );
+  const envSkills = switchedSkills(envSkillsQuery.data);
 
   useHostSkillsFocusEffect({
     focusKey,
@@ -1587,7 +1535,6 @@ function HostSkillsSegmentBody(props: HostSkillsSegmentProps): ReactNode {
         envItems={envItems}
         envSkills={envSkills}
         envGate={envGate}
-        readiness={readiness}
         addedSkills={addedSkills}
         localFolderSkills={skills}
         toggleOverrideBySuffix={toggleOverrideBySuffix}

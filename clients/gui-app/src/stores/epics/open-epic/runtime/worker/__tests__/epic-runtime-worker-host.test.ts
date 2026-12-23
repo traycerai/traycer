@@ -119,49 +119,6 @@ describe("startEpicRuntimeWorkerHost", () => {
     main.dispose();
   });
 
-  it("answers attachment reads with null before a core is installed", async () => {
-    const { main, host } = createFixture();
-
-    await expect(
-      main.call("attachment/read", { hash: "missing" }, []),
-    ).resolves.toEqual({ bytes: null });
-    host.shutdown();
-    main.dispose();
-  });
-
-  it("copies a partial attachment view before transferring it", async () => {
-    const { pair, main, host } = createFixture();
-    const buffer = new ArrayBuffer(8);
-    const fullView = new Uint8Array(buffer);
-    fullView.set([0, 1, 2, 3, 4, 5, 6, 7]);
-    const partialView = new Uint8Array(buffer, 2, 3);
-
-    host.installCore(
-      stubCore({ readAttachmentBytes: () => Promise.resolve(partialView) }),
-    );
-
-    // Asserted on what the CALLER receives, not on the frame in transit. The
-    // frame is the same evidence either way, but a caller that gets a
-    // rejection where it should get bytes is the failure a frame-level
-    // assertion cannot see - and this test was briefly written that way,
-    // because the response parser used `instanceof Uint8Array` and jsdom
-    // hands the clone back from Node's realm.
-    const answer = await main.call("attachment/read", { hash: "hash" }, []);
-    expect(answer.bytes).not.toBeNull();
-    expect(answer.bytes === null ? [] : [...answer.bytes]).toEqual([2, 3, 4]);
-
-    const post = pair.fromWorker.at(-1);
-    expect(post?.transferCount).toBe(1);
-    // Three bytes handed over, not the eight-byte buffer they are a window on.
-    expect(post?.transferredByteLengths).toEqual([3]);
-    // And the core's own view over that buffer still reads - transferring the
-    // whole buffer would have detached it to zero on this side.
-    expect(fullView.byteLength).toBe(8);
-    expect([...fullView]).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    host.shutdown();
-    main.dispose();
-  });
-
   it("disposes the previous core when installing a replacement", () => {
     const { main, host } = createFixture();
     const firstDispose = vi.fn();

@@ -25,6 +25,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   configurationShellValueSchema,
   configurationTextValueSchema,
+  configurationVariableValueSchema,
 } from "@/hooks/environment/team/configuration-item-values";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -46,7 +47,6 @@ import {
   HostSaveAndNextArrivalFocus,
   HostSaveFeedbackConsumer,
   HostSavedOnBadge,
-  type HostOverrideDraft,
   type HostOverrideDrafts,
   type HostOverrideWriteFailure,
   type HostSaveQueueFeedback,
@@ -61,6 +61,10 @@ import {
   useHostFormScope,
   writeLocksScope,
 } from "./providers/use-host-form-scope";
+import {
+  HostValueSource,
+  UseDefaultButton,
+} from "@/components/settings/environment/host-value-source";
 
 const SHELL_FOCUS_KEY = "control:shell";
 const SHELL_FIELD: SaveAndNextField = {
@@ -108,9 +112,24 @@ function readTextValue(value: unknown): string {
   return parsed.success ? parsed.data.value : "";
 }
 
+function readVariableValue(value: unknown): string | null {
+  const parsed = configurationVariableValueSchema.safeParse(value);
+  return parsed.success ? parsed.data.value : "";
+}
+
 function readShell(value: unknown) {
   const parsed = hostShellOverrideSchema.safeParse(value);
   return parsed.success ? parsed.data : { path: "", args: [] };
+}
+
+/** A shell as the reset preview shows it: its full command, path and arguments. */
+function describeShell(shell: {
+  readonly path: string;
+  readonly args?: readonly string[];
+}): string {
+  const path = shell.path.trim();
+  if (path.length === 0) return "No shell set";
+  return [path, ...(shell.args ?? [])].join(" ");
 }
 
 function shellDisplayLabel(path: string): string {
@@ -122,7 +141,7 @@ function shellDisplayLabel(path: string): string {
 function HostInheritedVariableRow(props: {
   readonly item: ConfigurationItem;
   readonly overrideRow: HostOverrideRow | null;
-  readonly currentValue: string;
+  readonly currentValue: string | null;
   readonly savedHostLabel: string | null;
   readonly failure: HostOverrideWriteFailure | null;
   readonly hostDisplayName: string;
@@ -138,7 +157,7 @@ function HostInheritedVariableRow(props: {
   const effectiveValue =
     overrideRow !== null
       ? readTextValue(overrideRow.value)
-      : readTextValue(item.value);
+      : readVariableValue(item.value);
   const dirty = currentValue !== effectiveValue;
   const field: SaveAndNextField = {
     providerId: null,
@@ -151,11 +170,11 @@ function HostInheritedVariableRow(props: {
       data-save-and-next-editor=""
       data-host-override-row={overrideRow !== null ? "" : undefined}
       className={cn(
-        "flex flex-col gap-1.5 px-3 py-2.5",
-        overrideRow !== null && "pl-4",
+        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
+        overrideRow !== null && "pl-5",
       )}
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
           value={item.key}
           disabled
@@ -166,10 +185,10 @@ function HostInheritedVariableRow(props: {
         <Input
           data-focus-key={item.key}
           data-save-and-next-target={`var:${item.key}`}
-          value={currentValue}
+          value={currentValue ?? ""}
           disabled={pending}
           readOnly={!canEdit}
-          placeholder="value"
+          placeholder={currentValue === null ? "Unset" : "value"}
           aria-label={`Value for ${item.key} on ${props.hostDisplayName}`}
           font="mono"
           size="xs"
@@ -178,12 +197,13 @@ function HostInheritedVariableRow(props: {
             if (event.key === "Enter" && dirty) void props.onSave("save");
           }}
         />
-        <div className="flex items-center gap-1.5">
+        <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
             <>
               <Button
                 type="button"
                 size="sm"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -191,7 +211,9 @@ function HostInheritedVariableRow(props: {
                 }}
               >
                 {props.saving ? <MutedAgentSpinner /> : null}
-                Save
+                <span className="truncate">
+                  Save for {props.hostDisplayName}
+                </span>
               </Button>
               <SaveAndNextButton
                 field={field}
@@ -206,24 +228,28 @@ function HostInheritedVariableRow(props: {
         </div>
       </div>
       <HostOverrideWriteNotice failure={props.failure} />
-      {overrideRow !== null ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span data-host-override-only-tag="">
-            {props.hostDisplayName} only
-          </span>
-          {canEdit ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => props.onReset(overrideRow.revision)}
-            >
-              Use {props.environmentName}&apos;s value
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <HostValueSource
+          kind={overrideRow === null ? "inherited" : "overridden"}
+          environmentName={props.environmentName}
+          className={undefined}
+        />
+        {canEdit && overrideRow !== null ? (
+          <UseDefaultButton
+            hostName={props.hostDisplayName}
+            environmentName={props.environmentName}
+            settingName={item.key}
+            current={{ text: effectiveValue ?? "Unset", mono: true }}
+            fallback={{
+              text: readVariableValue(item.value) ?? "Unset",
+              mono: true,
+            }}
+            confirmLabel={`Use ${props.environmentName}’s value on ${props.hostDisplayName}`}
+            disabled={pending}
+            onConfirm={() => props.onReset(overrideRow.revision)}
+          />
+        ) : null}
+      </div>
     </li>
   );
 }
@@ -254,9 +280,9 @@ function HostAddedVariableRow(props: {
     <li
       data-save-and-next-editor=""
       data-host-override-row=""
-      className="flex flex-col gap-1.5 py-2.5 pr-3 pl-4"
+      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
         <Input
           value={row.key}
           disabled
@@ -279,12 +305,13 @@ function HostAddedVariableRow(props: {
             if (event.key === "Enter" && dirty) void props.onSave("save");
           }}
         />
-        <div className="flex items-center gap-1.5">
+        <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-end gap-1.5 empty:hidden">
           {dirty && canEdit ? (
             <>
               <Button
                 type="button"
                 size="sm"
+                className="max-w-full min-w-0 shrink"
                 disabled={pending}
                 aria-busy={props.saving}
                 onClick={() => {
@@ -292,7 +319,9 @@ function HostAddedVariableRow(props: {
                 }}
               >
                 {props.saving ? <MutedAgentSpinner /> : null}
-                Save
+                <span className="truncate">
+                  Save for {props.hostDisplayName}
+                </span>
               </Button>
               <SaveAndNextButton
                 field={field}
@@ -308,7 +337,11 @@ function HostAddedVariableRow(props: {
       </div>
       <HostOverrideWriteNotice failure={props.failure} />
       <div className="flex flex-wrap items-center gap-2">
-        <span data-host-override-only-tag="">{props.hostDisplayName} only</span>
+        <HostValueSource
+          kind="host-only"
+          environmentName=""
+          className={undefined}
+        />
         {canEdit ? (
           <Button
             type="button"
@@ -327,9 +360,52 @@ function HostAddedVariableRow(props: {
 
 type ShellSaveAction = "shell" | "preset" | "next";
 
+function ShellPresetMenu(props: {
+  readonly label: string;
+  readonly fallbackLabel: string;
+  readonly overridden: boolean;
+  readonly disabled: boolean;
+  readonly onPick: (path: string) => void;
+}): ReactNode {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={props.disabled}
+          data-testid="host-shell-picker"
+        >
+          <span>{props.label}</span>
+          <ChevronDown className="size-3.5" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {SHELL_PRESETS.map((preset) => (
+          <DropdownMenuItem
+            key={preset.path}
+            onSelect={() => props.onPick(preset.path)}
+          >
+            <span className="font-mono text-ui-xs">{preset.label}</span>
+          </DropdownMenuItem>
+        ))}
+        {/* An overridden shell goes back through Use default and its preview. */}
+        {props.overridden ? null : (
+          <DropdownMenuItem onSelect={() => props.onPick("")}>
+            <span className="text-ui-xs">{props.fallbackLabel}</span>
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function HostShellSection(props: {
   readonly shellOverride: HostOverrideRow | null;
   readonly inheritedShellPath: string;
+  /** The environment's shell for this host, for the reset preview. */
+  readonly inheritedShell: string;
   readonly shownShellPath: string;
   readonly shellChanged: boolean;
   readonly savedHostLabel: string | null;
@@ -358,10 +434,18 @@ function HostShellSection(props: {
   const fallbackLabel = inheritedShellPath.trim()
     ? `Inherit ${shellDisplayLabel(inheritedShellPath)}`
     : "None";
-  const pickerLabel =
-    !shownShellPath.trim() || (shellOverride === null && !shellChanged)
-      ? fallbackLabel
-      : shellDisplayLabel(shownShellPath);
+  // An empty path is no edit: an overridden shell goes back through Use
+  // default, and a cleared field still names the saved shell.
+  const typedSaveable = shellChanged && shownShellPath.trim().length > 0;
+  const { savedPath, emptyLabel } = savedShellLabel(
+    shellOverride,
+    fallbackLabel,
+  );
+  const pickerLabel = shellPickerLabel(
+    shownShellPath,
+    shellOverride === null && !shellChanged,
+    emptyLabel,
+  );
 
   return (
     <section className="flex flex-col gap-3">
@@ -384,60 +468,41 @@ function HostShellSection(props: {
             <span>Shell</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!canEdit || pending}
-                  data-testid="host-shell-picker"
-                >
-                  <span>{pickerLabel}</span>
-                  <ChevronDown className="size-3.5" aria-hidden />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {SHELL_PRESETS.map((preset) => (
-                  <DropdownMenuItem
-                    key={preset.path}
-                    onSelect={() => {
-                      void onSaveShellPath(preset.path, "preset");
-                    }}
-                  >
-                    <span className="font-mono text-ui-xs">{preset.label}</span>
-                  </DropdownMenuItem>
-                ))}
-                <DropdownMenuItem
-                  onSelect={() => {
-                    void onSaveShellPath("", "preset");
-                  }}
-                >
-                  <span className="text-ui-xs">{fallbackLabel}</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <ShellPresetMenu
+              label={pickerLabel}
+              fallbackLabel={fallbackLabel}
+              overridden={shellOverride !== null}
+              disabled={!canEdit || pending}
+              onPick={(path) => {
+                void onSaveShellPath(path, "preset");
+              }}
+            />
             <Input
               data-focus-key={SHELL_FOCUS_KEY}
               data-save-and-next-target="shell"
               value={shownShellPath}
               disabled={pending}
               readOnly={!canEdit}
-              placeholder={fallbackLabel}
+              placeholder={emptyLabel}
               aria-label={`Shell path on ${props.hostDisplayName}`}
               font="mono"
               size="xs"
               className="w-48 max-w-full"
               onChange={(event) => props.onDraftChange(event.target.value)}
+              onBlur={() => {
+                if (savedPath !== null && !shownShellPath.trim())
+                  props.onDraftChange(savedPath);
+              }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && shellChanged) {
+                if (event.key === "Enter" && typedSaveable) {
                   void onSaveShellPath(shownShellPath, "shell");
                 }
               }}
             />
-            {shellChanged && canEdit ? (
+            {typedSaveable && canEdit ? (
               <>
                 <Button
+                  className="max-w-full min-w-0 shrink"
                   type="button"
                   size="sm"
                   disabled={pending}
@@ -447,7 +512,9 @@ function HostShellSection(props: {
                   }}
                 >
                   {props.saving ? <MutedAgentSpinner /> : null}
-                  Save
+                  <span className="truncate">
+                    Save for {props.hostDisplayName}
+                  </span>
                 </Button>
                 <SaveAndNextButton
                   field={SHELL_FIELD}
@@ -463,24 +530,28 @@ function HostShellSection(props: {
           </div>
         </div>
         <HostOverrideWriteNotice failure={props.failure} />
-        {shellOverride !== null ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span data-host-override-only-tag="">
-              {props.hostDisplayName} only
-            </span>
-            {canEdit ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={pending}
-                onClick={() => props.onResetShell(shellOverride.revision)}
-              >
-                Use {props.environmentName}&apos;s value
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <HostValueSource
+            kind={shellOverride === null ? "inherited" : "overridden"}
+            environmentName={props.environmentName}
+            className={undefined}
+          />
+          {canEdit && shellOverride !== null ? (
+            <UseDefaultButton
+              hostName={props.hostDisplayName}
+              environmentName={props.environmentName}
+              settingName="the shell"
+              current={{
+                text: describeShell(readShell(shellOverride.value)),
+                mono: true,
+              }}
+              fallback={{ text: props.inheritedShell, mono: true }}
+              confirmLabel={`Use ${props.environmentName}’s shell on ${props.hostDisplayName}`}
+              disabled={pending}
+              onConfirm={() => props.onResetShell(shellOverride.revision)}
+            />
+          ) : null}
+        </div>
       </div>
     </section>
   );
@@ -510,7 +581,7 @@ function HostAddVariableFooter(props: {
 
   if (!props.adding) {
     return (
-      <div className="border-t border-border/60 px-3 py-2">
+      <div className="border-t border-border/50 px-4 py-2">
         <Button
           type="button"
           variant="outline"
@@ -525,8 +596,8 @@ function HostAddVariableFooter(props: {
     );
   }
   return (
-    <div className="flex flex-col gap-1.5 border-t border-border/60 px-3 py-2.5">
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2">
+    <div className="flex flex-col gap-1.5 border-t border-border/50 px-4 py-2.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_fit-content(40%)] items-center gap-2">
         <Input
           ref={addNameRef}
           value={props.newName}
@@ -705,6 +776,8 @@ function resolveShellState(
 ): {
   readonly shellOverride: HostOverrideRow | null;
   readonly inheritedShellPath: string;
+  readonly inheritedShellArgs: readonly string[];
+  readonly inheritedShell: string;
   readonly shownShellPath: string;
   readonly shellChanged: boolean;
   readonly shellArgs: string[];
@@ -726,12 +799,49 @@ function resolveShellState(
   return {
     shellOverride,
     inheritedShellPath: inherited.path,
+    inheritedShellArgs: inherited.args ?? [],
+    inheritedShell: describeShell(inherited),
     shownShellPath,
     shellChanged: shownShellPath.trim() !== effective.path.trim(),
     shellArgs: source.args ?? [],
     shellRevision: basis?.revision ?? null,
     effectiveShellPath: effective.path,
   };
+}
+
+function savedShellLabel(
+  shellOverride: HostOverrideRow | null,
+  fallbackLabel: string,
+): { readonly savedPath: string | null; readonly emptyLabel: string } {
+  if (shellOverride === null)
+    return { savedPath: null, emptyLabel: fallbackLabel };
+  const savedPath = readShell(shellOverride.value).path;
+  return { savedPath, emptyLabel: shellDisplayLabel(savedPath) };
+}
+
+function shellPickerLabel(
+  shownShellPath: string,
+  inheriting: boolean,
+  fallbackLabel: string,
+): string {
+  return !shownShellPath.trim() || inheriting
+    ? fallbackLabel
+    : shellDisplayLabel(shownShellPath);
+}
+
+/** A shell saved as the environment's own follows the environment again. */
+function shellFollowsEnvironment(
+  path: string,
+  args: readonly string[],
+  inheritedPath: string,
+  inheritedArgs: readonly string[],
+): boolean {
+  if (path.length === 0) return true;
+  return (
+    path === inheritedPath.trim() &&
+    args.length === inheritedArgs.length &&
+    args.every((arg, index) => arg === inheritedArgs[index])
+  );
 }
 
 interface VariablesRead {
@@ -863,6 +973,8 @@ function HostVariablesTabBody(
   const {
     shellOverride,
     inheritedShellPath,
+    inheritedShellArgs,
+    inheritedShell,
     shownShellPath,
     shellChanged,
     shellArgs,
@@ -896,7 +1008,7 @@ function HostVariablesTabBody(
   const updateDraft = (
     draftKey: string,
     value: string,
-    effective: HostOverrideDraft,
+    effective: { value: string | null; revision: string | null },
   ): void => {
     if (!canEdit) return;
     setDrafts((prev) => {
@@ -1113,8 +1225,14 @@ function HostVariablesTabBody(
         ? null
         : feedback.terminalHostLabel(hostId, SHELL_FIELD);
     setWriteScope(pressed);
+    const followsEnvironment = shellFollowsEnvironment(
+      trimmed,
+      shellArgs,
+      inheritedShellPath,
+      inheritedShellArgs,
+    );
     try {
-      if (trimmed.length === 0 && shellRevision === null) {
+      if (followsEnvironment && shellRevision === null) {
         if (shellOverride !== null) {
           recordShellRefusal(pressed, nextPath, {
             outcome: "conflict",
@@ -1129,7 +1247,7 @@ function HostVariablesTabBody(
         return true;
       }
       const answer =
-        trimmed.length === 0 && shellRevision !== null
+        followsEnvironment && shellRevision !== null
           ? await deleteOverride.mutateAsync({
               environmentId,
               hostId,
@@ -1167,19 +1285,34 @@ function HostVariablesTabBody(
   const totalVarCount = envVars.length + addedVars.length;
   const { savedLabelFor } = saved;
 
+  // A value is editable only once both reads answer: before the host's
+  // overrides arrive, an overridden row would read as inherited.
+  if (envItemsQuery.data === undefined || overridesQuery.data === undefined) {
+    return (
+      <div className="flex flex-col gap-6" data-testid="host-variables-tab">
+        <VariablesReadStatus
+          items={envItemsQuery}
+          overrides={overridesQuery}
+          empty
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
       className="flex flex-col gap-6"
       data-testid="host-variables-tab"
     >
-      <section className="flex flex-col gap-3">
-        <h2 className="text-ui-sm font-medium text-foreground">Variables</h2>
-        <div className="overflow-hidden rounded-lg border border-border/60">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-center gap-2 border-b border-border/60 px-3 py-2 text-ui-xs font-medium text-muted-foreground">
+      <section className="flex flex-col gap-2">
+        <h2 className="px-1 font-semibold text-ui-xs text-muted-foreground">
+          Variables
+        </h2>
+        <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
             <span>Name</span>
             <span>Value</span>
-            <span className="sr-only">Actions</span>
           </div>
 
           <VariablesReadStatus
@@ -1188,13 +1321,13 @@ function HostVariablesTabBody(
             empty={totalVarCount === 0 && !adding}
           />
 
-          <ul className="divide-y divide-border/60">
+          <ul className="divide-y divide-border/50">
             {envVars.map((item) => {
               const overrideRow = overrideByKey.get(item.key) ?? null;
               const effectiveValue =
                 overrideRow !== null
                   ? readTextValue(overrideRow.value)
-                  : readTextValue(item.value);
+                  : readVariableValue(item.value);
               const draftKey = `variable:${item.key}`;
               const effective = {
                 value: effectiveValue,
@@ -1222,6 +1355,7 @@ function HostVariablesTabBody(
                       kind: "variable",
                       key: item.key,
                       ...draft,
+                      value: draft.value ?? "",
                       issueKey: draftKey,
                       action,
                       expectedAddGen: null,
@@ -1312,6 +1446,7 @@ function HostVariablesTabBody(
       <HostShellSection
         shellOverride={shellOverride}
         inheritedShellPath={inheritedShellPath}
+        inheritedShell={inheritedShell}
         shownShellPath={shownShellPath}
         shellChanged={shellChanged}
         savedHostLabel={savedLabelFor("shell")}

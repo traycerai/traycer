@@ -132,6 +132,13 @@ describe("settings search", () => {
     expect(labelsFor("panel animations", DESKTOP)[0]).toBe("Panel animations");
   });
 
+  it.each(["default view", "detailed", "focused"])(
+    "finds Default chat view with %s",
+    (query) => {
+      expect(labelsFor(query, DESKTOP)).toContain("Default chat view");
+    },
+  );
+
   it("tolerates a typo", () => {
     // The whole reason this runs through Fuse rather than `includes`.
     expect(labelsFor("minmap", DESKTOP)[0]).toBe("Minimap");
@@ -281,6 +288,7 @@ describe("settings search", () => {
       ["Connectors", "mcp-servers", "Connectors"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
+      ["Message review", "message-review", "Message review"],
       ["Sandboxes", "sandboxes", "Sandboxes"],
       ["Members", "members", "Members"],
     ] as const) {
@@ -329,6 +337,15 @@ describe("settings search", () => {
     expect(landingFor("mcp servers", DESKTOP)).toBe("mcp-servers#<top>");
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });
+
+  it.each(["github", "unlink"])(
+    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    (query) => {
+      expect(
+        searchSettings(query, DESKTOP).map((result) => result.entry.section),
+      ).toContain("devices");
+    },
+  );
 
   it("no longer offers Machine setup as a page of its own", () => {
     expect(
@@ -640,6 +657,15 @@ describe("settings search", () => {
           );
         }
         for (const query of [
+          "version history",
+          "artifact history",
+          "retention",
+        ]) {
+          expect(landingsFor(query, context), query).not.toContain(
+            "host#host-overview-tab-data",
+          );
+        }
+        for (const query of [
           "snapshots",
           "import your work",
           "data migration",
@@ -670,7 +696,6 @@ describe("settings search", () => {
         ["port forward", "host-overview-tab-ports"],
         ["release candidate", "host-overview-tab-updates"],
         ["import", "host-overview-tab-data"],
-        ["version history", "host-overview-tab-data"],
         ["host id", "host-overview-tab-installation"],
       ] as const) {
         expect(landingsFor(query, DESKTOP), query).toContain(`host#${anchor}`);

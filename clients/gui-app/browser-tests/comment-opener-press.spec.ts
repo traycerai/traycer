@@ -34,6 +34,7 @@ interface CommentModeProbe {
     readonly mediaType: string;
     readonly base64: string;
   }>;
+  readonly lastThreadId: () => string | null;
 }
 
 interface PressTrace {
@@ -97,6 +98,23 @@ async function readTrace(page: Page): Promise<PressTrace> {
       throw new Error("the press trace is not installed");
     return { picks: trace.picks, relayed: trace.relayed };
   });
+}
+
+/** Counts the clicks that reach the app's own controls. */
+async function countClicks(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const count = () =>
+      Reflect.set(
+        window,
+        "__clicksSeen",
+        Number(Reflect.get(window, "__clicksSeen") ?? 0) + 1,
+      );
+    document.addEventListener("click", count, true);
+  });
+}
+
+async function clicksSeen(page: Page): Promise<number> {
+  return page.evaluate(() => Number(Reflect.get(window, "__clicksSeen") ?? 0));
 }
 
 function frameElement(page: Page): Locator {
@@ -428,6 +446,76 @@ test("Tab into the frame asks nothing, and the next pick asks once", async ({
   );
 
   await expect(draftText(page)).toHaveText(WORDS);
+});
+
+function zoomIn(page: Page): Locator {
+  return page.getByRole("button", { name: "Zoom in" });
+}
+
+function zoomLevel(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Zoom level" });
+}
+
+test("declining the question a press asks stops that press and keeps the text", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await open(page);
+  await openDirtyDraft(page);
+  await countClicks(page);
+
+  await zoomIn(page).click();
+
+  await expectQuestions(answers, 1);
+  expect(await clicksSeen(page)).toBe(0);
+  await expect(zoomLevel(page)).toHaveValue("100%");
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+test("only the declined press is stopped: the next one acts, by mouse or keyboard", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await open(page);
+  await openDirtyDraft(page);
+  await zoomIn(page).click();
+  await expectQuestions(answers, 1);
+
+  // The keyboard presses nothing, so nothing is asked.
+  await zoomIn(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(zoomLevel(page)).toHaveValue("120%");
+  await expectQuestions(answers, 1);
+  await expect(draftText(page)).toHaveText(WORDS);
+
+  answers.accept = true;
+  await zoomIn(page).click();
+  await expect(zoomLevel(page)).toHaveValue("144%");
+  await expectQuestions(answers, 2);
+  await expect(newComment(page)).toHaveCount(0);
+
+  await zoomIn(page).click();
+  await expect(zoomLevel(page)).toHaveValue("173%");
+  await expectQuestions(answers, 2);
+});
+
+test("a draft kept by declining can still be saved", async ({ page }) => {
+  const answers = answerConfirms(page);
+  await open(page);
+  await openDirtyDraft(page);
+  await zoomIn(page).click();
+  await expectQuestions(answers, 1);
+
+  await newComment(page)
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+
+  await expect(newComment(page)).toHaveCount(0);
+  const saved = await page.evaluate(() =>
+    (window as ProbeWindow).__commentModeProbe?.lastThreadId(),
+  );
+  expect(saved).toBe("thread-posted-1");
+  await expectQuestions(answers, 1);
 });
 
 test.describe("on a touch screen", () => {

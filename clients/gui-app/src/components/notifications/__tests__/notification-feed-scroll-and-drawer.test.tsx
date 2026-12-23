@@ -30,12 +30,12 @@ import { collectFeedRowMetrics } from "@/hooks/notifications/use-notification-ce
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
+import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -473,11 +473,11 @@ function focusedFeedId(): string | null {
 function resetNotificationStores(): void {
   __resetTabNavigationControllerForTesting();
   __resetHostNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useNotificationsPopoverStore.setState({
     open: false,
     unreadOnly: false,
+    severities: ALL_NOTIFICATION_SEVERITIES,
     categories: ALL_NOTIFICATION_CATEGORIES,
   });
 }
@@ -969,5 +969,30 @@ describe('NotificationsPopover narrow drawer (variant="inbox")', () => {
     expect(focusedFeedId()).toBe(hostFeedId("done-0079"));
     fireEvent.keyDown(shell, { key: "Home" });
     expect(focusedFeedId()).toBe(hostFeedId("prompt-0000"));
+  });
+
+  it("hides Needs you prompts in the drawer when Needs action is unchecked", async () => {
+    applyHostSnapshot([
+      hostEntry("prompt", "prompt-1", NOW, null),
+      hostEntry("done", "done-1", NOW - 100, null),
+    ]);
+
+    const { shell } = await renderPopover("inbox", vi.fn());
+    expect(within(shell).getByTestId("needs-you-group")).not.toBeNull();
+
+    act(() => {
+      useNotificationsPopoverStore.getState().toggleSeverity("needs_action");
+    });
+
+    await waitFor(() => {
+      expect(within(shell).queryByTestId("needs-you-group")).toBeNull();
+    });
+    expect(
+      [
+        ...shell.querySelectorAll<HTMLElement>(
+          '[data-testid="notification-entry"]',
+        ),
+      ].map((el) => el.dataset.notificationId),
+    ).toEqual([hostFeedId("done-1")]);
   });
 });

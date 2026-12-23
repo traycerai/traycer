@@ -41,6 +41,7 @@ import { observationFromStatus } from "@/lib/host/fleet-update/borrowed-status-r
 import {
   hostUpdateAttempt,
   parkedHostStatus,
+  selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
   answerUpdateInstall,
@@ -906,6 +907,7 @@ describe("Update N hosts on the Hosts page", () => {
     const venue = serveComputerFleet();
     const { harness, server } = venue;
     await renderSection("host");
+    await selectHostOverviewTab("updates");
     expect(batchButton()?.textContent).toContain("Update 2 hosts");
     expect(studioLine()).toBe(`${NEXT} is available`);
     const dialog = openBatchDialog();
@@ -1175,6 +1177,7 @@ describe("Update N hosts when the online computer's install does not run", () =>
       answerUpdateInstall(() => Promise.resolve(refusal));
       const { harness } = venue;
       await renderSection("host");
+      await selectHostOverviewTab("updates");
       const dialog = openBatchDialog();
       const settled = policyMutationSettled(
         harness.queryClient,
@@ -1403,11 +1406,12 @@ describe("Update N hosts when sign-in switches mid-batch", () => {
   );
 });
 
-describe("Auto-update on the open host's Overview", () => {
+describe("Auto-update on the open host's Updates tab", () => {
   it("reads on in the switch's answer turn, with the host-list reads sent before and after it held", async () => {
     const venue = serveComputerFleet();
     const { harness, server } = venue;
     await renderSection("host");
+    await selectHostOverviewTab("updates");
     const autoSwitch = (): HTMLElement =>
       screen.getByTestId(`host-auto-update-${STUDIO_ID}`);
     expect(autoSwitch().getAttribute("aria-checked")).toBe("false");

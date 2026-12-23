@@ -24,17 +24,16 @@ import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/enviro
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
-import { SetForOneHostButton } from "@/components/settings/environment/environment-host-controls";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
 import { HostEnvSegment } from "@/components/settings/hosts/tabs/providers/host-env-segment";
 import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
 import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
+import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
-import { hostOverrideSummaryOf } from "@/hooks/environment/use-host-overrides-summary-query";
 import * as sandboxWake from "@/lib/sandboxes/sandbox-wake";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
@@ -167,19 +166,17 @@ function overrideRow(input: {
 function storeSkillList(): SkillList {
   return {
     reviewer: false,
-    newSkillsFrozen: false,
+    newSkillsMode: "self_evolving",
+    traycerSkills: [],
     skills: [
       {
         skillId: "skill-1",
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
-        frozen: false,
         mode: "self_evolving",
         source: null,
         reviewer: false,
         shared: null,
-        followsBuiltIn: null,
         usedInstead: null,
-        builtIn: null,
         inUse: {
           version: "v1",
           name: "triage-bugs",
@@ -256,6 +253,143 @@ function seedOverridesEndpoint(
 }
 
 describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online discovery, and focus transfer", () => {
+  it("uses the enabled provider rail in list layout and keeps a compatible segment", async () => {
+    const hostId = "host-provider-list";
+    const items = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "codex",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "opencode",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: false },
+        revision: 1,
+      }),
+    ];
+    const deferredItems = Promise.withResolvers<{
+      readonly items: EnvironmentConfigurationItem[];
+    }>();
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => items),
+      "environment.configuration.items": () => deferredItems.promise,
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Provider list host" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    seedOverridesEndpoint(harness, () => [
+      overrideRow({
+        hostId,
+        kind: "cli_path",
+        key: "codex",
+        value: {
+          selection: "custom",
+          path: "/opt/codex",
+          customPaths: ["/opt/codex"],
+        },
+        revision: "2",
+      }),
+    ]);
+
+    function Harness() {
+      const [providerId, setProviderId] = useState<string | null>(null);
+      const [segment, setSegment] = useState<HostProviderSegment | null>(
+        "connectors",
+      );
+      return (
+        <>
+          <output data-testid="reported-host-provider">
+            {providerId ?? "none"}:{segment ?? "none"}
+          </output>
+          <button type="button" onClick={() => setProviderId("claude-code")}>
+            Select off provider
+          </button>
+          <HostProvidersTab
+            layout="list"
+            environmentId="env-a"
+            hostId={hostId}
+            canEdit
+            providerId={providerId}
+            segment={segment}
+            focusKey={null}
+            onSelect={(nextProvider, nextSegment) => {
+              setProviderId(nextProvider);
+              setSegment(nextSegment);
+            }}
+          />
+        </>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(<Harness />, { wrapper: harness.Wrapper });
+    expect(
+      screen
+        .getByTestId("host-providers-tab")
+        .querySelector("[data-settings-loading]"),
+    ).not.toBeNull();
+    await act(async () => {
+      deferredItems.resolve({ items });
+      await deferredItems.promise;
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("reported-host-provider").textContent).toBe(
+        "codex:connectors",
+      );
+    });
+    const rail = await screen.findByRole("navigation", { name: "Providers" });
+    expect(
+      within(rail)
+        .getByRole("button", { name: "Codex" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(within(rail).getByRole("button", { name: "OpenCode" })).toBeTruthy();
+    expect(
+      within(rail).queryByRole("button", { name: "Claude Code" }),
+    ).toBeNull();
+    expect(rail.querySelector("[data-host-override-count-badge]")).toBeNull();
+    expect(screen.queryByTestId("host-provider-menu-trigger")).toBeNull();
+    const detail = screen.getByTestId("host-providers-tab");
+    expect(within(detail).getByText("Codex")).toBeTruthy();
+    expect(within(detail).getByText(PROVIDER_DESCRIPTIONS.codex)).toBeTruthy();
+    expect(
+      within(detail)
+        .getByTestId("host-provider-segments")
+        .getAttribute("data-variant"),
+    ).toBe("line");
+    await user.click(within(rail).getByRole("button", { name: "OpenCode" }));
+    expect(within(detail).getByText("OpenCode")).toBeTruthy();
+    expect(
+      within(detail).getByText(PROVIDER_DESCRIPTIONS.opencode),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: "Connectors", selected: true }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Select off provider" }),
+    );
+    expect(
+      await screen.findByText("Claude Code is off on Provider list host."),
+    ).toBeTruthy();
+    const offDetail = screen.getByTestId("host-providers-tab");
+    expect(offDetail.className).toContain("md:h-full");
+    expect(within(offDetail).getByText("Claude Code")).toBeTruthy();
+    expect(
+      within(offDetail).getByText(PROVIDER_DESCRIPTIONS["claude-code"]),
+    ).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
+  });
+
   it("never dials or wakes offline computers or suspended sandboxes across all 7 segments and HostVariablesTab", async () => {
     let rpcCalls = 0;
     const countRpc = () => {
@@ -393,6 +527,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       return (
         <>
           <HostProvidersTab
+            layout="menu"
             environmentId="env-a"
             hostId={hostId}
             canEdit
@@ -539,6 +674,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const user = userEvent.setup();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={reachableHost.hostId}
         canEdit
@@ -845,6 +981,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       const [segment, setSegment] = useState<HostProviderSegment>("cli");
       return (
         <HostProvidersTab
+          layout="menu"
           environmentId="env-a"
           hostId={localHostId}
           canEdit
@@ -993,7 +1130,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(
       within(screen.getByTestId("host-skill-card-skill-1")).getByRole(
         "button",
-        { name: "Use Acme's value" },
+        { name: "Use default" },
       ),
     ).toBeTruthy();
     expect(screen.getByText("host-only-skill")).toBeTruthy();
@@ -1001,9 +1138,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "host-local-skill-local-folder-skill",
     );
     expect(localSkillCard).toBeTruthy();
-    expect(
-      within(localSkillCard).getByText("Claude Code on Mock Mac only"),
-    ).toBeTruthy();
+    expect(within(localSkillCard).getByText("Local only")).toBeTruthy();
 
     // Cloud Connectors uses "Add connector", while Local mode renders "Add MCP server" / "No MCP servers" and "Local" badge.
     await user.click(screen.getByTestId("host-provider-segment-connectors"));
@@ -1074,6 +1209,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     admitCurrentUserToTeamWindow();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -1161,9 +1297,9 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await waitFor(() => {
       const shellCard = screen.getByTestId("host-shell-card");
       expect(shellCard.hasAttribute("data-host-override-row")).toBe(true);
-      expect(within(shellCard).getByText("Mock Mac only")).toBeTruthy();
+      expect(within(shellCard).getByText("Overridden here")).toBeTruthy();
       expect(
-        within(shellCard).getByRole("button", { name: "Use Acme's value" }),
+        within(shellCard).getByRole("button", { name: "Use default" }),
       ).toBeTruthy();
     });
   });
@@ -1240,16 +1376,19 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       { wrapper: harness.Wrapper },
     );
 
-    const shellInput = await screen.findByLabelText("Shell path on Mock Mac");
-    const shellVariable = await screen.findByLabelText(
-      "Value for shell on Mock Mac",
-    );
-    expect(document.activeElement).not.toBe(shellInput);
+    expect(
+      await screen.findByRole("status", { name: "Loading variables" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Shell path on Mock Mac")).toBeNull();
     harness.cloudResponses.set(`GET ${overridesPath}`, () =>
       jsonEnvironmentAnswer({ overrides: currentOverrides }),
     );
     heldOverrides.resolve(
       jsonEnvironmentAnswer({ overrides: currentOverrides }),
+    );
+    const shellInput = await screen.findByLabelText("Shell path on Mock Mac");
+    const shellVariable = await screen.findByLabelText(
+      "Value for shell on Mock Mac",
     );
     await waitFor(() => expect(document.activeElement).toBe(shellInput));
     expect(shellVariable).toHaveProperty("value", "variable value");
@@ -1262,22 +1401,36 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const picker = card.getByTestId("host-shell-picker");
     const savePath = async (path: string): Promise<void> => {
       fireEvent.change(shellInput, { target: { value: path } });
-      await user.click(card.getByRole("button", { name: "Save" }));
+      await user.click(card.getByRole("button", { name: "Save for Mock Mac" }));
       await waitFor(() => {
-        expect(card.queryByRole("button", { name: "Save" })).toBeNull();
+        expect(
+          card.queryByRole("button", { name: "Save for Mock Mac" }),
+        ).toBeNull();
         expect(shellInput).toHaveProperty("disabled", false);
       });
     };
     await savePath("/usr/bin/zsh");
     await user.click(picker);
+    expect(screen.queryByRole("menuitem", { name: "Inherit bash" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "None" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(card.getByRole("button", { name: "Use default" }));
+    expect(screen.getByText(/On Mock Mac now/)).toBeTruthy();
+    expect(screen.getAllByText("From Acme").length).toBeGreaterThan(0);
     await user.click(
-      await screen.findByRole("menuitem", { name: "Inherit bash" }),
+      screen.getByRole("button", { name: "Use Acme’s shell on Mock Mac" }),
     );
     await waitFor(() =>
       expect(shellInput).toHaveProperty("value", "/bin/bash"),
     );
     expect(picker.textContent).toBe("Inherit bash");
-    await savePath("/bin/fish");
+    fireEvent.change(shellInput, { target: { value: "/bin/bash" } });
+    expect(
+      card.queryByRole("button", { name: "Save for Mock Mac" }),
+    ).toBeNull();
+    await user.clear(shellInput);
+    fireEvent.change(shellInput, { target: { value: "/usr/bin/fish" } });
+    await savePath("/usr/bin/fish");
     expect(
       harness.cloudRequests
         .filter((request) => request.url.endsWith(shellPath))
@@ -1297,12 +1450,31 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         body: {
           key: "shell",
           revision: null,
-          value: { path: "/bin/fish", args: ["--noprofile"] },
+          value: { path: "/usr/bin/fish", args: ["--noprofile"] },
         },
       },
     ]);
-    await savePath("");
-    expect(shellInput).toHaveProperty("value", "/bin/bash");
+    await user.clear(shellInput);
+    expect(shellInput).toHaveProperty("placeholder", "fish");
+    expect(
+      card.queryByRole("button", { name: "Save for Mock Mac" }),
+    ).toBeNull();
+    fireEvent.blur(shellInput);
+    await waitFor(() =>
+      expect(shellInput).toHaveProperty("value", "/usr/bin/fish"),
+    );
+
+    fireEvent.change(shellInput, { target: { value: "/bin/bash" } });
+    await user.click(card.getByRole("button", { name: "Save for Mock Mac" }));
+    await waitFor(() =>
+      expect(shellInput).toHaveProperty("value", "/bin/bash"),
+    );
+    expect(
+      harness.cloudRequests.filter(
+        (request) =>
+          request.method === "DELETE" && request.url.endsWith(shellPath),
+      ),
+    ).toHaveLength(2);
 
     shellVariable.focus();
     currentOverrides = [
@@ -1317,6 +1489,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await harness.queryClient.invalidateQueries({
       queryKey: hostOverrideQueryKeys.environment("env-a"),
     });
+    await flushQueryUpdates();
     await waitFor(() =>
       expect(shellVariable).toHaveProperty("value", "refreshed variable"),
     );
@@ -1354,7 +1527,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         kind: "shell",
         key: "shell",
         os: "any",
-        value: { path: "/bin/bash", args: [] },
+        value: { path: "/bin/bash", args: ["--noprofile"] },
         revision: 3,
       }),
       configurationItem({
@@ -1385,7 +1558,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         hostId: localHostId,
         kind: "shell",
         key: "shell",
-        value: { path: "/bin/fish", args: [] },
+        value: { path: "/bin/fish", args: ["-l"] },
         revision: "6",
       }),
       overrideRow({
@@ -1434,6 +1607,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           focusKey={null}
         />
         <HostProvidersTab
+          layout="menu"
           environmentId="env-a"
           hostId={localHostId}
           canEdit
@@ -1450,21 +1624,45 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "Value for DB_HOST on Mock Mac",
     );
     await waitFor(() => expect(dbInput).toHaveProperty("value", "host-db"));
-    const shellInput = screen.getByLabelText("Shell path on Mock Mac");
+    const shellInput = await screen.findByLabelText("Shell path on Mock Mac");
     fireEvent.change(shellInput, { target: { value: "/usr/bin/zsh" } });
     fireEvent.change(dbInput, { target: { value: "draft" } });
-    const reset = { name: "Use Acme's value" };
+    const reset = { name: "Use default" };
     const dbRow = dbInput.closest("li");
     if (dbRow === null) throw new Error("expected DB_HOST list row");
     await user.click(within(dbRow).getByRole("button", reset));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s value on Mock Mac",
+      }),
+    );
     await within(dbRow).findByRole("status");
     expect(dbInput).toHaveProperty("value", "draft");
     refuseReset = false;
     await user.click(within(dbRow).getByRole("button", reset));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s value on Mock Mac",
+      }),
+    );
     await waitFor(() => expect(dbInput).toHaveProperty("value", "db.internal"));
     expect(shellInput).toHaveProperty("value", "/usr/bin/zsh");
     await user.click(
       within(screen.getByTestId("host-shell-card")).getByRole("button", reset),
+    );
+    const shellDialog = await screen.findByRole("dialog", {
+      name: "Use the Acme default?",
+    });
+    expect(
+      within(shellDialog).getByTestId("use-default-current").textContent,
+    ).toContain("/bin/fish -l");
+    expect(
+      within(shellDialog).getByTestId("use-default-fallback").textContent,
+    ).toContain("/bin/bash --noprofile");
+    await user.click(
+      within(shellDialog).getByRole("button", {
+        name: "Use Acme’s shell on Mock Mac",
+      }),
     );
     await waitFor(() =>
       expect(shellInput).toHaveProperty("value", "/bin/bash"),
@@ -1474,6 +1672,11 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const envInput = await env.findByLabelText("Value for PORT on Mock Mac");
     fireEvent.change(envInput, { target: { value: "7000" } });
     await user.click(env.getByRole("button", reset));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s value on Mock Mac",
+      }),
+    );
     await waitFor(() => expect(envInput).toHaveProperty("value", "3000"));
 
     const extraLabel = "Value for EXTRA on Mock Mac";
@@ -1557,6 +1760,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           focusKey={null}
         />
         <HostProvidersTab
+          layout="menu"
           environmentId="env-a"
           hostId={hostId}
           canEdit
@@ -1620,7 +1824,11 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       const edited = `${intermediate}0`;
       fireEvent.change(input, { target: { value: intermediate } });
       fireEvent.change(input, { target: { value: edited } });
-      const save = within(row).getByRole("button", { name: "Save" });
+      const save = within(row).getByRole("button", {
+        name: "Save for Mock Mac",
+      });
+      expect(save.className).toContain("min-w-0 shrink");
+      expect(save.querySelector("span")?.className).toContain("truncate");
       await user.click(save);
       if (kind === "host_env_override") {
         expect(save.getAttribute("aria-busy")).toBe("true");
@@ -1764,7 +1972,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       });
 
       fireEvent.change(input, { target: { value: "/bin/fish" } });
-      const save = screen.getByRole("button", { name: "Save" });
+      const save = screen.getByRole("button", { name: "Save for Mock Mac" });
       await user.click(save);
       await screen.findByText("Changed by another member a moment ago");
       await waitFor(() => expect(reads).toHaveBeenCalled());
@@ -1800,66 +2008,22 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     },
   );
 
-  it("requires another Save for each Shell override change after clearing the path", async () => {
-    const hostId = mockLocalHostEntry.hostId;
-    let overrides: HostOverrideRow[] = [];
-    const harness = await mountShellEditor(() => overrides);
+  it("does not save an empty shell path or submit it with Enter", async () => {
+    const harness = await mountShellEditor(() => []);
     const input = await screen.findByDisplayValue("/bin/sh");
     await waitFor(() => expect(input).toHaveProperty("disabled", false));
     const user = userEvent.setup();
     await user.clear(input);
-    const appeared = overrideRow({
-      hostId,
-      kind: "shell",
-      key: "shell",
-      revision: "2",
-      value: { path: "/bin/zsh", args: ["-l"] },
-    });
-    overrides = [appeared];
-    const newer = { ...appeared, revision: "3" };
-    const deletes: unknown[] = [];
-    harness.cloudResponses.set(
-      `DELETE /api/v3/environments/env-a/host-overrides/${hostId}/shell`,
-      (request) => {
-        deletes.push(request.body);
-        if (deletes.length === 1) {
-          return {
-            status: 409,
-            text: JSON.stringify({ code: "revision_conflict", current: newer }),
-          };
-        }
-        overrides = [];
-        return jsonEnvironmentAnswer({});
-      },
-    );
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    await flushQueryUpdates();
-    await screen.findByRole("button", { name: "Use Acme's value" });
-    const save = screen.getByRole("button", { name: "Save" });
-    await user.click(save);
-    await screen.findByText("Changed by another member a moment ago");
-    expect(deletes).toEqual([]);
-    expect(input).toHaveProperty("value", "");
-
-    overrides = [newer];
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    await flushQueryUpdates();
-    await user.click(save);
-    await waitFor(() => {
-      const deletion = harness.queryClient.getMutationCache().find({
-        mutationKey: hostOverrideMutationKeys.delete(),
-      });
-      expect(deletion?.state.data).toMatchObject({ outcome: "conflict" });
-    });
-    await flushQueryUpdates();
-    expect(deletes).toEqual([{ key: "shell", revision: "2" }]);
-    await user.click(save);
-    await waitFor(() => expect(input).toHaveProperty("value", "/bin/sh"));
-    expect(deletes[1]).toEqual({ key: "shell", revision: "3" });
+    expect(screen.queryByRole("button", { name: /^Save for / })).toBeNull();
+    const writeCount = harness.cloudRequests.filter(
+      (request) => request.method === "PUT" || request.method === "DELETE",
+    ).length;
+    await user.keyboard("{Enter}");
+    expect(
+      harness.cloudRequests.filter(
+        (request) => request.method === "PUT" || request.method === "DELETE",
+      ),
+    ).toHaveLength(writeCount);
   });
 
   it("retries a failed Variables read and focuses read-only viewer destinations", async () => {
@@ -1977,7 +2141,131 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(puts.at(-1)?.body).toMatchObject({ key: saved.key, revision: null });
   });
 
-  it("preserves transferred focus through deferred menu close on HostProvidersTab and SetForOneHostButton onCloseAutoFocus", async () => {
+  it("shows each Claude Code variable once whatever its stored key form and saves and removes it under claude:", async () => {
+    const hostId = mockLocalHostEntry.hostId;
+    const envItem = (
+      key: string,
+      value: string,
+      revision: number,
+      os: "any" | "macos",
+    ) =>
+      configurationItem({
+        kind: "env_override",
+        key,
+        os,
+        value: { value },
+        revision,
+      });
+    const envItems = [
+      envItem("claude-code:LEGACY_ONLY", "legacy-only", 1, "any"),
+      envItem("claude:REV_WINS", "canonical-old", 2, "any"),
+      envItem("claude-code:REV_WINS", "legacy-new", 5, "any"),
+      envItem("claude:TIE", "canonical", 3, "any"),
+      envItem("claude-code:TIE", "legacy", 3, "any"),
+      envItem("claude:OS_WINS", "any-os", 9, "any"),
+      envItem("claude-code:OS_WINS", "own-os", 1, "macos"),
+    ];
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      providerHandlers(() => []),
+    );
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const path = `/api/v3/environments/env-a/host-overrides/${hostId}/env_override`;
+    harness.cloudResponses.set(`PUT ${path}`, () =>
+      jsonEnvironmentAnswer({
+        override: overrideRow({
+          hostId,
+          kind: "env_override",
+          key: "claude:LEGACY_ONLY",
+          value: { value: "host-value" },
+          revision: "1",
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`DELETE ${path}`, () =>
+      jsonEnvironmentAnswer({}),
+    );
+    render(
+      <HostEnvSegment
+        hostId={hostId}
+        hostDisplayName="Mock Mac"
+        hostOs="macos"
+        environmentId="env-a"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        focusKey={null}
+        envItems={envItems}
+        overrides={[
+          overrideRow({
+            hostId,
+            kind: "env_override",
+            key: "claude:REV_WINS",
+            value: { value: "host-rev" },
+            revision: "7",
+          }),
+        ]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const value = (name: string): string =>
+      screen.getByLabelText<HTMLInputElement>(`Value for ${name} on Mock Mac`)
+        .value;
+    expect(
+      screen
+        .getAllByLabelText<HTMLInputElement>(/^Name for /)
+        .map((input) => input.value),
+    ).toEqual(["LEGACY_ONLY", "OS_WINS", "REV_WINS", "TIE"]);
+    expect(value("LEGACY_ONLY")).toBe("legacy-only");
+    expect(value("OS_WINS")).toBe("own-os");
+    expect(value("REV_WINS")).toBe("host-rev");
+    expect(value("TIE")).toBe("canonical");
+
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByLabelText("Value for LEGACY_ONLY on Mock Mac"),
+      "!",
+    );
+    await user.click(screen.getByRole("button", { name: "Save for Mock Mac" }));
+    await waitFor(() =>
+      expect(harness.cloudRequests.some((req) => req.method === "PUT")).toBe(
+        true,
+      ),
+    );
+    expect(
+      harness.cloudRequests.filter((req) => req.method === "PUT").at(-1)?.body,
+    ).toMatchObject({
+      key: "claude:LEGACY_ONLY",
+      revision: null,
+      value: { value: "legacy-only!" },
+    });
+
+    const revRow = screen
+      .getByLabelText("Value for REV_WINS on Mock Mac")
+      .closest("li");
+    if (revRow === null) throw new Error("expected REV_WINS list row");
+    await user.click(
+      within(revRow).getByRole("button", { name: "Use default" }),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s value on Mock Mac",
+      }),
+    );
+    await waitFor(() =>
+      expect(harness.cloudRequests.some((req) => req.method === "DELETE")).toBe(
+        true,
+      ),
+    );
+    expect(
+      harness.cloudRequests.filter((req) => req.method === "DELETE").at(-1)
+        ?.body,
+    ).toEqual({ key: "claude:REV_WINS", revision: "7" });
+  });
+
+  it("preserves transferred focus through deferred menu close on HostProvidersTab", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
@@ -2006,6 +2294,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     };
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -2026,50 +2315,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       screen.getByTestId("host-provider-segment-cli"),
     );
     expect(document.activeElement).not.toBe(menuTrigger);
-
-    // Verify SetForOneHostButton prevents snapping focus back to its trigger across a macrotask turn.
-    cleanup();
-    const externalFocus = document.createElement("button");
-    externalFocus.textContent = "Destination host target";
-    document.body.appendChild(externalFocus);
-    mocks.onOpenHost = () => {
-      queueMicrotask(() => externalFocus.focus());
-    };
-
-    render(
-      <SetForOneHostButton
-        tab="providers"
-        providerId="claude-code"
-        segment="cli"
-        focusKey="cli_path"
-        returnTo={{
-          section: "providers",
-          label: "Providers",
-          providerId: "claude-code",
-        }}
-        scope={{
-          kinds: ["cli_path"],
-          exactKey: null,
-          keyPrefix: null,
-          keys: null,
-          envOs: null,
-        }}
-        hostFilterLabel="Claude Code"
-        providerOff={false}
-        providerDisplayName="Claude Code"
-        selectedOs="any"
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    const hostTrigger = await screen.findByTestId("set-for-one-host-button");
-    await user.click(hostTrigger);
-    await selectAndClose(
-      await within(document.body).findByRole("menuitem", { name: /Studio/ }),
-    );
-    expect(document.activeElement).toBe(externalFocus);
-    expect(document.activeElement).not.toBe(hostTrigger);
-    externalFocus.remove();
   });
 });
 
@@ -2150,6 +2395,57 @@ function minimalHostScope(hostId: string, hostLabel: string): HostScope {
     nowMs: 1_700_000_000_000,
   };
 }
+
+describe("Hosts overview settings links", () => {
+  it("ends each settings row with Manage for the host and omits the Differs section", async () => {
+    const hostId = "host-overview-settings";
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    useHostsPageStore.getState().reset();
+    render(
+      <HostOverviewMainTab
+        duplicateNameCount={1}
+        scope={minimalHostScope(hostId, "Studio")}
+        hostId={hostId}
+        hostName="Studio"
+        hostHealthState="online"
+        usable={false}
+        connecting={false}
+        shownFromRow
+        hasPageContext
+        canEdit
+        environmentId="env-a"
+        environmentName="Acme"
+        isTeamEnvironment
+        isLocalSettingsHost={false}
+        retryInventory={null}
+        sandbox={null}
+        inventoryBinding={null}
+        about={null}
+        installInfoDegrade={null}
+        record={null}
+        recordLoading={false}
+        recordReadFailed={false}
+        service={null}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    const providers = screen.getByTestId("host-settings-link-providers");
+    const variables = screen.getByTestId("host-settings-link-variables");
+    expect(providers.textContent).toContain("Manage for Studio");
+    expect(variables.textContent).toContain("Manage for Studio");
+    expect(screen.queryByText(/Differs from/)).toBeNull();
+
+    await userEvent.click(providers);
+    expect(useHostsPageStore.getState().tab).toBe("providers");
+  });
+});
 
 describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, P33)", () => {
   it("P02: switching provider A -> B on Connectors or Skills resets open drafts and keeps late A writes off B", async () => {
@@ -2241,6 +2537,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       const [segment, setSegment] = useState<HostProviderSegment>("connectors");
       return (
         <HostProvidersTab
+          layout="menu"
           environmentId="env-a"
           hostId={localHostId}
           canEdit
@@ -2363,288 +2660,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(putSkillBodies).toEqual([{ key: "codex:codex-skill" }]);
   });
 
-  it("T03 + E26: navigates from Overview differences (prefixed repeated env key, CLI path, offscreen connector) and null-provider connector focusKey without stealing later focus", async () => {
-    const localHostId = mockLocalHostEntry.hostId;
-    useHostsPageStore.getState().reset();
-    let extraRev = 10;
-    const buildItems = (): EnvironmentConfigurationItem[] => [
-      configurationItem({
-        kind: "provider_enabled",
-        key: "codex",
-        value: { enabled: true },
-        revision: 1,
-      }),
-      configurationItem({
-        kind: "provider_enabled",
-        key: "claude",
-        value: { enabled: true },
-        revision: 2,
-      }),
-      configurationItem({
-        kind: "env_override",
-        key: "codex:DEBUG",
-        os: "any",
-        value: { value: "0" },
-        revision: 3,
-      }),
-      configurationItem({
-        kind: "env_override",
-        key: "claude:DEBUG",
-        os: "any",
-        value: { value: "0" },
-        revision: 4,
-      }),
-      configurationItem({
-        kind: "env_override",
-        key: "claude:OTHER",
-        os: "any",
-        value: { value: `keep-${extraRev}` },
-        revision: extraRev,
-      }),
-    ];
-    let items = buildItems();
-    const overrides: readonly HostOverrideRow[] = [
-      overrideRow({
-        hostId: localHostId,
-        kind: "env_override",
-        key: "codex:DEBUG",
-        value: { value: "1" },
-        revision: "1",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "env_override",
-        key: "claude:DEBUG",
-        value: { value: "2" },
-        revision: "2",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "cli_path",
-        key: "claude",
-        value: {
-          selection: "custom",
-          path: "/custom/claude",
-          customPaths: ["/custom/claude"],
-        },
-        revision: "3",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "mcp_server_toggle",
-        key: "claude:srv-2",
-        value: { enabled: false },
-        revision: "4",
-      }),
-    ];
-
-    const summaryEntries =
-      hostOverrideSummaryOf(
-        [
-          {
-            hostId: localHostId,
-            overrideRevision: "4",
-            entries: [
-              {
-                kind: "env_override",
-                key: "codex:DEBUG",
-                effectiveEnvOs: "any",
-              },
-              {
-                kind: "env_override",
-                key: "claude:DEBUG",
-                effectiveEnvOs: "any",
-              },
-              { kind: "cli_path", key: "claude", effectiveEnvOs: null },
-              {
-                kind: "mcp_server_toggle",
-                key: "claude:srv-2",
-                effectiveEnvOs: null,
-              },
-            ],
-          },
-        ],
-        {
-          connectorName: (id) => (id === "srv-2" ? "Linear" : null),
-          skillName: () => null,
-        },
-      )[0]?.entries ?? [];
-
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => items),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: localHostId,
-            hostLabel: "Local Mac",
-          },
-        ],
-      }),
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    seedOverridesEndpoint(harness, () => overrides);
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/mcp-servers",
-      () =>
-        jsonEnvironmentAnswer({
-          servers: [
-            { id: "srv-1", name: "GitHub" },
-            { id: "srv-2", name: "Linear" },
-          ],
-        }),
-    );
-
-    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
-
-    function OverviewAndProvidersHarness() {
-      const tab = useHostsPageStore((s) => s.tab);
-      const providerId = useHostsPageStore((s) => s.providerId);
-      const segment = useHostsPageStore((s) => s.segment);
-      const focusKey = useHostsPageStore((s) => s.focusKey);
-      const selectProvider = useHostsPageStore((s) => s.selectProvider);
-      return (
-        <div>
-          <HostOverviewMainTab
-            nameRow={null}
-            scope={minimalHostScope(localHostId, "Local Mac")}
-            hostId={localHostId}
-            hostName="Local Mac"
-            hostHealthState="online"
-            usable
-            connecting={false}
-            shownFromRow
-            hasPageContext
-            canEdit
-            environmentId="env-a"
-            environmentName="Acme"
-            isTeamEnvironment
-            isLocalSettingsHost={false}
-            overrideEntries={summaryEntries}
-            retryInventory={null}
-            answerCard={null}
-            updateRow={null}
-            autoUpdate={null}
-            versions={null}
-            inFlight={false}
-            versionFallback={null}
-            sandbox={null}
-            inventoryBinding={null}
-            about={null}
-            installInfoDegrade={null}
-            record={null}
-            recordLoading={false}
-            recordReadFailed={false}
-            service={null}
-            showPackageManagerHint={false}
-          />
-          {tab === "providers" ? (
-            <HostProvidersTab
-              environmentId="env-a"
-              hostId={localHostId}
-              canEdit
-              providerId={providerId}
-              segment={segment}
-              focusKey={focusKey}
-              onSelect={(nextP, nextS) => selectProvider(nextP, nextS)}
-            />
-          ) : null}
-        </div>
-      );
-    }
-
-    const user = userEvent.setup();
-    render(<OverviewAndProvidersHarness />, {
-      wrapper: harness.Wrapper,
-    });
-
-    // Overview lists 4 differences; clicking Claude Code · DEBUG selects Claude Code (not Codex!) and focuses DEBUG once.
-    expect(
-      screen.getByTestId("host-overview-differs-count").textContent,
-    ).toContain("4");
-    scrollSpy.mockClear();
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · DEBUG/ }),
-    );
-
-    const debugInput = await screen.findByLabelText(
-      "Value for DEBUG on Mock Mac",
-    );
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-provider-menu-trigger").textContent,
-      ).toContain("Claude Code");
-      expect(document.activeElement).toBe(debugInput);
-    });
-    expect(scrollSpy).toHaveBeenCalled();
-
-    // Moving user focus to OTHER and triggering a query refresh must NOT steal focus back to DEBUG.
-    const otherInput = screen.getByLabelText("Value for OTHER on Mock Mac");
-    await user.click(otherInput);
-    expect(document.activeElement).toBe(otherInput);
-    extraRev = 11;
-    items = buildItems();
-    await harness.queryClient.invalidateQueries();
-    await flushQueryUpdates();
-    expect(otherInput).toHaveProperty("value", "keep-11");
-    expect(document.activeElement).toBe(
-      screen.getByLabelText("Value for OTHER on Mock Mac"),
-    );
-
-    // Clicking Claude Code · CLI path lands on Claude Code -> CLI & Args and focuses the selected CLI radio.
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
-    );
-    const cliRadio = await screen.findByLabelText("Use /custom/claude");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(cliRadio);
-    });
-
-    // Clicking Claude Code · Linear (offscreen connector) lands on Claude Code -> Connectors and scrolls + focuses Linear's switch.
-    scrollSpy.mockClear();
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · Linear/ }),
-    );
-    const linearSwitch = await screen.findByRole("switch", {
-      name: "Linear for Claude Code on Mock Mac",
-    });
-    await waitFor(() => {
-      expect(document.activeElement).toBe(linearSwitch);
-    });
-    expect(scrollSpy).toHaveBeenCalled();
-    expect(
-      screen.getByTestId("host-overview-differs-count").textContent,
-    ).toContain("4");
-
-    // E26 consumer side: opening HostProvidersTab with providerId=null, segment="connectors", focusKey="srv-2"
-    // selects Claude Code (where srv-2 differs) rather than defaulting to first enabled provider Codex.
-    cleanup();
-    render(
-      <HostProvidersTab
-        environmentId="env-a"
-        hostId={localHostId}
-        canEdit
-        providerId={null}
-        segment="connectors"
-        focusKey="srv-2"
-        onSelect={() => undefined}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const directLinearSwitch = await screen.findByRole("switch", {
-      name: "Linear for Claude Code on Mock Mac",
-    });
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-provider-menu-trigger").textContent,
-      ).toContain("Claude Code");
-      expect(document.activeElement).toBe(directLinearSwitch);
-    });
-    scrollSpy.mockRestore();
-    useHostsPageStore.getState().reset();
-  });
-
   it("P16: inline connector and skill forms autofocus on open, consume Escape without closing Settings, reset draft, and return focus to trigger", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {
@@ -2671,6 +2686,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       const [segment, setSegment] = useState<HostProviderSegment>("connectors");
       return (
         <HostProvidersTab
+          layout="menu"
           environmentId="env-a"
           hostId={localHostId}
           canEdit
@@ -2853,6 +2869,27 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         },
       ],
     };
+    view.rerender(
+      <HostCliSegment
+        environmentId="env-a"
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Acme"
+        providerId="claude-code"
+        canEdit
+        envItems={[]}
+        overrides={[savedMissingOverride]}
+        readiness={onlineReadiness}
+        liveState={{
+          ...claudeMissingState,
+          candidates: claudeMissingState.candidates.slice(0, 2),
+        }}
+      />,
+    );
+    // A path the host does not list yet is being checked, not missing.
+    expect(screen.getByText("Checking…")).toBeTruthy();
+    expect(screen.queryByText("Not found")).toBeNull();
+
     view.rerender(
       <HostCliSegment
         environmentId="env-a"
@@ -3083,6 +3120,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     const view = render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit={false}
@@ -3103,6 +3141,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Writable editor sees Remove ONLY on removable native-only DeepSeek, never on OpenAI (shared), OpenRouter (env), or Mistral (cloud origin).
     view.rerender(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -3155,6 +3194,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Offline host shows offline note and no Remove buttons.
     view.rerender(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId="host-off"
         canEdit
@@ -3308,6 +3348,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     const view = render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -3368,6 +3409,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Viewer gates add, toggle, and remove controls.
     view.rerender(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit={false}
@@ -3387,6 +3429,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await harness.queryClient.invalidateQueries();
     view.rerender(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -3540,6 +3583,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     const view = render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit={false}
@@ -3553,9 +3597,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
 
     // Viewer sees local folder row with local-only marker, zero Remove buttons.
     const viewerRow = await screen.findByTestId("host-local-skill-triage-bugs");
-    expect(
-      within(viewerRow).getByText("Claude Code on Mock Mac only"),
-    ).toBeTruthy();
+    expect(within(viewerRow).getByText("This host only")).toBeTruthy();
     expect(
       within(viewerRow).queryByRole("button", { name: "Remove triage-bugs" }),
     ).toBeNull();
@@ -3563,6 +3605,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     // Editor sees Remove ONLY on removable provider-folder row, never on shared-folder, plugin, or conflict rows.
     view.rerender(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -3631,445 +3674,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         (req) => req.method === "DELETE" && req.url.includes("host-overrides"),
       ),
     ).toHaveLength(0);
-  });
-
-  it("T03 review regression: waits for cold host-overrides before focusing CLI path and lands focusKey on skill_provider_toggle and model_provider_config rows once", async () => {
-    const localHostId = mockLocalHostEntry.hostId;
-    useHostsPageStore.setState({
-      tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
-      hostFilter: null,
-      returnTo: null,
-    });
-
-    const items = [
-      configurationItem({
-        kind: "provider_enabled",
-        key: "claude",
-        value: { enabled: true },
-        revision: 1,
-      }),
-      configurationItem({
-        kind: "provider_enabled",
-        key: "opencode",
-        value: { enabled: true },
-        revision: 1,
-      }),
-    ];
-
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => items),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: localHostId,
-            hostLabel: "Local Mac",
-          },
-        ],
-      }),
-      "providers.list": (): ProvidersListResponse => ({
-        providers: [
-          {
-            ...providerState("claude-code", null),
-            packId: "claude-code",
-            selected: { kind: "bundled" },
-            candidates: [
-              {
-                kind: "bundled",
-                path: "/managed/claude",
-                available: true,
-                version: "1.0.24",
-                versionPending: false,
-              },
-            ],
-          },
-          providerState("opencode", null),
-        ],
-        native: null,
-      }),
-      "providers.listModelProviders": () => ({
-        result: { ok: true, providers: [] },
-      }),
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-
-    const baseSkillList = storeSkillList();
-    const firstSkill = baseSkillList.skills[0];
-    if (firstSkill.inUse === null) {
-      throw new Error("Expected storeSkillList fixture with active inUse");
-    }
-    const firstInUse = firstSkill.inUse;
-    const twoSkillList: SkillList = {
-      ...baseSkillList,
-      skills: [
-        ...baseSkillList.skills,
-        {
-          ...firstSkill,
-          skillId: "skill-2",
-          inUse: {
-            ...firstInUse,
-            name: "deploy-checks",
-            description: "Pre-deploy checks",
-          },
-          waiting: [],
-        },
-      ],
-    };
-    vi.spyOn(harness.auth, "skillsRequest").mockImplementation((route) =>
-      Promise.resolve({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify(route === "list" ? twoSkillList : { skills: [] }),
-      }),
-    );
-
-    const overrides: HostOverrideRow[] = [
-      overrideRow({
-        hostId: localHostId,
-        kind: "cli_path",
-        key: "claude",
-        value: {
-          selection: "custom",
-          path: "/custom/claude",
-          customPaths: ["/custom/claude"],
-        },
-        revision: "1",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "skill_provider_toggle",
-        key: "claude:store:skill-2",
-        value: { enabled: false },
-        revision: "2",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "model_provider_config",
-        key: "opencode:deepseek",
-        value: { hidden: true },
-        revision: "3",
-      }),
-    ];
-
-    const heldColdOverrides =
-      createDeferredAnswer<EnvironmentTransportAnswer>();
-    let coldOverridesRequested = false;
-    let heldWarmOverrides = createDeferredAnswer<EnvironmentTransportAnswer>();
-    let warmOverridesRequested = false;
-    let overridesMode:
-      | "cold_deferred"
-      | "populated"
-      | "empty"
-      | "warm_deferred" = "cold_deferred";
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/host-overrides",
-      () => {
-        if (overridesMode === "cold_deferred") {
-          coldOverridesRequested = true;
-          return heldColdOverrides.promise;
-        }
-        if (overridesMode === "warm_deferred") {
-          warmOverridesRequested = true;
-          return heldWarmOverrides.promise;
-        }
-        if (overridesMode === "empty") {
-          return jsonEnvironmentAnswer({ overrides: [] });
-        }
-        return jsonEnvironmentAnswer({ overrides });
-      },
-    );
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
-      jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: localHostId,
-            hostName: "Local Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      }),
-    );
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/model-provider-keys",
-      () =>
-        jsonEnvironmentAnswer({
-          modelProviderKeys: [
-            { harnessId: "opencode", modelProviderId: "openai", state: "live" },
-            {
-              harnessId: "opencode",
-              modelProviderId: "deepseek",
-              state: "live",
-            },
-          ],
-        }),
-    );
-
-    const summaryEntries =
-      hostOverrideSummaryOf(
-        [
-          {
-            hostId: localHostId,
-            overrideRevision: "3",
-            entries: [
-              { kind: "cli_path", key: "claude", effectiveEnvOs: null },
-              {
-                kind: "skill_provider_toggle",
-                key: "claude:store:skill-2",
-                effectiveEnvOs: null,
-              },
-              {
-                kind: "model_provider_config",
-                key: "opencode:deepseek",
-                effectiveEnvOs: null,
-              },
-            ],
-          },
-        ],
-        {
-          connectorName: () => null,
-          skillName: (id) => (id === "skill-2" ? "deploy-checks" : id),
-        },
-      )[0]?.entries ?? [];
-
-    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
-
-    function ColdOverviewAndProvidersHarness() {
-      const tab = useHostsPageStore((s) => s.tab);
-      const providerId = useHostsPageStore((s) => s.providerId);
-      const segment = useHostsPageStore((s) => s.segment);
-      const focusKey = useHostsPageStore((s) => s.focusKey);
-      const selectProvider = useHostsPageStore((s) => s.selectProvider);
-      return (
-        <div>
-          <HostOverviewMainTab
-            nameRow={null}
-            scope={minimalHostScope(localHostId, "Local Mac")}
-            hostId={localHostId}
-            hostName="Local Mac"
-            hostHealthState="online"
-            usable
-            connecting={false}
-            shownFromRow
-            hasPageContext
-            canEdit
-            environmentId="env-a"
-            environmentName="Acme"
-            isTeamEnvironment
-            isLocalSettingsHost={false}
-            overrideEntries={summaryEntries}
-            retryInventory={null}
-            answerCard={null}
-            updateRow={null}
-            autoUpdate={null}
-            versions={null}
-            inFlight={false}
-            versionFallback={null}
-            sandbox={null}
-            inventoryBinding={null}
-            about={null}
-            installInfoDegrade={null}
-            record={null}
-            recordLoading={false}
-            recordReadFailed={false}
-            service={null}
-            showPackageManagerHint={false}
-          />
-          {tab === "providers" ? (
-            <HostProvidersTab
-              environmentId="env-a"
-              hostId={localHostId}
-              canEdit
-              providerId={providerId}
-              segment={segment}
-              focusKey={focusKey}
-              onSelect={(nextP, nextS) => selectProvider(nextP, nextS)}
-            />
-          ) : null}
-        </div>
-      );
-    }
-
-    const user = userEvent.setup();
-    render(<ColdOverviewAndProvidersHarness />, {
-      wrapper: harness.Wrapper,
-    });
-
-    // 1. Click Claude Code · CLI path FIRST while host-overrides is still cold/deferred.
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
-    );
-    const managedRadio = await screen.findByLabelText(
-      "Managed Claude Code CLI",
-    );
-    expect(document.activeElement).not.toBe(managedRadio);
-
-    await waitFor(() => {
-      expect(coldOverridesRequested).toBe(true);
-    });
-    overridesMode = "populated";
-    heldColdOverrides.resolve(jsonEnvironmentAnswer({ overrides }));
-
-    const customRadio = await screen.findByLabelText("Use /custom/claude");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(customRadio);
-    });
-
-    const addCustomBtn = screen.getByRole("button", {
-      name: "Add custom path",
-    });
-    await user.click(addCustomBtn);
-    const customPathInput = screen.getByLabelText("Custom path");
-    expect(document.activeElement).toBe(customPathInput);
-    await harness.queryClient.invalidateQueries();
-    await flushQueryUpdates();
-    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
-
-    // 2. Click offscreen skill_provider_toggle difference -> scrolls & focuses deploy-checks switch once.
-    scrollSpy.mockClear();
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · deploy-checks/ }),
-    );
-    const deployChecksSwitch = await screen.findByRole("switch", {
-      name: "deploy-checks for Claude Code on Mock Mac",
-    });
-    await waitFor(() => {
-      expect(document.activeElement).toBe(deployChecksSwitch);
-    });
-    expect(scrollSpy).toHaveBeenCalled();
-
-    const addSkillBtn = screen.getByTestId("host-add-skill-button");
-    addSkillBtn.focus();
-    expect(document.activeElement).toBe(addSkillBtn);
-    await harness.queryClient.invalidateQueries();
-    await flushQueryUpdates();
-    expect(document.activeElement).toBe(addSkillBtn);
-
-    // Native discovery has already found DeepSeek, but the shared key list
-    // must answer before the editable switch can receive the Overview focus.
-    const { modelProvidersQueryKeys } =
-      await import("@/lib/query-keys/model-providers-query-keys");
-    harness.queryClient.setQueryData(
-      modelProvidersQueryKeys.list(localHostId, "opencode"),
-      {
-        result: {
-          ok: true,
-          providers: [
-            {
-              id: "deepseek",
-              name: "DeepSeek",
-              source: "api",
-              hasStoredCredential: true,
-              canDisconnect: true,
-              connected: true,
-              methods: [],
-              configDeclaredCustom: false,
-              custom: null,
-              origin: "local_native",
-            },
-          ],
-        },
-      },
-    );
-    const keysPath = "GET /api/v3/environments/env-a/model-provider-keys";
-    const sharedKeys = harness.cloudResponses.get(keysPath);
-    if (sharedKeys === undefined) throw new Error("Missing shared key fixture");
-    const heldKeys = createDeferredAnswer<EnvironmentTransportAnswer>();
-    harness.cloudResponses.set(keysPath, () => heldKeys.promise);
-    scrollSpy.mockClear();
-    await user.click(
-      screen.getByRole("button", { name: /OpenCode · deepseek/ }),
-    );
-    const deepseekSwitch = await screen.findByRole("switch", {
-      name: "Show DeepSeek in Traycer",
-    });
-    const keysQuery = hostOverrideQueryKeys.modelProviderKeys(
-      "env-a",
-      TEAM_TEST_VIEWER,
-    );
-    await waitFor(() => {
-      expect(harness.queryClient.getQueryState(keysQuery)?.fetchStatus).toBe(
-        "fetching",
-      );
-    });
-    expect(deepseekSwitch).toHaveProperty("disabled", true);
-    expect(document.activeElement).not.toBe(deepseekSwitch.closest("li"));
-    heldKeys.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
-    await waitFor(() => {
-      expect(deepseekSwitch).toHaveProperty("disabled", false);
-      expect(document.activeElement).toBe(deepseekSwitch);
-    });
-    expect(scrollSpy).toHaveBeenCalled();
-
-    const searchInput = screen.getByTestId("model-providers-search-input");
-    await user.click(searchInput);
-    expect(document.activeElement).toBe(searchInput);
-    harness.cloudResponses.set(keysPath, sharedKeys);
-    await harness.queryClient.invalidateQueries();
-    await flushQueryUpdates();
-    expect(
-      screen.getByRole("switch", { name: "Show DeepSeek in Traycer" }),
-    ).toHaveProperty("disabled", false);
-    expect(document.activeElement).toBe(searchInput);
-
-    // 4. Warm invalidated [] on return from Overview: seed [] in cache, unmount Providers tab, invalidate inactive host query, then click CLI path with refetch deferred.
-    overridesMode = "empty";
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    useHostsPageStore.setState({ tab: "overview", focusKey: null });
-    await waitFor(() => {
-      expect(screen.queryByTestId("host-providers-tab")).toBeNull();
-    });
-
-    heldWarmOverrides = createDeferredAnswer<EnvironmentTransportAnswer>();
-    warmOverridesRequested = false;
-    overridesMode = "warm_deferred";
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-
-    await user.click(
-      screen.getByRole("button", { name: /Claude Code · CLI path/ }),
-    );
-    const warmManagedRadio = await screen.findByLabelText(
-      "Managed Claude Code CLI",
-    );
-    await waitFor(() => {
-      expect(warmOverridesRequested).toBe(true);
-    });
-    expect(document.activeElement).not.toBe(warmManagedRadio);
-
-    overridesMode = "populated";
-    heldWarmOverrides.resolve(jsonEnvironmentAnswer({ overrides }));
-
-    const warmCustomRadio = await screen.findByLabelText("Use /custom/claude");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(warmCustomRadio);
-    });
-
-    await user.click(
-      screen.getByRole("button", {
-        name: "Add custom path",
-      }),
-    );
-    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    await flushQueryUpdates();
-    expect(document.activeElement).toBe(screen.getByLabelText("Custom path"));
   });
 
   it("P15 review regression: respects Antigravity readOnly skills list and drops or refuses open Remove confirmation on account switch or readOnly refresh with zero writes", async () => {
@@ -4178,7 +3782,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       status: 200,
       text: JSON.stringify({
         reviewer: false,
-        newSkillsFrozen: false,
+        newSkillsMode: "self_evolving",
         skills: [],
       }),
     });
@@ -4206,6 +3810,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -4413,6 +4018,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId={localHostId}
         canEdit
@@ -4627,6 +4233,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     render(
       <HostProvidersTab
+        layout="menu"
         environmentId="env-a"
         hostId="host-offline"
         canEdit
@@ -4663,16 +4270,27 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     ) {
       throw new Error("expected OptionGroupFrame wrappers");
     }
+    const resetDefault = async (
+      frame: HTMLElement,
+      confirmLabel: string,
+    ): Promise<void> => {
+      await user.click(
+        within(frame).getByRole("button", { name: "Use default" }),
+      );
+      await user.click(
+        await screen.findByRole("button", {
+          name: confirmLabel,
+        }),
+      );
+    };
     expect(
       within(subagentsFrame).queryByRole("button", {
-        name: "Use Acme's value",
+        name: "Use default",
       }),
     ).toBeNull();
 
     // 1. Reset memory -> PUT remaining catalogProbeTimeoutSeconds: 120 only (never env-only fields from effective), 0 DELETEs.
-    await user.click(
-      within(memoryFrame).getByRole("button", { name: "Use Acme's value" }),
-    );
+    await resetDefault(memoryFrame, "Turn on for Offline Mac");
     await waitFor(() => {
       expect(putBodies).toHaveLength(1);
       expect(
@@ -4688,7 +4306,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       value: { catalogProbeTimeoutSeconds: 120 },
     });
     expect(
-      within(memoryFrame).queryByRole("button", { name: "Use Acme's value" }),
+      within(memoryFrame).queryByRole("button", { name: "Use default" }),
     ).toBeNull();
     expect(
       within(modelListFrame)
@@ -4698,9 +4316,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
 
     // 2. Reset last remaining override (timeout) -> DELETE at revision 6, plus conflict/unbound/rejection feedback first.
     deleteMode = "conflict";
-    await user.click(
-      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
-    );
+    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText(
         "Changed by another member a moment ago",
@@ -4708,30 +4324,24 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     ).toBeTruthy();
 
     deleteMode = "unbound";
-    await user.click(
-      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
-    );
+    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText("Couldn't save this host's value."),
     ).toBeTruthy();
 
     deleteMode = "reject";
-    await user.click(
-      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
-    );
+    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText("Couldn't save this host's value."),
     ).toBeTruthy();
 
     deleteMode = "ok";
-    await user.click(
-      within(modelListFrame).getByRole("button", { name: "Use Acme's value" }),
-    );
+    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
     await waitFor(() => {
       expect(deleteBodies).toHaveLength(4);
       expect(
         within(modelListFrame).queryByRole("button", {
-          name: "Use Acme's value",
+          name: "Use default",
         }),
       ).toBeNull();
     });
@@ -4757,6 +4367,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await harness.queryClient.invalidateQueries({
       queryKey: hostOverrideQueryKeys.environment("env-a"),
     });
+    await flushQueryUpdates();
     const launchFrame = screen.getByTestId(
       "cloud-claude-agent-launch-group",
     ).parentElement;
@@ -4766,14 +4377,27 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     if (launchFrame === null || artifactsFrame === null) {
       throw new Error("expected Claude OptionGroupFrame wrappers");
     }
-    const resetLaunch = await within(launchFrame).findByRole("button", {
-      name: "Use Acme's value",
+    await user.click(
+      await within(launchFrame).findByRole("button", { name: "Use default" }),
+    );
+    const launchDialog = await screen.findByRole("dialog", {
+      name: "Use the Acme default?",
     });
-    await user.click(resetLaunch);
+    expect(
+      within(launchDialog).getByTestId("use-default-current").textContent,
+    ).toContain("Use memories in agents started by another agent");
+    expect(
+      within(launchDialog).getByTestId("use-default-current").textContent,
+    ).toContain("Use a shorter skill list");
+    await user.click(
+      within(launchDialog).getByRole("button", {
+        name: "Use Acme’s settings on Offline Mac",
+      }),
+    );
     await waitFor(() => {
       expect(putBodies).toHaveLength(2);
       expect(
-        within(launchFrame).queryByRole("button", { name: "Use Acme's value" }),
+        within(launchFrame).queryByRole("button", { name: "Use default" }),
       ).toBeNull();
     });
     expect(putBodies[1]).toEqual({
@@ -4782,7 +4406,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       value: { claudeArtifacts: false },
     });
     expect(
-      within(artifactsFrame).getByRole("button", { name: "Use Acme's value" }),
+      within(artifactsFrame).getByRole("button", { name: "Use default" }),
     ).toBeTruthy();
 
     // Now seed ONLY the paired launch fields -> resetting them sends DELETE.
@@ -4801,15 +4425,21 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await harness.queryClient.invalidateQueries({
       queryKey: hostOverrideQueryKeys.environment("env-a"),
     });
+    await flushQueryUpdates();
     await user.click(
       await within(launchFrame).findByRole("button", {
-        name: "Use Acme's value",
+        name: "Use default",
+      }),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Use Acme’s settings on Offline Mac",
       }),
     );
     await waitFor(() => {
       expect(deleteBodies).toHaveLength(5);
       expect(
-        within(launchFrame).queryByRole("button", { name: "Use Acme's value" }),
+        within(launchFrame).queryByRole("button", { name: "Use default" }),
       ).toBeNull();
     });
     expect(deleteBodies.at(-1)).toEqual({ key: "claude", revision: "12" });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV112 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { projectNotificationFeedDisplay } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
@@ -24,7 +24,6 @@ import {
   useMergedNotificationUnreadCount,
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 
@@ -63,7 +62,7 @@ const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
   entry: HostNotificationFeedEntry,
-): HostNotificationsCloudFeedRowV112 {
+): HostNotificationsCloudFeedRowV113 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",
@@ -588,7 +587,6 @@ function resetStores(): void {
   });
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
-  __resetNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   applyHost([], { unreadCount: 0, attentionCount: 0 });
 }

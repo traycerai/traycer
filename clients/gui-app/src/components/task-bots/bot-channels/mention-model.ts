@@ -2,12 +2,24 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import {
   connectorMentionProviderSchema,
   connectorMentionUpdateSchema,
+  type ConnectorChatMention,
+  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
+  type ConnectorMentionProject,
   type ConnectorMentionUpdate,
+  type ConnectorNamedProvider,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  connectorChatMentionText,
+  connectorMentionPrefix,
+  normalizeConnectorMentionName,
+} from "@traycer/protocol/environment/connector-mention-text";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
-export type MentionProvider = ConnectorMentionChoice["provider"];
+export type MentionProvider = ConnectorNamedProvider;
+type MentionChoice = Omit<ConnectorMentionChoice, "provider"> & {
+  readonly provider: MentionProvider;
+};
 export type MentionScope = ConnectorMentionChoice["scopes"][number] & {
   readonly label?: string;
 };
@@ -16,27 +28,50 @@ export type MentionWorkspace = NonNullable<
 >[number] & {
   readonly id: string;
 };
-type Install =
-  ConnectorTriggerDescriptors["providers"][number]["installs"][number];
+/** What one read of the bot's mentions answers. */
+export interface MentionListing {
+  readonly mentions: readonly ConnectorMentionChoice[];
+  readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+  /** Discord and Teams. Null when the server cannot answer them. */
+  readonly chatMentions: readonly ConnectorChatMention[] | null;
+  /** Every connected GitLab project. Null when the server cannot list them. */
+  readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+}
+type Install = Pick<
+  ConnectorTriggerDescriptors["providers"][number]["installs"][number],
+  "installKey" | "accountDisplayName"
+>;
 
 export interface MentionService {
   readonly provider: MentionProvider;
   readonly installs: readonly Install[];
-  readonly allLabel: string;
-  readonly optionsKind: string;
+  /** The places a person can narrow to. Null where the bot has only on or off. */
+  readonly where: {
+    readonly allLabel: string;
+    readonly optionsKind: string;
+  } | null;
   readonly identity: string;
-  readonly choice: ConnectorMentionChoice | null;
+  readonly choice: MentionChoice | null;
+  /** Whether the bot answers here as saved, whatever is being edited. */
+  readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
+  /** The connected GitLab projects. */
+  readonly projects: readonly ConnectorGitlabConnected[];
+  /** Whether this bot can connect a project of its own. */
+  readonly connectsProjects: boolean;
+  /** The project the next save connects. */
+  readonly connecting: MentionScope | null;
 }
 export interface MentionDraft {
   readonly identity: string;
   readonly state: ConnectorMentionChoice["state"];
   readonly scopes: readonly MentionScope[];
+  readonly connecting: MentionScope | null;
   readonly installKey: string;
 }
 
 function coversInstalls(
-  choice: ConnectorMentionChoice,
+  choice: MentionChoice,
   keys: ReadonlySet<string>,
 ): boolean {
   const names = choice.names ?? [];
@@ -50,7 +85,7 @@ function coversInstalls(
 // An install can span many GitLab roots. A project is a route to its
 // workspace, never the identity of the name being edited.
 function groupedNames(
-  choice: ConnectorMentionChoice,
+  choice: MentionChoice,
   keys: ReadonlySet<string>,
 ): MentionWorkspace[] | null {
   if (!coversInstalls(choice, keys)) return null;
@@ -81,10 +116,28 @@ function groupedNames(
   return [...groups.values()];
 }
 
+function connectedProjects(
+  listing: MentionListing,
+): readonly ConnectorGitlabConnected[] {
+  return (
+    listing.gitlabConnected ??
+    (listing.gitlabProjects ?? []).map(({ installKey, scopeKey, replies }) => ({
+      installKey,
+      scopeKey,
+      state: replies,
+    }))
+  );
+}
+
+function isOn(choice: MentionChoice | null): boolean {
+  return choice !== null && choice.state !== "removed";
+}
+
 export function mentionServices(
   descriptors: ConnectorTriggerDescriptors["providers"],
-  choices: readonly ConnectorMentionChoice[],
+  listing: MentionListing,
 ): MentionService[] | null {
+  const choices = listing.mentions;
   const rows: MentionService[] = [];
   const byProvider = new Map(
     choices.map((choice) => [choice.provider, choice]),
@@ -116,20 +169,102 @@ export function mentionServices(
       installs,
       identity,
       choice,
+      answers: isOn(choice),
       workspaces,
-      optionsKind,
-      allLabel: scope.label,
+      where: { allLabel: scope.label, optionsKind },
+      projects: provider === "gitlab" ? connectedProjects(listing) : [],
+      connectsProjects:
+        provider === "gitlab" && listing.gitlabProjects !== null,
+      connecting: null,
     });
     byProvider.delete(provider);
   }
-  return byProvider.size === 0 ? rows : null;
+  return byProvider.size === 0 ? withChats(rows, listing.chatMentions) : null;
+}
+
+function withChats(
+  services: readonly MentionService[],
+  mentions: MentionListing["chatMentions"],
+): MentionService[] | null {
+  const rows = [...services];
+  for (const mention of mentions ?? []) {
+    const { provider, installKey } = mention;
+    const choice: MentionChoice = { ...mention, scopes: [] };
+    const workspaces = groupedNames(choice, new Set([installKey]));
+    if (workspaces === null) return null;
+    rows.push({
+      provider,
+      installs: [{ installKey, accountDisplayName: null }],
+      identity: JSON.stringify([provider, installKey]),
+      choice,
+      answers: isOn(choice),
+      workspaces,
+      where: null,
+      projects: [],
+      connectsProjects: false,
+      connecting: null,
+    });
+  }
+  return rows;
+}
+
+/** The address a person types before the bot's name. */
+export function mentionAccount(provider: MentionProvider): string {
+  if (provider === "discord") return "/traycer";
+  return provider === "teams" ? "@Traycer" : "@traycerai";
+}
+
+/** What reaches the bot by `name`, or null for a name nothing can type. */
+export function mentionText(
+  provider: MentionProvider,
+  name: string,
+): string | null {
+  return provider === "discord" || provider === "teams"
+    ? connectorChatMentionText(provider, name)
+    : connectorMentionPrefix(name);
+}
+
+/** The part of `mentionText` to paste: Discord picks the bot from its own list. */
+export function mentionCopy(provider: MentionProvider, text: string): string {
+  return provider === "discord" ? mentionAccount(provider) : text;
+}
+
+/** Whether an automatic name comes from `title`; a taken one gets a number. */
+export function nameFollowsTitle(name: string, title: string): boolean {
+  const base = normalizeConnectorMentionName(title);
+  return (
+    name === base ||
+    (name.startsWith(`${base} `) &&
+      /^[1-9][0-9]*$/u.test(name.slice(base.length + 1)))
+  );
+}
+
+/** Whether every connected service answers names that fit a rename to `title`. */
+export function mentionNamesFollow(
+  listing: MentionListing,
+  title: string,
+): boolean {
+  return [...listing.mentions, ...(listing.chatMentions ?? [])].every(
+    ({ state, names }) => {
+      if (state === "removed" || names === undefined) return true;
+      return (
+        names.length > 0 &&
+        names.every(
+          (name) =>
+            name.followsDisplayName !== true ||
+            nameFollowsTitle(name.mentionName, title),
+        )
+      );
+    },
+  );
 }
 
 export function sameChoice(
-  choice: ConnectorMentionChoice,
+  choice: MentionChoice,
   draft: MentionDraft,
 ): boolean {
   return (
+    draft.connecting === null &&
     choice.state === draft.state &&
     choice.scopes.length === draft.scopes.length &&
     draft.scopes.every((scope) =>
@@ -149,8 +284,14 @@ export function mentionWrite(
   draft: MentionDraft,
 ): ConnectorMentionUpdate | null {
   const input = { ...bot, provider, installKey: draft.installKey };
-  if (draft.state !== "narrowed")
-    return { ...input, scopeKeys: draft.state === "removed" ? [] : ["all"] };
+  if (draft.state === "removed") return { ...input, scopeKeys: [] };
+  if (draft.state === "everywhere")
+    return {
+      ...input,
+      scopeKeys: draft.connecting
+        ? ["all", draft.connecting.scopeKey]
+        : ["all"],
+    };
   const grouped = new Map<string, string[]>();
   for (const scope of draft.scopes) {
     const keys = grouped.get(scope.installKey) ?? [];

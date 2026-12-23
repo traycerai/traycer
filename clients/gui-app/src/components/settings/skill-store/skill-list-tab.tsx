@@ -34,9 +34,10 @@ import {
   authorIsAgent,
   authorName,
   authorWhere,
-  frozenLockTooltip,
+  FROZEN_LOCK_TOOLTIP,
   reachesWholeEnvironment,
-  sourceUpdatePublisher,
+  skillModeLabel,
+  sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import {
   skillsPickKey,
@@ -49,18 +50,23 @@ import type { OpenOverList } from "./skill-open-selection";
 import { AuthorChatMark } from "./author-chat-mark";
 import { InfoTip } from "./info-tip";
 import { NeedsApproval } from "./needs-approval";
-import { customizedTooltipFor, sourceMark } from "./skill-dialog-words";
+import {
+  TRAYCER_SKILL_MARK,
+  customizedMark,
+  sourceMark,
+  type SkillMark,
+} from "./skill-dialog-words";
 import {
   FROM_TRAYCER,
   listedRows,
   rowMatches,
   type ListRow,
   type PickList,
+  type PickListing,
   type SubGroup,
 } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
-import type { PickListing, ShippedRead } from "./use-pick-listing";
 
 /**
  * The Skills tab: Needs approval, the search and the pick's three groups. A
@@ -70,8 +76,9 @@ import type { PickListing, ShippedRead } from "./use-pick-listing";
 export function SkillListTab(props: {
   readonly pick: SkillsPick;
   readonly list: UseQueryResult<SkillList | null>;
-  readonly listing: PickListing;
-  /** The list or Deleted could not be read; said beside the last list, or alone with none. */
+  /** What the pick lists; undefined until the list has answered. */
+  readonly listing: PickListing | undefined;
+  /** The list could not be read; said beside the last list, or alone with none. */
   readonly failed: boolean;
   readonly onRetry: () => void;
   readonly search: string;
@@ -100,21 +107,16 @@ export function SkillListTab(props: {
       onRetry={props.onRetry}
     />
   );
-  if (
-    list.data !== undefined &&
-    list.data !== null &&
-    listing.list !== undefined
-  )
+  if (list.data !== undefined && list.data !== null && listing !== undefined)
     return (
       <div className="flex flex-col gap-4">
-        {/* A failed re-read of the list or Deleted keeps the last list, with
-            Retry beside it: built-in actions stay off until both read again. */}
+        {/* A failed re-read keeps the last list, with Retry beside it. */}
         {props.failed ? readFailure : null}
         <NeedsApproval
           pickKey={skillsPickKey(props.pick)}
           environment={props.pick.environment}
-          rows={listing.list.waiting}
-          newSkillsFrozen={list.data.newSkillsFrozen}
+          rows={listing.waiting}
+          newSkillsMode={list.data.newSkillsMode}
           newSkillsDisabled={list.isError || changingNewSkills}
           onChangeNewSkills={props.onChangeNewSkills}
           onOpenReview={(row) =>
@@ -133,26 +135,18 @@ export function SkillListTab(props: {
           {props.search.trim() === "" ? (
             <PickGroups
               pick={props.pick}
-              list={listing.list.groups}
-              shipped={listing.shipped}
+              list={listing.groups}
               rowOverrides={rowOverrides}
               onPick={props.onPick}
               onOpen={props.onOpen}
             />
           ) : (
-            <>
-              <SearchedRows
-                list={listing.list.groups}
-                search={props.search}
-                rowOverrides={rowOverrides}
-                onOpen={props.onOpen}
-              />
-              {/* Built-ins not yet read are not searched; say so, with its Retry. */}
-              <ShippedState
-                shipped={listing.shipped}
-                environmentName={props.pick.environment.name}
-              />
-            </>
+            <SearchedRows
+              list={listing.groups}
+              search={props.search}
+              rowOverrides={rowOverrides}
+              onOpen={props.onOpen}
+            />
           )}
         </div>
       </div>
@@ -196,7 +190,6 @@ interface SkillRowOverrides {
 function PickGroups(props: {
   readonly pick: SkillsPick;
   readonly list: PickList;
-  readonly shipped: ShippedRead;
   readonly rowOverrides: SkillRowOverrides | null;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
@@ -240,7 +233,6 @@ function PickGroups(props: {
               key={group.key}
               group={group}
               environmentId={pick.environment.environmentId}
-              notice={null}
               rowOverrides={null}
               onPick={props.onPick}
               onOpen={props.onOpen}
@@ -261,14 +253,6 @@ function PickGroups(props: {
               environmentId={pick.environment.environmentId}
               rowOverrides={
                 group.key === FROM_TRAYCER ? props.rowOverrides : null
-              }
-              notice={
-                group.key === FROM_TRAYCER ? (
-                  <ShippedState
-                    shipped={props.shipped}
-                    environmentName={pick.environment.name}
-                  />
-                ) : null
               }
               onPick={props.onPick}
               onOpen={props.onOpen}
@@ -296,8 +280,6 @@ function GroupHeading(props: {
 function SubGroupRows(props: {
   readonly group: SubGroup;
   readonly environmentId: string;
-  /** Said under the rows: why Traycer's built-ins are not all listed. */
-  readonly notice: ReactNode;
   readonly rowOverrides: SkillRowOverrides | null;
   readonly onPick: (pick: SkillsPick) => void;
   readonly onOpen: (selection: OpenOverList) => void;
@@ -334,37 +316,7 @@ function SubGroupRows(props: {
         rowOverrides={props.rowOverrides}
         onOpen={props.onOpen}
       />
-      {props.notice}
     </>
-  );
-}
-
-/** Under Traycer's built-ins: why the app's own are not listed, while they are not. */
-function ShippedState(props: {
-  readonly shipped: ShippedRead;
-  readonly environmentName: string;
-}): ReactNode {
-  const { shipped } = props;
-  if (shipped.kind === "listed") return null;
-  return (
-    <div className="border-t border-border/60 px-3 py-2.5">
-      {shipped.kind === "reading" ? <MutedAgentSpinner /> : null}
-      {/* The rest of the page is read from the cloud and needs no computer;
-          only Traycer's built-ins come from one. So this says when they
-          show, and sends nobody off to start a computer for them. */}
-      {shipped.kind === "needs-host" ? (
-        <p role="status" className="text-ui-sm text-muted-foreground">
-          Built-in skills show when a computer in {props.environmentName} is
-          online.
-        </p>
-      ) : null}
-      {shipped.kind === "failed" ? (
-        <TeamReadFailed
-          message={skillsReadFailed(props.environmentName)}
-          onRetry={shipped.retry}
-        />
-      ) : null}
-    </div>
   );
 }
 
@@ -407,10 +359,10 @@ function Rows(props: {
   ));
 }
 
-function skillOverrideSuffix(row: ListRow): string | null {
-  if (row.skill !== null) return `:store:${row.skill.skillId}`;
-  if (row.builtIn !== null) return `:builtin:${row.builtIn.id}`;
-  return null;
+function skillOverrideSuffix(row: ListRow): string {
+  return row.skill === null
+    ? `:builtin:${row.name}`
+    : `:store:${row.skill.skillId}`;
 }
 
 function resolveSkillRowDiffingIds(
@@ -418,41 +370,35 @@ function resolveSkillRowDiffingIds(
   rowOverrides: SkillRowOverrides | null,
 ): readonly string[] {
   if (rowOverrides === null || !reachesWholeEnvironment(row.places)) return [];
-  const suffix = skillOverrideSuffix(row);
-  if (suffix === null) return [];
   return diffingHostIdsForKeySuffix(
     rowOverrides.summary,
     ["skill_provider_toggle"],
-    suffix,
+    skillOverrideSuffix(row),
   );
 }
 
 function SkillRowChips(props: { readonly row: ListRow }): ReactNode {
   const { row } = props;
-  const mark = row.source === null ? null : sourceMark(row.source);
   return (
     <span className="col-span-2 col-start-1 row-start-3 flex min-w-0 items-center gap-1.5 overflow-hidden @min-[28rem]/skills:col-span-1 @min-[28rem]/skills:col-start-3 @min-[28rem]/skills:row-start-1 @min-[28rem]/skills:justify-end">
       {row.notInUse === null ? null : (
         <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
       )}
-      {mark === null ? null : (
+      {row.source === null ? null : (
         <>
-          <TextChip
-            text={mark.label}
-            tooltip={mark.tooltip}
-            truncate={row.source?.kind !== "built_in"}
-          />
-          {row.customized ? (
+          <TextChip mark={sourceMark(row.source)} truncate />
+          {row.source.customized ? (
             <TextChip
-              text="Customized"
-              tooltip={customizedTooltipFor(row.source)}
+              mark={customizedMark(row.source, row.mode)}
               truncate={false}
             />
           ) : null}
         </>
       )}
-      {/* A built-in says only where it reaches less or more than all of its environment. */}
-      {row.builtIn !== null && reachesWholeEnvironment(row.places) ? null : (
+      {/* Traycer's skills all apply to the whole environment, so none says so. */}
+      {row.skill === null ? (
+        <TextChip mark={TRAYCER_SKILL_MARK} truncate={false} />
+      ) : (
         <SkillPlaceChip places={row.places} owner={row.owner} />
       )}
     </span>
@@ -479,7 +425,7 @@ function SkillListEntry(props: {
     (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
   );
   const sourceUpdate = row.waiting
-    .map(sourceUpdatePublisher)
+    .map(sourceUpdateName)
     .find((publisher): publisher is string => publisher !== null);
   const diffingIds = resolveSkillRowDiffingIds(row, props.rowOverrides);
   const mainButton = (
@@ -508,14 +454,14 @@ function SkillListEntry(props: {
         </span>
         {row.mode === "frozen" ? (
           <TooltipWrapper
-            label={frozenLockTooltip(row.owner.kind === "user")}
+            label={FROZEN_LOCK_TOOLTIP}
             side="top"
             sideOffset={undefined}
             align="center"
           >
             <Lock
               role="img"
-              aria-label="Frozen"
+              aria-label={skillModeLabel("frozen", null)}
               className="size-3 shrink-0 text-muted-foreground"
             />
           </TooltipWrapper>
@@ -527,14 +473,7 @@ function SkillListEntry(props: {
       <SkillRowChips row={row} />
       <span className="col-start-2 row-start-1 flex min-w-0 justify-end @min-[28rem]/skills:col-start-4">
         {row.lastChange === null ? (
-          <TooltipWrapper
-            label="Shipped with the app."
-            side="top"
-            sideOffset={undefined}
-            align="end"
-          >
-            <span className="text-ui-xs text-muted-foreground">Traycer</span>
-          </TooltipWrapper>
+          <span className="text-ui-xs text-muted-foreground">Traycer</span>
         ) : (
           <ChangedBy
             event="Last changed"
@@ -558,11 +497,10 @@ function SkillListEntry(props: {
           tab="providers"
           providerId={null}
           segment="skills"
-          focusKey={row.skill?.skillId ?? row.builtIn?.id ?? row.name}
+          focusKey={row.skill?.skillId ?? row.name}
           returnTo={{
             section: "skills",
             label: "Skills",
-            providerId: null,
           }}
           hostFilterLabel={row.name}
           className={undefined}
@@ -573,24 +511,23 @@ function SkillListEntry(props: {
 }
 
 function TextChip(props: {
-  readonly text: string;
-  readonly tooltip: string;
+  readonly mark: SkillMark;
   readonly truncate: boolean;
 }): ReactNode {
   return (
     <TooltipWrapper
-      label={props.tooltip}
+      label={props.mark.tooltip}
       side="top"
       sideOffset={undefined}
       align="end"
     >
       {props.truncate ? (
         <Badge variant="muted" className="min-w-0 max-w-full shrink">
-          <span className="truncate">{props.text}</span>
+          <span className="truncate">{props.mark.label}</span>
         </Badge>
       ) : (
         <Badge variant="muted" className="shrink-0">
-          {props.text}
+          {props.mark.label}
         </Badge>
       )}
     </TooltipWrapper>

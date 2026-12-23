@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 import {
   ConnectorRevisionConflictError,
   disconnectConfigurationGithubAccount,
-  unlinkConfigurationGithubPerson,
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
@@ -43,29 +43,48 @@ export {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 
+function invalidateGithubAccess(client: QueryClient) {
+  void invalidateBotConnectorSettings(client);
+  // Connect, Link and Unlink change the viewer's identity across environments.
+  const grants = { queryKey: ["auth", "sandbox-grants"] };
+  void client
+    .cancelQueries(grants)
+    .then(() => client.invalidateQueries(grants));
+}
+
+async function rereadConnectorServices(
+  client: QueryClient,
+  scope: QueryFilters,
+) {
+  await client.cancelQueries(scope);
+  await client.invalidateQueries(scope);
+}
+
+/** The person's link shows in every environment they can read. */
+export async function invalidateGithubPersonReads(
+  client: QueryClient,
+  viewerId: string,
+) {
+  invalidateGithubAccess(client);
+  await rereadConnectorServices(
+    client,
+    connectorServicesViewerFilter(viewerId),
+  );
+}
+
 async function invalidateReads(
   read: ConnectorServicesRenderedContinuation,
-  change: "unchanged" | "environment" | "viewer",
+  change: "unchanged" | "environment",
 ) {
   const { client, environmentId, viewerId } = read;
   invalidateConfigurationReads(client, environmentId, [
     "environment.configuration.mcpServers.list",
     "environment.configuration.items",
   ]);
-  if (change !== "unchanged") {
-    void invalidateBotConnectorSettings(client);
-    // Connect, Link and Unlink change the viewer's identity across environments.
-    const grants = { queryKey: ["auth", "sandbox-grants"] };
-    void client
-      .cancelQueries(grants)
-      .then(() => client.invalidateQueries(grants));
-  }
-  const scope =
-    change === "viewer"
-      ? connectorServicesViewerFilter(viewerId)
-      : { queryKey: connectorServicesScopeKey(environmentId, viewerId) };
-  await client.cancelQueries(scope);
-  await client.invalidateQueries(scope);
+  if (change !== "unchanged") invalidateGithubAccess(client);
+  await rereadConnectorServices(client, {
+    queryKey: connectorServicesScopeKey(environmentId, viewerId),
+  });
 }
 
 async function refreshAfterRefusal(
@@ -94,17 +113,25 @@ export interface GithubConnection {
   readonly person: ReturnView | null;
   readonly connect: () => void;
   readonly link: () => void;
-  readonly unlink: () => void;
   readonly disconnect: (account: GithubConnectorAccount) => void;
 }
 
 type Action =
   | { kind: "install" | "person-link" }
-  | { kind: "disconnect"; account: GithubConnectorAccount }
-  | { kind: "unlink" };
+  | { kind: "disconnect"; account: GithubConnectorAccount };
 
 function maySend(action: Action, canEdit: boolean): boolean {
-  return canEdit || action.kind === "person-link" || action.kind === "unlink";
+  return canEdit || action.kind === "person-link";
+}
+
+function selectGithubActionRead(
+  rendered: ConnectorServicesRenderedContinuation,
+  strict: boolean,
+): ConnectorServicesRenderedContinuation | null {
+  if (strict) {
+    return captureRenderedConnectorServices({ ...rendered, authorized: true });
+  }
+  return rendered.accessCurrent() ? rendered : null;
 }
 
 export function useGithubConnect(
@@ -161,6 +188,16 @@ export function useGithubConnect(
     };
   }, [identity]);
 
+  // Connect and Link outlive a token refresh, which moves `identity`.
+  const view = JSON.stringify([services.viewKey, scope, canEdit]);
+  const shown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shown.current = view;
+    return () => {
+      shown.current = null;
+    };
+  }, [view]);
+
   function send(action: Action) {
     if (
       waiting ||
@@ -171,13 +208,13 @@ export function useGithubConnect(
       !maySend(action, canEdit)
     )
       return;
-    const read = captureRenderedConnectorServices({
-      ...rendered,
-      authorized: true,
-    });
+    const strict = action.kind === "disconnect";
+    const read = selectGithubActionRead(rendered, strict);
     if (!read) {
-      setNotice(COPY.changed);
-      void services.refetch();
+      if (strict) {
+        setNotice(COPY.changed);
+        void services.refetch();
+      }
       return;
     }
     const lifetime = captureConnectorServicesContinuation({
@@ -185,15 +222,18 @@ export function useGithubConnect(
       authorized: true,
     });
     if (!lifetime) return;
-    const live = () => mounted.current === identity && lifetime.current();
+    const live = strict
+      ? () => mounted.current === identity && lifetime.current()
+      : () => shown.current === view && services.isViewAllowed();
     const ownsView = () => held.current === action && live();
-    const current = () => ownsView() && read.current();
+    const current = () =>
+      ownsView() && (strict ? read.current() : read.accessCurrent());
     held.current = action;
     setNotice(null);
     if (install) dismissFailedReturn(install);
     if (person) dismissFailedReturn(person);
     const { cloud, environmentId } = read;
-    if (action.kind === "disconnect" || action.kind === "unlink") {
+    if (action.kind === "disconnect") {
       setRemoving(true);
       void runConnectorOperation(read.client, async () => {
         if (!current()) {
@@ -201,37 +241,23 @@ export function useGithubConnect(
           return;
         }
         try {
-          if (action.kind === "unlink")
-            await unlinkConfigurationGithubPerson(
-              cloud,
-              environmentId,
-              row.github.selectionVersion,
-            );
-          else
-            await disconnectConfigurationGithubAccount(
-              cloud,
-              environmentId,
-              action.account,
-            );
+          await disconnectConfigurationGithubAccount(
+            cloud,
+            environmentId,
+            action.account,
+          );
           // The write outlives the view. Only its original sign-in owns the refresh.
           if (!cloud.onOriginSignIn()) return;
-          await invalidateReads(
-            read,
-            action.kind === "unlink" ? "viewer" : "environment",
-          );
+          await invalidateReads(read, "environment");
           if (ownsView() && read.query.isActive())
             await retireUnreplacedConnectorRead(read);
         } catch (error) {
           await refreshAfterRefusal(read, error, ownsView);
           if (!ownsView()) return;
-          const failure =
-            action.kind === "unlink"
-              ? COPY.unlinkFailed
-              : COPY.disconnectFailed;
           setNotice(
             error instanceof ConnectorRevisionConflictError
               ? COPY.changed
-              : failure,
+              : COPY.disconnectFailed,
           );
         }
       }).finally(() => {
@@ -269,7 +295,6 @@ export function useGithubConnect(
     person,
     connect: () => send({ kind: "install" }),
     link: () => send({ kind: "person-link" }),
-    unlink: () => send({ kind: "unlink" }),
     disconnect: (account) => send({ kind: "disconnect", account }),
   };
 }

@@ -217,6 +217,7 @@ vi.mock("@/hooks/home/use-history-query", () => ({
         worktreesByEpicId: new Map(),
         completeness: testState.completeness,
         chatHostFilterUnsupported: testState.chatHostFilterUnsupported,
+        filterUnsupported: null,
         hostRequiresCloudToList: testState.hostRequiresCloudToList,
       },
       sort: params.search.sort,
@@ -330,7 +331,12 @@ function readyHits(
 ): ChatSearchMessageHitsStatus {
   return {
     kind: "ready",
-    messages: chatIds.map(messageMatch),
+    results: {
+      chatMatches: [],
+      messageMatches: chatIds.map(messageMatch),
+      chatNextCursor: null,
+      messageNextCursor: more ? "more" : null,
+    },
     expansionBase: {
       query: "matching",
       scope: { kind: "all-accessible-tasks" },
@@ -340,9 +346,12 @@ function readyHits(
       harness: null,
       mode: "ranked",
     },
-    showMore: more ? () => {} : null,
+    requestKey: "matching",
+    showMoreChats: () => {},
+    showMoreMessages: () => {},
     loadingMore: false,
     loadMoreError: null,
+    recheck: null,
   };
 }
 
@@ -482,9 +491,9 @@ const taskLink = () =>
   screen.queryByRole("link", { name: "Open task Open from landing" });
 const hitButton = () => screen.queryByRole("button", { name: /Chat chat-hit/ });
 // The Messages heading carries the host, and the region is labelled by it, so
-// the region's name is "Message matches" plus the host label.
+// the region's name is "Agent matches" plus the host label.
 const messageRegion = () =>
-  screen.queryByRole("region", { name: /^Message matches/ });
+  screen.queryByRole("region", { name: /^Agent matches/ });
 const tasksRegion = () => screen.queryByRole("region", { name: "Tasks" });
 const messagesHeading = () => screen.queryByRole("heading", { level: 3 });
 const tasksHeading = () => screen.queryByRole("heading", { level: 2 });
@@ -1282,11 +1291,11 @@ describe("History scope bar: the group headers", () => {
     expect(
       screen.getByRole("heading", {
         level: 3,
-        name: "Message matches Tanveer's MacBook",
+        name: "Agent matches Tanveer's MacBook",
       }),
     ).toBe(messagesHeading());
     expect(
-      screen.getByRole("region", { name: "Message matches Tanveer's MacBook" }),
+      screen.getByRole("region", { name: "Agent matches Tanveer's MacBook" }),
     ).toBe(messageRegion());
     expect(tasksHeading()?.textContent).toBe("Tasks");
   });
@@ -1338,7 +1347,7 @@ describe("History scope bar: the group headers", () => {
 
     await user.click(
       within(messagesHeading() as HTMLElement).getByRole("button", {
-        name: /^Message matches/,
+        name: /^Agent matches/,
       }),
     );
 
@@ -1391,7 +1400,7 @@ describe("History scope bar: the group headers", () => {
 
   it("draws no Messages header under All while the task list is still unsettled", async () => {
     testState.isPending = true;
-    seedSearch({ kind: "loading" });
+    seedSearch({ kind: "loading", failing: false });
     renderScoped("all");
     await screen.findByRole("tablist");
 
@@ -1519,7 +1528,7 @@ describe("History scope bar: the sr-only status", () => {
     const status = scopeStatus();
     expect(status.className).toContain("sr-only");
     expect(status.textContent).toBe(
-      "1 task · 2 agents with message matches on Tanveer's MacBook",
+      "1 task · 2 agents matching on Tanveer's MacBook",
     );
     // No Tasks heading badge, no visible message count anywhere in a header.
     expect(tasksHeading()?.parentElement?.textContent).not.toMatch(/\d/);
@@ -1527,7 +1536,7 @@ describe("History scope bar: the sr-only status", () => {
   });
 
   it("is the same node as counts change and scopes switch, and still updates", async () => {
-    seedSearch({ kind: "loading" });
+    seedSearch({ kind: "loading", failing: false });
     renderScoped("all");
     await screen.findByRole("tablist");
     const user = userEvent.setup();
@@ -1539,19 +1548,17 @@ describe("History scope bar: the sr-only status", () => {
     setHits(readyHits(["chat-hit"], false));
     expect(scopeStatus()).toBe(status);
     expect(status.textContent).toBe(
-      "1 task · 1 agent with message matches on this computer",
+      "1 task · 1 agent matching on this computer",
     );
 
     setHits(readyHits(["chat-hit", "chat-two"], true));
     expect(status.textContent).toBe(
-      "1 task · 2+ agents with message matches on this computer",
+      "1 task · 2+ agents matching on this computer",
     );
 
     await user.click(scopeTab("messages"));
     expect(scopeStatus()).toBe(status);
-    expect(status.textContent).toBe(
-      "2+ agents with message matches on this computer",
-    );
+    expect(status.textContent).toBe("2+ agents matching on this computer");
 
     await user.click(scopeTab("tasks"));
     expect(scopeStatus()).toBe(status);
@@ -1599,7 +1606,7 @@ describe("History scope bar: badges", () => {
 
   it("shows the busy indicator, not a number, while a source is pending", async () => {
     testState.isPending = true;
-    seedSearch({ kind: "loading" });
+    seedSearch({ kind: "loading", failing: false });
     renderScoped("all");
     await screen.findByRole("tablist");
 
@@ -1754,7 +1761,7 @@ describe("History scope bar: badges", () => {
 
 describe("History scope bar: a message count landing", () => {
   it("re-renders neither the panel body nor the task rows", async () => {
-    seedSearch({ kind: "loading" });
+    seedSearch({ kind: "loading", failing: false });
     renderScoped("all");
     await screen.findByRole("tablist");
     await waitFor(() => {

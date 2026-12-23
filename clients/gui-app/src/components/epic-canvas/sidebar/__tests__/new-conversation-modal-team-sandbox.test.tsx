@@ -1,3 +1,4 @@
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
 import type { ModelOption } from "@/components/home/data/landing-options";
@@ -703,6 +704,7 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: () => ({
     chats: { byId: {}, allIds: [] },
   }),
+  useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
@@ -775,7 +777,6 @@ vi.mock(
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: {
@@ -1055,10 +1056,20 @@ function draftSurvived(): boolean {
   return patch?.content !== undefined && patch.content !== null;
 }
 
+beforeEach(installDraftStorageLock);
 beforeEach(() => {
   testState.beforeStagedSend.mockReset();
   testState.beforeStagedSend.mockImplementation(() =>
     Promise.resolve(testState.stagedNotice),
+  );
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "modal-user",
+      userName: "Modal User",
+      email: "modal-user@example.com",
+    },
+    { userId: "modal-user", username: "Modal User" },
+    [],
   );
   useNewConversationModalStore.getState().resetForTests();
   useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
@@ -1542,9 +1553,11 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(readStagedSandbox(SANDBOX_SURFACE)).toMatchObject({
       target: TEAM_SANDBOX,
     });
-    expect(draftSurvived()).toBe(true);
+    expect(draftSurvived()).toBe(false);
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(testState.onSubmitted).not.toHaveBeenCalled();
+    await signInAs(fixture, "modal-user", "modal-token-a");
+    expect(draftSurvived()).toBe(true);
   });
 
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {
@@ -2039,6 +2052,7 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
     >("@/lib/sandboxes/staged-sandbox-run");
     const deps = {
       ...pending.deps,
+      userId: "modal-user",
       readSettings: () => {
         settingsRequested.resolve();
         return settingsAnswer.promise;

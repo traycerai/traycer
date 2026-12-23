@@ -5,7 +5,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -29,6 +28,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * What the bots view of a bot's chat needs around the transcript, which the
@@ -107,12 +107,7 @@ export function BotsViewProviders(props: {
     });
     return {
       session,
-      queryClient: new QueryClient({
-        defaultOptions: {
-          queries: { retry: false },
-          mutations: { retry: false },
-        },
-      }),
+      queryClient: createPageQueryClient(),
       runnerHost: createFixtureRunnerHost(),
       messengerFactory: createFixtureMessengerFactory({
         requestIdPrefix: "bots-view-tail",

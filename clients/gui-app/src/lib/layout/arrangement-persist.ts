@@ -16,7 +16,6 @@ import {
   type LayoutArrangement,
   type StatusBarProviderLimits,
   type StatusBarProviderLimitSelection,
-  type SideStripView,
   type ReadingWidth,
   type TaskTabLayout,
   WIDE_READING_WIDTH_MAX_PX,
@@ -149,7 +148,6 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "tabStripPlacement",
   "sidebarSide",
   "sidebarStartCollapsed",
-  "sideStripView",
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
@@ -246,10 +244,6 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
       typeof stored.sidebarStartCollapsed === "boolean"
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
-    sideStripView: persistedSideStripView(
-      stored.sideStripView,
-      DEFAULT_ARRANGEMENT.sideStripView,
-    ),
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,
@@ -467,14 +461,6 @@ function persistedTabStripPlacement(
   return value === "top" || value === "left" || value === "right"
     ? value
     : fallback;
-}
-
-/** The stored strip view, when it names one this build knows (L-133). */
-function persistedSideStripView(
-  value: unknown,
-  fallback: SideStripView,
-): SideStripView {
-  return value === "layered" || value === "activity" ? value : fallback;
 }
 
 function persistedTaskTabLayout(

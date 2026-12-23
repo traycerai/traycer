@@ -68,6 +68,7 @@ import type {
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
+  DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
@@ -245,6 +246,7 @@ export interface ToolSegment {
   // and from an older host. The card reads the catalogue id and dismissal.
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
+  readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -1100,6 +1102,13 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  /**
+   * The bot's reactions of the row's whole turn, in the order they were
+   * saved, on every assistant row of a turn that made one inside a card, whose
+   * place in `segments` is the card's. Absent where the order of `segments` is
+   * the saved one.
+   */
+  savedReactions?: ReadonlyArray<ToolCallPersonReaction>;
   senderLabel: string | null;
   assistantMeta: AssistantTurnMeta | null;
   statusLabel: string | null;

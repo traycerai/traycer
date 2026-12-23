@@ -239,7 +239,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // an older reader keeps the raw block and its preserved variant re-emits it
 // verbatim.
 // 1.26 carries the host's optional trigger proposal on a tool block.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 26 } as const;
+// 1.27 adds the optional deferred trigger sibling. Preserve raw blocks on republish.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 27 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

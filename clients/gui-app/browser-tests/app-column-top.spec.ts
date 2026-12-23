@@ -315,7 +315,7 @@ test("choosing Environment in a list scrolled to its end keeps the last, selecte
   await page.getByTestId("task-list-view-options").click();
   await page.getByRole("menuitemradio", { name: "Environment" }).click();
   await expect(
-    page.getByRole("button", { name: "Personal, 12 open" }),
+    page.getByTestId("task-list-section-header-personal"),
   ).toBeVisible();
 
   await expect

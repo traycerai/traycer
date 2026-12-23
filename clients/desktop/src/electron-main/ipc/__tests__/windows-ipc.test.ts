@@ -1239,6 +1239,8 @@ async function checkMoveDisposition(
     const initialized =
       outcome === "finish before reply" ||
       outcome === "busy window file settles" ||
+      // These saves leave the row as it is, so none of them can change the answer.
+      outcome === "busy window file stays busy" ||
       outcome === "reload during pick write";
     const competing = outcome === "competing pick";
     if (releaseCreate !== null) {
@@ -1252,6 +1254,7 @@ async function checkMoveDisposition(
       outcome === "move" ||
         outcome === "rollback" ||
         outcome === "busy window file settles" ||
+        outcome === "busy window file stays busy" ||
         releaseCreate !== null,
     );
     expect(pickRenames).toBe(initialized || competing ? 1 : 0);

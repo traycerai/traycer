@@ -18,15 +18,11 @@ export type DesktopDialogKind =
   | "update-unsynced-confirm";
 
 /**
- * What the update-install door learned before it asked. `epics` are the rows
- * the decision is taken against; `otherWindowsUnknown` is true when the
- * APP-WIDE check failed, so `epics` is only this window's answer and every
- * other window's work is unaccounted for - the prompt then has to say so,
- * because "nothing listed" is not "nothing to lose" in that state.
+ * What the update-install door learned before it asked: the epics whose work
+ * cannot survive an update restart.
  */
 export interface UpdateUnsyncedConfirmation {
   readonly epics: ReadonlyArray<UnsyncedEditsEntry>;
-  readonly otherWindowsUnknown: boolean;
 }
 
 export interface DesktopDialogState {
@@ -50,8 +46,6 @@ export interface DesktopDialogState {
    * re-queried would silently disagree with the gate that raised it.
    */
   readonly updateUnsyncedEpics: ReadonlyArray<UnsyncedEditsEntry>;
-  /** See {@link UpdateUnsyncedConfirmation.otherWindowsUnknown}. */
-  readonly updateUnsyncedOtherWindowsUnknown: boolean;
   /**
    * G2: the most recent CONFIRMED (delivered) report id for the draft
    * currently showing its confirmation screen - cleared on any intentional
@@ -93,7 +87,6 @@ export const useDesktopDialogStore = create<DesktopDialogState>((set) => ({
   reportIssueDraftContext: null,
   reportIssueDraftId: 0,
   updateUnsyncedEpics: [],
-  updateUnsyncedOtherWindowsUnknown: false,
   lastConfirmedReport: null,
   draftsEntryPoint: "menu",
   openDrafts: (entryPoint) => {
@@ -159,7 +152,6 @@ export const useDesktopDialogStore = create<DesktopDialogState>((set) => ({
     set({
       activeDialog: "update-unsynced-confirm",
       updateUnsyncedEpics: confirmation.epics,
-      updateUnsyncedOtherWindowsUnknown: confirmation.otherWindowsUnknown,
     });
   },
   close: () => {

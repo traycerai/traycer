@@ -63,6 +63,8 @@ import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
+import { noteChangedRows } from "../changed-rows";
+import { createProjectionTableDecoder } from "./projection-table-wire";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
 import {
   enrollWorkerForErrorReports,
@@ -375,6 +377,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // The one reducer for this worker's projection stream, constructed here so
   // there can be no second one.
   const projections = createRuntimeProjectionOrdering(options.projection);
+  const decodeTables = createProjectionTableDecoder(noteChangedRows);
 
   // Turns the worker's byte pushes back into calls on the real books, and
   // answers the accountant's synchronous reads from the snapshot each push
@@ -487,6 +490,22 @@ export function spawnEpicRuntimeWorker<TProjection>(
     surfaceFatal(message, null);
   });
 
+  // A table that cannot be rebuilt leaves every later patch without its base,
+  // so the runtime is as dead as one that threw.
+  const deliverProjection = (revision: number, value: unknown): void => {
+    let decoded: unknown;
+    try {
+      decoded = decodeTables(value);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const stack = cause instanceof Error ? (cause.stack ?? null) : null;
+      surfaceFatal(message, stack);
+      reportRuntimeWorkerFatal(message, stack);
+      return;
+    }
+    projections.deliver(revision, decoded);
+  };
+
   const unsubscribeEvents = bridge.onEvent((event: WorkerToMainEvent) => {
     // The stream-proxy family, recognised as ONE thing, and peeled here rather
     // than given five labels in the switch below: `complexity` counts case
@@ -514,7 +533,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         options.relay.log(event.entry);
         return;
       case "projection":
-        projections.deliver(event.revision, event.value);
+        deliverProjection(event.revision, event.value);
         return;
 
       case "body/doc-in":

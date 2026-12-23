@@ -2,9 +2,8 @@ import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setEnvOverride } from "../store/config-store";
 import {
-  listEnvironmentVariables,
+  putEnvironmentVariable,
   saveConfig,
-  settingsPageOf,
 } from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
@@ -29,33 +28,16 @@ export function buildConfigEnvUnsetCommand(
         exitCode: 1,
       });
     }
-    await saveConfig<boolean>({
+    await saveConfig<unknown>({
       refuseWhenPlacementUnread: true,
-      inEnvironment: async (target) => {
-        const variables = await listEnvironmentVariables(target);
-        if (variables.has(args.key)) {
-          throw cliError({
-            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-            message: `Change this in ${await settingsPageOf(target)}, or use config env delete --key ${args.key}.`,
-            details: { key: args.key },
-            exitCode: 1,
-          });
-        }
-        await setEnvOverride(args.key, null);
-        return true;
-      },
-      viaHost: async (signIn) => {
-        const response = await writeConfigViaRunningHost(
+      inEnvironment: (target) => putEnvironmentVariable(target, args.key, null),
+      viaHost: (signIn) =>
+        writeConfigViaRunningHost(
           "config.env.set",
           { key: args.key, value: null, executableWriteGrant: null },
           signIn,
-        );
-        return response === null ? null : true;
-      },
-      toFile: async () => {
-        await setEnvOverride(args.key, null);
-        return true;
-      },
+        ),
+      toFile: () => setEnvOverride(args.key, null),
     });
     return {
       data: { key: args.key, value: null },
