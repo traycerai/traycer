@@ -1610,6 +1610,8 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.readChatAttachment": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // Someone who comes back must not wait behind the read they left.
+    releaseCancelledLatestRead: true,
     poll: null,
   },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
@@ -1688,6 +1690,8 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.chatReplicaRead": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // As for the chat's images.
+    releaseCancelledLatestRead: true,
     poll: null,
   },
   // A write the person's send waits on: each call runs, in order, and a

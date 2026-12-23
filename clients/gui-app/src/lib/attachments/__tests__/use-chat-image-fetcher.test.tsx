@@ -28,7 +28,7 @@ import {
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
-import { ImageSourceNotReadyError } from "@/lib/attachments/use-image-blob-url";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
   chatImageWaitsFor,
   LANDING_FALLBACK_TIMEOUT_MS,

@@ -15,10 +15,8 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
-import {
-  ImageSourceNotReadyError,
-  type ImageBlobUrlState,
-} from "@/lib/attachments/use-image-blob-url";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
+import type { ImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { getImageBytes } from "@/lib/composer/landing-image-store";

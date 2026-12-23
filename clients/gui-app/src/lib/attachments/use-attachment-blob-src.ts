@@ -20,8 +20,8 @@ import {
 import { ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
-  ImageSourceNotReadyError,
   type ImageBlobUrlState,
   useImageBlobUrlState,
   useMountedArtifactImageBlobUrlState,

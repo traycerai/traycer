@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
@@ -15,7 +16,6 @@ import {
   IMAGE_FETCH_MAX_ATTEMPTS,
   IMAGE_FETCH_RETRY_BASE_MS,
   IMAGE_FETCH_RETRY_MAX_MS,
-  ImageSourceNotReadyError,
   useImageBlobUrlState,
 } from "@/lib/attachments/use-image-blob-url";
 

@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
 
-import {
-  HostRpcError,
-  isTransientHostRpcFailure,
-} from "@traycer-clients/shared/host-transport/host-messenger";
-
 import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry-context";
+import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
@@ -32,17 +28,6 @@ export const IMAGE_FETCH_RETRY_BASE_MS = 250;
 export const IMAGE_FETCH_RETRY_MAX_MS = 2_000;
 export const IMAGE_FETCH_MAX_ATTEMPTS = 4;
 const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
-
-/** Nobody could be asked for the image yet, so nobody has refused it. */
-export class ImageSourceNotReadyError extends Error {}
-
-/** Whether a failed fetch says nothing about the image itself. */
-function canStillCome(error: unknown): boolean {
-  return (
-    error instanceof ImageSourceNotReadyError ||
-    (error instanceof HostRpcError && isTransientHostRpcFailure(error))
-  );
-}
 
 /**
  * Resolve a chat image's content hash to a shared `blob:` URL, fetching its
@@ -151,7 +136,7 @@ function useImageBlobAcquisition(
         })
         .catch((error: unknown) => {
           if (!active || currentLease !== lease) return;
-          const refused = !canStillCome(error);
+          const refused = !canImageStillCome(error);
           if (refused) refusals += 1;
           const budgetSpent = refusals >= IMAGE_FETCH_MAX_ATTEMPTS;
           if (refused && (subscribeRetry !== null || budgetSpent)) {
