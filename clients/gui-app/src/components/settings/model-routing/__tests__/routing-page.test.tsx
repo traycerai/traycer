@@ -1092,6 +1092,16 @@ describe("tiers", () => {
         "button",
       ),
     ).toEqual([tierRow(/^tier 12sonnet/)]);
+
+    await user.click(tierRow(/^tier 12sonnet/));
+    const name = screen.getByRole("textbox", { name: "Tier name" });
+    await user.clear(name);
+    await user.type(name, "night{Enter}");
+    await user.click(screen.getByRole("button", { name: "Tiers" }));
+    expect(screen.getByText("No tiers match.")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Search tiers" }),
+    );
   });
 
   it("leaves a row another window changed alone, and adds rather than replaces", async () => {

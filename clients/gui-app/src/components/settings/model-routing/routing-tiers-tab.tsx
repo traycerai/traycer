@@ -44,6 +44,16 @@ function focusFirst(root: HTMLElement, ...selectors: readonly string[]): void {
   }
 }
 
+/** Focuses the shown tier's row, or the search that hides it. */
+function focusList(page: HTMLElement): void {
+  focusFirst(
+    page,
+    SELECTED_ROW,
+    '[aria-label="Search tiers"]',
+    "[data-new-tier]",
+  );
+}
+
 const NO_DEFAULT_TIER = "none";
 const TIER_VALUE_PREFIX = "tier:";
 
@@ -96,8 +106,7 @@ export function RoutingTiersTab(props: {
     // With no tier left, the page starts a new one to write in.
     const blank = newTier();
     const next = rest.at(Math.min(index, rest.length - 1)) ?? blank;
-    afterRender.current = (page) =>
-      focusFirst(page, SELECTED_ROW, "[data-new-tier]");
+    afterRender.current = focusList;
     onEdit((current) => {
       const removed = removeTier(current, tier.key);
       return removed.tiers.length > 0 ? removed : addTier(removed, blank);
@@ -107,7 +116,7 @@ export function RoutingTiersTab(props: {
     props.onUndoable({
       text: `${tier.name === "" ? "Tier" : tierDisplayName(tier.name)} deleted`,
       undo: () => {
-        afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
+        afterRender.current = focusList;
         onEdit((current) =>
           restoreTier(
             discardBlankTiers(current, null),
@@ -172,7 +181,7 @@ export function RoutingTiersTab(props: {
       size="sm"
       data-tier-back
       onClick={() => {
-        afterRender.current = (page) => focusFirst(page, SELECTED_ROW);
+        afterRender.current = focusList;
         onEdit((current) => discardBlankTiers(current, null));
         setOpen(false);
       }}
