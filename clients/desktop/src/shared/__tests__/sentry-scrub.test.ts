@@ -17,25 +17,11 @@ const MOBILE_SRC = path.resolve(CLIENTS_ROOT, "mobile", "src");
 
 /**
  * The scrub functions themselves are exercised in
- * `clients/shared/platform/__tests__/sentry-scrub.test.ts`. What stays here is
- * the desktop's WIRING of them, pinned at the source.
+ * `clients/shared/platform/__tests__/sentry-scrub.test.ts`, and the app
+ * window's wiring of them through the real SDK in
+ * `renderer-shell/__tests__/sentry-options.test.ts`.
  */
 describe("desktop Sentry scrub wiring", () => {
-  /**
-   * Ruling 3: the renderer used to install only the breadcrumb URL rewrite, so
-   * every `exception.value` and console breadcrumb argument uploaded raw. The
-   * hooks live in `Sentry.init`'s options object, which is why this is pinned
-   * at the source rather than by driving the SDK.
-   */
-  it("wires both hooks into the renderer-shell Sentry init", async () => {
-    const source = await fs.readFile(
-      path.join(DESKTOP_SRC, "renderer-shell", "renderer-app.tsx"),
-      "utf8",
-    );
-    expect(source).toContain("scrubSentryEventInPlace(event)");
-    expect(source).toContain("scrubSentryBreadcrumbInPlace(breadcrumb)");
-  });
-
   /**
    * Ruling 5: the detection set is a security control and must not differ by
    * call site. Every client redaction path reaches

@@ -4,7 +4,6 @@ import type {
   OpenChatQueuedPromptItem,
   OpenChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -48,48 +47,18 @@ export function isManagedCommandQueueItem(
   return item.kind === "managed-command";
 }
 
-/**
- * Whether an item is still parked in the queue as paused. A prompt carried
- * across the queue-to-turn handoff (`isDrainingQueueItem`) has already left
- * the host's queue even if its last-seen status before handoff was `"paused"`.
- */
-function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
-  return item.status === "paused" && !isDrainingQueueItem(item);
-}
-
-/**
- * A person's message that is waiting or in transit to its turn: sent while a
- * turn ran, waiting for a safe point or the next turn, being steered,
- * injected before the persisted row arrives, or draining into its turn. In a
- * bot's or a thread's chat it is drawn as a sent message in the transcript,
- * not as a queue row (`splitWaitingPersonSends`). A paused message keeps
- * its queue row until the host releases it.
- */
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
 ): item is OpenChatQueuedPromptItem {
   return (
     item.kind === "prompt" &&
     item.sender.type === "user" &&
-    item.message.kind === "user" &&
-    !isPausedQueueItem(item)
+    item.message.kind === "user"
   );
 }
 
-/**
- * In a bot's or a thread's chat shown as its conversation, the queue panel
- * draws ONLY paused items and non-person, non-draining items held by a paused
- * queue. Nothing merely waiting or in transit ever enters `panel`, whatever
- * its kind or status (a person's send, an agent's prompt, a Slack prompt, or
- * a host delivery such as shell output or a port forward). The person's
- * non-paused typed messages stay in `waiting` (even while `queue.status` is
- * `"paused"`, such as an optimistic send before the host parks it) so the
- * transcript keeps drawing them as sent bubbles. Any other chat, and the
- * Detailed view, keeps the rest of its queue in the panel.
- *
- * A person's reaction is never a queue row, in any view: it waits with the
- * transcript's rows, where it is a mark under the message it names.
- */
+/** Focused conversations show typed sends in the transcript even when held.
+ * Reactions belong with their target in either view. */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
   steerByDefault: boolean,
@@ -97,21 +66,14 @@ export function splitWaitingPersonSends(
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
-  const queueIsPaused = queue.status === "paused";
-  const drawnInTranscript = (
-    item: OpenChatQueuedItem,
-  ): item is OpenChatQueuedPromptItem =>
-    isQueuedPersonReaction(item) ||
-    (steerByDefault && isWaitingPersonSend(item));
-  const waiting = queue.items.filter(drawnInTranscript);
-  const panelItems = queue.items.filter(
-    (item) =>
-      !isQueuedPersonReaction(item) &&
-      (!steerByDefault ||
-        (queueIsPaused
-          ? !isWaitingPersonSend(item) && !isDrainingQueueItem(item)
-          : isPausedQueueItem(item))),
+  const waiting = queue.items.filter(
+    (item): item is OpenChatQueuedPromptItem =>
+      isQueuedPersonReaction(item) ||
+      (steerByDefault && isWaitingPersonSend(item)),
   );
+  const panelItems = steerByDefault
+    ? []
+    : queue.items.filter((item) => !isQueuedPersonReaction(item));
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
     panel:

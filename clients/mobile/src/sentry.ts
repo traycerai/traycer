@@ -8,6 +8,7 @@ import {
   type BrowserOptions,
 } from "@sentry/browser";
 import type { VisibleScreen } from "@traycer-clients/shared/platform/runner-host";
+import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -181,6 +182,7 @@ export function sentryInitOptions(
           ),
     transport: closedReportTransport(network, source),
     beforeSend: (event, hint) => {
+      cutHostErrorTextInPlace(event, hint.originalException);
       const kept = withNonErrorRejectionByType(
         projectEvent(event, source),
         hint.originalException,

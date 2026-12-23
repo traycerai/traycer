@@ -1,3 +1,4 @@
+import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import type { ReactNode } from "react";
 import { Archive, Pencil, Plus, Trash2 } from "lucide-react";
 import {
@@ -50,7 +51,10 @@ export function BotRowMenuContent(props: {
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,
   );
-  const leading = leadingEntries(target);
+  const leading = [
+    ...leadingEntries(target),
+    notificationMenuEntry({ epicId, chatId: bot.id, hostId: bot.hostId }),
+  ];
   if (!bot.ownedByViewer || !canEditTask) return props.render(leading);
   const confirm = (view: "archive" | "delete"): void => {
     openBotConfirm({

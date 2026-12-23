@@ -1,4 +1,6 @@
 import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { profileDisplayLabel } from "./provider-profile-model";
 
 export const REMOVED_PROFILE_PIN_TEXT = "Was removed";
 
@@ -29,7 +31,10 @@ export const PROFILE_SIGN_OUT_IN_PROGRESS_TEXT =
   "This account is still signing out. Try again in a moment.";
 export const SIGN_IN_TEXT = "Sign in";
 export const ADD_PROFILE_DIALOG_TITLE = "Add a profile";
-export const SIGN_IN_AGAIN_DIALOG_TITLE = "Sign in again";
+export const PROFILE_SIGN_IN_DIALOG_DESCRIPTION =
+  "Reconnect this profile without changing its name or color.";
+export const SWITCH_ACCOUNT_ADDS_PROFILE_TEXT =
+  "Sign in with a different account as a new profile.";
 export const SIGN_IN_TO_USE_EVERYWHERE_TEXT = "Sign in to use everywhere";
 export const AVAILABLE_ON_THIS_COMPUTER_TEXT = "Available on this computer";
 export const USE_PROFILE_TEXT = "Use";
@@ -52,4 +57,8 @@ export function differentAccountText(profileLabel: string): string {
 
 export function profileNotChangedText(profileLabel: string): string {
   return `${profileLabel} was not changed.`;
+}
+
+export function profileSignInTitle(profile: ProviderProfile): string {
+  return `Sign in to ${profileDisplayLabel(profile)}`;
 }
