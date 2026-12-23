@@ -118,7 +118,10 @@ export function FactoryBarsBody(props: {
     return <p className="text-ui-sm text-muted-foreground">{props.empty}</p>;
   }
   return (
-    <ul className="flex flex-col gap-2" data-testid="factory-bars">
+    <ul
+      className="usage-chart-root flex flex-col gap-2"
+      data-testid="factory-bars"
+    >
       {props.rows.map((row) => (
         <li
           key={row.key}

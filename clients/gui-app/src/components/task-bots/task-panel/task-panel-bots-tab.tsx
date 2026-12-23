@@ -4,6 +4,7 @@ import { useMissingBotPicture } from "./use-missing-bot-picture";
 import { BotAttentionBell } from "./bot-attention-bell";
 import {
   AttentionContext,
+  AttentionPreviewContext,
   nextAttention,
   matchesAttention,
   type AttentionItem,
@@ -49,7 +50,6 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
-import { DONE_TONE } from "@/components/notifications/notification-indicator-tones";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   rowControlSize,
@@ -71,7 +71,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   addBotAction,
-  botStartsThreads,
+  useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -409,7 +409,7 @@ function TaskBotsList(
         !matchesAttention(chats.get(bot.chat.id), filter)
       )
         return [];
-      return [{ ...bot, threads }];
+      return [withShownThreads(bot, threads)];
     });
   }, [chats, filter, props.bots]);
   const live = liveBotSection({
@@ -789,6 +789,13 @@ interface LiveBotSection extends RowSection {
   readonly blocks: ReadonlyArray<BotRowBlock>;
 }
 
+/** One of them, with its part of what the section's {@link RowSection} reads. */
+interface LiveBotBlock extends BotRowBlock {
+  readonly focusChats: ReadonlyMap<string, TaskChatRow>;
+  /** The Restore row of its archived threads, and the host it restores on. */
+  readonly restore: { readonly key: string; readonly hostId: string } | null;
+}
+
 const NO_SECTION: ArchivedSection = {
   rows: [],
   focusChats: new Map(),
@@ -818,7 +825,12 @@ function botRowsInOrder(
     block.rank === null ? [] : [{ ...block, rank: block.rank }],
   );
   const ordered = inBotOrder(ranked, (block) => block.rank, order).map(
-    (block) => ({ ...block, rows: withDropLines(block.rows, listId) }),
+    (block) => ({
+      ...block,
+      rows: sharedSection(rowsWithDropLines, block.rows, [listId], () =>
+        withDropLines(block.rows, listId),
+      ),
+    }),
   );
   return {
     rows: [...own.filter((block) => block.rank === null), ...ordered].flatMap(
@@ -867,6 +879,24 @@ const EMPTY_BOTS_ROW: PanelVirtualRow = {
 const liveSections = new WeakMap<
   ReadonlyArray<TaskBotSummary>,
   { readonly inputs: readonly unknown[]; readonly section: LiveBotSection }
+>();
+/**
+ * One bot's rows, and the same with their reorder lines. A chat that changed
+ * leaves the other bots' summaries as they were, so their rows stay the same
+ * elements and are neither built nor drawn again.
+ */
+const liveBlocks = new WeakMap<
+  TaskBotSummary,
+  { readonly inputs: readonly unknown[]; readonly section: LiveBotBlock }
+>();
+/** Each bot as the attention filter last listed it. */
+const filteredBots = new WeakMap<TaskBotSummary, TaskBotSummary>();
+const rowsWithDropLines = new WeakMap<
+  ReadonlyArray<PanelVirtualRow>,
+  {
+    readonly inputs: readonly unknown[];
+    readonly section: ReadonlyArray<PanelVirtualRow>;
+  }
 >();
 const archivedSections = new WeakMap<
   ReadonlyArray<ArchivedTaskBot>,
@@ -952,6 +982,32 @@ function pushArchivedThreads(
   });
 }
 
+/** `bot` with only `threads`, the same object while both stay the same. */
+function withShownThreads(
+  bot: TaskBotSummary,
+  threads: ReadonlyArray<TaskThreadSummary>,
+): TaskBotSummary {
+  const held = filteredBots.get(bot);
+  if (
+    held !== undefined &&
+    held.threads.length === threads.length &&
+    held.threads.every((thread, index) => thread === threads[index])
+  )
+    return held;
+  const filtered = { ...bot, threads };
+  filteredBots.set(bot, filtered);
+  return filtered;
+}
+
+/** What a live bot's rows are drawn from, beside the bot itself. */
+interface LiveBotInput extends RowPlace {
+  readonly viewerId: string | null;
+  readonly chats: ReadonlyMap<string, unknown>;
+  readonly threadFilter: TaskThreadFilter;
+  readonly showArchived: boolean;
+  readonly levels: number;
+}
+
 /**
  * My threads keeps the person’s own threads and those needing attention.
  * A status filter limits the input to matching chats and their parent bots.
@@ -960,128 +1016,141 @@ function pushArchivedThreads(
  * (`threadDisplayRows`), indented at most `levels - 1` levels.
  */
 function liveBotSection(
-  input: RowPlace & {
-    readonly bots: ReadonlyArray<TaskBotSummary>;
-    readonly viewerId: string | null;
-    readonly chats: ReadonlyMap<string, unknown>;
-    readonly threadFilter: TaskThreadFilter;
-    readonly showArchived: boolean;
-    readonly levels: number;
-  },
+  input: LiveBotInput & { readonly bots: ReadonlyArray<TaskBotSummary> },
 ): LiveBotSection {
-  const { bots, viewerId, threadFilter, showArchived, levels } = input;
-  return sharedSection(
-    liveSections,
-    bots,
-    [
-      input.epicId,
-      input.tabId,
-      input.sessionHostId,
-      viewerId,
-      input.chats,
-      threadFilter,
-      showArchived,
-      levels,
-    ],
-    (): LiveBotSection => {
-      const focusChats = new Map<string, TaskChatRow>();
-      const restoreHosts = new Map<string, string>();
-      const blocks = bots.map((bot): BotRowBlock => {
-        const rows: PanelVirtualRow[] = [];
-        focusChats.set(`bot:${bot.chat.id}`, bot.chat);
-        const threads = newestStartedFirst(
-          threadFilter === "all"
-            ? bot.threads
-            : bot.threads.filter(
-                (thread) =>
-                  inMyThreads(thread, viewerId) ||
-                  input.chats.has(thread.chat.id),
-              ),
-        );
-        const shown = threads.map((thread) =>
-          taskChatIdentity(thread.chat, input.sessionHostId),
-        );
-        const displayRows = threadDisplayRows(threads);
-        const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
-        rows.push({
-          key: `bot:${bot.chat.id}`,
-          nodeId: bot.chat.id,
-          estimate: 48,
-          content: (
-            <TaskBotFlatRow
-              epicId={input.epicId}
-              tabId={input.tabId}
-              sessionHostId={input.sessionHostId}
-              bot={bot}
-              threads={shown}
-              row={null}
-              first={false}
-              last={threads.length === 0}
-              hasArchived={hasArchived}
-            />
-          ),
-        });
-        displayRows.forEach((row, index) => {
-          const { chat } = row.thread;
-          focusChats.set(`thread:${chat.id}`, chat);
-          rows.push({
-            key: `thread:${chat.id}`,
-            nodeId: chat.id,
-            estimate: 29,
-            content: (
-              <TaskBotFlatRow
-                epicId={input.epicId}
-                tabId={input.tabId}
-                sessionHostId={input.sessionHostId}
-                bot={bot}
-                threads={shown}
-                row={drawnAt(row, levels)}
-                first={index === 0}
-                last={index === displayRows.length - 1}
-                hasArchived={hasArchived}
-              />
-            ),
-          });
-        });
-        if (hasArchived) {
-          const pinKey = `archived-threads:${bot.chat.id}`;
-          restoreHosts.set(pinKey, bot.chat.hostId ?? input.sessionHostId);
-          rows.push({
-            key: pinKey,
-            nodeId: null,
-            estimate: 28,
-            content: (
-              <div className="pb-1">
-                <ArchivedThreadsRow
-                  epicId={input.epicId}
-                  sessionHostId={input.sessionHostId}
-                  bot={bot}
-                  pinKey={pinKey}
-                />
-              </div>
-            ),
-          });
-          pushArchivedThreads({ rows, focusChats }, input, {
-            bot: bot.chat,
-            threads: bot.archivedThreads,
-            afterLiveBot: true,
-          });
-        }
-        return {
-          rank:
-            bot.opening === true
-              ? null
-              : {
-                  rankKey: ownBotRankKey(bot.chat.id),
-                  createdAt: bot.chat.createdAt,
-                },
-          name: displayTitle(bot.chat.title, "bot"),
-          rows,
-        };
-      });
-      return withRestoreHostIds({ focusChats, restoreHosts, blocks });
-    },
+  const { bots, chats } = input;
+  const inputs = [
+    input.epicId,
+    input.tabId,
+    input.sessionHostId,
+    input.viewerId,
+    input.threadFilter,
+    input.showArchived,
+    input.levels,
+  ];
+  // Only "mine" reads the chats that need attention, and of those only a
+  // bot's own threads: another chat's leaves the bot's rows as they are.
+  const all = input.threadFilter === "all";
+  const attention = (bot: TaskBotSummary): string | null =>
+    all
+      ? null
+      : bot.threads
+          .flatMap(({ chat }) => (chats.has(chat.id) ? [chat.id] : []))
+          .join("\n");
+  const sectionInputs = [...inputs, all ? null : chats];
+  return sharedSection(liveSections, bots, sectionInputs, () => {
+    const focusChats = new Map<string, TaskChatRow>();
+    const restoreHosts = new Map<string, string>();
+    const blocks = bots.map((bot) =>
+      sharedSection(liveBlocks, bot, [...inputs, attention(bot)], () =>
+        liveBotBlock(bot, input),
+      ),
+    );
+    for (const block of blocks) {
+      for (const [key, chat] of block.focusChats) focusChats.set(key, chat);
+      if (block.restore !== null)
+        restoreHosts.set(block.restore.key, block.restore.hostId);
+    }
+    return withRestoreHostIds({ focusChats, restoreHosts, blocks });
+  });
+}
+
+function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
+  const { viewerId, threadFilter, showArchived, levels } = input;
+  const rows: PanelVirtualRow[] = [];
+  const focusChats = new Map<string, TaskChatRow>();
+  focusChats.set(`bot:${bot.chat.id}`, bot.chat);
+  const threads = newestStartedFirst(
+    threadFilter === "all"
+      ? bot.threads
+      : bot.threads.filter(
+          (thread) =>
+            inMyThreads(thread, viewerId) || input.chats.has(thread.chat.id),
+        ),
   );
+  const shown = threads.map((thread) =>
+    taskChatIdentity(thread.chat, input.sessionHostId),
+  );
+  const displayRows = threadDisplayRows(threads);
+  const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
+  rows.push({
+    key: `bot:${bot.chat.id}`,
+    nodeId: bot.chat.id,
+    estimate: 48,
+    content: (
+      <TaskBotFlatRow
+        epicId={input.epicId}
+        tabId={input.tabId}
+        sessionHostId={input.sessionHostId}
+        bot={bot}
+        threads={shown}
+        row={null}
+        first={false}
+        last={threads.length === 0}
+        hasArchived={hasArchived}
+      />
+    ),
+  });
+  displayRows.forEach((row, index) => {
+    const { chat } = row.thread;
+    focusChats.set(`thread:${chat.id}`, chat);
+    rows.push({
+      key: `thread:${chat.id}`,
+      nodeId: chat.id,
+      estimate: 29,
+      content: (
+        <TaskBotFlatRow
+          epicId={input.epicId}
+          tabId={input.tabId}
+          sessionHostId={input.sessionHostId}
+          bot={bot}
+          threads={shown}
+          row={drawnAt(row, levels)}
+          first={index === 0}
+          last={index === displayRows.length - 1}
+          hasArchived={hasArchived}
+        />
+      ),
+    });
+  });
+  const pinKey = `archived-threads:${bot.chat.id}`;
+  if (hasArchived) {
+    rows.push({
+      key: pinKey,
+      nodeId: null,
+      estimate: 28,
+      content: (
+        <div className="pb-1">
+          <ArchivedThreadsRow
+            epicId={input.epicId}
+            sessionHostId={input.sessionHostId}
+            bot={bot}
+            pinKey={pinKey}
+          />
+        </div>
+      ),
+    });
+    pushArchivedThreads({ rows, focusChats }, input, {
+      bot: bot.chat,
+      threads: bot.archivedThreads,
+      afterLiveBot: true,
+    });
+  }
+  return {
+    rank:
+      bot.opening === true
+        ? null
+        : {
+            rankKey: ownBotRankKey(bot.chat.id),
+            createdAt: bot.chat.createdAt,
+          },
+    name: displayTitle(bot.chat.title, "bot"),
+    rows,
+    focusChats,
+    restore: hasArchived
+      ? { key: pinKey, hostId: bot.chat.hostId ?? input.sessionHostId }
+      : null,
+  };
 }
 
 /**
@@ -1465,7 +1534,6 @@ function TaskBotFlatRow(props: {
           bot={bot}
           unread={unread}
           filled={botLit}
-          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
         />
       </div>
@@ -1574,17 +1642,20 @@ function TaskBotRow(props: {
   readonly unread: boolean;
   /** Whether the row is the selected one, lit as a selected thread row is. */
   readonly filled: boolean;
-  readonly startsThreads: boolean;
   readonly revealed: boolean;
 }): ReactNode {
-  const preview = useFilteredPreview(props.bot.chat.id);
+  const preview = use(AttentionPreviewContext);
   const nameTone = props.unread
     ? UNREAD_NAME_CLASS
     : cn(
         READ_NAME_TONE_CLASS,
         "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
       );
-  const { epicId, bot, startsThreads, revealed } = props;
+  const { epicId, bot, revealed } = props;
+  const startsThreads = useBotStartsThreads(
+    bot.chat.hostId,
+    props.sessionHostId,
+  );
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -1713,7 +1784,7 @@ function TaskBotRow(props: {
                       cursorClass,
                     )}
                     onClick={() => {
-                      if (!preview())
+                      if (!preview(bot.chat.id))
                         openBotTab(
                           epicId,
                           bot.chat,
@@ -1936,7 +2007,7 @@ function TaskThreadRow(props: {
 }): ReactNode {
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
-  const preview = useFilteredPreview(thread.chat.id);
+  const preview = use(AttentionPreviewContext);
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
@@ -2029,7 +2100,7 @@ function TaskThreadRow(props: {
           isDragging && "opacity-60",
         )}
         onClick={() => {
-          if (!preview())
+          if (!preview(thread.chat.id))
             openThread(props.epicId, thread.chat.id, mobileTarget);
         }}
       >
@@ -2041,9 +2112,7 @@ function TaskThreadRow(props: {
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
         {props.unread ? <UnreadWord /> : null}
-        {powers === "full" ? (
-          <ThreadRowStateMarks thread={thread} unread={props.unread} />
-        ) : null}
+        {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
       </button>
     </ManagedThreadRow>
   );
@@ -2051,19 +2120,13 @@ function TaskThreadRow(props: {
 
 /**
  * A thread row's own marks (including its worker subtree): working dots or
- * background-waiting clock, needs-you dot, failed icon, or an unread-done
- * check when nothing else holds.
+ * background-waiting clock, needs-you dot or failed icon. An unread reply is
+ * the row's bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
-  readonly unread: boolean;
 }): ReactNode {
   const { thread } = props;
-  const done =
-    props.unread &&
-    !thread.failed &&
-    thread.needsYou === null &&
-    thread.activity === "idle";
   return (
     <>
       {thread.activity === "working" ? (
@@ -2109,23 +2172,6 @@ function ThreadRowStateMarks(props: {
           <span data-testid="thread-failed-glyph" className="flex shrink-0">
             <FailedIcon />
             <span className="sr-only">Failed</span>
-          </span>
-        </TooltipWrapper>
-      ) : null}
-      {done ? (
-        <TooltipWrapper
-          label={DONE_TONE.title}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-done-glyph" className="flex shrink-0">
-            <StatusGlyph
-              status={DONE_TONE}
-              className="size-3.5"
-              testId={undefined}
-              label={DONE_TONE.title}
-            />
           </span>
         </TooltipWrapper>
       ) : null}
@@ -2463,14 +2509,4 @@ function ChatPowersLine(props: {
       <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
     </span>
   );
-}
-
-function useFilteredPreview(chatId: string) {
-  const { chats, filter, open } = use(AttentionContext);
-  return () => {
-    const item = chats.get(chatId);
-    if (!item || !matchesAttention(item, filter)) return false;
-    open(item);
-    return true;
-  };
 }

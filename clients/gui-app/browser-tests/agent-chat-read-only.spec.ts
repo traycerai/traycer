@@ -71,6 +71,18 @@ test("an agent's chat has no message box: the notice with Stop, the pending appr
   await expect(tile.getByRole("textbox")).toHaveCount(0);
   await expect(tile.getByRole("button", { name: "Send" })).toHaveCount(0);
 
+  // Where it runs stands under the notice, inside the tile, for reading only.
+  const host = tile.getByTestId("host-workspace-selector-host-slot");
+  await expect(host).toHaveText("Ada's MacBook Pro");
+  await expect(host.getByRole("button")).toHaveCount(0);
+  const folder = tile.getByTestId("workspace-summary-trigger");
+  await expect(folder).toContainText("web-app");
+  await expect(folder).toContainText("fix/login");
+  const noticeBox = await page.getByText(NOTICE).boundingBox();
+  const hostBox = await host.boundingBox();
+  if (noticeBox === null || hostBox === null) throw new Error("not drawn");
+  expect(hostBox.y).toBeGreaterThan(noticeBox.y + noticeBox.height);
+
   const approval = page.getByTestId("approval-prompt");
   await expect(approval).toBeVisible();
   await expect(approval).toContainText("git push origin fix/login");

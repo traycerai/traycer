@@ -199,6 +199,32 @@ describe("an unconfirmed marked send its landing left behind", () => {
     expect(main.raw(row.pendingKey)).toBe("null");
   });
 
+  it("asks again after a wait when main holds the recorded return", async () => {
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    main.holdPrepares(Number.POSITIVE_INFINITY);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mount();
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS - 1));
+    expect(JSON.parse(main.raw(row.pendingKey) ?? "null")).toHaveProperty(
+      "returnRequested",
+    );
+    expect(main.drafts.size).toBe(0);
+
+    main.holdPrepares(0);
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
+
+    await main.whenAsked("finish", 1);
+    expect(main.commits).toBe(1);
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    expect(main.raw(row.pendingKey)).toBe("null");
+  });
+
   it("keeps a send whose task host its record does not name", async () => {
     const row = await seedUnconfirmedMarked();
     main.setRaw(row.pendingKey, withoutTaskHost(main.raw(row.pendingKey)));

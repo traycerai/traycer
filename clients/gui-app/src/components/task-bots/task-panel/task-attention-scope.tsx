@@ -9,12 +9,14 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   use,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
+import { useShallow } from "zustand/react/shallow";
 import { useActivePaneEffect } from "@/components/epic-tabs/pane-visibility-context";
 import {
   useChatFailures,
@@ -42,6 +44,7 @@ import { useOpenTaskChatRows, useTaskNeedsYou } from "./use-task-bots";
 import { revealListedChat } from "./task-panel-reveal";
 import {
   AttentionContext,
+  AttentionPreviewContext,
   ChooserAttentionItems,
   orderAttention,
   nextAttention,
@@ -55,12 +58,11 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 function useTaskAttention(epicId: string) {
   const rows = useOpenTaskChatRows();
   const prompts = useTaskNeedsYou(epicId, rows);
-  const byId = useEpicStore((state) => state.chats.byId);
   const indicators = useNotificationIndicatorsSnapshot();
   const local = useAppLocalNotificationsStore((state) => state.byId);
   // Start with notifications so reopening a task never scans its archive.
   // The per-host readers below resolve same-id chats across computers.
-  const candidates = useMemo(() => {
+  const candidateIds = useMemo(() => {
     const ids = new Set(prompts.keys());
     for (const scope of [
       indicators,
@@ -76,10 +78,17 @@ function useTaskAttention(epicId: string) {
       if (entity?.epicId === epicId && entity.chatId !== undefined)
         ids.add(entity.chatId);
     }
-    return Array.from(ids).flatMap((id) =>
-      Object.hasOwn(byId, id) ? [byId[id]] : [],
-    );
-  }, [byId, epicId, indicators, local, prompts]);
+    return Array.from(ids);
+  }, [epicId, indicators, local, prompts]);
+  // Only these chats are read, so the rest of the task can change without
+  // drawing every row that reads the attention again.
+  const candidates = useEpicStore(
+    useShallow((state) =>
+      candidateIds.flatMap((id) =>
+        Object.hasOwn(state.chats.byId, id) ? [state.chats.byId[id]] : [],
+      ),
+    ),
+  );
   const entities = useMemo(
     () =>
       candidates.flatMap((chat) =>
@@ -286,7 +295,25 @@ function ReadyAttention({
     () => ({ filter, setFilter, items, open, chats, counts }),
     [filter, items, open, chats, counts],
   );
-  return <AttentionContext value={value}>{children}</AttentionContext>;
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+  }, [value]);
+  const preview = useCallback((chatId: string): boolean => {
+    const attention = latest.current;
+    const item = attention.chats.get(chatId);
+    if (item === undefined || !matchesAttention(item, attention.filter))
+      return false;
+    attention.open(item);
+    return true;
+  }, []);
+  return (
+    <AttentionContext value={value}>
+      <AttentionPreviewContext value={preview}>
+        {children}
+      </AttentionPreviewContext>
+    </AttentionContext>
+  );
 }
 
 // Both mobile choosers need the dots without registering a second set of shortcuts.

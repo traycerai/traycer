@@ -35,6 +35,7 @@ import {
   listChatRecordsResponseV115Schema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { drawnByTestId } from "./bot-marks-queries";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
@@ -1577,7 +1578,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
 
-    it("shows a done glyph on an idle unread-done thread row, leaving the bot Idle", () => {
+    it("marks an idle thread with an unread reply by its bold name alone, leaving the bot Idle", () => {
       botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList(SEED);
 
@@ -1585,10 +1586,10 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
-      expect(within(threadRow).getByTestId("thread-done-glyph")).toBeTruthy();
-
-      setWorking(["th1"]);
-      expect(within(threadRow).queryByTestId("thread-done-glyph")).toBeNull();
+      expect(threadRow.className).toContain(UNREAD_NAME_CLASS);
+      expect(
+        threadRow.querySelector(".lucide-message-square-check"),
+      ).toBeNull();
     });
 
     it.each([

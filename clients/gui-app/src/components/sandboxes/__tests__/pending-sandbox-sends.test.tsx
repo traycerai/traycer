@@ -2888,7 +2888,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       );
     });
     const setupLine = screen.getByTestId("sandbox-setup-line");
-    expect(setupLine.textContent).toContain("Waiting for room in this region");
+    expect(setupLine.textContent).toContain("Waiting for room");
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
     );
@@ -2947,7 +2947,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
     const binding = renderHook(() => useHostBinding()).result.current;
     if (binding === null) throw new Error("Expected a host binding");
     expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
-      "Waiting for room in this region",
+      "Waiting for room",
     );
     const withdraw = screen.getByRole("button", {
       name: "Don’t open terminal",

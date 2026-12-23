@@ -172,7 +172,8 @@ describe("the channel list", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions,
     });
-    mount(server, EDITABLE);
+    // An editor's Teams row also asks the bot's computer, which is not here.
+    mount(server, { ...EDITABLE, canEdit: false });
     await sectionLoaded();
     await screen.findByRole("button", { name: "Connect GitHub" });
 

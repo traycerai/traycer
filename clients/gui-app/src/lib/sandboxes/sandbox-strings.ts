@@ -33,7 +33,7 @@ import {
  */
 export const CONSEQUENCES_WORDING_VERSION = 4;
 
-export const WAITING_FOR_CAPACITY = "Waiting for room in this region";
+export const WAITING_FOR_CAPACITY = "Waiting for room";
 
 /**
  * A rest a wake fell back to because it failed: `Stopped after a failed

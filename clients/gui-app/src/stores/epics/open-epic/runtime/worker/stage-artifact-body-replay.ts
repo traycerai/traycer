@@ -607,6 +607,7 @@ function prepareMarkdownPlacement({
         blocks?.translated.set(emptyBodySlot, {
           id: bodyChildIdentity(blank),
           kind: "write",
+          text: "write",
         });
       }
     });

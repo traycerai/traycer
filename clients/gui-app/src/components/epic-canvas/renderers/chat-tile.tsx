@@ -6946,7 +6946,8 @@ function useChatTileSessionViewModel(
           missingWorktreePaths: effectiveMissingPaths,
           bindingResolved: state.snapshotLoaded || openingBinding !== null,
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
-          onMoveToHost: canAct ? setMoveTarget : null,
+          onMoveToHost: canAct && !inputClosed ? setMoveTarget : null,
+          readOnly: inputClosed,
         }}
       />
     );
@@ -6970,6 +6971,7 @@ function useChatTileSessionViewModel(
     hasTurnActivity,
     clearMissingPathsAfterBindingCommit,
     canAct,
+    inputClosed,
     viewTabId,
   ]);
   const usageChip = useMemo(

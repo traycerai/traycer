@@ -141,12 +141,7 @@ describe("MarkdownEditPreview", () => {
     }
     expect(fence.getAttribute("data-language")).toBe("ts");
     expect(fence.textContent).toContain("const x = 1;");
-    const hasPlainFence =
-      preview.querySelector("pre") !== null &&
-      preview.querySelector("code") !== null;
-    const hasHighlightedFence =
-      preview.querySelector(".traycer-md-shiki") !== null;
-    expect(hasPlainFence || hasHighlightedFence).toBe(true);
+    expect(fence.querySelector("pre code")).not.toBeNull();
     expect(preview.querySelector(".tc-node-mermaid")).not.toBeNull();
   });
 
