@@ -1818,7 +1818,7 @@ describe("<TabGroupView />", () => {
           .setActiveTileTab(VIEW_TAB_ID, "group-1", tabs[2].instanceId);
       });
       expect(
-        screen.getByTestId(`chat-tab-spinner-activity-${tabs[10].id}`),
+        screen.getByTestId(`chat-tab-state-activity-${tabs[10].id}`),
       ).toBeTruthy();
       expect
         .soft(duringActivity)
