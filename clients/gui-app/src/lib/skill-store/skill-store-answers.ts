@@ -687,6 +687,8 @@ const skillRepositorySchema = z.object({
   follow: z.object({ newSkillsFolder: z.string().default("") }).nullable(),
   /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
   mayPropose: z.boolean().default(false),
+  /** Whether anyone can read it; null when that is not known. */
+  isPublic: z.boolean().nullable().default(null),
   skills: z.array(z.object({ skillId: z.string() })),
   /** How many skills it held when last read; null when nobody has counted them. */
   skillsHeld: z.number().nullable().default(null),
