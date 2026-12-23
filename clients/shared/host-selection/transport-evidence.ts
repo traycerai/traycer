@@ -226,8 +226,8 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   private readonly remoteDialAttemptListeners = new Set<
     (hostId: string, outcome: RemoteDialAttemptOutcome) => void
   >();
-  /** What each host last said of its own sign-in, for a target bound later. */
-  private readonly hostSignIns = new Map<string, boolean>();
+  /** What each host last said of its own sign-in while no kernel was bound. */
+  private readonly pendingHostSignIns = new Map<string, boolean>();
   private readonly pendingFinalStops: Array<{
     readonly hostId: string;
     readonly hostInstanceId: string;
@@ -324,7 +324,9 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     for (const { hostId, hostInstanceId } of this.pendingFinalStops.splice(0)) {
       target.reportFinalStop(hostId, hostInstanceId);
     }
-    for (const [hostId, signedIn] of this.hostSignIns)
+    const hostSignIns = [...this.pendingHostSignIns];
+    this.pendingHostSignIns.clear();
+    for (const [hostId, signedIn] of hostSignIns)
       target.reportHostSignIn(hostId, signedIn);
     return () => {
       if (this.target === target) {
@@ -549,7 +551,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   }
 
   reportHostSignIn(hostId: string, signedIn: boolean): void {
-    this.hostSignIns.set(hostId, signedIn);
-    this.target?.reportHostSignIn(hostId, signedIn);
+    if (this.target === null) {
+      this.pendingHostSignIns.set(hostId, signedIn);
+      return;
+    }
+    this.target.reportHostSignIn(hostId, signedIn);
   }
 }

@@ -61,6 +61,7 @@ import {
   type SelectionFleetMembership,
   type SelectionChange,
   type SelectionFinalStopEvidence,
+  type SelectionHostSignInEvidence,
   type SelectionIncompatibility,
   type SelectionSubscription,
   type SelectionTransportKind,
@@ -159,8 +160,15 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
   private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
-  /** What each host last said of its own sign-in, told again at each attach. */
-  private readonly hostSignIns = new Map<string, boolean>();
+  /**
+   * What each host last said of its own sign-in while this window was not
+   * attached. Told once: the authority keeps it, and another window may have
+   * heard something newer since.
+   */
+  private readonly pendingHostSignIns = new Map<
+    string,
+    SelectionHostSignInEvidence
+  >();
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -696,17 +704,17 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   }
 
   reportHostSignIn(hostId: string, signedIn: boolean): void {
-    this.hostSignIns.set(hostId, signedIn);
-    if (this.current.attached) this.sendHostSignIn(hostId, signedIn);
-  }
-
-  private sendHostSignIn(hostId: string, signedIn: boolean): void {
-    void this.options.client.reportEvidence({
+    const report: SelectionHostSignInEvidence = {
       kind: "host-sign-in",
       hostId,
       signedIn,
       at: this.options.now(),
-    });
+    };
+    if (this.current.attached) {
+      void this.options.client.reportEvidence(report);
+    } else {
+      this.pendingHostSignIns.set(hostId, report);
+    }
   }
 
   // ------------------------------------------------------------- internals
@@ -772,8 +780,10 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         for (const report of this.pendingFinalStops.splice(0)) {
           void this.options.client.reportEvidence(report);
         }
-        for (const [hostId, signedIn] of this.hostSignIns)
-          this.sendHostSignIn(hostId, signedIn);
+        for (const report of this.pendingHostSignIns.values()) {
+          void this.options.client.reportEvidence(report);
+        }
+        this.pendingHostSignIns.clear();
         return result;
       });
   }

@@ -33,6 +33,14 @@ beforeEach(() => {
     clock,
     poolConfigured: true,
   });
+  attachWindow();
+});
+
+afterEach(() => {
+  authority.dispose();
+});
+
+function attachWindow(): void {
   const attached = authority.engine.attach("window", {
     attachSeq: authority.engine.allocateAttachSeq("window"),
     callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -40,11 +48,7 @@ beforeEach(() => {
   });
   if (!attached.ok) throw new Error("expected the window to attach");
   ({ incarnationId } = attached);
-});
-
-afterEach(() => {
-  authority.dispose();
-});
+}
 
 function session(hostId: string, transition: "established" | "lost"): void {
   authority.engine.ingestEvidence("window", incarnationId, {
@@ -144,6 +148,24 @@ describe("a computer that lost its sign-in and keeps running", () => {
     session(COMPUTER, "lost");
     clock.advance(FAILOVER_CANDIDATE_STABILITY_MS * 100);
     expect(servingPeer()).toEqual(POOL);
+  });
+
+  it("stays left out when the person signs out of the app and in again", () => {
+    session("pool", "established");
+    session(COMPUTER, "established");
+    computerIsSignedIn(false);
+    authority.identity.set(null);
+    authority.identity.set("account");
+    authority.fleet.publish(2, COMPUTER, [fleetHost(COMPUTER, "local")]);
+    attachWindow();
+    session("pool", "established");
+    session(COMPUTER, "established");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS * 10);
+    expect(servingPeer()).toEqual(POOL);
+
+    computerIsSignedIn(true);
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(servingPeer()).toEqual(SERVED_BY_COMPUTER);
   });
 
   it("takes the task only after the wait when the window opened without its sign-in", () => {

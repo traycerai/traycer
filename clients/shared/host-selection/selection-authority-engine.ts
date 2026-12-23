@@ -613,12 +613,6 @@ interface HostEvidence {
   effectiveSessionLostAt: number | null;
   /** This outage's silence deadline actually declared the effective host dead. */
   silenceDead: boolean;
-  /**
-   * The host answers but has lost its own sign-in, until it says that it is
-   * signed in again. Its lease says nothing of it: chats and terminals go on
-   * there, while its documents are no longer current.
-   */
-  signedOut: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -633,7 +627,6 @@ function emptyHostEvidence(): HostEvidence {
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
-    signedOut: false,
   };
 }
 
@@ -895,6 +888,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * restarts the clock rather than accumulating credit.
    */
   private readonly usableSince = new Map<string, number>();
+  /**
+   * Hosts that answer but have lost their own sign-in, until they say that
+   * they are signed in again. Their leases say nothing of it: chats and
+   * terminals go on there, while their documents are no longer current. Kept
+   * across an identity transition, since it is the host's sign-in and not the
+   * app's, and no window tells it a second time.
+   */
+  private readonly signedOutHosts = new Set<string>();
   /**
    * Per host, when its lease became continuously `ready`, or absent while it
    * is not or the host is signed out. The return clock ({@link returnCredited})
@@ -1945,18 +1946,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
   }
 
-  private ingestHostSignIn({
-    kind,
-    hostId,
-    signedIn,
-  }: SelectionHostSignInEvidence): void {
-    if (hostId === POOL_HOST_ID || this.dropsAsOutsideFleet(hostId, kind))
-      return;
-    this.hostEvidence(hostId).signedOut = !signedIn;
-  }
-
-  private isSignedOut(hostId: string): boolean {
-    return this.evidence.get(hostId)?.signedOut === true;
+  /** Also from a host the fleet does not list yet: nobody tells it again. */
+  private ingestHostSignIn(report: SelectionHostSignInEvidence): void {
+    if (report.signedIn) this.signedOutHosts.delete(report.hostId);
+    else this.signedOutHosts.add(report.hostId);
   }
 
   private ingestRestartIntent(
@@ -2359,7 +2352,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.fleetReadFailedGeneration === this.identityGeneration;
     const leases =
       discoverySettled && (poolOpen || this.poolAfterLoss)
-        ? allLeases.filter(({ hostId }) => !this.isSignedOut(hostId))
+        ? allLeases.filter(({ hostId }) => !this.signedOutHosts.has(hostId))
         : allLeases;
     if (
       effectiveHostId === null &&
@@ -2868,7 +2861,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       leases
         .filter(
           ({ hostId, status }) =>
-            status === "ready" && !this.isSignedOut(hostId),
+            status === "ready" && !this.signedOutHosts.has(hostId),
         )
         .map((lease) => lease.hostId),
     );

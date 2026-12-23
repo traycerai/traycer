@@ -116,6 +116,21 @@ function buildFixture(): Fixture {
   };
 }
 
+/** Every report of a host's own sign-in that reaches the engine. */
+function recordHostSignIns(
+  engine: SelectionAuthorityEngineImpl,
+): SelectionEvidenceReport[] {
+  const reports: SelectionEvidenceReport[] = [];
+  const ingest = engine.ingestEvidence.bind(engine);
+  vi.spyOn(engine, "ingestEvidence").mockImplementation(
+    (reporterId, incarnationId, report) => {
+      if (report.kind === "host-sign-in") reports.push(report);
+      ingest(reporterId, incarnationId, report);
+    },
+  );
+  return reports;
+}
+
 /** Flushes enough microtask turns for an attach to settle. */
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
@@ -264,14 +279,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
   it("tells a replacement kernel what a host last said of its sign-in", async () => {
     const fixture = buildFixture();
-    const reports: SelectionEvidenceReport[] = [];
-    const ingest = fixture.engine.ingestEvidence.bind(fixture.engine);
-    vi.spyOn(fixture.engine, "ingestEvidence").mockImplementation(
-      (reporterId, incarnationId, report) => {
-        if (report.kind === "host-sign-in") reports.push(report);
-        ingest(reporterId, incarnationId, report);
-      },
-    );
+    const reports = recordHostSignIns(fixture.engine);
     const at = fixture.clock.now();
     const told = (signedIn: boolean) => ({
       kind: "host-sign-in",
@@ -300,6 +308,24 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     fixture.relay.reportHostSignIn(HOST_ID, false);
     await settle();
     expect(reports).toEqual([told(false)]);
+    fixture.dispose();
+  });
+
+  it("does not repeat an old sign-in when the person signs in to the app again", async () => {
+    const fixture = buildFixture();
+    const reports = recordHostSignIns(fixture.engine);
+    const { kernel } = fixture.newKernel();
+    await kernel.start();
+    kernel.reportHostSignIn(HOST_ID, false);
+    await settle();
+    expect(reports.splice(0)).toHaveLength(1);
+
+    // Another window may have heard something newer by now.
+    fixture.identity.set(null);
+    fixture.identity.set("acct-1");
+    await settle();
+    expect(kernel.snapshot().attached).toBe(true);
+    expect(reports).toEqual([]);
     fixture.dispose();
   });
 
