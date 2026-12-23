@@ -20,6 +20,7 @@ import type {
 } from "@traycer/protocol/environment/gitlab-projects";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import {
   CONNECTOR_SERVICES_PATH,
   SELECTED_TOOLS_SERVER_ID,
@@ -370,12 +371,35 @@ describe("the list of GitLab projects", () => {
     expect(saves(harness)).toHaveLength(1);
   });
 
-  it("closes when the person may no longer edit", async () => {
+  it("closes when the person may no longer edit, and stays closed when they may again", async () => {
     const { page } = await openDialog(choicesOf(2, [1]));
 
     page.becomes("viewer");
-
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    page.becomes("editor");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "3 projects" })).toBeTruthy();
+  });
+
+  it("keeps a saved count when a count read from before the save answers after it", async () => {
+    const { harness } = await openDialog(choicesOf(2, [1, 2]));
+    harness.cloudResponses.set(SAVE, () => json(200, { all: false, count: 1 }));
+    const held = holdNext(harness, COUNT_READ);
+    act(() => {
+      void harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      });
+    });
+    await held.asked();
+
+    tick("acme/app-2");
+    fireEvent.click(button("Save"));
+    await screen.findByRole("button", { name: "1 project" });
+    held.release(null);
+    await settled(harness);
+
+    expect(screen.getByRole("button", { name: "1 project" })).toBeTruthy();
   });
 });
 
@@ -454,8 +478,8 @@ describe("a GitLab project list that cannot be read or saved", () => {
     await waitFor(() => expect(ticked()).toEqual(["acme/app-2"]));
   });
 
-  it("shows the changed projects after a conflict and saves against them", async () => {
-    const { harness } = await openDialog(choicesOf(3, [1]));
+  it("shows the changed projects after a conflict, and saves them only once a tick changes", async () => {
+    const { harness } = await openDialog(choicesOf(3, [1, 2]));
     harness.cloudResponses.set(SAVE, () =>
       json(409, { code: "revision_conflict" }),
     );
@@ -465,7 +489,7 @@ describe("a GitLab project list that cannot be read or saved", () => {
       json(200, { ...choicesOf(3, [2]), handle: "second-handle" }),
     );
 
-    tick("acme/app-3");
+    tick("acme/app-2");
     fireEvent.click(button("Save"));
 
     expect(
@@ -474,13 +498,15 @@ describe("a GitLab project list that cannot be read or saved", () => {
       ),
     ).toBeTruthy();
     await waitFor(() => expect(ticked()).toEqual(["acme/app-2"]));
-
     await settled(harness);
+    expect(button("Save")).toHaveProperty("disabled", true);
+
+    tick("acme/app-3");
     fireEvent.click(button("Save"));
     await waitFor(() =>
       expect(saves(harness).at(-1)).toEqual({
         handle: "second-handle",
-        projects: { mode: "picked", ids: ["2"] },
+        projects: { mode: "picked", ids: ["2", "3"] },
       }),
     );
   });

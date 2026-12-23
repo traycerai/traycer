@@ -77,25 +77,39 @@ function ConnectedGitlabProjects(props: {
   readonly canEdit: boolean;
   readonly held: boolean;
 }): ReactNode {
-  const projects = useGitlabProjectsQuery(props.environmentId);
-  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+  const { environmentId } = props;
+  const projects = useGitlabProjectsQuery(environmentId);
+  const [opened, setOpened] = useState<{
+    readonly environmentId: string;
+    readonly opener: HTMLButtonElement;
+  } | null>(null);
   // A reread that fails keeps the last count, and with it an open list.
   const count = projects.data ?? null;
+  const open =
+    props.canEdit && count !== null && opened?.environmentId === environmentId
+      ? opened
+      : null;
+  // Only a press opens the list: one that closed under the person stays closed.
+  if (opened !== null && open === null) setOpened(null);
   if (count === null) return null;
   return (
     <>
       <ConnectorCountButton
         label={countLabel(count)}
-        onPress={props.canEdit ? setOpener : null}
+        onPress={
+          props.canEdit
+            ? (opener) => setOpened({ environmentId, opener })
+            : null
+        }
         disabled={props.held}
       />
-      {props.canEdit && opener !== null ? (
+      {open === null ? null : (
         <GitlabProjectsDialog
-          environmentId={props.environmentId}
-          opener={opener}
-          onClose={() => setOpener(null)}
+          environmentId={environmentId}
+          opener={open.opener}
+          onClose={() => setOpened(null)}
         />
-      ) : null}
+      )}
     </>
   );
 }
@@ -238,12 +252,17 @@ function ProjectChoices(props: {
       ),
   );
   const [search, setSearch] = useState("");
+  // The list that replaced a refused save's has none of the person's ticks,
+  // so saving it as it came would save nothing they chose.
+  const [changed, setChanged] = useState(false);
   const wanted = search.trim().toLowerCase();
   const tickAll = (on: boolean): void => {
+    setChanged(true);
     setAll(on);
     setTicked(on ? new Set(projects.map((project) => project.id)) : new Set());
   };
   const tick = (id: string, on: boolean): void => {
+    setChanged(true);
     const next = new Set(ticked);
     if (on) next.add(id);
     else next.delete(id);
@@ -308,7 +327,10 @@ function ProjectChoices(props: {
         </Button>
         <Button
           type="button"
-          disabled={ticked.size === 0 && !all}
+          disabled={
+            (ticked.size === 0 && !all) ||
+            (props.issue === "changed" && !changed)
+          }
           aria-disabled={saving}
           onClick={() =>
             props.onSave(
