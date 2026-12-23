@@ -5,10 +5,9 @@ import {
   type Author,
   type ListedSkill,
   type SkillInUse,
-  type SkillMode,
   type SkillOwner,
   type SkillPlace,
-  type SkillSource,
+  type SkillSetting,
   type WaitingChange,
 } from "./skill-store-answers";
 
@@ -26,15 +25,13 @@ export function sayChangedWhileLooking(): void {
 /** The frozen lock's tooltip, on a row. */
 export const FROZEN_LOCK_TOOLTIP = "Frozen. Agents can't change it.";
 
-/** What the page calls each mode: the one place that names them. */
-export function skillModeLabel(
-  mode: SkillMode,
-  source: SkillSource | null,
-): string {
-  switch (mode) {
+/** What the page calls each setting: the one place that names them. */
+export function skillModeLabel(setting: SkillSetting): string {
+  switch (setting) {
     case "auto_update":
-      // A skill with no repository to follow keeps what it has, as Supervised does.
-      return source === null ? "Supervised" : `Follows ${source.label}`;
+      return "Auto-update";
+    case "auto_update_proposing":
+      return "Auto-update, agents propose";
     case "self_evolving":
       return "Self-evolving";
     case "supervised":

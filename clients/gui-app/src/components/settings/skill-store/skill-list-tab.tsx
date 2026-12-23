@@ -461,7 +461,7 @@ function SkillListEntry(props: {
           >
             <Lock
               role="img"
-              aria-label={skillModeLabel("frozen", null)}
+              aria-label={skillModeLabel("frozen")}
               className="size-3 shrink-0 text-muted-foreground"
             />
           </TooltipWrapper>

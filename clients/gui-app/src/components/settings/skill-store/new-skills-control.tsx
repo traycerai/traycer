@@ -75,7 +75,7 @@ export function NewSkillsControl({
   if (list.data === undefined || list.data === null) return null;
 
   const { newSkillsMode, reviewer } = list.data;
-  const valueLabel = skillModeLabel(newSkillsMode, null);
+  const valueLabel = skillModeLabel(newSkillsMode);
 
   if (!reviewer) {
     return (
@@ -152,7 +152,7 @@ export function NewSkillsControl({
                 className="items-start"
               >
                 <span className="flex min-w-0 flex-col">
-                  <span>{skillModeLabel("supervised", null)}</span>
+                  <span>{skillModeLabel("supervised")}</span>
                   <span className="text-ui-xs text-pretty text-muted-foreground">
                     {supervisedDescription}
                   </span>
@@ -164,7 +164,7 @@ export function NewSkillsControl({
                 className="items-start"
               >
                 <span className="flex min-w-0 flex-col">
-                  <span>{skillModeLabel("self_evolving", null)}</span>
+                  <span>{skillModeLabel("self_evolving")}</span>
                   <span className="text-ui-xs text-pretty text-muted-foreground">
                     Agents use a new skill at once.
                   </span>

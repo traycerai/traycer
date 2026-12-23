@@ -44,6 +44,7 @@ export function waitingSkillRequest(
     description: null,
     by: {
       person: null,
+      avatarUrl: null,
       bot: { chatId: "chat-scribe", name: "Scribe", appearance: null },
       source: null,
       agent: null,
@@ -62,6 +63,8 @@ export function waitingSkillRequest(
       skillId,
       owner: { kind: "team", name: "Acme", environmentId: null },
       mode: "self_evolving",
+      agentsPropose: false,
+      pullRequests: [],
       source: null,
       reviewer: true,
       usedInstead: null,

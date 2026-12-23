@@ -34,7 +34,7 @@ export function useNewSkillsSettingChange(
       return writeNewSkillsSetting({ auth, environmentId, userId }, mode);
     },
     onSuccess: (mode) => {
-      toast.success(`New skills start ${skillModeLabel(mode, null)}`);
+      toast.success(`New skills start ${skillModeLabel(mode)}`);
       const listKey = skillStoreQueryKeys.list(userId, environmentId);
       // The store's answer is what it now holds, so the tick follows it even
       // when the list's next read fails.

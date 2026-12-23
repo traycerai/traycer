@@ -35,14 +35,15 @@ import {
 import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
+  skillIsCustomized,
   skillName,
-  skillSourceOf,
+  skillSettingFields,
   type ListedSkill,
   type SkillInUse,
   type SkillMode,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
-  type SkillSource,
+  type SkillSetting,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -54,6 +55,7 @@ import {
 import {
   sayChangedWhileLooking,
   skillModeLabel,
+  sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -230,34 +232,27 @@ function changedNotice(
   };
 }
 
-/** Sets a skill's mode. Offered to the skill's reviewer, also while a change waits. */
+/** Sets a skill's setting. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillSetMode(
   environmentId: string,
   skill: ListedSkill,
-): UseMutationResult<SkillWriteResult, Error, SkillMode> {
+): UseMutationResult<SkillWriteResult, Error, SkillSetting> {
   const name = skillName(skill);
-  const source = skillSourceOf(skill);
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "set-mode"),
     {
       failure: () => `Couldn't update ${name}.`,
-      prepare: (mode: SkillMode) => {
-        const label = skillModeLabel(mode, source);
-        return {
-          operation: {
-            kind: "set_mode",
-            skillId: skill.skillId,
-            mode,
-            reason:
-              mode === "auto_update"
-                ? `Switched to ${label}`
-                : `Set to ${label}`,
-          },
-          notice: (answer) => modeSetNotice(answer, mode, source),
-        };
-      },
+      prepare: (setting: SkillSetting) => ({
+        operation: {
+          kind: "set_mode",
+          skillId: skill.skillId,
+          ...skillSettingFields(setting),
+          reason: `Set to ${skillModeLabel(setting)}`,
+        },
+        notice: (answer) => modeSetNotice(answer, setting),
+      }),
     },
   );
 }
@@ -272,12 +267,11 @@ export function restoreFailure(name: string): string {
 
 function modeSetNotice(
   answer: SkillWritten,
-  mode: SkillMode,
-  source: SkillSource | null,
+  setting: SkillSetting,
 ): string | null {
   if (answer.outcome !== "mode_set") return null;
-  const label = skillModeLabel(mode, source);
-  if (mode === "self_evolving") {
+  const label = skillModeLabel(setting);
+  if (setting === "self_evolving") {
     const released = answer.released.length;
     if (released === 0) return `Set to ${label}.`;
     if (released === 1)
@@ -405,28 +399,68 @@ export function useSkillSettle(
         settlement.choice === "accept"
           ? "Couldn't accept the change."
           : "Couldn't decline the change.",
-      prepare: (settlement: SkillSettlement) => {
-        const accept = settlement.choice === "accept";
-        const replaced = skill.waiting.map((waiting) => waiting.version);
-        return {
-          settles: replaced,
-          operation: {
-            kind: "reconcile",
-            skillId: skill.skillId,
-            base: skill.shared,
-            replaced,
-            result: settledResult(skill, settlement),
-            reason: accept ? "Accepted" : "Declined",
-            mode: accept ? settlement.mode : null,
-          },
-          notice: (answer: SkillWritten) => {
-            if (answer.outcome !== "live") return null;
-            return settledNotice(skill, settlement);
-          },
-        };
-      },
+      prepare: (settlement: SkillSettlement) =>
+        settleWrite(skill, settlement, settledNotice(skill, settlement)),
     },
   );
+}
+
+/**
+ * "Take update": accepts a repository's update in one press. It settles all
+ * that waits on the skill, as any Accept does, so it is only for a skill whose
+ * update is the one thing waiting ({@link updateToTake}).
+ */
+export function useSkillTakeUpdate(
+  environmentId: string,
+  skill: ListedSkill,
+): UseMutationResult<SkillWriteResult, Error, WaitingChange> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "settle"),
+    {
+      failure: () => `Couldn't update ${skillName(skill)}.`,
+      prepare: (update: WaitingChange) =>
+        settleWrite(
+          skill,
+          { choice: "accept", change: update, mode: null },
+          "Updated",
+        ),
+    },
+  );
+}
+
+/** The update "Take update" takes, or null where the person has more to look at first: edits made here, or another change waiting. */
+export function updateToTake(skill: ListedSkill): WaitingChange | null {
+  const [change] = skill.waiting;
+  return skill.reviewer &&
+    skill.waiting.length === 1 &&
+    sourceUpdateName(change) !== null &&
+    !skillIsCustomized(skill)
+    ? change
+    : null;
+}
+
+function settleWrite(
+  skill: ListedSkill,
+  settlement: SkillSettlement,
+  notice: string,
+): SkillWrite {
+  const accept = settlement.choice === "accept";
+  const replaced = skill.waiting.map((waiting) => waiting.version);
+  return {
+    settles: replaced,
+    operation: {
+      kind: "reconcile",
+      skillId: skill.skillId,
+      base: skill.shared,
+      replaced,
+      result: settledResult(skill, settlement),
+      reason: accept ? "Accepted" : "Declined",
+      mode: accept ? settlement.mode : null,
+    },
+    notice: (answer) => (answer.outcome === "live" ? notice : null),
+  };
 }
 
 /** A new skill's settling says what agents now have; any other change's, only the choice. */
