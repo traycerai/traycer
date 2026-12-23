@@ -126,7 +126,7 @@ async function openPeerCarry(name: string, peerDelivery: "hold" | "forward") {
     name,
     paragraphs: seed,
     staysOnComputer: false,
-    minors: { pool: 5, computer: 5 },
+    minors: { pool: 7, computer: 7 },
   });
   rig.typeWithoutSending((root) => {
     if (root.doc === null) throw new Error("expected source editor doc");
@@ -294,7 +294,7 @@ it.each(acknowledgedPrefixCases())(
       name: `unique-paragraph-${name.replaceAll(" ", "-")}`,
       paragraphs,
       staysOnComputer: false,
-      minors: { pool: 5, computer: 5 },
+      minors: { pool: 7, computer: 7 },
     });
     const saved = paragraphs.map((text, i) =>
       i === localIndex ? `${text} saved` : text,

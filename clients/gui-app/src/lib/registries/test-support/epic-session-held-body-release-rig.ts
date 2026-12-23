@@ -471,7 +471,8 @@ export interface ReleaseRigOptions {
   /**
    * The minor each host agreed for `artifact.subscribe` on its connection. A
    * real server always agrees on one; the app reads it before it decides
-   * whether a new server's copy may be taken. 5 is the current one.
+   * whether a new server's copy may be taken. From 7 on a server says which
+   * edits it took in.
    */
   readonly minors: { readonly pool: number; readonly computer: number };
   /** Keep the initial computer installed until the test moves the window. */
@@ -543,6 +544,8 @@ export async function openReleaseRig(
     profile: { userId, userName: userId, email: userId },
     contextMetadata: { userId, username: userId },
   });
+  const minorOf = (hostId: string): number =>
+    hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
     ...(options.resolveHostClient && {
@@ -550,8 +553,7 @@ export async function openReleaseRig(
     }),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
-      const minor =
-        hostId === POOL_HOST_ID ? options.minors.pool : options.minors.computer;
+      const minor = minorOf(hostId);
       return {
         ...transport,
         wsStreamClient: {
@@ -794,6 +796,7 @@ export async function openReleaseRig(
     await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
     const session = spy.sessions.at(index);
     assertPoolTaskLanes(session, "expected the host's task lanes");
+    session.artifactMinor = minorOf(hostId);
     act(() => {
       session.status.onConnectionStatus("open", null, null, null);
       session.state.onConnectionStatus("open", null, null, null);
@@ -1126,6 +1129,7 @@ export async function openReleaseRig(
       expect(spy.sessions).toHaveLength(priorCount + 1);
       const session = spy.sessions.at(priorCount);
       assertPoolTaskLanes(session, "expected a newly retargeted session");
+      session.artifactMinor = minorOf(hostId);
       return session;
     },
     stageSecondPool: async () => {
@@ -1133,6 +1137,7 @@ export async function openReleaseRig(
       await waitFor(() => expect(spy.sessions).toHaveLength(4));
       const session = spy.sessions.at(3);
       assertPoolTaskLanes(session, "expected the next pool task lanes");
+      session.artifactMinor = minorOf(POOL_HOST_ID);
       const epoch = `${name}-pool-2`;
       return () => {
         session.status.onConnectionStatus("open", null, null, null);
