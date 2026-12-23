@@ -71,7 +71,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   addBotAction,
-  botStartsThreads,
+  useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -1504,7 +1504,6 @@ function TaskBotFlatRow(props: {
           bot={bot}
           unread={unread}
           filled={botLit}
-          startsThreads={botStartsThreads(bot.chat.hostId, props.sessionHostId)}
           revealed={revealed}
         />
       </div>
@@ -1613,7 +1612,6 @@ function TaskBotRow(props: {
   readonly unread: boolean;
   /** Whether the row is the selected one, lit as a selected thread row is. */
   readonly filled: boolean;
-  readonly startsThreads: boolean;
   readonly revealed: boolean;
 }): ReactNode {
   const preview = useFilteredPreview(props.bot.chat.id);
@@ -1623,7 +1621,11 @@ function TaskBotRow(props: {
         READ_NAME_TONE_CLASS,
         "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
       );
-  const { epicId, bot, startsThreads, revealed } = props;
+  const { epicId, bot, revealed } = props;
+  const startsThreads = useBotStartsThreads(
+    bot.chat.hostId,
+    props.sessionHostId,
+  );
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
