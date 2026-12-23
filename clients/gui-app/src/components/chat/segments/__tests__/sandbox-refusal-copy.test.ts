@@ -147,7 +147,7 @@ describe("sandboxRefusalCopyFor", () => {
         expect(sandboxRefusalCopyFor(code, message)).toEqual({
           code: "SANDBOX_GUEST_NOT_CONFIGURED",
           headline: "This sandbox's disk is full",
-          description: "Free up some space, then send again.",
+          description: "Free up some space, then send again in a minute.",
           hostDetail: null,
         });
       }

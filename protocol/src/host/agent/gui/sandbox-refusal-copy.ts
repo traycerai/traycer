@@ -72,7 +72,7 @@ const SANDBOX_REFUSAL_COPY: Readonly<Record<string, SandboxRefusalRow>> = {
 const DISK_FULL_DETAIL = "(disk-full)";
 const SANDBOX_DISK_FULL_ROW: SandboxRefusalRow = {
   headline: "This sandbox's disk is full",
-  description: "Free up some space, then send again.",
+  description: "Free up some space, then send again in a minute.",
   showsHostDetail: false,
 };
 
