@@ -1,0 +1,222 @@
+import { use, type ReactNode } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+} from "@/components/ui/context-menu";
+
+import {
+  ChevronUp,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Eye,
+  LineChart,
+  Pencil,
+} from "lucide-react";
+
+import type {
+  EpicCanvasTileRef,
+  SplitDirection,
+} from "@/stores/epics/canvas/types";
+import {
+  useTaskPanelHasRow,
+  type PanelRowRef,
+} from "@/components/task-bots/chat-rows";
+import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
+
+export interface TabStripContextMenuProps {
+  readonly groupId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly canCloseRight: boolean;
+  readonly onClose: (groupId: string, tabId: string) => void;
+  readonly onCloseOthers: (groupId: string, tabId: string) => void;
+  readonly onCloseRight: (groupId: string, tabId: string) => void;
+  readonly onCloseAll: (groupId: string) => void;
+  readonly onSplit: (
+    groupId: string,
+    tabId: string,
+    axis: SplitDirection,
+    leading: boolean,
+  ) => void;
+  readonly onRevealInSidebar: (tab: EpicCanvasTileRef) => void;
+  /**
+   * The task panel row a chat tab's reveal lands on; `null` for every other
+   * tab. A tab offers the reveal only while the panel has a row for its chat:
+   * a bot, or a thread, under its bot. No panel lists a worker.
+   */
+  readonly revealRow: PanelRowRef | null;
+  /** Copies the absolute path for workspace-file tabs; absent for other kinds. */
+  readonly onCopyFilePath: (() => void) | null;
+  /**
+   * Commit handler for inline title editing. Consumed by the tab item when
+   * the rename is committed (Enter / blur), not by the menu itself - the menu
+   * only triggers `onEditTitle` to enter edit mode.
+   */
+  readonly onRename: (tab: EpicCanvasTileRef, title: string) => void;
+  /** Whether this tab kind can be renamed (chat / artifact / terminal). */
+  readonly canRename: boolean;
+  /** Switches the tab title into the inline editable input. */
+  readonly onEditTitle: (() => void) | null;
+  /**
+   * The chat cost line - opens the chat's usage/drill-down dialog.
+   * `null` for every non-chat tab and for a chat whose host has not
+   * negotiated `host.usage.summary` (the overflow item itself is the
+   * "unsupported chats show nothing" case - see `ChatUsageDialog`).
+   */
+  readonly onOpenUsage: (() => void) | null;
+  /**
+   * The chat this tab shows, for the per-agent "On a usage limit or error"
+   * setting. `null` for every non-chat tab.
+   */
+  readonly chatRouting: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+  } | null;
+}
+
+function RevealInSidebarItem(props: {
+  readonly onSelect: () => void;
+}): ReactNode {
+  return (
+    <ContextMenuItem onSelect={props.onSelect}>
+      <Eye className="size-4" />
+      Reveal in Sidebar
+    </ContextMenuItem>
+  );
+}
+
+function RevealRowInSidebarItem(props: {
+  readonly row: PanelRowRef;
+  readonly onSelect: () => void;
+}): ReactNode {
+  // Only bots and threads have rows: no list holds a worker or any other
+  // chat, so there is nothing to reveal on its tab.
+  if (!useTaskPanelHasRow(props.row)) return null;
+  return <RevealInSidebarItem onSelect={props.onSelect} />;
+}
+
+/**
+ * Right-click menu rendered inside a `<ContextMenu>` parent. The
+ * close-family items map to the canvas store's `closeTab*` actions; the
+ * split-family items move this tab into a new group on the chosen
+ * edge. `Reveal in Sidebar` activates the panel that owns the tab's
+ * artifact and scrolls the tree to highlight it.
+ */
+export function TabStripContextMenu(props: TabStripContextMenuProps) {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const {
+    groupId,
+    tab,
+    canCloseRight,
+    onClose,
+    onCloseOthers,
+    onCloseRight,
+    onCloseAll,
+    onSplit,
+    onRevealInSidebar,
+    revealRow,
+    onCopyFilePath,
+    canRename,
+    onEditTitle,
+    onOpenUsage,
+    chatRouting,
+  } = props;
+  const tabId = tab.instanceId;
+
+  return (
+    <ContextMenuContent
+      inert={readOnly}
+      className="w-56"
+      onCloseAutoFocus={(event) => event.preventDefault()}
+    >
+      <ContextMenuItem onSelect={() => onClose(groupId, tabId)}>
+        Close
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => onCloseOthers(groupId, tabId)}>
+        Close Others
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={!canCloseRight}
+        onSelect={() => onCloseRight(groupId, tabId)}
+      >
+        Close to the Right
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => onCloseAll(groupId)}>
+        Close All
+      </ContextMenuItem>
+      {canRename ? (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            disabled={onEditTitle === null}
+            onSelect={onEditTitle ?? undefined}
+          >
+            <Pencil className="size-4" />
+            Edit Title
+          </ContextMenuItem>
+        </>
+      ) : null}
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+      >
+        <ChevronUp className="size-4" />
+        Split Up
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "vertical", false)}
+      >
+        <ChevronDown className="size-4" />
+        Split Down
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
+      >
+        <ChevronLeft className="size-4" />
+        Split Left
+      </ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
+      >
+        <ChevronRight className="size-4" />
+        Split Right
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      {onCopyFilePath === null ? null : (
+        <ContextMenuItem onSelect={onCopyFilePath}>
+          <Copy className="size-4" />
+          Copy File Path
+        </ContextMenuItem>
+      )}
+      {revealRow === null ? (
+        <RevealInSidebarItem onSelect={() => onRevealInSidebar(tab)} />
+      ) : (
+        <RevealRowInSidebarItem
+          row={revealRow}
+          onSelect={() => onRevealInSidebar(tab)}
+        />
+      )}
+      {chatRouting === null ? null : (
+        <>
+          <ContextMenuSeparator />
+          <ChatRoutingTabMenu {...chatRouting} />
+        </>
+      )}
+      {onOpenUsage === null ? null : (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={onOpenUsage}>
+            <LineChart className="size-4" />
+            Usage
+          </ContextMenuItem>
+        </>
+      )}
+    </ContextMenuContent>
+  );
+}

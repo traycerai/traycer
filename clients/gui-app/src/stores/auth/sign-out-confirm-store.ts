@@ -1,0 +1,94 @@
+import type { QueryClient } from "@tanstack/react-query";
+import { create } from "zustand";
+import { authMutationKeys } from "@/lib/query-keys/auth-mutation-keys";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+
+/** The question and its operation outlive the header/shell seat that draws them. */
+interface SignOutConfirmState {
+  readonly open: boolean;
+  readonly operation: (() => Promise<boolean>) | null;
+  readonly status: "idle" | "pending" | "failed";
+  readonly setOpen: (next: boolean) => void;
+  readonly signOut: (
+    queryClient: QueryClient,
+    run: () => Promise<boolean>,
+  ) => Promise<void>;
+}
+
+let sessionGeneration = 0;
+let inFlight: Promise<void> | null = null;
+let inFlightGeneration = 0;
+
+export const useSignOutConfirmStore = create<SignOutConfirmState>(
+  (set, get) => ({
+    open: false,
+    operation: null,
+    status: "idle",
+    setOpen: (next) => {
+      if (!next && get().status === "pending") return;
+      if (next) set({ open: true });
+      else set({ open: false, status: "idle", operation: null });
+    },
+    signOut: (queryClient, run) => {
+      const generation = sessionGeneration;
+      if (inFlight !== null) {
+        if (inFlightGeneration === generation) return inFlight;
+        set({ status: "pending" });
+        return inFlight.then(() => {
+          if (generation !== sessionGeneration) return;
+          return get().signOut(queryClient, run);
+        });
+      }
+      inFlightGeneration = generation;
+      set({ status: "pending", operation: run });
+      const mutation = queryClient.getMutationCache().build(queryClient, {
+        mutationKey: authMutationKeys.signOut(),
+        mutationFn: async () => {
+          if (!(await run())) {
+            throw new Error("Couldn't sign out. Please try again.");
+          }
+        },
+      });
+      const operation = mutation.execute(undefined).then(
+        () => {
+          if (generation === sessionGeneration) {
+            set({ open: false, status: "idle", operation: null });
+          }
+          if (
+            generation === sessionGeneration ||
+            !admitsLocalPlane(useAuthStore.getState().status)
+          ) {
+            useMobileNavStore.getState().setOpen(false);
+          }
+        },
+        () => {
+          if (generation !== sessionGeneration) return;
+          set({
+            open: true,
+            status: "failed",
+          });
+        },
+      );
+      inFlight = operation;
+      void operation.finally(() => {
+        if (inFlight === operation) inFlight = null;
+      });
+      return operation;
+    },
+  }),
+);
+
+useAuthStore.subscribe((state, previous) => {
+  const sessionEnded =
+    !admitsLocalPlane(state.status) ||
+    state.profile?.userId !== previous.profile?.userId;
+  if (sessionEnded) {
+    sessionGeneration += 1;
+    useSignOutConfirmStore.setState({
+      open: false,
+      operation: null,
+      status: "idle",
+    });
+  }
+});

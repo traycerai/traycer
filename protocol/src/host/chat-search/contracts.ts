@@ -1,0 +1,69 @@
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
+import {
+  chatSearchRequestSchema,
+  chatSearchRequestSchemaV10,
+  chatSearchRequestSchemaV11,
+  chatSearchResponseSchema,
+  chatSearchResponseSchemaV10,
+} from "@traycer/protocol/host/chat-search/schemas";
+
+/**
+ * Registered `degrade: { kind: "unsupported" }` and off the released floor: a
+ * host without a search index does not advertise it, and the client hides
+ * search rather than failing the connection.
+ */
+export const chatSearchV10 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatSearchRequestSchemaV10,
+  responseSchema: chatSearchResponseSchemaV10,
+});
+
+/**
+ * `1.1`: the `reply` tier (what a bot or a thread sent the person) and the
+ * `person` role filter (the person's own prompts and those replies). Opt-in
+ * on both sides: the default corpus does not hold `reply`, so a 1.0 caller is
+ * answered exactly as before, and the new tier value reaches only a caller
+ * that named it (`responseGrowthProjectionGated` in the registry).
+ */
+export const chatSearchV11 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: chatSearchRequestSchemaV11,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV10ToV11 = defineUpgradePath<
+  typeof chatSearchV10,
+  typeof chatSearchV11
+>({
+  from: chatSearchV10.schemaVersion,
+  to: chatSearchV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `1.2`: a request can leave out either list. The messages asked for alone
+ * include the chats whose title matches, which a request for both lists
+ * leaves to the title list.
+ */
+export const chatSearchV12 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: chatSearchRequestSchema,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV11ToV12 = defineUpgradePath<
+  typeof chatSearchV11,
+  typeof chatSearchV12
+>({
+  from: chatSearchV11.schemaVersion,
+  to: chatSearchV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});

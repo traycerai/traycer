@@ -1,0 +1,469 @@
+import "./sandbox-shape-sheet.test-setup";
+import { describe, expect, it, vi } from "vitest";
+import type { StageSize } from "@/lib/sandboxes/sandbox-stage-model";
+import type { SandboxShapeRung } from "@traycer/protocol/host/sandbox-control";
+import {
+  CATALOGUE,
+  GIB,
+  LADDER,
+  USE_THIS_SHAPE,
+  CHANGE_LABEL,
+  WINDOWS_SANDBOX_LIMITATION,
+  autoSizingCatalogue,
+  catalogueWithShapes,
+  teamSubscription,
+  userSubscription,
+  userWith,
+  state,
+} from "./sandbox-shape-sheet.test-fixtures";
+import { renderSheet } from "./sandbox-shape-sheet.test-render";
+import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
+import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
+import { fireEvent, screen, within } from "@testing-library/react";
+
+describe("<SandboxShapeSheet />", () => {
+  describe("switching to Windows", () => {
+    const WINDOWS_LADDER: readonly SandboxShapeRung[] = [
+      { cpus: 1, memoryMb: 4 * GIB, diskMb: 10 * GIB, default: false },
+      { cpus: 2, memoryMb: 8 * GIB, diskMb: 20 * GIB, default: true },
+    ];
+
+    function withWindowsProvider(): void {
+      const [linux] = CATALOGUE.providers;
+      state.catalogueInUse = {
+        providers: [
+          { ...linux, shapes: LADDER },
+          {
+            ...linux,
+            provider: "gce-windows",
+            os: ["windows"],
+            shapes: WINDOWS_LADDER,
+            regions: [
+              {
+                id: "us",
+                label: "United States",
+                fromPriceMcPerHour: {
+                  awakeMc: 252,
+                  suspendedMc: 4,
+                  stoppedMc: 2,
+                },
+                pricing: {
+                  vcpuHourMillicredits: 136.2,
+                  memoryGbHourMillicredits: 16.2,
+                  diskGbHourMillicredits: 0.108,
+                  multiplier: 1.25,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      state.authUser = userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [],
+      );
+    }
+
+    function switchToWindows(): void {
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "Operating system" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Windows" }));
+    }
+
+    it("keeps the Windows region and size as offered, priced at the billed rate", () => {
+      withWindowsProvider();
+      renderSheet(vi.fn());
+
+      switchToWindows();
+
+      expect(
+        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+      ).toContain("United States");
+      const size = screen.getByRole("combobox", { name: "Size" });
+      expect(size.textContent).toContain("2 vCPU · 8 GB · 20 GB · $0.50/h");
+      expect(
+        screen.getByTestId("sandbox-shape-sheet-price").textContent,
+      ).toContain("$0.50 an hour while awake · uses your credits");
+      fireEvent.click(size);
+      expect(
+        screen.getByRole("option", { name: /1 vCPU · 4 GB · 10 GB/ })
+          .textContent,
+      ).toContain("$0.25/h");
+      expect(
+        screen.getByRole("option", { name: /2 vCPU · 8 GB · 20 GB/ })
+          .textContent,
+      ).toContain("$0.50/h");
+    });
+
+    it("says Windows has no desktop or Computer Use as soon as Windows is picked, before anything is staged", () => {
+      withWindowsProvider();
+      const onUseShape = vi.fn();
+      renderSheet(onUseShape);
+      expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
+
+      switchToWindows();
+
+      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+      expect(onUseShape).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+
+      expect(onUseShape).toHaveBeenCalledTimes(1);
+      expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({ os: "windows" });
+    });
+
+    it("drops the Windows limitation again when Linux is picked back", () => {
+      withWindowsProvider();
+      renderSheet(vi.fn());
+      switchToWindows();
+      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "Operating system" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Linux" }));
+
+      expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
+    });
+  });
+
+  describe("opening on Windows with a staged region", () => {
+    function renderWindowsSheet(region: string) {
+      const [linux, windows] = state.catalogueInUse.providers;
+      const [us] = windows.regions;
+      state.catalogueInUse = {
+        providers: [
+          linux,
+          {
+            ...windows,
+            regions: [us, { ...us, id: "eu", label: "Europe" }],
+          },
+        ],
+      };
+      renderWithQueryClient(
+        <SandboxShapeSheet
+          open
+          onOpenChange={() => undefined}
+          configuration={{ kind: "personal" }}
+          defaults={null}
+          initialShape={{
+            os: "windows",
+            cpus: 2,
+            memoryMb: 8 * GIB,
+            diskMb: 20 * GIB,
+            region,
+            idleMinutes: 30,
+            destroyAfterRestingMinutes: 10_080,
+          }}
+          initialName=""
+          context={{
+            audience: "private",
+            reachHost: null,
+            unmovedComputer: null,
+          }}
+          onUseShape={() => undefined}
+        />,
+      );
+    }
+
+    function openWithWindowsProvider(region: string): void {
+      // Reuse the Windows provider the switch tests build.
+      const [linux] = CATALOGUE.providers;
+      state.catalogueInUse = {
+        providers: [
+          { ...linux, shapes: LADDER },
+          {
+            ...linux,
+            provider: "gce-windows",
+            os: ["windows"],
+            shapes: [
+              {
+                cpus: 2,
+                memoryMb: 8 * GIB,
+                diskMb: 20 * GIB,
+                default: true,
+              },
+            ],
+            regions: [
+              {
+                id: "us",
+                label: "United States",
+                fromPriceMcPerHour: {
+                  awakeMc: 252,
+                  suspendedMc: 4,
+                  stoppedMc: 2,
+                },
+                pricing: {
+                  vcpuHourMillicredits: 136.2,
+                  memoryGbHourMillicredits: 16.2,
+                  diskGbHourMillicredits: 0.108,
+                  multiplier: 1.25,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      state.authUser = userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [],
+      );
+      renderWindowsSheet(region);
+    }
+
+    it("says Windows has no desktop or Computer Use when the sheet opens on Windows", () => {
+      openWithWindowsProvider("us");
+
+      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+    });
+
+    it("opens with a region selected and a price when the staged region is not offered", () => {
+      openWithWindowsProvider("us-east");
+
+      expect(
+        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+      ).not.toBe("");
+      expect(
+        screen.getByTestId("sandbox-shape-sheet-price").textContent,
+      ).toContain("an hour while awake");
+    });
+
+    it("keeps a staged region that is offered", () => {
+      openWithWindowsProvider("eu");
+
+      expect(
+        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+      ).toContain("Europe");
+    });
+  });
+
+  describe("price box", () => {
+    function withPersonalCredits(totalPlanCredits: number): void {
+      state.authUser = userWith(
+        userSubscription({
+          totalPlanCredits,
+          consumedFromPlan: 0,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [],
+      );
+      const priceMcPerHour = { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 };
+      state.catalogueInUse = {
+        providers: [
+          {
+            ...CATALOGUE.providers[0],
+            regions: [
+              {
+                id: "us-east",
+                label: "US East",
+                fromPriceMcPerHour: priceMcPerHour,
+                pricing: null,
+                shapePrices: [
+                  {
+                    cpus: 2,
+                    memoryMb: 4 * GIB,
+                    diskMb: 20 * GIB,
+                    priceMcPerHour,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    it("follows the price clause with Add credits at a short balance", () => {
+      withPersonalCredits(0);
+      renderSheet(vi.fn());
+
+      const box = screen.getByTestId("sandbox-shape-sheet-price");
+      expect(box.textContent).toContain(
+        "Not enough credits. $0.21 more starts this sandbox for an hour.",
+      );
+      const link = within(box).getByTestId("sandbox-shape-sheet-add-credits");
+      expect(link.textContent).toBe("Add credits ↗");
+    });
+
+    it("asks for the team's credits at a short team balance", () => {
+      withPersonalCredits(0);
+      state.teamBalancesMc.set("team-1", 0);
+      state.authUser = {
+        ...userWith(
+          userSubscription({
+            totalPlanCredits: 0,
+            consumedFromPlan: 0,
+            bonusCredits: 0,
+            consumedFromBonus: 0,
+            bundleRemaining: 0,
+          }),
+          [teamSubscription(0)],
+        ),
+      };
+      renderWithQueryClient(
+        <SandboxShapeSheet
+          open
+          onOpenChange={() => undefined}
+          configuration={{ kind: "team", teamId: "team-1", teamName: "acme" }}
+          defaults={null}
+          initialShape={null}
+          initialName=""
+          context={{
+            audience: "private",
+            reachHost: null,
+            unmovedComputer: null,
+          }}
+          onUseShape={() => undefined}
+        />,
+      );
+
+      expect(
+        screen.getByTestId("sandbox-shape-sheet-price").textContent,
+      ).toContain(
+        "acme's credits are short $0.21. $0.21 more starts this sandbox for an hour.",
+      );
+    });
+
+    it("offers no Add credits when the balance covers the price", () => {
+      withPersonalCredits(1_000);
+      renderSheet(vi.fn());
+
+      expect(screen.getByTestId("sandbox-shape-sheet-price")).toBeDefined();
+      expect(
+        screen.queryByTestId("sandbox-shape-sheet-add-credits"),
+      ).toBeNull();
+    });
+  });
+
+  describe("the shape the readiness query is asked about", () => {
+    /**
+     * The distinct sizes asked about in order; a repeat of the last is one
+     * question. The sheet hands over its whole shape, of which only the size
+     * is what the query keys on.
+     */
+    function questions(): StageSize[] {
+      const asked: StageSize[] = [];
+      for (const shape of state.readinessAsked) {
+        if (shape === null) continue;
+        const size: StageSize = {
+          os: shape.os,
+          region: shape.region,
+          cpus: shape.cpus,
+          memoryMb: shape.memoryMb,
+          diskMb: shape.diskMb,
+        };
+        const last = asked.at(-1);
+        if (last !== undefined && JSON.stringify(last) === JSON.stringify(size))
+          continue;
+        asked.push(size);
+      }
+      return asked;
+    }
+
+    function type(testId: string, value: string): HTMLElement {
+      const input = screen.getByTestId(testId);
+      fireEvent.change(input, { target: { value } });
+      return input;
+    }
+
+    it("asks nothing new while a number is typed, then asks once about the last valid value on blur", () => {
+      renderSheet(vi.fn());
+      expect(questions().map((shape) => shape.cpus)).toEqual([2]);
+
+      type("sandbox-shape-sheet-cpus", "3");
+      const input = type("sandbox-shape-sheet-cpus", "4");
+
+      expect(questions().map((shape) => shape.cpus)).toEqual([2]);
+      expect(screen.queryByTestId("sandbox-shape-sheet-readiness")).toBeNull();
+
+      fireEvent.blur(input);
+
+      expect(questions().map((shape) => shape.cpus)).toEqual([2, 4]);
+    });
+
+    it("holds readiness while the disk is edited, then asks with the committed disk", () => {
+      state.catalogueInUse = autoSizingCatalogue();
+      renderSheet(vi.fn());
+      expect(questions().map((shape) => shape.diskMb)).toEqual([50 * GIB]);
+
+      const disk = type("sandbox-shape-sheet-disk", "30");
+      expect(questions().map((shape) => shape.diskMb)).toEqual([50 * GIB]);
+      expect(screen.queryByTestId("sandbox-shape-sheet-readiness")).toBeNull();
+
+      fireEvent.blur(disk);
+
+      expect(questions().map((shape) => shape.diskMb)).toEqual([
+        50 * GIB,
+        30 * GIB,
+      ]);
+    });
+
+    it("asks about a typed number on Enter without a blur", () => {
+      renderSheet(vi.fn());
+
+      const input = type("sandbox-shape-sheet-memory", "8");
+      expect(questions().map((shape) => shape.memoryMb)).toEqual([4096]);
+
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      expect(questions().map((shape) => shape.memoryMb)).toEqual([4096, 8192]);
+    });
+
+    it("asks about a picked region at once", () => {
+      const [provider] = CATALOGUE.providers;
+      const [us] = provider.regions;
+      state.catalogueInUse = {
+        providers: [
+          { ...provider, regions: [us, { ...us, id: "eu", label: "Europe" }] },
+        ],
+      };
+      renderSheet(vi.fn());
+
+      fireEvent.click(screen.getByRole("combobox", { name: "Sandbox region" }));
+      fireEvent.click(screen.getByRole("option", { name: "Europe" }));
+
+      expect(questions().map((shape) => shape.region)).toEqual([
+        "us-east",
+        "eu",
+      ]);
+    });
+
+    it("asks about a picked size at once", () => {
+      state.catalogueInUse = catalogueWithShapes();
+      renderSheet(vi.fn());
+
+      fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+      fireEvent.click(
+        screen.getByRole("option", { name: /4 vCPU · 8 GB · 40 GB/ }),
+      );
+
+      expect(questions().map((shape) => shape.cpus)).toEqual([2, 4]);
+    });
+
+    it("asks nothing new when the name or an idle period is edited", () => {
+      renderSheet(vi.fn());
+
+      type("sandbox-shape-sheet-name", "My sandbox");
+      fireEvent.click(screen.getByRole("button", { name: CHANGE_LABEL }));
+      const resting = type("sandbox-shape-sheet-resting", "5");
+      fireEvent.blur(resting);
+
+      expect(questions().map((shape) => shape.cpus)).toEqual([2]);
+    });
+  });
+});

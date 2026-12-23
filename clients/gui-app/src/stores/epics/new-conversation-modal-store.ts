@@ -1,0 +1,1392 @@
+import {
+  NEW_CONVERSATION_DRAFTS_KEY as NEW_CONVERSATION_RECORD_KEY,
+  stampDraftKey,
+  stateHasUnstampedDrafts,
+  stateOwnerlessClaim,
+} from "@traycer-clients/shared/draft-entry-operations";
+import type { WritePress } from "@/hooks/use-write-press";
+import {
+  authoredDesktopDraft,
+  desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
+  staleOwnDraftProjection,
+} from "@/lib/persist/draft-take-source";
+import {
+  claimOwnerlessDraftsOnDesktop,
+  currentDraftOwner,
+  ownerGatedStateStorage,
+  ownerScopedEntries,
+  phoneNewConversationDraftStorage,
+  type PhoneDraftStorage,
+  restoringPhoneDrafts,
+  registerDraftOwnerParticipant,
+  syncDraftOwnerFromAuth,
+} from "@/lib/persist/draft-owner";
+import {
+  chatRunSettingsSchemaPreUltracode,
+  type ChatRunSettingsPreUltracode,
+} from "@traycer/protocol/persistence/epic/foundation";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { desktopLandingDraftAdmission } from "@/lib/persist/landing-sends-port";
+import type { DraftDocument } from "@traycer/protocol/host";
+import { serializeUnstampedMirroredDraft } from "@traycer-clients/shared/landing-send-operations";
+import { create } from "zustand";
+import { createJSONStorage } from "zustand/middleware";
+import {
+  persistRouted,
+  projectRoutedStore,
+} from "@/lib/persist/routed-persist";
+import {
+  preferenceStorage,
+  projectDraftRecord,
+} from "@/lib/persist/preference-storage";
+import {
+  draftsServedByMainProcess,
+  hydrateWhenDraftRecordServed,
+  mirrorNewlyProjectedDrafts,
+  sendDraftFieldEdits,
+} from "@/lib/persist/desktop-drafts";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
+import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import {
+  notifyDraftLocalDelete,
+  notifyDraftLocalEdit,
+} from "@/lib/drafts/draft-local-edits";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import {
+  mergeLandingDraftWorkspaceFolders,
+  parseChatRunSettings,
+  parseLandingDraftWorkspaceSnapshot,
+  removeLandingDraftWorkspaceFolder,
+  sameLandingDraftWorkspace,
+  sameNullableChatRunSettings,
+  setLandingDraftWorkspacePrimary,
+} from "@/stores/home/landing-draft-store";
+import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
+import {
+  parseReturnedSandbox,
+  sameStoredReturnedSandbox,
+  storeReturnedSandbox,
+  type ReturnedSandbox,
+  type StoredReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
+import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
+
+export const createEmptyNewConversationContent = (): JsonContent => ({
+  type: "doc",
+  content: [{ type: "paragraph" }],
+});
+
+export interface NewConversationModalSeed {
+  readonly content: JsonContent;
+  readonly settings: ChatRunSettings | null;
+  readonly workspace: LandingDraftWorkspaceSnapshot;
+}
+
+export interface NewConversationModalDraftPatch {
+  /** Local capture records belong to their author even when the task is shared. */
+  readonly captures?:
+    | {
+        readonly userId: string;
+        readonly records: readonly BrowserAnnotationRecord[];
+      }
+    | undefined;
+  readonly draftEditId?: string | undefined;
+  readonly content: JsonContent | null;
+  // The editor caret, persisted alongside `content` so a focus round-trip that
+  // unmounts + remounts the composer body restores the selection, not just the
+  // prompt bytes (the body reseeds `initialSelection` from here on mount).
+  readonly selection: { readonly from: number; readonly to: number } | null;
+  readonly settings: ChatRunSettings | null;
+  readonly workspace: LandingDraftWorkspaceSnapshot | null;
+  /**
+   * Bumped on every real `setContent` change. A compare-and-swap token for an
+   * asynchronous reader that captures it alongside the epicId and only acts on
+   * this draft while the revision it captured still matches, so an edit made
+   * while that read was in flight is kept.
+   */
+  readonly revision: number;
+  readonly draftId: string | null;
+  readonly hostRevision: number;
+  readonly lastTouchedAt: number;
+  readonly generation: number;
+  readonly syncedGeneration: number;
+  /**
+   * Display snapshot for the drafts list, recorded by the mounted modal
+   * (`setNewChatEpicTitle`). Not on the wire - the epic title comes from the
+   * open-epic projector, which exists only for open epics, while the list
+   * must name a draft whose epic is closed. `null` until a modal for this
+   * epic has mounted.
+   */
+  readonly epicTitle: string | null;
+  /**
+   * Host that owns this row, echoed from the host document. `null` until one
+   * applies - a modal typed in offline has no owner yet. The drafts list
+   * falls back to the epic's bound mirror host (`newChatBoundHostId`) and
+   * hides the row when neither answers, since every row action has to name a
+   * host client to reach.
+   */
+  readonly ownerHostId: string | null;
+  /**
+   * The sandbox a message given back to this draft was going to: the
+   * composer stages it again while it holds no pick of its own. Local to
+   * this device, like the stage it restores; absent on any other draft.
+   */
+  readonly returnedSandbox?: StoredReturnedSandbox;
+  /** Local to this device: a draft without it whose settings are set counts as chosen and never moves. */
+  readonly accountFollowsDefault?: true;
+}
+
+/**
+ * A give-back must preserve text and any intervening settings or workspace choice.
+ * A remembered caret alone can come from autofocus and does not occupy the draft.
+ */
+export function isNewConversationDraftOccupied(
+  draft: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
+): boolean {
+  return (
+    draft !== undefined &&
+    ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
+      draft.settings !== null ||
+      draft.workspace !== null ||
+      annotationsFor(draft, userId).length > 0)
+  );
+}
+
+interface NewConversationModalStore {
+  readonly draftPatchesByEpicId: Readonly<
+    Record<string, NewConversationModalDraftPatch | undefined>
+  >;
+  /**
+   * Records a real document mutation - callers must only invoke this from the
+   * editor boundary's document-change signal (never a selection-only echo),
+   * so every call unconditionally bumps `revision` without comparing content.
+   */
+  readonly setContent: (epicId: string, content: JsonContent) => void;
+  readonly setSelection: (
+    epicId: string,
+    selection: { readonly from: number; readonly to: number },
+  ) => void;
+  /**
+   * Drops a remembered caret, for a writer that appended to the END of the
+   * draft and wants the composer's `autofocus: "end"` to put the caret after
+   * what it added rather than restoring wherever the user last was.
+   */
+  readonly clearSelection: (epicId: string) => void;
+  readonly setSettings: (
+    epicId: string,
+    settings: ChatRunSettings | null,
+  ) => void;
+  /**
+   * Record the drafts-list display snapshot for an EXISTING patch. Non-
+   * dirtying by construction, like `setComposerDraftTitles`: it compares
+   * first, writes only that field, and deliberately does NOT go through
+   * `mergePatch` (which mints a draft identity and bumps `generation`, so a
+   * title write would publish a modal the user never typed in). No-op when
+   * this epic has no patch yet; there is nothing to label.
+   */
+  readonly setNewChatEpicTitle: (
+    epicId: string,
+    epicTitle: string | null,
+  ) => void;
+  /**
+   * Record the host a write for this epic is being sent to. Non-dirtying for
+   * the same reason as the title setter, and for a sharper one: it runs while
+   * the mirror is COLLECTING dirty writes, so bumping `generation` there would
+   * re-dirty the row the collector is about to mark clean and loop it forever.
+   */
+  readonly setNewChatOwnerHostId: (epicId: string, hostId: string) => void;
+  /** Local and non-dirtying: nothing is published. */
+  readonly setAccountFollowsDefault: (epicId: string, follows: boolean) => void;
+  // Returns the paths EVICTED by the 50-folder cap (empty when nothing was
+  // evicted) so callers can unstage any in-flight worktree intent for them.
+  readonly addResolvedFolders: (
+    epicId: string,
+    seedWorkspace: LandingDraftWorkspaceSnapshot,
+    folders: ReadonlyArray<WorkspaceFolderInfo>,
+  ) => ReadonlyArray<string>;
+  readonly removeFolder: (
+    epicId: string,
+    seedWorkspace: LandingDraftWorkspaceSnapshot,
+    folderKey: string,
+  ) => void;
+  readonly setPrimaryFolder: (
+    epicId: string,
+    seedWorkspace: LandingDraftWorkspaceSnapshot,
+    folderPath: string,
+  ) => void;
+  /**
+   * Drops the modal's own workspace, so the draft reads its host's seed
+   * again: a sandbox handoff, whose new host has none of the folders picked
+   * on the old one.
+   */
+  readonly clearWorkspace: (epicId: string) => void;
+  readonly clearDraft: (epicId: string, press: WritePress | null) => void;
+  /**
+   * Records, under the signed-in account, or drops the draft's returned
+   * sandbox. Not an edit: the draft stays as clean or dirty as it was, and no
+   * draft is made for it.
+   */
+  readonly setReturnedSandbox: (
+    epicId: string,
+    returned: ReturnedSandbox | StoredReturnedSandbox | null,
+  ) => void;
+  readonly resetForTests: () => void;
+}
+
+const EMPTY_DRAFT_PATCH: NewConversationModalDraftPatch = {
+  content: null,
+  selection: null,
+  settings: null,
+  workspace: null,
+  revision: 0,
+  draftId: null,
+  hostRevision: 0,
+  lastTouchedAt: 0,
+  generation: 0,
+  syncedGeneration: 0,
+  epicTitle: null,
+  ownerHostId: null,
+};
+
+/**
+ * Draft ids this window has deleted, so a document still in flight for one
+ * cannot re-attach it. The landing store has retirement receipts and the
+ * composer store has an identity check; this plane had neither, and a late
+ * apply (an upsert or list entry that was awaiting blob reads) would either
+ * resurrect a deleted row or - after Delete then Undo - clobber the fresh id
+ * the restore minted, leaving the pending delete's ACK to mark the restored
+ * content clean and never publish it.
+ *
+ * Insertion-ordered and capped: a fence only has to outlive the requests that
+ * were already in the air.
+ */
+const RETIRED_NEW_CHAT_DRAFT_IDS_CAP = 256;
+const retiredNewChatDraftIds = new Set<string>();
+
+function retireNewChatDraftId(draftId: string): void {
+  retiredNewChatDraftIds.delete(draftId);
+  retiredNewChatDraftIds.add(draftId);
+  for (const id of retiredNewChatDraftIds) {
+    if (retiredNewChatDraftIds.size <= RETIRED_NEW_CHAT_DRAFT_IDS_CAP) break;
+    retiredNewChatDraftIds.delete(id);
+  }
+}
+
+// Merge a partial patch onto the epic's current draft (seeded from
+// EMPTY_DRAFT_PATCH on first touch). Single writer behind every `set*` reducer.
+const mergePatch = (
+  draftPatchesByEpicId: Readonly<
+    Record<string, NewConversationModalDraftPatch | undefined>
+  >,
+  epicId: string,
+  partial: Partial<NewConversationModalDraftPatch>,
+  bumpRevision: boolean,
+): {
+  readonly next: Record<string, NewConversationModalDraftPatch | undefined>;
+  readonly draftId: string;
+} => {
+  const prior = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+  // A recovery starts its own document. Carry the caret slot's revision,
+  // but never a prior route, host frontier or sandbox.
+  const current = partial.draftId
+    ? {
+        ...EMPTY_DRAFT_PATCH,
+        revision: prior.revision,
+        epicTitle: prior.epicTitle,
+      }
+    : prior;
+  const draftId =
+    partial.draftId ?? current.draftId ?? mintSendableComposerDraftId();
+  return {
+    draftId,
+    next: {
+      ...draftPatchesByEpicId,
+      [epicId]: {
+        ...current,
+        ...partial,
+        draftId,
+        lastTouchedAt: Date.now(),
+        generation: current.generation + 1,
+        revision: bumpRevision ? current.revision + 1 : current.revision,
+      },
+    },
+  };
+};
+
+/** The drafts' record: in Local Storage, and on the desktop routed to the main process. */
+export const NEW_CONVERSATION_DRAFTS_KEY = persistKey(
+  STORE_KEYS.newConversationDraft,
+);
+
+/**
+ * On the desktop the main process keeps the drafts, each epic's patch
+ * serialized on its own so a draft is kept whatever its document's depth.
+ * Decided once, before any store loads; the web and the phone keep Local
+ * Storage.
+ */
+const draftsOnDesktop = draftsServedByMainProcess();
+
+/**
+ * Removes an epic's draft from the desktop record by name: a persist
+ * write's diff never removes one, so a draft another read dropped from
+ * memory stays saved.
+ */
+function sendDraftRemoval(epicId: string): void {
+  if (!draftsOnDesktop) return;
+  const owner = currentDraftOwner();
+  if (owner === null) return;
+  sendDraftFieldEdits(NEW_CONVERSATION_DRAFTS_KEY, [
+    {
+      kind: "delete",
+      path: ["draftPatchesByEpicId", stampDraftKey(owner, epicId)],
+    },
+  ]);
+}
+
+let phoneStorage: PhoneDraftStorage | null = null;
+
+function keepPendingModalEdits(
+  current: NewConversationModalStore["draftPatchesByEpicId"],
+  drafts: Record<string, NewConversationModalDraftPatch | undefined>,
+  raw: Record<string, unknown>,
+) {
+  const pending = new Set<string>();
+  if (draftsOnDesktop || !restoringPhoneDrafts()) return pending;
+  // A conditional removal can lose to a newer journaled document.
+  for (const row of Object.values(drafts)) {
+    if (row?.draftId) retiredNewChatDraftIds.delete(row.draftId);
+  }
+  for (const [key, held] of Object.entries(current)) {
+    if (held === undefined) continue;
+    if (held.content !== null && containsPendingInlineImageNode(held.content))
+      pending.add(key);
+    else if (JSON.stringify(raw[key]) !== JSON.stringify(persistedPatch(held)))
+      continue;
+    drafts[key] = held;
+  }
+  return pending;
+}
+
+function savedNewChatRows(
+  patches: NewConversationModalStore["draftPatchesByEpicId"],
+  owner: string,
+) {
+  return {
+    draftPatchesByEpicId: Object.fromEntries(
+      Object.entries(patches).flatMap(([epicId, patch]) =>
+        patch === undefined
+          ? []
+          : [
+              [
+                stampDraftKey(owner, epicId),
+                serializedOnDesktop(persistedPatch(patch)),
+              ],
+            ],
+      ),
+    ),
+  };
+}
+
+export const useNewConversationModalStore = create<NewConversationModalStore>()(
+  persistRouted(
+    (set, get) => ({
+      draftPatchesByEpicId: {},
+      setContent: (epicId, content) => {
+        notifyDraftLocalEdit(applyNewChatLocalPatch(epicId, { content }, true));
+      },
+      setSelection: (epicId, selection) => {
+        placeNewChatCaret(epicId, selection);
+      },
+      clearSelection: (epicId) => {
+        placeNewChatCaret(epicId, null);
+      },
+      setSettings: (epicId, settings) => {
+        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+        if (sameNullableChatRunSettings(current.settings, settings)) return;
+        notifyDraftLocalEdit(
+          applyNewChatLocalPatch(epicId, { settings }, false),
+        );
+      },
+      setNewChatEpicTitle: (epicId, epicTitle) => {
+        set((state) => {
+          const current = state.draftPatchesByEpicId[epicId];
+          if (current === undefined || current.epicTitle === epicTitle) {
+            return state;
+          }
+          return {
+            draftPatchesByEpicId: {
+              ...state.draftPatchesByEpicId,
+              [epicId]: { ...current, epicTitle },
+            },
+          };
+        });
+      },
+      setAccountFollowsDefault: (epicId, follows) => {
+        set((state) => {
+          const current = state.draftPatchesByEpicId[epicId];
+          if (
+            current === undefined ||
+            (current.accountFollowsDefault === true) === follows
+          ) {
+            return state;
+          }
+          const { accountFollowsDefault: _previous, ...rest } = current;
+          return {
+            draftPatchesByEpicId: {
+              ...state.draftPatchesByEpicId,
+              [epicId]: follows
+                ? { ...rest, accountFollowsDefault: true }
+                : rest,
+            },
+          };
+        });
+      },
+      setNewChatOwnerHostId: (epicId, hostId) => {
+        set((state) => {
+          const current = state.draftPatchesByEpicId[epicId];
+          if (current === undefined || current.ownerHostId === hostId) {
+            return state;
+          }
+          return {
+            draftPatchesByEpicId: {
+              ...state.draftPatchesByEpicId,
+              [epicId]: { ...current, ownerHostId: hostId },
+            },
+          };
+        });
+      },
+      addResolvedFolders: (epicId, seedWorkspace, folders) => {
+        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+        const beforeWorkspace = current.workspace ?? seedWorkspace;
+        const workspace = mergeLandingDraftWorkspaceFolders(
+          beforeWorkspace,
+          folders,
+        );
+        // A merge that adds nothing (every folder already staged) evicts
+        // nothing either, so there is no work and no patch - unless the draft
+        // has no workspace of its own yet: the first workspace gesture writes
+        // the seed through, so the mirror carries the folders the user is
+        // looking at rather than `null`.
+        if (
+          current.workspace !== null &&
+          sameLandingDraftWorkspace(beforeWorkspace, workspace)
+        ) {
+          return [];
+        }
+        notifyDraftLocalEdit(
+          applyNewChatLocalPatch(epicId, { workspace }, false),
+        );
+        const afterSet = new Set(workspace.folders);
+        return beforeWorkspace.folders.filter((path) => !afterSet.has(path));
+      },
+      removeFolder: (epicId, seedWorkspace, folderKey) => {
+        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+        const before = current.workspace ?? seedWorkspace;
+        const workspace = removeLandingDraftWorkspaceFolder(before, folderKey);
+        if (
+          current.workspace !== null &&
+          sameLandingDraftWorkspace(before, workspace)
+        ) {
+          return;
+        }
+        notifyDraftLocalEdit(
+          applyNewChatLocalPatch(epicId, { workspace }, false),
+        );
+      },
+      setPrimaryFolder: (epicId, seedWorkspace, folderPath) => {
+        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+        const before = current.workspace ?? seedWorkspace;
+        const workspace = setLandingDraftWorkspacePrimary(before, folderPath);
+        if (
+          current.workspace !== null &&
+          sameLandingDraftWorkspace(before, workspace)
+        ) {
+          return;
+        }
+        notifyDraftLocalEdit(
+          applyNewChatLocalPatch(epicId, { workspace }, false),
+        );
+      },
+      clearWorkspace: (epicId) => {
+        const current = get().draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+        if (current.workspace === null) return;
+        notifyDraftLocalEdit(
+          applyNewChatLocalPatch(epicId, { workspace: null }, false),
+        );
+      },
+      clearDraft: (epicId, press) => {
+        const removed = get().draftPatchesByEpicId[epicId];
+        const id = removed?.draftId ?? null;
+        if (id !== null) retireNewChatDraftId(id);
+        set((state) => {
+          const { [epicId]: _removed, ...draftPatchesByEpicId } =
+            state.draftPatchesByEpicId;
+          return { draftPatchesByEpicId };
+        });
+        sendDraftRemoval(epicId);
+        // Keep the route after removal so the host waits for local persistence.
+        if (id !== null) notifyDraftLocalDelete({ draftId: id, epicId }, press);
+      },
+      setReturnedSandbox: (epicId, given) =>
+        set((state) => {
+          const current = state.draftPatchesByEpicId[epicId];
+          const returned = given === null ? null : storeReturnedSandbox(given);
+          if (
+            current === undefined ||
+            sameStoredReturnedSandbox(current.returnedSandbox ?? null, returned)
+          )
+            return state;
+          const { returnedSandbox: _previous, ...rest } = current;
+          return {
+            draftPatchesByEpicId: {
+              ...state.draftPatchesByEpicId,
+              [epicId]:
+                returned === null
+                  ? rest
+                  : { ...rest, returnedSandbox: returned },
+            },
+          };
+        }),
+      resetForTests: () => {
+        retiredNewChatDraftIds.clear();
+        set({ draftPatchesByEpicId: {} });
+      },
+    }),
+    {
+      ...basePersistOptions(NEW_CONVERSATION_DRAFTS_KEY),
+      storage: createJSONStorage(() => {
+        if (draftsOnDesktop) return ownerGatedStateStorage(preferenceStorage);
+        phoneStorage = phoneNewConversationDraftStorage(window.localStorage);
+        return phoneStorage;
+      }),
+      // Same serialization boundary as the landing store's: a paste's
+      // still-pending base64 node never reaches localStorage, while a
+      // hash-only node (whose bytes are durably stored) always survives.
+      partialize: (state) => {
+        const owner =
+          phoneStorage === null
+            ? currentDraftOwner()
+            : phoneStorage.projectionOwner();
+        if (owner === null) return { draftPatchesByEpicId: {} };
+        return savedNewChatRows(state.draftPatchesByEpicId, owner);
+      },
+      // Rebuilt field by field, like the composer store's: the JSON crossing
+      // this boundary is untrusted, and one malformed `content` would throw
+      // wherever the drafts list flattens it to a preview.
+      //
+      // `hostRevision` / `generation` / `syncedGeneration` / `draftId` are
+      // persisted AS WRITTEN rather than re-dirtied: a reload that marked
+      // every clean row dirty would re-publish rows the host already holds.
+      merge: (persistedState, currentState) => {
+        const owner = currentDraftOwner();
+        if (owner === null) {
+          return { ...currentState, draftPatchesByEpicId: {} };
+        }
+        if (!isRecord(persistedState)) return currentState;
+        if (phoneStorage?.keepUnsaved()) return currentState;
+        maybeClaimDesktopNewChatDrafts(persistedState, owner);
+        if (!isRecord(persistedState.draftPatchesByEpicId)) return currentState;
+        const scopedRaw = ownerScopedEntries(
+          persistedState.draftPatchesByEpicId,
+          owner,
+        );
+        const rawPatches = draftsOnDesktop
+          ? deserializedEntries(scopedRaw)
+          : scopedRaw;
+        if (!isRecord(rawPatches)) return currentState;
+        const draftPatchesByEpicId: Record<
+          string,
+          NewConversationModalDraftPatch | undefined
+        > = {};
+        for (const [epicId, raw] of Object.entries(rawPatches)) {
+          const parsed = parsePersistedNewChatPatch(raw);
+          if (parsed !== null) draftPatchesByEpicId[epicId] = parsed;
+        }
+        const pending = keepPendingModalEdits(
+          currentState.draftPatchesByEpicId,
+          draftPatchesByEpicId,
+          scopedRaw,
+        );
+        phoneStorage?.hydrated(
+          savedNewChatRows(draftPatchesByEpicId, owner),
+          null,
+          pending,
+        );
+        return {
+          ...currentState,
+          draftPatchesByEpicId: {
+            ...draftPatchesByEpicId,
+            ...patchesServedAsHeld(
+              { draftPatchesByEpicId: scopedRaw },
+              currentState.draftPatchesByEpicId,
+            ),
+            ...patchesPreservedOverStaleOwnProjection(
+              draftPatchesByEpicId,
+              currentState.draftPatchesByEpicId,
+            ),
+          },
+        };
+      },
+    },
+  ),
+);
+
+const NO_ANNOTATIONS: readonly BrowserAnnotationRecord[] = [];
+
+function annotationsFor(
+  patch: NewConversationModalDraftPatch | undefined,
+  userId: string | null,
+): readonly BrowserAnnotationRecord[] {
+  const captures = patch?.captures;
+  return captures !== undefined && captures.userId === userId
+    ? captures.records
+    : NO_ANNOTATIONS;
+}
+
+export function readNewConversationAnnotations(epicId: string) {
+  return annotationsFor(
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId],
+    signedInUserId(),
+  );
+}
+
+export function useNewConversationAnnotations(epicId: string) {
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  return useNewConversationModalStore((state) =>
+    annotationsFor(state.draftPatchesByEpicId[epicId], userId),
+  );
+}
+
+/** Keep the prompt, captures and settings in one journal operation. A
+ * restart must never mistake a partially restored message for a new draft. */
+export function restorePhoneNewChat(
+  epicId: string,
+  message: {
+    readonly draftId: string;
+    readonly content: JsonContent;
+    readonly settings: ChatRunSettings;
+    readonly captures: NewConversationModalDraftPatch["captures"];
+    readonly destination: ReturnedSandbox | null;
+  },
+): void {
+  const { content, settings, captures, destination } = message;
+  const draftId = applyNewChatLocalPatch(
+    epicId,
+    {
+      draftId: message.draftId,
+      content,
+      settings,
+      captures,
+      selection: null,
+      ...(destination === null
+        ? {}
+        : { returnedSandbox: storeReturnedSandbox(destination) }),
+    },
+    true,
+  );
+  notifyDraftLocalEdit(draftId);
+}
+
+export function setNewConversationAnnotations(
+  epicId: string,
+  userId: string,
+  records: readonly BrowserAnnotationRecord[],
+): void {
+  if (signedInUserId() !== userId) return;
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (records.length === 0 && annotationsFor(patch, userId).length === 0)
+    return;
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        content: patch?.content ?? createEmptyNewConversationContent(),
+        captures: records.length === 0 ? undefined : { userId, records },
+      },
+      true,
+    ),
+  );
+}
+
+registerExtraImageRootSource({
+  hashes: () =>
+    Object.values(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ).flatMap((patch) =>
+      collectAnnotationImageHashes(patch?.captures?.records ?? []),
+    ),
+});
+
+/** A patch as the record keeps it: its settings in their stored shape. */
+type PersistedDraftPatch = Omit<NewConversationModalDraftPatch, "settings"> & {
+  readonly settings: ChatRunSettingsPreUltracode | null;
+};
+
+/**
+ * A patch as the record keeps it. Same serialization boundary as the landing
+ * store's: a paste's still-pending base64 node never reaches storage, while a
+ * hash-only node (whose bytes are durably stored) always survives.
+ */
+export function newChatDraftTakeSource(
+  epicId: string,
+  patch: NewConversationModalDraftPatch,
+) {
+  return desktopDraftTakeSource(
+    { kind: "new-chat", key: epicId },
+    patch.draftId,
+    { ...persistedPatch(patch) },
+  );
+}
+
+export function recordNewChatAuthoredEdit(epicId: string): void {
+  const patch =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (patch === undefined) return;
+  const draftEditId = authoredDesktopDraft(
+    { kind: "new-chat", key: epicId },
+    patch.draftId,
+    {
+      ...persistedPatch(patch),
+    },
+  );
+  if (draftEditId !== null)
+    useNewConversationModalStore.setState((state) => ({
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: { ...patch, draftEditId },
+      },
+    }));
+}
+
+function persistedPatch(
+  patch: NewConversationModalDraftPatch,
+): PersistedDraftPatch {
+  return {
+    ...patch,
+    settings:
+      patch.settings === null
+        ? null
+        : chatRunSettingsSchemaPreUltracode.parse(patch.settings),
+    // Fourth seam of the same class: the caret travels with the strip.
+    // `selection` is persisted here so a focus round-trip can restore it, and
+    // a removed pending image node shifts every position after it.
+    ...(patch.content === null
+      ? {}
+      : stripBase64ImageNodesWithSelection(patch.content, patch.selection)),
+  };
+}
+
+/**
+ * The patches this window holds whose saved copy is its own write of them, on
+ * the desktop. A read that comes after this window started writing (the
+ * record became known late) keeps those as held, since only memory has a
+ * pasted image still pending and the caret around it.
+ */
+function patchesServedAsHeld(
+  persistedState: Record<string, unknown>,
+  held: Partial<Record<string, NewConversationModalDraftPatch>>,
+): Partial<Record<string, NewConversationModalDraftPatch>> {
+  const kept: Partial<Record<string, NewConversationModalDraftPatch>> = {};
+  const saved = persistedState.draftPatchesByEpicId;
+  if (!draftsOnDesktop || !isRecord(saved)) return kept;
+  for (const [epicId, patch] of Object.entries(held)) {
+    if (patch === undefined) continue;
+    if (
+      serializeUnstampedMirroredDraft(saved[epicId]) ===
+      serializeUnstampedMirroredDraft(JSON.stringify(persistedPatch(patch)))
+    ) {
+      kept[epicId] = patch;
+    }
+  }
+  return kept;
+}
+
+function patchesPreservedOverStaleOwnProjection(
+  persisted: Partial<Record<string, NewConversationModalDraftPatch>>,
+  held: Partial<Record<string, NewConversationModalDraftPatch>>,
+): Partial<Record<string, NewConversationModalDraftPatch>> {
+  const kept: Partial<Record<string, NewConversationModalDraftPatch>> = {};
+  if (!draftsOnDesktop) return kept;
+  for (const [epicId, current] of Object.entries(held)) {
+    if (current === undefined) continue;
+    const incoming = persisted[epicId];
+    if (incoming === undefined) continue;
+    const stale = staleOwnDraftProjection(
+      { kind: "new-chat", key: epicId },
+      current,
+      incoming,
+    );
+    if (stale === null) continue;
+    kept[epicId] =
+      current.draftId === stale.draftId
+        ? current
+        : {
+            ...current,
+            draftId: stale.draftId,
+            draftEditId: stale.draftEditId,
+            hostRevision: 0,
+            syncedGeneration: 0,
+            generation: Math.max(1, current.generation),
+          };
+  }
+  return kept;
+}
+
+/** A patch as the record keeps it: serialized on the desktop (`draftsOnDesktop`). */
+function serializedOnDesktop<T>(patch: T): T | string {
+  return draftsOnDesktop ? JSON.stringify(patch) : patch;
+}
+
+// An account change projects the incoming account's rows on every runtime, so
+// an open dialog takes the same reset a served record gives it.
+registerDraftOwnerParticipant(NEW_CONVERSATION_RECORD_KEY, {
+  resetMemory: () => {
+    projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+      projectRoutedStore(NEW_CONVERSATION_DRAFTS_KEY, () => {
+        retiredNewChatDraftIds.clear();
+        useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+      });
+    });
+  },
+  rehydrate: () => {
+    projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+      void useNewConversationModalStore.persist.rehydrate();
+    });
+  },
+});
+
+if (draftsOnDesktop) {
+  useNewConversationModalStore.subscribe((next, previous) => {
+    mirrorNewlyProjectedDrafts(
+      NEW_CONVERSATION_DRAFTS_KEY,
+      previous.draftPatchesByEpicId,
+      next.draftPatchesByEpicId,
+    );
+  });
+  hydrateWhenDraftRecordServed(NEW_CONVERSATION_DRAFTS_KEY, () => {
+    void useNewConversationModalStore.persist.rehydrate();
+  });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseNewChatSelection(
+  value: unknown,
+): NewConversationModalDraftPatch["selection"] {
+  if (!isRecord(value)) return null;
+  const { from, to } = value;
+  if (
+    typeof from !== "number" ||
+    typeof to !== "number" ||
+    !Number.isFinite(from) ||
+    !Number.isFinite(to)
+  ) {
+    return null;
+  }
+  return { from, to };
+}
+
+// `null` is meaningful here - "this modal has no workspace of its own yet, use
+// the seed" - so it must survive the round trip rather than collapsing to the
+// empty snapshot the way an unparsable record does.
+function parsePersistedWorkspace(
+  value: unknown,
+): LandingDraftWorkspaceSnapshot | null {
+  if (value === null || value === undefined) return null;
+  return parseLandingDraftWorkspaceSnapshot(value);
+}
+
+function parseNullableId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function sameNewChatSelection(
+  left: NewConversationModalDraftPatch["selection"],
+  right: NewConversationModalDraftPatch["selection"],
+): boolean {
+  if (left === null || right === null) return left === right;
+  return left.from === right.from && left.to === right.to;
+}
+
+/**
+ * A caret move is not an edit: it mints no identity and never dirties the
+ * draft, so it cannot outrank the host's later documents and deletes. The
+ * caret reaches the host with the next content edit.
+ */
+function placeNewChatCaret(
+  epicId: string,
+  selection: NewConversationModalDraftPatch["selection"],
+): void {
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
+    EMPTY_DRAFT_PATCH;
+  if (sameNewChatSelection(current.selection, selection)) return;
+  useNewConversationModalStore.setState((state) => {
+    return {
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: { ...current, selection, lastTouchedAt: Date.now() },
+      },
+    };
+  });
+}
+
+function applyNewChatLocalPatch(
+  epicId: string,
+  partial: Partial<NewConversationModalDraftPatch>,
+  bumpRevision: boolean,
+): string {
+  let draftId = "";
+  useNewConversationModalStore.setState((state) => {
+    const merged = mergePatch(
+      state.draftPatchesByEpicId,
+      epicId,
+      partial,
+      bumpRevision,
+    );
+    draftId = merged.draftId;
+    return { draftPatchesByEpicId: merged.next };
+  });
+  return draftId;
+}
+
+export function newChatDraftIsDirty(draftId: string): boolean {
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return false;
+  return found.patch.generation > found.patch.syncedGeneration;
+}
+
+export function newChatDraftRememberSynced(
+  draftId: string,
+  hostRevision: number,
+  collectedGeneration: number,
+): void {
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return;
+  const { patch } = found;
+  if (
+    patch.hostRevision === hostRevision &&
+    patch.syncedGeneration === patch.generation
+  )
+    return;
+  useNewConversationModalStore.setState((state) => {
+    const current = state.draftPatchesByEpicId[found.epicId];
+    if (current === undefined) return state;
+    return {
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [found.epicId]: {
+          ...withoutOwnEchoProofWhenClamped(current, hostRevision),
+          // Never backward. This field IS the frontier
+          // `applyNewChatHostDocument` fences on, and the store cannot check
+          // the ordering of what reaches it: the session's held revision is
+          // not monotonic across a reconnect, so a stale `drafts.list` can
+          // reset it below what is installed and an acknowledgement then
+          // carries the lower number through. Scoped by draft id alone,
+          // which is exactly how that fence identifies a line too - this
+          // patch carries no owner. If new-chat ever gains cross-host
+          // re-adoption, the fence and this clamp need the owner together.
+          hostRevision: Math.max(current.hostRevision, hostRevision),
+          syncedGeneration:
+            collectedGeneration >= current.generation
+              ? current.generation
+              : current.syncedGeneration,
+        },
+      },
+    };
+  });
+}
+
+function maybeClaimDesktopNewChatDrafts(
+  persistedState: Record<string, unknown>,
+  owner: string,
+): void {
+  if (
+    !draftsOnDesktop ||
+    !stateHasUnstampedDrafts(persistedState, NEW_CONVERSATION_RECORD_KEY)
+  ) {
+    return;
+  }
+  const claim = stateOwnerlessClaim(persistedState);
+  if (claim === null || claim === owner) {
+    claimOwnerlessDraftsOnDesktop(owner);
+  }
+}
+
+function parsePersistedNewChatPatch(
+  raw: unknown,
+): NewConversationModalDraftPatch | null {
+  if (!isRecord(raw)) return null;
+  // A patch with no restorable document is not a draft: it lists nothing and
+  // seeds nothing.
+  if (!isJsonContent(raw.content, 0)) return null;
+  const patch: NewConversationModalDraftPatch = {
+    content: raw.content,
+    selection: parseNewChatSelection(raw.selection),
+    settings: parseChatRunSettings(raw.settings),
+    workspace: parsePersistedWorkspace(raw.workspace),
+    revision: nonNegativeNumber(raw.revision),
+    draftId: parseNullableId(raw.draftId),
+    draftEditId:
+      typeof raw.draftEditId === "string" ? raw.draftEditId : undefined,
+    hostRevision: nonNegativeNumber(raw.hostRevision),
+    lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
+    generation: nonNegativeNumber(raw.generation),
+    syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
+    epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
+    ownerHostId: parseNullableId(raw.ownerHostId),
+    captures:
+      isRecord(raw.captures) && typeof raw.captures.userId === "string"
+        ? {
+            userId: raw.captures.userId,
+            records: parseBrowserAnnotationRecords(raw.captures.records),
+          }
+        : undefined,
+  };
+  const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
+  const withSandbox =
+    returnedSandbox === null ? patch : { ...patch, returnedSandbox };
+  return raw.accountFollowsDefault === true
+    ? { ...withSandbox, accountFollowsDefault: true }
+    : withSandbox;
+}
+
+function isOlderNewChatHostRevision(
+  current: NewConversationModalDraftPatch,
+  document: NewChatHostDocument,
+): boolean {
+  return (
+    current.draftId === document.draftId &&
+    document.revision > 0 &&
+    current.hostRevision > document.revision
+  );
+}
+
+function canAcceptNewChatHostDocument(
+  document: DraftDocument,
+  sessionOwner: string | null | undefined,
+): document is NewChatHostDocument {
+  if (document.kind !== "new-chat") return false;
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return false;
+  if (sessionOwner !== undefined && owner !== sessionOwner) return false;
+  if (desktopLandingDraftAdmission(document.draftId) !== "allowed")
+    return false;
+  // A document for an id this window already deleted is stale by
+  // construction: applying it would re-attach the dead id to whatever patch
+  // the epic holds now (see `retiredNewChatDraftIds`).
+  return !retiredNewChatDraftIds.has(document.draftId);
+}
+
+/** @returns whether the patch took this document; see `applyHostDocument`. */
+export function applyNewChatHostDocument(document: DraftDocument): boolean {
+  return applyNewChatHostDocumentChecked(document, undefined);
+}
+
+/**
+ * Applies a new-chat document only when `sessionOwner` matches the currently
+ * bound account.
+ */
+export function applyNewChatHostDocumentForOwner(
+  document: DraftDocument,
+  sessionOwner: string | null,
+): boolean {
+  return applyNewChatHostDocumentChecked(document, sessionOwner);
+}
+
+function applyNewChatHostDocumentChecked(
+  document: DraftDocument,
+  sessionOwner: string | null | undefined,
+): boolean {
+  if (!canAcceptNewChatHostDocument(document, sessionOwner)) return false;
+  const epicId = document.target.epicId;
+  if (epicId === null) return false;
+  // Revision frontier, matching `applyLandingHostDocument` and the composer
+  // store: image reads finish out of order after subscribe-frame admission,
+  // so two upserts for this row can both be admitted and the slower one land
+  // last. The older continuation would otherwise overwrite the newer text.
+  // Only the same draft line is comparable - a re-mint is different
+  // numbering - and a cloud head's synthetic revision 0 is not a position.
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
+    EMPTY_DRAFT_PATCH;
+  if (isOlderNewChatHostRevision(current, document)) return false;
+  // A dirty row keeps its text, so the incoming document's image hashes
+  // stay unrooted. Report that only its identity was applied.
+  const contentLands = current.generation <= current.syncedGeneration;
+  const identity = newChatHostIdentity(current, document);
+  const sameIdentity =
+    current.draftId === identity.draftId &&
+    current.hostRevision === identity.hostRevision &&
+    current.ownerHostId === identity.ownerHostId;
+  if (!contentLands) {
+    if (!sameIdentity) {
+      useNewConversationModalStore.setState((state) => ({
+        draftPatchesByEpicId: {
+          ...state.draftPatchesByEpicId,
+          [epicId]: { ...current, ...identity },
+        },
+      }));
+    }
+    return false;
+  }
+  const settings = runSettingsFromDraftEcho(
+    document.portable.runSettings,
+    current.draftId === document.draftId ? current.settings : null,
+  );
+  const base = keptAccountProvenance(
+    dropReturnedSandboxOnNewLine(current, document.draftId),
+    document,
+  );
+  // A copy whose content equals the clean draft's keeps the local caret: it
+  // reaches the host with the next content edit.
+  const sameContent = sameNewChatHostContent(current, document, settings);
+  if (
+    sameContent &&
+    unchangedNewChatHostCopy(current, base, sameIdentity, document)
+  )
+    return true;
+  useNewConversationModalStore.setState((state) => ({
+    draftPatchesByEpicId: {
+      ...state.draftPatchesByEpicId,
+      [epicId]: {
+        ...base,
+        ...identity,
+        content: document.portable.content,
+        selection: sameContent
+          ? current.selection
+          : document.portable.selection,
+        settings,
+        workspace: document.workspace,
+        lastTouchedAt: sameContent
+          ? Math.max(current.lastTouchedAt, document.lastTouchedAt)
+          : document.lastTouchedAt,
+        revision: sameContent ? current.revision : current.revision + 1,
+        syncedGeneration: current.generation,
+      },
+    },
+  }));
+  return true;
+}
+
+type NewChatHostDocument = Extract<DraftDocument, { kind: "new-chat" }>;
+type NewChatHostIdentity = Pick<
+  NewConversationModalDraftPatch,
+  "draftId" | "hostRevision" | "ownerHostId"
+>;
+
+/** A cloud head has no revision, so it cannot erase a known host frontier. */
+function newChatHostIdentity(
+  current: NewConversationModalDraftPatch,
+  document: NewChatHostDocument,
+): NewChatHostIdentity {
+  return {
+    draftId: document.draftId,
+    hostRevision:
+      document.revision === 0 &&
+      current.draftId === document.draftId &&
+      current.ownerHostId === document.ownerHostId
+        ? current.hostRevision
+        : document.revision,
+    ownerHostId: document.ownerHostId,
+  };
+}
+
+/** Skip a host copy only when it changes neither provenance nor metadata. */
+function unchangedNewChatHostCopy(
+  current: NewConversationModalDraftPatch,
+  base: NewConversationModalDraftPatch,
+  sameIdentity: boolean,
+  document: NewChatHostDocument,
+): boolean {
+  return (
+    base === current &&
+    sameIdentity &&
+    current.lastTouchedAt >= document.lastTouchedAt
+  );
+}
+
+/** A new-agent draft's content: its text with images, run settings and folders. */
+function sameNewChatHostContent(
+  current: NewConversationModalDraftPatch,
+  { portable, workspace }: Extract<DraftDocument, { kind: "new-chat" }>,
+  settings: ChatRunSettings | null,
+): boolean {
+  const sameWorkspace =
+    current.workspace === workspace ||
+    (current.workspace !== null &&
+      workspace !== null &&
+      sameLandingDraftWorkspace(current.workspace, workspace));
+  return (
+    current.content !== null &&
+    sameDraftHostContent(current.content, portable.content) &&
+    sameNullableChatRunSettings(current.settings, settings) &&
+    sameWorkspace
+  );
+}
+
+/** An acknowledgement older than the held revision means a newer write came first, so the provenance loses its proof. */
+function withoutOwnEchoProofWhenClamped(
+  current: NewConversationModalDraftPatch,
+  hostRevision: number,
+): NewConversationModalDraftPatch {
+  if (
+    current.accountFollowsDefault !== true ||
+    hostRevision >= current.hostRevision
+  ) {
+    return current;
+  }
+  const { accountFollowsDefault: _dropped, ...rest } = current;
+  return rest;
+}
+
+/**
+ * Only this window's own write echoing back keeps the provenance. A newer revision
+ * is another writer's, and a cloud head (revision 0) proves nothing: equal values
+ * are not an own echo.
+ */
+function keptAccountProvenance(
+  current: NewConversationModalDraftPatch,
+  document: DraftDocument,
+): NewConversationModalDraftPatch {
+  if (current.accountFollowsDefault !== true) return current;
+  if (
+    current.draftId === document.draftId &&
+    document.revision > 0 &&
+    current.hostRevision === document.revision
+  ) {
+    return current;
+  }
+  const { accountFollowsDefault: _dropped, ...rest } = current;
+  return rest;
+}
+
+/** Another draft line's text does not inherit this line's destination. */
+function dropReturnedSandboxOnNewLine(
+  current: NewConversationModalDraftPatch,
+  draftId: string,
+): NewConversationModalDraftPatch {
+  if (current.draftId === draftId) return current;
+  const { returnedSandbox: _dropped, ...rest } = current;
+  return rest;
+}
+
+export function applyNewChatHostDelete(draftId: string): void {
+  // Retired whether or not a local entry still holds the id: the fence exists
+  // for the documents already in flight, not for the row.
+  retireNewChatDraftId(draftId);
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return;
+  useNewConversationModalStore.setState((state) => {
+    const { [found.epicId]: _removed, ...draftPatchesByEpicId } =
+      state.draftPatchesByEpicId;
+    return { draftPatchesByEpicId };
+  });
+  releaseDeletedDraftSlot({ kind: "new-chat", key: found.epicId }, draftId);
+  sendDraftRemoval(found.epicId);
+}
+
+export function collectNewChatDirtyWrites(): ReadonlyArray<{
+  readonly epicId: string;
+  readonly patch: NewConversationModalDraftPatch;
+}> {
+  const out: Array<{
+    readonly epicId: string;
+    readonly patch: NewConversationModalDraftPatch;
+  }> = [];
+  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  for (const [epicId, patch] of Object.entries(patches)) {
+    if (patch === undefined) continue;
+    if (patch.generation <= patch.syncedGeneration) continue;
+    if (patch.draftId === null) continue;
+    // Same rule as the chat composer's collect: a pending inline image node is
+    // a hash rewrite still in flight, and publishing now would put the base64
+    // snapshot on the wire that the rewrite is about to make small. The
+    // rewrite's own document change re-dirties this patch moments later.
+    if (
+      patch.content !== null &&
+      containsPendingInlineImageNode(patch.content)
+    ) {
+      continue;
+    }
+    out.push({ epicId, patch });
+  }
+  return out;
+}
+
+export function dropNewChatAbsentFromList(
+  hostId: string,
+  listedIds: ReadonlySet<string>,
+  boundHostByEpicId: ReadonlyMap<string, string>,
+): void {
+  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  for (const [epicId, patch] of Object.entries(patches)) {
+    if (patch === undefined || patch.draftId === null) continue;
+    const boundHostId = boundHostByEpicId.get(epicId);
+    if (boundHostId === undefined || boundHostId !== hostId) continue;
+    if (patch.generation > patch.syncedGeneration) continue;
+    if (listedIds.has(patch.draftId)) continue;
+    dropNewChatLocalMirror(patch.draftId);
+  }
+}
+
+/**
+ * List-absence is not a delete: keep the modal draft, drop only the host
+ * revision so we do not pretend a missing row is still live.
+ */
+function dropNewChatLocalMirror(draftId: string): void {
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return;
+  if (found.patch.hostRevision === 0) return;
+  useNewConversationModalStore.setState((state) => {
+    const current = state.draftPatchesByEpicId[found.epicId];
+    if (current === undefined) return state;
+    return {
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [found.epicId]: {
+          ...current,
+          hostRevision: 0,
+        },
+      },
+    };
+  });
+}
+
+export function findNewChatByDraftId(draftId: string): {
+  readonly epicId: string;
+  readonly patch: NewConversationModalDraftPatch;
+} | null {
+  const patches = useNewConversationModalStore.getState().draftPatchesByEpicId;
+  for (const [epicId, patch] of Object.entries(patches)) {
+    if (patch?.draftId === draftId) return { epicId, patch };
+  }
+  return null;
+}

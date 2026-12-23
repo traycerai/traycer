@@ -1,0 +1,54 @@
+/** Wire boundaries the registry and the projectors share; keep them together. */
+export const CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR = 57;
+export const CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR = 58;
+/**
+ * A send to the person carries the next steps it offers
+ * (`tool_call.nextSteps`), on rows and on `tool_call.completed`; the host
+ * deletes the key below it.
+ */
+export const CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR = 59;
+/**
+ * A card the host writes for a skill an agent changed carries the change
+ * (`tool_call.skillChange`), on rows and on `tool_call.completed`. A line
+ * below it is sent no such card at all.
+ */
+export const CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR = 61;
+
+/** The first chat line that can display a host-stamped trigger proposal. */
+export const CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR = 62;
+
+/**
+ * The snapshot carries the chat's revisioned live history fact (`history`),
+ * `chatHistoryChanged` publishes transitions, and the client may send
+ * `retryHistoryBackfill` while history is `pending`.
+ */
+export const CHAT_SUBSCRIBE_HISTORY_FACT_MINOR = 64;
+
+/**
+ * From this minor, a person's `after_safe_point` send whose settings (model,
+ * reasoning effort, service tier, profile or harness) differ from the running
+ * turn's ends that turn at its next step gap and runs as the follow-up under
+ * its own settings, instead of running next. A send whose only differences
+ * are settings the turn's harness switches to mid-turn (the active turn's
+ * `midTurnSettings`) folds into the running turn and switches it, and the
+ * queue row's Send now reports no `settings` restart reason for it. A send
+ * that switches folders still runs next. The schema is 1.64's plus the active
+ * turn's `midTurnSettings`. Below it the host runs such a send next, which is
+ * what an older client told the person it would do.
+ */
+export const CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR = 65;
+
+/**
+ * The agent's forwards may be on any port from 1. Below it the host leaves
+ * out a forward with a port under 1024.
+ */
+export const CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR = 66;
+
+/** Foreground deferred trigger resolution, status and dismissal. */
+export const CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR = 68;
+
+/**
+ * The delivery names the opening's sender (`senderUserId`), on the snapshot's
+ * `messageDelivery` and on `messageDeliveryChanged.delivery`.
+ */
+export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;

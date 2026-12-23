@@ -1,0 +1,159 @@
+---
+title: "Agent-to-Agent"
+description: "How Traycer agents start workers, message each other across Tasks and hosts, read each other's transcripts, and show up in the Agent office."
+---
+
+import { FeatureVideo } from "/snippets/feature-video.jsx";
+
+Agent-to-agent communication lets Traycer agents coordinate with each other. Agents can reach your other agents in the same Task, in your other Tasks, and on your other hosts.
+
+Use it when running agents need to split work, ask another agent to investigate something, get a review, or share results without losing the larger Task context.
+
+This page is the reference for what agents can do to each other and when. Other pages link here rather than repeating the rules.
+
+## What It Does
+
+An agent can:
+
+- start a worker, on its own host or another of your hosts, or a new agent in another Task you can edit
+- send another agent instructions, either asking for a reply or as a fire-and-forget message
+- list agents and Tasks, and read another agent's transcript
+- rename, stop, archive, fork, or reconfigure an agent
+
+The result is still visible in the Task. The agent that created a worker names it in its transcript, and while the worker works it shows in the chips above the message box of the bot or thread it belongs to, so the lineage is not hidden. An agent created in another Task belongs to that Task, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
+
+```text
+Agent: plan the implementation
+├─ Agent: review the database changes
+├─ Agent: inspect failing tests
+│  └─ Agent: summarize the failure cause
+├─ Agent: update the docs plan
+└─ Agent: verify the final changes
+```
+
+The tree shows where each agent came from. It does not restrict which agents you can reference: referencing is not limited to a parent or a child.
+
+```mermaid
+---
+title: Any agent can reference any other agent; message delivery is narrower
+---
+flowchart TD
+  A[Agent 1]
+  B[Agent 3]
+  C[Agent 4]
+  D[Agent 2]
+  E[Agent 5]
+  F[Agent 6]
+
+  A -.-> B
+  A -.-> C
+  B -.-> A
+  C -.-> A
+
+  D -.-> E
+  D -.-> F
+  E -.-> D
+  F -.-> D
+
+  B -.-> E
+  C -.-> F
+  E -.-> C
+
+  linkStyle default stroke-dasharray: 4 4
+```
+
+Dashed edges are **references**, which are always available inside a Task. Whether a message can actually be *delivered* along one of those edges depends on the rules below.
+
+## Lineage And Sessions
+
+When an agent creates another agent in the same Task, the first is the **parent** and the new chat is its **worker**. Agent tools and the [CLI](/cli/commands) call workers agents. In an agent session, `traycer agent create` creates a worker. Use `traycer agent send` to give it work.
+
+The worker has its own session, model, transcript, and run state. It does not merge into the parent agent. The parent can read the result, continue the conversation, or use the worker's work as context for the next step.
+
+This is why agent-to-agent work shows up as separate agents instead of as one flat transcript. Hierarchy is provenance only: any agent can reference any other agent in the Task, not just its own parent or children.
+
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/agents-hierarchy.mp4" label="Open a worker and its delegated brief" />
+
+## Agent Selection
+
+Traycer uses agent-selection instructions to choose the right coding agent, model, and reasoning effort for delegated work. Configure the global defaults in [Settings > Agent selection](/settings/agents). A workspace can refine them with `.traycer/agent-selection-guide.md`.
+
+## Three Separate Capabilities
+
+Referencing an agent, reading its transcript, and sending it a message are **different capabilities** with **different requirements**. An agent can be fully referenceable while its transcript is unreadable from where you are, and while it cannot receive a message at all. Those are normal states, not errors.
+
+| Capability           | What it requires                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Reference**        | Nothing beyond being an agent in the Task. Always available.                                                                                            |
+| **Transcript**       | Your own agent, on any of your hosts. In a shared Task, also another user's agent, read-only, while they share the Task. See [Transcripts](#transcripts). |
+| **Receive messages** | Your own agent, on any of your hosts. See [Messages](#messages).                                                                                        |
+
+Referencing is the broad capability. Transcript access is narrower, and delivery is narrowest.
+
+## Messages
+
+A message can go to any of **your own** agents:
+
+- **In the same Task**, or in **another Task** you can edit, including a Task someone shared with you as an editor.
+- **On any of your hosts.** The message is sent from the host the sending agent runs on. If the receiver runs on a different one of your hosts, Traycer delivers the message through the cloud, and the receiving host picks it up from there. The send returns **queued** once the cloud has accepted the message; this does not confirm delivery to the receiving agent. The sender's card shows no visible delivery badge or note unless something fails, apart from a note when the receiving host looked offline at send time. The receiving host can collect the message when it comes back online. If it has not collected the message within **24 hours**, the message expires: the card reads **Not delivered**, and a sending agent waiting for a reply is told.
+
+A message is rejected, not queued, when:
+
+- the receiver belongs to another user, including a collaborator's agent in a shared Task
+- the receiver's host has been revoked from your account
+- the message is larger than 16 MB
+
+When a message asks for a reply, the reply comes back to the sending agent's inbox, in the sender's own Task, even when the receiver is in another Task.
+
+## Transcripts
+
+- **Your agents** can be read from any of your hosts. An agent that runs on another host may be read from its synced copy. That copy is read-only and says it can lag the live conversation.
+- **In a shared Task**, another user's agent is readable, read-only, while they share the Task.
+- **In another Task**, reading needs editor access to that Task.
+
+Plain [Terminals](/panels/terminals) do not take part in any of this. They are shell sessions, not agents.
+
+## Agent Office
+
+The **Agent office** shows a Task's agents and the messages between them, across all your hosts.
+
+To open it, open the pane opener with ⌘T / Ctrl+T, or from an empty pane, and choose **Agent office**.
+
+It opens as a tab. A Task has one Agent office; opening it again brings the existing tab forward.
+
+### Office And Graph
+
+Switch views with the **Office** / **Graph** toggle.
+
+- **Office** draws each agent as a person at a desk. Each host is a floor, each top-level agent has a cabin, and its workers sit in pods inside it. Messages travel as envelopes. The **Office view** menu switches between layouts, and the zoom buttons include **Fit the office floor**.
+- **Graph** draws agents as nodes and messages as edges between them.
+
+Archived agents stay in view, marked as archived. In the Graph view, agents from another Task that exchanged messages with this one are marked **Other task**.
+
+In the Office view, what people and desks are doing shows the agent's state. The info button, **What the office signals mean**, opens the full key.
+
+| Signal                   | Meaning                  |
+| ------------------------ | ------------------------ |
+| Typing, lit screen       | Working                  |
+| "…"                      | Waiting for a reply      |
+| "!"                      | Needs you                |
+| At reception             | Queued for you           |
+| Dim screen, taking a break | Idle                   |
+| Cracked screen           | A turn failed            |
+| Envelope pile            | Unanswered requests      |
+| Ghosted, dust sheet      | Archived                 |
+
+### Details And Replay
+
+- Select an agent to see its details and messages, and open its conversation from there.
+- Select a message edge to see every message between that pair: each one is a **Request**, **Reply**, **Notice**, or **Created** event.
+- The timeline at the bottom replays what happened. **Play timeline** starts playback, the speed button changes its rate, and **Follow live** returns to the present, where the timeline reads **Live**.
+
+**Agent office** › **Default view** in [Appearance](/settings/appearance) settings sets the office layout for Tasks where you haven't picked one.
+
+## Related Pages
+
+- [Agents](/panels/agents) explains where parent agents and their workers appear.
+- [Agents & Models](/agents-and-models/coding-agents) lists supported coding agents.
+- [Settings > Agent selection](/settings/agents) explains global and workspace-specific agent-selection instructions.
+- [Hosts](/concepts/hosts) explains what runs on which machine.

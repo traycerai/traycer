@@ -1,0 +1,630 @@
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { SETTINGS } from "@/lib/bots-in-tasks/__tests__/first-send-test-support";
+import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+
+const USER = "user-1";
+const TARGET = {
+  userId: USER,
+  epicId: "task-1",
+  hostId: "host-1",
+  thread: null,
+  fork: null,
+  anchorTitle: null,
+  anchorText: null,
+} as const;
+
+async function loadStore(): Promise<
+  typeof import("@/stores/task-bots/chat-draft-store")
+> {
+  vi.resetModules();
+  return import("@/stores/task-bots/chat-draft-store");
+}
+
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+  // The staged folder picks persist here and would rehydrate the next case.
+  window.localStorage.clear();
+});
+
+type Store = typeof import("@/stores/task-bots/chat-draft-store");
+type Draft = import("@/stores/task-bots/chat-draft-store").ChatDraft;
+
+function frozenSubmission(draft: Draft): NonNullable<Draft["submission"]> {
+  return {
+    revision: 0,
+    files: [],
+    request: {
+      epicId: draft.epicId,
+      hostId: draft.hostId,
+      chatId: draft.chatId,
+      title: "",
+      parentId: null,
+    },
+  };
+}
+
+describe("a chat draft", () => {
+  it("starts empty, with its own chat and message ids, and nothing sent", async () => {
+    const { createChatDraft, readChatDraft } = await loadStore();
+
+    const draft = await createChatDraft(TARGET, null);
+
+    expect(draft).toMatchObject({
+      ...TARGET,
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      revision: 0,
+      submission: null,
+      destination: null,
+      issue: null,
+      overrides: {},
+      files: [],
+      browserAnnotations: [],
+    });
+    expect(draft.id).toMatch(/^chat-draft:/);
+    expect(
+      new Set([draft.chatId, draft.messageId, draft.clientActionId]).size,
+    ).toBe(3);
+    expect(Object.values(draft.overrideMask).every((on) => !on)).toBe(true);
+    expect(await readChatDraft(USER, draft.id)).toEqual(draft);
+  });
+
+  it("gives each draft ids of its own", async () => {
+    const { createChatDraft } = await loadStore();
+
+    const [a, b] = [
+      await createChatDraft(TARGET, null),
+      await createChatDraft(TARGET, null),
+    ];
+
+    expect(
+      new Set([a.id, b.id, a.chatId, b.chatId, a.messageId, b.messageId]).size,
+    ).toBe(6);
+  });
+
+  it("holds a quote before an empty paragraph", async () => {
+    const { createChatDraft } = await loadStore();
+    const quote: JsonContent = {
+      type: "blockquote",
+      content: [{ type: "paragraph" }],
+    };
+
+    const draft = await createChatDraft(TARGET, quote);
+
+    expect(draft.content.content).toEqual([quote, { type: "paragraph" }]);
+  });
+
+  it("keeps its target, thread, fork and ids through a restart", async () => {
+    const first = await loadStore();
+    const thread = { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 5 };
+    const created = await first.createChatDraft({ ...TARGET, thread }, null);
+    await first.editChatDraft(created, {
+      overrides: { model: "claude-sonnet" },
+      overrideMask: { ...created.overrideMask, model: true },
+    });
+
+    const second = await loadStore();
+    const restored = await second.readChatDraft(USER, created.id);
+
+    expect(restored).toMatchObject({
+      id: created.id,
+      chatId: created.chatId,
+      messageId: created.messageId,
+      clientActionId: created.clientActionId,
+      thread,
+      overrides: { model: "claude-sonnet" },
+      revision: 1,
+    });
+    expect(restored?.overrideMask.model).toBe(true);
+  });
+
+  it("is kept apart per account: another user's id reads nothing", async () => {
+    const { createChatDraft, readChatDraft } = await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+
+    expect(await readChatDraft("user-2", draft.id)).toBeUndefined();
+  });
+
+  it("raises its revision on each edit and keeps what the patch leaves", async () => {
+    const { createChatDraft, editChatDraft, readChatDraft } = await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+    const content: JsonContent = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+    };
+
+    await editChatDraft(draft, { content });
+    await editChatDraft(draft, { selection: null });
+
+    const read = await readChatDraft(USER, draft.id);
+    expect(read?.revision).toBe(2);
+    expect(read?.content).toEqual(content);
+    expect(read?.chatId).toBe(draft.chatId);
+  });
+
+  it("publishes what it stores, for the tab that shows it", async () => {
+    const { createChatDraft, editChatDraft, useChatDrafts } = await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+    expect(useChatDrafts.getState().get(draft.id)).toEqual(draft);
+
+    await editChatDraft(draft, { content: { type: "doc", content: [] } });
+
+    expect(useChatDrafts.getState().get(draft.id)?.revision).toBe(1);
+  });
+
+  it("marks a post-destination edit unsent when destination is already recorded with no issue", async () => {
+    const {
+      createChatDraft,
+      changeChatDraft,
+      editChatDraft,
+      keepClosedDraft,
+      readChatDraft,
+    } = await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+    const confirmed = await changeChatDraft(draft, (current) => ({
+      ...current,
+      destination: current.chatId,
+      issue: null,
+    }));
+    if (confirmed === undefined) throw new Error("expected draft");
+    const lateContent: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "late edit" }] },
+      ],
+    };
+
+    await editChatDraft(confirmed, { content: lateContent });
+
+    const stored = await readChatDraft(USER, draft.id);
+    if (stored === undefined) throw new Error("expected stored draft");
+    expect(stored.revision).toBe(confirmed.revision + 1);
+    expect(stored.content).toEqual(lateContent);
+    expect(stored.issue).toEqual({
+      code: "unsent",
+      message: "Message sent. Your later edit is unsent.",
+      retryable: false,
+    });
+    expect(keepClosedDraft(stored)).toBe(true);
+  });
+
+  it("applies two edits made together one after the other, never losing one", async () => {
+    const { createChatDraft, changeChatDraft, readChatDraft } =
+      await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+
+    await Promise.all([
+      changeChatDraft(draft, (current) => ({
+        ...current,
+        revision: current.revision + 1,
+      })),
+      changeChatDraft(draft, (current) => ({
+        ...current,
+        revision: current.revision + 1,
+      })),
+    ]);
+
+    expect((await readChatDraft(USER, draft.id))?.revision).toBe(2);
+  });
+
+  it("changes nothing for a draft that is gone", async () => {
+    const { changeChatDraft, readChatDraft } = await loadStore();
+    const change = vi.fn(() => null);
+
+    expect(
+      await changeChatDraft({ userId: USER, id: "chat-draft:none" }, change),
+    ).toBeUndefined();
+    expect(change).not.toHaveBeenCalled();
+    expect(await readChatDraft(USER, "chat-draft:none")).toBeUndefined();
+  });
+});
+
+describe("closing a chat draft", () => {
+  it("deletes one nothing was sent for, from storage and from the published map", async () => {
+    const { createChatDraft, closeChatDraft, readChatDraft, useChatDrafts } =
+      await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+
+    await closeChatDraft(USER, draft.id);
+
+    expect(useChatDrafts.getState().has(draft.id)).toBe(false);
+    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
+  });
+
+  it("keeps one whose send was frozen, so a retry still has its request", async () => {
+    const { createChatDraft, changeChatDraft, closeChatDraft, readChatDraft } =
+      await loadStore();
+    const draft = await createChatDraft(TARGET, null);
+    const submission = frozenSubmission(draft);
+    await changeChatDraft(draft, (current) => ({
+      ...current,
+      submission,
+    }));
+
+    await closeChatDraft(USER, draft.id);
+
+    expect((await readChatDraft(USER, draft.id))?.submission).toEqual(
+      submission,
+    );
+  });
+});
+
+const BLOB = new File([new Uint8Array([1, 2, 3])], "notes.txt", {
+  type: "text/plain",
+});
+
+/** A draft holding a local file, in the state `change` puts it in. */
+async function inState(
+  store: Store,
+  userId: string,
+  state: "unsent" | "unconfirmed" | "refused" | "refused-retryable" | "done",
+): Promise<Draft> {
+  const draft = await store.createChatDraft({ ...TARGET, userId }, null);
+  if (state === "unsent") return draft;
+  await store.changeChatDraft(draft, (current) => ({
+    ...current,
+    files: [
+      { hash: "h", fileName: "notes.txt", mediaType: "text/plain", file: BLOB },
+    ],
+    submission: frozenSubmission(current),
+    destination: state === "done" ? current.chatId : null,
+    issue:
+      state === "done"
+        ? null
+        : {
+            message: "x",
+            retryable: state !== "refused",
+            ...(state === "unconfirmed"
+              ? {}
+              : { code: "local-store-unavailable" }),
+          },
+  }));
+  return draft;
+}
+
+/**
+ * The store and the two workspace stores it clears, from one module graph, so a
+ * case reads the same instances that closing a draft writes.
+ */
+async function loadStoreWithWorkspace() {
+  const store = await loadStore();
+  const staging =
+    await import("@/stores/worktree/worktree-intent-staging-store");
+  const snapshots =
+    await import("@/stores/worktree/seeded-workspace-snapshot-store");
+  const keyOf = (draft: Draft, hostId: string): WorktreeStagingKey => ({
+    surface: "owner",
+    hostId,
+    epicId: draft.epicId,
+    ownerKind: "chat",
+    ownerId: draft.id,
+  });
+  const stageIntent = (key: WorktreeStagingKey): void => {
+    staging.useWorktreeIntentStagingStore.getState().setIntent(key, {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo/app",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    });
+  };
+  const stageSnapshot = (key: WorktreeStagingKey): void => {
+    snapshots.useSeededWorkspaceSnapshotStore.getState().setSnapshot(key, {
+      folders: ["/repo/app"],
+      folderInfoByPath: {},
+      primaryPath: "/repo/app",
+    });
+  };
+  return { store, staging, snapshots, keyOf, stageIntent, stageSnapshot };
+}
+
+describe("closing a bot draft that has folders picked", () => {
+  it("forgets them with the draft, on every computer it was pointed at", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await store.createChatDraft(TARGET, null);
+    const current = keyOf(draft, TARGET.hostId);
+    const switchedAwayFrom = keyOf(draft, "host-2");
+    stageIntent(current);
+    stageSnapshot(current);
+    // Leaving a computer drops its snapshot but keeps the pick staged there.
+    stageIntent(switchedAwayFrom);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).toBeNull();
+    expect(staging.readStagedWorktreeIntent(switchedAwayFrom)).toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).toBeNull();
+  });
+
+  it("keeps them for a draft it keeps for a retry", async () => {
+    const { store, staging, snapshots, keyOf, stageIntent, stageSnapshot } =
+      await loadStoreWithWorkspace();
+    const draft = await inState(store, USER, "unconfirmed");
+    const current = keyOf(draft, TARGET.hostId);
+    stageIntent(current);
+    stageSnapshot(current);
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(staging.readStagedWorktreeIntent(current)).not.toBeNull();
+    expect(snapshots.readSeededWorkspaceSnapshot(current)).not.toBeNull();
+  });
+});
+
+describe("a bot draft's computer and settings", () => {
+  it("can be picked again until its send is frozen, and not after", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    await store.setChatDraftHost(draft, "host-2");
+    await store.recordDraftPick(draft, {}, SETTINGS);
+    const picked = await store.readChatDraft(USER, draft.id);
+    expect(picked).toMatchObject({ hostId: "host-2", settings: SETTINGS });
+    await store.changeChatDraft(draft, (current) => ({
+      ...current,
+      submission: frozenSubmission(current),
+    }));
+
+    await store.setChatDraftHost(draft, "host-3");
+    await store.recordDraftPick(
+      draft,
+      {},
+      { ...SETTINGS, model: "claude-opus" },
+    );
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      settings: SETTINGS,
+      revision: 2,
+    });
+  });
+});
+
+const PICKED: LandingDraftWorkspaceSnapshot = {
+  folders: ["/repo/app"],
+  folderInfoByPath: {
+    "/repo/app": {
+      path: "/repo/app",
+      name: "app",
+      repoIdentifier: null,
+      hostId: TARGET.hostId,
+    },
+  },
+  primaryPath: "/repo/app",
+};
+
+describe("a draft's task folders", () => {
+  it("are stored with the draft, an emptied pick included, and read back after a restart", async () => {
+    const first = await loadStore();
+    const draft = await first.createChatDraft(TARGET, null);
+    await first.setChatDraftWorkspace(draft, TARGET.hostId, PICKED);
+
+    const second = await loadStore();
+    expect((await second.readChatDraft(USER, draft.id))?.workspace).toEqual(
+      PICKED,
+    );
+
+    // An emptied pick is a choice of its own: `null` would seed folders again.
+    const emptied = { folders: [], folderInfoByPath: {}, primaryPath: null };
+    await second.setChatDraftWorkspace(draft, TARGET.hostId, emptied);
+
+    const third = await loadStore();
+    const stored = await third.readChatDraft(USER, draft.id);
+    expect(stored?.workspace).toEqual(emptied);
+    expect(stored?.revision).toBe(2);
+  });
+
+  it.each<{
+    readonly draftIs: string;
+    readonly arrange: (current: Draft) => Draft;
+    readonly editedOn: string;
+  }>([
+    {
+      draftIs: "on another computer than the edit",
+      arrange: (current) => current,
+      editedOn: "host-2",
+    },
+    {
+      draftIs: "a fork",
+      arrange: (current) => ({
+        ...current,
+        thread: { botChatId: "bot-1", anchorMessageId: null, anchorAt: null },
+        fork: {
+          forkSource: {
+            boundary: "assistantMessage" as const,
+            sourceChatId: "bot-1",
+            assistantMessageId: "a-1",
+            interviewBlockId: null,
+            carriedInterviews: "settled" as const,
+            sourceOwnerUserId: null,
+          },
+          worktreeIntent: null,
+          titlePrefix: null,
+        },
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "frozen for sending",
+      arrange: (current) => ({
+        ...current,
+        submission: frozenSubmission(current),
+      }),
+      editedOn: TARGET.hostId,
+    },
+    {
+      draftIs: "already delivered",
+      arrange: (current) => ({ ...current, destination: current.chatId }),
+      editedOn: TARGET.hostId,
+    },
+  ])(
+    "are not written to a draft that is $draftIs",
+    async ({ arrange, editedOn }) => {
+      const store = await loadStore();
+      const draft = await store.createChatDraft(TARGET, null);
+      const arranged = await store.changeChatDraft(draft, arrange);
+
+      await store.setChatDraftWorkspace(draft, editedOn, PICKED);
+
+      expect(await store.readChatDraft(USER, draft.id)).toEqual(arranged);
+    },
+  );
+
+  it("are dropped when the draft moves to another computer", async () => {
+    const store = await loadStore();
+    const draft = await store.createChatDraft(TARGET, null);
+    const picked = await store.setChatDraftWorkspace(
+      draft,
+      TARGET.hostId,
+      PICKED,
+    );
+    expect(picked?.workspace).toEqual(PICKED);
+
+    await store.setChatDraftHost(draft, "host-2");
+
+    expect(await store.readChatDraft(USER, draft.id)).toMatchObject({
+      hostId: "host-2",
+      workspace: null,
+    });
+  });
+});
+
+describe("closing a chat draft the host refused for good", () => {
+  it("deletes it with its local files, from storage and from the published map", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "refused");
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect(store.useChatDrafts.getState().has(draft.id)).toBe(false);
+    expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
+  });
+
+  it("keeps one that was refused for a reason a retry may clear", async () => {
+    const store = await loadStore();
+    const draft = await inState(store, USER, "refused-retryable");
+
+    await store.closeChatDraft(USER, draft.id);
+
+    expect((await store.readChatDraft(USER, draft.id))?.files).toHaveLength(1);
+  });
+});
+
+describe("sweeping the drafts of closed tabs", () => {
+  it("deletes closed drafts that were never sent, were refused for good, or were confirmed clean", async () => {
+    const store = await loadStore();
+    const drafts = [
+      await inState(store, USER, "unsent"),
+      await inState(store, USER, "refused"),
+      await inState(store, USER, "done"),
+    ];
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    for (const draft of drafts)
+      expect(await store.readChatDraft(USER, draft.id)).toBeUndefined();
+  });
+
+  it("keeps drafts whose tab is open", async () => {
+    const store = await loadStore();
+    const open = await inState(store, USER, "unsent");
+    const openRefused = await inState(store, USER, "refused");
+    const closed = await inState(store, USER, "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set([open.id, openRefused.id]));
+
+    expect(await store.readChatDraft(USER, open.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, openRefused.id)).toBeDefined();
+    expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+  });
+
+  it("keeps closed drafts whose send is unconfirmed or may be retried, files included", async () => {
+    const store = await loadStore();
+    const unconfirmed = await inState(store, USER, "unconfirmed");
+    const retryable = await inState(store, USER, "refused-retryable");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    for (const draft of [unconfirmed, retryable])
+      expect((await store.readChatDraft(USER, draft.id))?.files).toHaveLength(
+        1,
+      );
+  });
+
+  it("touches only the drafts of the account that owns the window", async () => {
+    const store = await loadStore();
+    const mine = await inState(store, USER, "unsent");
+    const theirs = await inState(store, "user-2", "unsent");
+
+    await store.sweepClosedChatDrafts(USER, new Set());
+
+    expect(await store.readChatDraft(USER, mine.id)).toBeUndefined();
+    expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
+  });
+
+  it("keeps drafts opened or marked open while the ownership snapshot is in flight, and deletes pre-existing closed ones", async () => {
+    const store = await loadStore();
+    const ownership = await import("@/lib/windows/desktop-epic-ownership");
+    const { createDesktopWindowsBridgeForTests } =
+      await import("@/lib/windows/test-support/desktop-windows-bridge");
+    const baseBridge = createDesktopWindowsBridgeForTests(
+      { claims: [], releases: [], focusRequests: [], perWindowUpdates: [] },
+      { ok: true },
+    );
+    const snapshotStarted = Promise.withResolvers<void>();
+    const snapshotAnswer = Promise.withResolvers<
+      Array<{
+        readonly tabId: string;
+        readonly epicId: string;
+        readonly windowId: string;
+      }>
+    >();
+    ownership.setDesktopEpicOwnershipBridge({
+      ...baseBridge,
+      ownership: {
+        ...baseBridge.ownership,
+        snapshot: () => {
+          snapshotStarted.resolve();
+          return snapshotAnswer.promise;
+        },
+      },
+    });
+    try {
+      const closed = await inState(store, USER, "unsent");
+      const markedOpenDuringSweep = await inState(store, USER, "unsent");
+      const liveOpenIds = new Set<string>();
+
+      const sweeping = store.sweepClosedChatDrafts(USER, () => liveOpenIds);
+      await snapshotStarted.promise;
+
+      const createdDuringSweep = await store.createChatDraft(TARGET, null);
+      liveOpenIds.add(markedOpenDuringSweep.id);
+
+      snapshotAnswer.resolve([]);
+      await sweeping;
+
+      expect(store.useChatDrafts.getState().has(closed.id)).toBe(false);
+      expect(store.useChatDrafts.getState().has(createdDuringSweep.id)).toBe(
+        true,
+      );
+      expect(store.useChatDrafts.getState().has(markedOpenDuringSweep.id)).toBe(
+        true,
+      );
+      expect(await store.readChatDraft(USER, closed.id)).toBeUndefined();
+      expect(await store.readChatDraft(USER, createdDuringSweep.id)).toEqual(
+        createdDuringSweep,
+      );
+      expect(await store.readChatDraft(USER, markedOpenDuringSweep.id)).toEqual(
+        markedOpenDuringSweep,
+      );
+    } finally {
+      ownership.setDesktopEpicOwnershipBridge(null);
+    }
+  });
+});

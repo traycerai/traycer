@@ -1,0 +1,3197 @@
+import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  canCheckDraftDelete,
+  checkedDeleteBusy,
+  deliverChecked,
+  type CheckedDraftCommand,
+  type ReplacedDraftStore,
+  type DraftDeleteWitness,
+  type DraftDeleteSelection,
+} from "@/lib/drafts/checked-draft-delete";
+import {
+  requireAccountStorageLock,
+  supportsExclusiveDraftWrites,
+} from "@/lib/persist/account-storage-lock";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import {
+  COMPOSER_DRAFTS_KEY as COMPOSER_RECORD_KEY,
+  stampDraftKey,
+  stateHasUnstampedDrafts,
+  stateOwnerlessClaim,
+} from "@traycer-clients/shared/draft-entry-operations";
+import {
+  authoredDesktopDraft,
+  desktopDraftTakeSource,
+  releaseDeletedDraftSlot,
+  restoredDesktopDraft,
+  staleOwnDraftProjection,
+} from "@/lib/persist/draft-take-source";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+  claimOwnerlessDraftsOnDesktop,
+  currentDraftOwner,
+  isDraftOwnerResetting,
+  type PhoneDraftStorage,
+  restoringPhoneDrafts,
+  ownerScopedEntries,
+  registerDraftOwnerParticipant,
+  stampRecordEntries,
+  syncDraftOwnerFromAuth,
+} from "@/lib/persist/draft-owner";
+import {
+  desktopDraftDeliverySchema,
+  parseMirroredDraftRow,
+  serializeUnstampedMirroredDraft,
+  type ChatDraftRestoreClaim,
+  type DraftRestoreExpectation,
+} from "@traycer-clients/shared/landing-send-operations";
+import { create } from "zustand";
+import { createJSONStorage } from "zustand/middleware";
+import {
+  persistRouted,
+  projectRoutedStore,
+  routedRecordStorage,
+} from "@/lib/persist/routed-persist";
+import {
+  desktopLandingDraftAdmission,
+  desktopAllowedDraftIds,
+  desktopLandingSends,
+  type DesktopDraftDelivery,
+  type MainDraftHandBack,
+} from "@/lib/persist/landing-sends-port";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import {
+  draftsServedByMainProcess,
+  hydrateWhenDraftRecordServed,
+  mirrorNewlyProjectedDrafts,
+  sendDraftEdit,
+  sendDraftFieldEdits,
+  servedDraftRecord,
+} from "@/lib/persist/desktop-drafts";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  DraftDeleteOutcome,
+  DraftDeleteDelivery,
+  PendingHostDelete,
+} from "@/lib/drafts/draft-mirror-session";
+import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  persistedComposerDraftId,
+  migratedLegacyComposerDraftId,
+  mintDraftId,
+  mintSendableComposerDraftId,
+} from "@/lib/drafts/draft-ids";
+import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  writableChatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import {
+  collectDraftAnnotationImageHashes,
+  mergeBrowserAnnotationRecords,
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
+import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
+import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
+import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
+import {
+  type CanvasAnnotationsByDraft,
+  canvasDraftKey,
+  desktopCanvasAnnotationImageHashes,
+  nativeWindowId,
+  persistWindowCanvasAnnotations,
+  readWindowCanvasRecords,
+  prepareCanvasPromotion,
+  persistedCanvasAnnotationImageHashes,
+  windowCanvasAnnotationsOf,
+  windowCanvasAnnotationsProjection,
+} from "./composer-canvas-persistence";
+import {
+  claimPhoneDraftDelete,
+  sameCheckedDraftDelete,
+  priorDeleteAttempt,
+  conditionalComposerSuccessor,
+  phoneDeleteStatus,
+  phoneReplicaHidden,
+  phoneReplacedSelection,
+  confirmPhoneReplacement,
+  promotePhoneDraft,
+  withPhoneComposerWrite,
+} from "@/lib/persist/phone-draft-journal";
+import { composerDraftStorage } from "./composer-draft-legacy-migration";
+
+export interface DraftSelection {
+  readonly from: number;
+  readonly to: number;
+}
+
+// Only this window needs to distinguish a mirror refresh from an explicit
+// restore. A symbol keeps that distinction out of persisted and mirrored rows.
+export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
+
+export interface DraftState {
+  readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
+  readonly draftEditId?: string | undefined;
+  readonly returnedDraftDeliveries?:
+    | readonly DesktopDraftDelivery[]
+    | undefined;
+  readonly content: JsonContent;
+  readonly selection: DraftSelection | null;
+  readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+  /**
+   * Bumped only when the draft is replaced from outside the editor
+   * (queue-edit restore, failed-send handoff, submit-clear). The composer
+   * watches this counter to push the new content into Tiptap; routine
+   * keystroke snapshots from the editor never bump it.
+   *
+   * The sidecar array (`browserAnnotations`) deliberately does NOT bump it:
+   * it is not the DOCUMENT, so a bump there would replay a stale
+   * content+selection into a live editor for a change the document does not
+   * contain. The attachment strip subscribes to `browserAnnotations`
+   * directly.
+   */
+  readonly resetEpoch: number;
+  /**
+   * Bumped on every real content change - typed/pasted edits via
+   * `setSnapshot` AND external replacements via `replaceDraft` (queue-edit
+   * restore, failed-send handoff, `clearDraft`). A compare-and-swap token for
+   * an asynchronous reader that captures it alongside the address and only
+   * acts on this draft while the revision it captured still matches, so an
+   * edit made while that read was in flight is kept.
+   *
+   * The sidecar mutation bumps it too, unlike `resetEpoch`: such a token
+   * covers only the DOCUMENT, while a `clearDraft` performed on a match wipes
+   * `browserAnnotations` as well. An annotation attached while the read was
+   * in flight would otherwise be destroyed with nothing holding it.
+   */
+  readonly revision: number;
+  /** Client-minted host row id; null until the first local edit. */
+  readonly draftId: string | null;
+  /** Last host revision we applied or upserted; 0 if never synced. */
+  readonly hostRevision: number;
+  readonly lastTouchedAt: number;
+  readonly generation: number;
+  readonly syncedGeneration: number;
+  /** Host that currently owns the row; null until a host document applies. */
+  readonly ownerHostId: string | null;
+  readonly origin: "own" | "replica" | null;
+  /**
+   * Ancestor draft id this row was re-keyed from (`detachDraftIdentity`),
+   * carried until the fresh id's first host write is acknowledged. Sent
+   * once as `DraftWrite.supersedes`; the host retracts the ancestor's cloud
+   * row. Cleared on that ACK so no later write repeats it.
+   */
+  readonly supersedes: string | null;
+  readonly publication: DraftPublication | null;
+  /**
+   * Display snapshots for the drafts list, recorded by the mounted composer
+   * (`setComposerDraftTitles`) and persisted with the row. They are NOT on
+   * the wire: the chat/epic titles come from the open-epic projector, which
+   * exists only for open epics, and the list must name a draft whose chat is
+   * closed. `null` until some composer for this chat has mounted - a row a
+   * host published before that reads as `Chat` / `Epic`.
+   */
+  readonly chatTitle: string | null;
+  readonly epicTitle: string | null;
+}
+
+export interface PendingSubmittedDraftDelete {
+  /** Distinguishes replacement browser intents using the same ID-only RPC. */
+  readonly receiptId?: string;
+  readonly checked?: CheckedDraftCommand;
+  readonly hostId: string;
+  /**
+   * The pending request is a `drafts.retract` of a cloud row `hostId` does
+   * not own (a foreign chat row submitted unedited, or the ancestor of a
+   * fork submitted before its first ack), not a `drafts.delete`. Entries
+   * persisted before the field existed are deletes.
+   */
+  readonly retract: boolean;
+}
+
+type RetirementTarget = string | null | PendingSubmittedDraftDelete;
+
+interface ComposerDraftStore {
+  /**
+   * Keyed by `chatDraftKey`: a row belongs to one chat in one task, and its
+   * key is the only place its task is recorded.
+   */
+  readonly drafts: Partial<Record<string, DraftState>>;
+  readonly pendingSubmittedDraftDeletes: Partial<
+    Record<string, PendingSubmittedDraftDelete>
+  >;
+  /**
+   * Records a real document mutation - callers must only invoke this from the
+   * editor boundary's document-change signal (never a selection-only echo),
+   * so every call unconditionally bumps `revision` without comparing content.
+   */
+  readonly setSnapshot: (
+    address: ChatDraftAddress,
+    content: JsonContent,
+    selection: DraftSelection | null,
+  ) => void;
+  /**
+   * Persists a caret move on this device without dirtying the row. The caret
+   * reaches the host with the next content edit. A chat with no row has an
+   * empty document, so a caret move there writes nothing and leaves no row.
+   * `tabHostId` is the host the composer's tab is bound to: on a row that host
+   * owns, the move also counts as a touch.
+   */
+  readonly setSelection: (
+    address: ChatDraftAddress,
+    selection: DraftSelection | null,
+    tabHostId: string,
+  ) => void;
+  readonly replaceDraft: (
+    address: ChatDraftAddress,
+    content: JsonContent,
+    selection: DraftSelection | null,
+  ) => void;
+  readonly addBrowserAnnotation: (
+    address: ChatDraftAddress,
+    record: BrowserAnnotationRecord,
+  ) => void;
+  readonly removeBrowserAnnotation: (
+    address: ChatDraftAddress,
+    annotationId: string,
+  ) => void;
+  /**
+   * Rejected-send restore: put records back without duplicating an id that
+   * is already on the draft (the user may have re-attached while the send
+   * was in flight).
+   */
+  readonly restoreBrowserAnnotations: (
+    address: ChatDraftAddress,
+    records: ReadonlyArray<BrowserAnnotationRecord>,
+  ) => void;
+  /**
+   * Resets a chat's draft to empty in place - empty annotations, then the
+   * same `replaceDraft` broadcast used by queue-edit restore / failed-send
+   * handoff - instead of deleting the map entry. A delete can't reliably
+   * notify every mounted composer for this address (split panes, keep-alive
+   * tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
+   * whether the entry never existed or was just removed, so a delete after
+   * routine (non-bumping) keystrokes produces no observable change and the
+   * sibling's stale Tiptap document never clears. Bumping `resetEpoch` in
+   * place is the only way every mounted `useChatComposerDraft` for this
+   * address reliably observes the clear. The explicit empty-document caret
+   * applies the reset without invoking `setContent(..., null)`'s focus-at-end
+   * behavior in sibling composers. Going through `replaceDraft` is also what
+   * routes the clear to the host mirror.
+   */
+  readonly clearDraft: (address: ChatDraftAddress) => void;
+  /**
+   * The fork rule for a chat draft another host owns (its row here is a
+   * replica): re-mint the draft id and drop ownership while KEEPING the
+   * content, with `supersedes` naming the old id, marked dirty and routed,
+   * so the next flush upserts it under the fresh id as this host's own row.
+   * Nothing is deleted from here: the host that takes the upsert retracts
+   * the ancestor's cloud row, and the ancestor's owner tombstones (or
+   * re-mints) its local row from there.
+   */
+  readonly detachDraftIdentity: (address: ChatDraftAddress) => void;
+  /**
+   * Retiring a host identity alone keeps the document and selection.
+   * An accepted send or list deletion also clears the observed document,
+   * in the same write as its delete and any ancestor retraction.
+   */
+  readonly fenceAndDetachSubmittedDraft: (
+    address: ChatDraftAddress,
+    draftId: string,
+    target: RetirementTarget | { readonly clearAndRetire: RetirementTarget },
+  ) => void;
+  readonly completeSubmittedDraftDelete: (
+    result: string | { readonly unsupported: string },
+  ) => void;
+  /**
+   * Record the drafts-list display snapshots for an EXISTING row. Non-
+   * dirtying by construction: it compares first, writes only those two
+   * fields, and touches neither `generation`, `revision`, `lastTouchedAt`
+   * nor `draftId` - a title write through `touchLocalComposerDraft` would
+   * re-order the list and publish an untouched row on every tile mount.
+   * No-op when this chat has no row yet; there is nothing to label.
+   *
+   * A `null` means "the projector has not answered", never "this draft has no
+   * title", so it PRESERVES whatever is recorded instead of blanking it. Both
+   * producers emit null while unresolved, and one of them emits null forever:
+   * the chat composer also mounts outside an `<EpicSessionProvider>` (the
+   * mobile standalone chat view), where the tolerant read has no store to ask.
+   * A recorded label is only ever replaced by a better one.
+   */
+  readonly setComposerDraftTitles: (
+    address: ChatDraftAddress,
+    chatTitle: string | null,
+    epicTitle: string | null,
+  ) => void;
+}
+const EMPTY_COMPOSER_CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph" }],
+};
+export const EMPTY_COMPOSER_SELECTION: DraftSelection = { from: 1, to: 1 };
+
+export const EMPTY_COMPOSER_DRAFT: DraftState = {
+  content: EMPTY_COMPOSER_CONTENT,
+  selection: null,
+  browserAnnotations: [],
+  resetEpoch: 0,
+  revision: 0,
+  draftId: null,
+  hostRevision: 0,
+  lastTouchedAt: 0,
+  generation: 0,
+  syncedGeneration: 0,
+  ownerHostId: null,
+  origin: null,
+  supersedes: null,
+  publication: null,
+  chatTitle: null,
+  epicTitle: null,
+};
+
+function ensureDraft(
+  drafts: Partial<Record<string, DraftState>>,
+  key: string,
+): DraftState {
+  return drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+}
+
+/** The row saved for `address`, or `undefined` when it has none. */
+export function selectComposerDraft(
+  drafts: Partial<Record<string, DraftState>>,
+  address: ChatDraftAddress,
+): DraftState | undefined {
+  return drafts[chatDraftKey(address)];
+}
+
+/**
+ * A chat row the tab's host does not own: a replica, or an own row adopted
+ * on another host. The one predicate behind every chat-side decision that
+ * must not act under the row's current identity - the fork rule on the
+ * first edit and submit's retract-not-delete - and behind whether a caret
+ * move counts as a touch.
+ */
+export function composerDraftRowIsForeign(
+  row: DraftState,
+  tabHostId: string,
+): boolean {
+  return (
+    row.origin === "replica" ||
+    (row.ownerHostId !== null && row.ownerHostId !== tabHostId)
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function hasDraftMap(value: unknown): value is Record<string, unknown> & {
+  readonly drafts: Record<string, unknown>;
+} {
+  return isRecord(value) && isRecord(value.drafts);
+}
+
+/** The composer record's key, in Local Storage and, on the desktop, routed. */
+const COMPOSER_DRAFTS_KEY = persistKey(STORE_KEYS.composerDraftByTask);
+
+/**
+ * Where this window keeps its drafts, decided once before any store loads.
+ * On the desktop the main process keeps them in its routed composer record,
+ * every window's canvas annotations included (under `canvasByWindow`, by
+ * window id); `windowId` is this window's. The web and the phone keep Local
+ * Storage, the canvas annotations in their own window-keyed records.
+ */
+const draftHome:
+  | { readonly kind: "desktop"; readonly windowId: string | null }
+  | { readonly kind: "local" } = draftsServedByMainProcess()
+  ? { kind: "desktop", windowId: nativeWindowId() }
+  : { kind: "local" };
+
+/**
+ * What the composer persists. On the desktop each row is serialized on its
+ * own (`deserializedEntries` reads it back), so the main process keeps a
+ * draft whatever its document's depth, and this window's canvas annotations
+ * ride along under `canvasByWindow`, serialized the same way.
+ */
+interface PersistedComposerDrafts {
+  readonly drafts: Partial<Record<string, DraftState | string>>;
+  readonly pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"];
+  readonly canvasByWindow?: Record<string, Record<string, string>>;
+}
+
+/**
+ * Sends a named removal of fences from the desktop's record. A persist
+ * write's diff never removes a fence or a row (they are kept whole and
+ * set-only), so a fence leaves the saved record only by name.
+ */
+/** A fence moved from a retired draft id to the id the host holds the row under. */
+interface FenceMove {
+  readonly from: string;
+  readonly to: string;
+  readonly fence: PendingSubmittedDraftDelete;
+}
+
+/**
+ * This window's canvas annotations as saved: its own Local Storage on the
+ * web, its entry in the record's `canvasByWindow` on the desktop.
+ */
+function savedWindowAnnotations(
+  persistedState: unknown,
+  owner: string,
+): CanvasAnnotationsByDraft {
+  if (draftHome.kind === "local") return readWindowCanvasRecords();
+  if (draftHome.windowId === null || !isRecord(persistedState)) return {};
+  return windowCanvasAnnotationsOf(
+    persistedState.canvasByWindow,
+    draftHome.windowId,
+    owner,
+  );
+}
+
+/**
+ * The saved draft rows, each read back from its own string on the desktop,
+ * except the rows in `held`, which the read keeps as this window holds them.
+ */
+function savedDraftRows(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+): Record<string, unknown> {
+  if (!hasDraftMap(persistedState)) return {};
+  if (draftHome.kind !== "desktop") return persistedState.drafts;
+  const rows: Record<string, unknown> = {};
+  for (const [key, row] of Object.entries(persistedState.drafts)) {
+    if (held[key] === undefined) rows[key] = row;
+  }
+  return deserializedEntries(rows);
+}
+
+/**
+ * Moves fences in the desktop record by name, in one operation the main
+ * process applies to the record as it stands: a fence another window's
+ * completion removed meanwhile is not put back.
+ */
+function sendFenceMoves(moves: ReadonlyArray<FenceMove>, owner: string): void {
+  if (draftHome.kind !== "desktop" || moves.length === 0) return;
+  sendDraftEdit(COMPOSER_DRAFTS_KEY, {
+    fields: [],
+    operation: {
+      kind: "draft-fences-move",
+      moves: moves.map(({ from, to, fence }) => ({
+        from: stampDraftKey(owner, from),
+        to: stampDraftKey(owner, to),
+        fence: { hostId: fence.hostId, retract: fence.retract },
+      })),
+    },
+  });
+}
+
+function isDraftSelection(value: unknown): value is DraftSelection {
+  return (
+    isRecord(value) &&
+    typeof value.from === "number" &&
+    Number.isFinite(value.from) &&
+    typeof value.to === "number" &&
+    Number.isFinite(value.to)
+  );
+}
+
+/**
+ * The saved form of each row, kept per row value: `partialize` prepares only
+ * the rows a write changed (strip, serialize). Rows are never mutated, so a
+ * value's saved form never changes.
+ */
+const savedRows = new WeakMap<DraftState, DraftState | string>();
+
+interface ReadRow {
+  readonly raw: unknown;
+  readonly draft: DraftState;
+}
+
+/**
+ * On the desktop, each saved row the last read decoded or kept as held, by
+ * key, with the draft it was read as. Reading a row depends on nothing but
+ * its saved string, its key and the draft this window holds, so a row still
+ * saved as the same string, which this window still holds as that draft, is
+ * the draft a new read would give, and tells nothing new.
+ */
+let readRows = new Map<string, ReadRow>();
+
+/** Keeps `readRows` to the rows of the record just read. */
+function rememberReadRows(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+  decoded: Partial<Record<string, DraftState>>,
+): void {
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return;
+  const next = new Map<string, ReadRow>();
+  for (const [key, raw] of Object.entries(persistedState.drafts)) {
+    const draft = decoded[key] ?? held[key];
+    if (draft !== undefined) next.set(key, { raw, draft });
+  }
+  readRows = next;
+}
+
+/**
+ * Counts main's projections of the drafts record this window applied: never
+ * a local write or its rollback, nor, while no restore main refused is
+ * outstanding, a projection that holds nothing this window did not already
+ * hold (its own edit coming back). A restore main refused is asked again when
+ * this moves.
+ */
+export const useComposerDraftProjection = create<{ readonly revision: number }>(
+  () => ({ revision: 0 }),
+);
+
+/**
+ * The state a read of the record left exactly as it was, until that read
+ * finishes hydrating: it is not counted as a projection.
+ */
+let unchangedByRead: ComposerDraftStore | null = null;
+
+/**
+ * A restore main refused since the count last moved. Until the count moves
+ * again every read is counted, one that changes nothing included: the refusal
+ * can have waited on a write of this window's that main has applied since.
+ */
+let refusedRestoreOutstanding = false;
+
+/** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
+function savedRow(draft: DraftState): DraftState | string {
+  const saved = savedRows.get(draft);
+  if (saved !== undefined) return saved;
+  const row = persistedDraftRow(draft);
+  const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
+  savedRows.set(draft, next);
+  return next;
+}
+
+function maybeClaimDesktopComposerDrafts(
+  persistedState: unknown,
+  owner: string,
+): void {
+  if (
+    draftHome.kind !== "desktop" ||
+    !stateHasUnstampedDrafts(persistedState, COMPOSER_RECORD_KEY)
+  ) {
+    return;
+  }
+  const claim = stateOwnerlessClaim(persistedState);
+  if (claim === null || claim === owner) {
+    claimOwnerlessDraftsOnDesktop(owner);
+  }
+}
+
+function scopePersistedComposerState(
+  persistedState: unknown,
+  owner: string,
+): Record<string, unknown> {
+  const scopedDrafts = hasDraftMap(persistedState)
+    ? ownerScopedEntries(persistedState.drafts, owner)
+    : null;
+  const scopedFences =
+    isRecord(persistedState) &&
+    isRecord(persistedState.pendingSubmittedDraftDeletes)
+      ? ownerScopedEntries(persistedState.pendingSubmittedDraftDeletes, owner)
+      : {};
+  return scopedDrafts === null
+    ? { pendingSubmittedDraftDeletes: scopedFences }
+    : {
+        drafts: scopedDrafts,
+        pendingSubmittedDraftDeletes: scopedFences,
+      };
+}
+
+function mergeWindowAnnotationsIntoDrafts(
+  drafts: Partial<Record<string, DraftState>>,
+  windowAnnotations: Partial<
+    Record<string, readonly BrowserAnnotationRecord[]>
+  >,
+  held: Partial<Record<string, DraftState>>,
+): void {
+  for (const [location, annotations] of Object.entries(windowAnnotations)) {
+    if (annotations === undefined || annotations.length === 0) continue;
+    const key = canvasDraftKey(location, drafts);
+    if (key === null || held[key] !== undefined) continue;
+    if (chatDraftAddressFromKey(key) === null) continue;
+    const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+    drafts[key] = {
+      ...draft,
+      browserAnnotations: [...draft.browserAnnotations, ...annotations],
+    };
+  }
+}
+
+function submittedReceipts(
+  row: DraftState,
+  target: RetirementTarget,
+): Record<string, PendingSubmittedDraftDelete> {
+  if (target === null || row.draftId === null) return {};
+  const receipt =
+    typeof target === "string" ? { hostId: target, retract: false } : target;
+  const result: Record<string, PendingSubmittedDraftDelete> = {
+    [row.draftId]: receipt,
+  };
+  if (row.supersedes)
+    result[row.supersedes] ??= { hostId: receipt.hostId, retract: true };
+  if (phoneStorage && !isMobileApp()) {
+    for (const [id, entry] of Object.entries(result))
+      result[id] = { ...entry, receiptId: mintDraftId() };
+  }
+  return result;
+}
+
+function eligibleListedDelete(
+  observed: DraftState,
+  id: string,
+  target: string,
+  witness: DraftDeleteWitness | null,
+): witness is DraftDeleteWitness {
+  if (
+    !witness ||
+    !draftOwnerLifetimeCurrent(witness.lifetime) ||
+    witness.draftId !== id ||
+    witness.hostId !== target ||
+    !canCheckDraftDelete(target, id) ||
+    observed.ownerHostId !== target ||
+    observed.origin !== "own" ||
+    observed.hostRevision !== witness.expectedRevision ||
+    observed.generation !== observed.syncedGeneration ||
+    typeof BroadcastChannel === "undefined"
+  )
+    return false;
+  return true;
+}
+/** A list action has no submission authority over a sibling's later text. */
+export function deleteListedComposerDraft(
+  address: ChatDraftAddress,
+  observed: DraftState,
+  target: RetirementTarget,
+  witness: DraftDeleteSelection | null,
+): boolean | Promise<boolean> {
+  const key = writableChatDraftKey(address);
+  const lifetime = captureDraftOwnerLifetime();
+  const id = observed.draftId;
+  if (
+    !key ||
+    !id ||
+    !lifetime ||
+    readComposerDraftSnapshot(address) !== observed
+  )
+    return false;
+  const storage = phoneStorage;
+  if (!storage) {
+    const store = useComposerDraftStore.getState();
+    store.fenceAndDetachSubmittedDraft(address, id, { clearAndRetire: target });
+    return true;
+  }
+  const receipts: Record<string, object> = submittedReceipts(observed, target);
+  // Only the owning browser's listed delete uses this command. A row
+  // opened from Pool or typed since the listing is not delete authority.
+  const checkOwner = !isMobileApp() && typeof target === "string";
+  if (checkOwner) {
+    if (witness && "verify" in witness) {
+      return witness
+        .verify()
+        .then(
+          (proof) =>
+            proof !== null &&
+            deleteListedComposerDraft(address, observed, target, proof),
+        );
+    }
+    if (!eligibleListedDelete(observed, id, target, witness)) return false;
+    const command: CheckedDraftCommand = {
+      storeId: witness.storeId,
+      hostId: target,
+      draftId: id,
+      expectedRevision: witness.expectedRevision,
+      operationId: mintDraftId(),
+    };
+    receipts[id] = { hostId: target, retract: false, checked: command };
+  }
+  const current = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    readComposerDraftSnapshot(address) === observed &&
+    (!checkOwner ||
+      (!!witness &&
+        !("verify" in witness) &&
+        witness.current?.() !== false &&
+        canCheckDraftDelete(witness.hostId, witness.draftId)));
+  const admit = () => {
+    if (!current()) return null;
+    return storage.deleteListed(
+      { address: key, id, current },
+      persistedDraftRow(clearedSubmittedRow(observed)),
+      receipts,
+    );
+  };
+  const admission = requireAccountStorageLock((turn) => turn("delete", admit));
+  // Waiting inside the grant would lock out Retry and Clear.
+  return admission.then(
+    async (accepted) => {
+      if (
+        !accepted ||
+        !(await accepted.completion) ||
+        !draftOwnerLifetimeCurrent(lifetime)
+      )
+        return false;
+      scheduleLandingImageReconcile();
+      return true;
+    },
+    () => false,
+  );
+}
+
+// Reject a sibling's intervening edit both at the press and again at the
+// journal turn. The latter also covers a sibling already queued at the press.
+export function undoListedComposerDraft(
+  address: ChatDraftAddress,
+  cleared: DraftState,
+  restore: () => void,
+): boolean | Promise<boolean> {
+  if (readComposerDraftSnapshot(address) !== cleared) return false;
+  const storage = phoneStorage;
+  if (!storage || isMobileApp()) {
+    restore();
+    return true;
+  }
+  const lifetime = captureDraftOwnerLifetime();
+  if (!lifetime) return false;
+  try {
+    if (!storage.stillObserved(chatDraftKey(address))) return false;
+  } catch {
+    return false;
+  }
+  withPhoneComposerWrite("undo", restore);
+  const id = readComposerDraftSnapshot(address).draftId;
+  if (!id) return false;
+  // An earlier queued sibling can still win. Publication waits on this
+  // same save and rechecks the restored identity before sending.
+  const saved = pendingPhoneDraftWrite(id);
+  if (!saved) return true;
+  return saved.then(
+    (ok) =>
+      ok &&
+      draftOwnerLifetimeCurrent(lifetime) &&
+      readComposerDraftSnapshot(address).draftId === id,
+  );
+}
+
+function clearedSubmittedRow(current: DraftState): DraftState {
+  return {
+    ...detachedSubmittedRow(current),
+    content: EMPTY_COMPOSER_CONTENT,
+    selection: EMPTY_COMPOSER_SELECTION,
+    browserAnnotations: [],
+    revision: current.revision + 1,
+    resetEpoch: current.resetEpoch + 1,
+  };
+}
+
+function detachedSubmittedRow(current: DraftState): DraftState {
+  return {
+    ...current,
+    draftId: null,
+    returnedDraftDeliveries: undefined,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    // The one-shot pointer belonged to the id being retired;
+    // the next minted id owes the ancestor nothing (the caller
+    // retracts it alongside this fence).
+    supersedes: null,
+    publication: null,
+    syncedGeneration: current.generation,
+  };
+}
+
+function recoverInterruptedDetaches(
+  drafts: Partial<Record<string, DraftState>>,
+  pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"],
+): string[] {
+  // The delete receipt is persisted first. A crash or quota refusal
+  // can leave the submitted ID on disk beside that receipt.
+  const detached: string[] = [];
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (
+      draft?.draftId &&
+      (pendingSubmittedDraftDeletes[draft.draftId]?.retract === false ||
+        phoneStorage?.blocked(draft.draftId))
+    ) {
+      drafts[key] = detachedSubmittedRow(draft);
+      detached.push(key);
+    }
+  }
+  return detached;
+}
+
+function keepPendingPastes(
+  drafts: Partial<Record<string, DraftState>>,
+  current: ComposerDraftStore["drafts"],
+  scopedState: unknown,
+): void {
+  // A delayed legacy claim can finish after a paste. Only memory has
+  // the pending image and the selection around it.
+  if (
+    draftHome.kind === "local" &&
+    restoringPhoneDrafts() &&
+    hasDraftMap(scopedState)
+  ) {
+    for (const [key, heldDraft] of Object.entries(current)) {
+      if (!heldDraft) continue;
+      if (containsPendingInlineImageNode(heldDraft.content)) {
+        drafts[key] = heldDraft;
+        continue;
+      }
+      const next = drafts[key];
+      if (!next) continue;
+      // A read normalizes generations and bumps the stored epoch. Neither
+      // an echo of our write nor another read of that projection is an edit.
+      const sameCards =
+        JSON.stringify(next.browserAnnotations) ===
+        JSON.stringify(heldDraft.browserAnnotations);
+      if (
+        (sameCards &&
+          JSON.stringify(scopedState.drafts[key]) ===
+            JSON.stringify(savedRow(heldDraft))) ||
+        JSON.stringify({ ...next, resetEpoch: heldDraft.resetEpoch }) ===
+          JSON.stringify(heldDraft)
+      ) {
+        drafts[key] = heldDraft;
+      } else if (next.resetEpoch <= heldDraft.resetEpoch) {
+        // A rejected host projection can have the same epoch as the winner.
+        drafts[key] = { ...next, resetEpoch: heldDraft.resetEpoch + 1 };
+      }
+    }
+  }
+}
+
+let phoneStorage: PhoneDraftStorage | null = null;
+
+function savedComposerRows(
+  drafts: ComposerDraftStore["drafts"],
+  owner: string,
+) {
+  const rows: Record<string, DraftState | string> = {};
+  for (const key in drafts) {
+    if (!Object.hasOwn(drafts, key)) continue;
+    const draft = drafts[key];
+    if (draft !== undefined) rows[stampDraftKey(owner, key)] = savedRow(draft);
+  }
+  return rows;
+}
+
+export const useComposerDraftStore = create<ComposerDraftStore>()(
+  persistRouted(
+    (set, get) => ({
+      drafts: {},
+      pendingSubmittedDraftDeletes: {},
+      setSnapshot: (address, content, selection) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const draftId = touchLocalComposerDraft(key, {
+          content,
+          selection,
+          bumpRevision: true,
+          bumpResetEpoch: false,
+        });
+        notifyDraftLocalEdit(draftId);
+      },
+      setSelection: (address, selection, tabHostId) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const current = get().drafts[key];
+        if (current === undefined) return;
+        if (
+          current.selection?.from === selection?.from &&
+          current.selection?.to === selection?.to
+        ) {
+          return;
+        }
+        // Never dirty: a dirty row outranks the host's later documents and
+        // deletes, so a caret click would bring back a draft deleted
+        // elsewhere.
+        const touched = composerDraftRowIsForeign(current, tabHostId)
+          ? {}
+          : { lastTouchedAt: Date.now() };
+        set((state) => ({
+          drafts: {
+            ...state.drafts,
+            [key]: { ...current, selection, ...touched },
+          },
+        }));
+      },
+      replaceDraft: (address, content, selection) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const draftId = touchLocalComposerDraft(key, {
+          content,
+          selection,
+          bumpRevision: true,
+          bumpResetEpoch: true,
+        });
+        notifyDraftLocalEdit(draftId);
+      },
+      addBrowserAnnotation: (address, record) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        set((state) => {
+          const current = ensureDraft(state.drafts, key);
+          const next = mergeBrowserAnnotationRecords(
+            current.browserAnnotations,
+            [record],
+          );
+          if (next === current.browserAnnotations) return state;
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: {
+                ...current,
+                browserAnnotations: next,
+                revision: current.revision + 1,
+              },
+            },
+          };
+        });
+      },
+      removeBrowserAnnotation: (address, annotationId) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        set((state) => {
+          const current = ensureDraft(state.drafts, key);
+          const next = current.browserAnnotations.filter(
+            (record) => record.annotationId !== annotationId,
+          );
+          if (next.length === current.browserAnnotations.length) return state;
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: {
+                ...current,
+                browserAnnotations: next,
+                revision: current.revision + 1,
+              },
+            },
+          };
+        });
+      },
+      restoreBrowserAnnotations: (address, records) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        set((state) => {
+          const current = ensureDraft(state.drafts, key);
+          const next = mergeBrowserAnnotationRecords(
+            current.browserAnnotations,
+            records,
+          );
+          if (next === current.browserAnnotations) return state;
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: {
+                ...current,
+                browserAnnotations: next,
+                revision: current.revision + 1,
+              },
+            },
+          };
+        });
+      },
+      clearDraft: (address) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        // Sidecar first, document second: `replaceDraft` is the broadcast
+        // (resetEpoch bump + host notify), and the sidecar wipe must already
+        // be in the state that broadcast is observed against.
+        set((state) => {
+          const current = ensureDraft(state.drafts, key);
+          if (current.browserAnnotations.length === 0) return state;
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: { ...current, browserAnnotations: [] },
+            },
+          };
+        });
+        get().replaceDraft(
+          address,
+          EMPTY_COMPOSER_CONTENT,
+          EMPTY_COMPOSER_SELECTION,
+        );
+        scheduleLandingImageReconcile();
+      },
+      detachDraftIdentity: (address) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        // The replacement id is minted here, not on the next edit: the dirty
+        // sweep skips a row with no id and the edit listener routes by id, so
+        // a detach that left `draftId` null would keep the content local
+        // until the user typed again.
+        const previousId = ensureDraft(get().drafts, key).draftId;
+        if (previousId === null) return;
+        const draftId = mintDraftId();
+        set((state) => {
+          const current = ensureDraft(state.drafts, key);
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: forkedDraft(current, draftId, previousId),
+            },
+          };
+        });
+        notifyDraftLocalEdit(draftId);
+      },
+      fenceAndDetachSubmittedDraft: (address, draftId, request) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        const clear =
+          typeof request === "object" &&
+          request !== null &&
+          "clearAndRetire" in request;
+        const target = clear ? request.clearAndRetire : request;
+        const detach = () => {
+          set((state) => {
+            const current = ensureDraft(state.drafts, key);
+            if (current.draftId !== draftId) return state;
+            return {
+              pendingSubmittedDraftDeletes: {
+                ...submittedReceipts(current, target),
+                ...state.pendingSubmittedDraftDeletes,
+              },
+              drafts: {
+                ...state.drafts,
+                [key]: clear
+                  ? clearedSubmittedRow(current)
+                  : detachedSubmittedRow(current),
+              },
+            };
+          });
+        };
+        if (!clear) return detach();
+        withPhoneComposerWrite({ clearAndRetire: draftId }, detach);
+        scheduleLandingImageReconcile();
+      },
+      completeSubmittedDraftDelete: (result) => {
+        const unsupported = typeof result !== "string";
+        const draftId = unsupported ? result.unsupported : result;
+        if (unsupported && composerDeleteAwaitingProof(draftId)) return;
+        // `persist` serializes and writes the whole store after every `set`,
+        // an unchanged state included, and a drafts listing calls this once
+        // per tombstone: an id with nothing pending must not reach `set`.
+        const pending = get().pendingSubmittedDraftDeletes;
+        if (pending[draftId] === undefined) return;
+        const receipt = pending[draftId];
+        const finish = () => {
+          const current = get().pendingSubmittedDraftDeletes;
+          if (current[draftId] !== receipt) return;
+          const pendingSubmittedDraftDeletes = { ...current };
+          delete pendingSubmittedDraftDeletes[draftId];
+          set({ pendingSubmittedDraftDeletes });
+        };
+        if (phoneStorage !== null) {
+          phoneStorage.settle(draftId, { ...receipt, unsupported }, finish);
+          return;
+        }
+        finish();
+        const owner = currentDraftOwner();
+        if (draftHome.kind === "desktop" && owner !== null) {
+          sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+            {
+              kind: "delete",
+              path: [
+                "pendingSubmittedDraftDeletes",
+                stampDraftKey(owner, draftId),
+              ],
+            },
+          ]);
+        }
+      },
+      setComposerDraftTitles: (address, chatTitle, epicTitle) => {
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
+        set((state) => {
+          const current = state.drafts[key];
+          if (current === undefined) return state;
+          // An unanswered projector must not blank a label the list already
+          // has - see the interface doc. Each title is kept independently:
+          // the epic title resolves through a different read than the chat's
+          // and routinely arrives first.
+          const nextChatTitle = chatTitle ?? current.chatTitle;
+          const nextEpicTitle = epicTitle ?? current.epicTitle;
+          if (
+            current.chatTitle === nextChatTitle &&
+            current.epicTitle === nextEpicTitle
+          ) {
+            return state;
+          }
+          return {
+            drafts: {
+              ...state.drafts,
+              [key]: {
+                ...current,
+                chatTitle: nextChatTitle,
+                epicTitle: nextEpicTitle,
+              },
+            },
+          };
+        });
+      },
+    }),
+    {
+      ...basePersistOptions(COMPOSER_DRAFTS_KEY),
+      // On the desktop the main process keeps the drafts: the record is
+      // routed, and Local Storage's drafts, the retired records folded in,
+      // are taken in once (`importLegacyLocalStorage`). Elsewhere every
+      // read of the saved drafts first moves this device's drafts from the
+      // retired chat-id-keyed record, row by row (`adoptLegacyComposerDrafts`).
+      // On the read, not at module load, so a rehydrate meets the same rule
+      // as the first launch.
+      // On the desktop the record is handed over as a value: a keystroke's
+      // write and the read that follows it never serialize or parse every
+      // stored draft.
+      storage:
+        draftHome.kind === "desktop"
+          ? routedRecordStorage<PersistedComposerDrafts>({
+              isEnabled: () => syncDraftOwnerFromAuth() !== null,
+            })
+          : createJSONStorage<PersistedComposerDrafts>(() => {
+              phoneStorage = composerDraftStorage(window.localStorage);
+              return phoneStorage;
+            }),
+      // Serialization boundary: a persisted chat draft NEVER carries base64.
+      // The in-memory `drafts` map is canonical and DOES hold a paste's
+      // still-pending b64 node - that node is the work token its background
+      // prepare+hash+store job is keyed on, and the composer re-enters ingest
+      // for it on every document change - so the strip lives only here, at the
+      // localStorage seam. A hash-only node, whose bytes are durable in the
+      // composer image store, always survives, and `blobHashes` on the draft
+      // mirror's write is derived from those same hashes, which is what shrank
+      // the debounced `drafts.upsert` bodies from megabytes to a few KB.
+      //
+      // `selection` travels WITH the strip, and is dropped when the strip
+      // actually removes a node. The previous note here reasoned that the image
+      // node "is still there in memory", which is true and answers the wrong
+      // question: what the caret is applied to on the next launch is the
+      // REHYDRATED document, and that is the stripped copy - one node shorter,
+      // with every position after the removed image shifted. See
+      // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
+      // rebased.
+      partialize: (state): PersistedComposerDrafts => {
+        const owner =
+          phoneStorage === null
+            ? currentDraftOwner()
+            : phoneStorage.projectionOwner();
+        if (owner === null) {
+          return {
+            pendingSubmittedDraftDeletes: {},
+            drafts: {},
+          };
+        }
+        // The shared drafts never carry canvas evidence: each window keeps
+        // its own, including across reload. On the desktop that is this
+        // window's entry under `canvasByWindow`, and no other window's.
+        let canvasByWindow: PersistedComposerDrafts["canvasByWindow"];
+        if (draftHome.kind === "local") {
+          if (!isDraftOwnerResetting()) {
+            persistWindowCanvasAnnotations(state.drafts);
+          }
+        } else if (draftHome.windowId !== null) {
+          canvasByWindow = windowCanvasAnnotationsProjection(
+            state.drafts,
+            draftHome.windowId,
+            owner,
+          );
+        }
+        return {
+          ...(canvasByWindow === undefined ? {} : { canvasByWindow }),
+          pendingSubmittedDraftDeletes: stampRecordEntries(
+            state.pendingSubmittedDraftDeletes,
+            owner,
+          ),
+          drafts: savedComposerRows(state.drafts, owner),
+        };
+      },
+      // Synchronous localStorage hydration can finish during `create(...)`,
+      // before an `onFinishHydration` subscriber can be registered. Normalize
+      // at the merge boundary so legacy revisions are safe on initial import.
+      merge: (persistedState, currentState) => {
+        unchangedByRead = null;
+        const owner = currentDraftOwner();
+        if (owner === null) {
+          return {
+            ...currentState,
+            drafts: {},
+            pendingSubmittedDraftDeletes: {},
+          };
+        }
+        if (phoneStorage?.keepUnsaved()) return currentState;
+        maybeClaimDesktopComposerDrafts(persistedState, owner);
+        const scopedState = scopePersistedComposerState(persistedState, owner);
+        const windowAnnotations = savedWindowAnnotations(persistedState, owner);
+        if (
+          !hasDraftMap(scopedState) &&
+          Object.keys(windowAnnotations).length === 0
+        )
+          return currentState;
+        // A row this window holds is kept before anything is decoded, so a
+        // read decodes only the rows that are not this window's own.
+        const { kept: held, restamped } = rowsServedAsHeld(
+          scopedState,
+          currentState.drafts,
+        );
+        const decoded = parsePersistedComposerDrafts(
+          savedDraftRows(scopedState, held),
+        );
+        rememberReadRows(scopedState, held, decoded);
+        // In the record's order, as a read that decoded every row gave them:
+        // a lookup by draft id takes the first row that matches.
+        const drafts: Partial<Record<string, DraftState>> = {};
+        for (const key of hasDraftMap(scopedState)
+          ? Object.keys(scopedState.drafts)
+          : []) {
+          const draft = held[key] ?? decoded[key];
+          if (draft !== undefined) drafts[key] = draft;
+        }
+        mergeWindowAnnotationsIntoDrafts(drafts, windowAnnotations, held);
+        Object.assign(
+          drafts,
+          rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
+        );
+        keepPendingPastes(drafts, currentState.drafts, scopedState);
+        const { pendingSubmittedDraftDeletes, movedFences } =
+          savedFences(scopedState);
+        keepUnchangedReceipts(pendingSubmittedDraftDeletes, currentState);
+        if (phoneStorage !== null) {
+          const detached = recoverInterruptedDetaches(
+            drafts,
+            pendingSubmittedDraftDeletes,
+          );
+          phoneStorage.hydrated(
+            {
+              drafts: savedComposerRows(drafts, owner),
+              pendingSubmittedDraftDeletes: stampRecordEntries(
+                pendingSubmittedDraftDeletes,
+                owner,
+              ),
+            },
+            { movedFences, detached },
+            new Set(
+              Object.keys(drafts).filter((key) => {
+                const row = drafts[key];
+                return (
+                  row !== undefined &&
+                  containsPendingInlineImageNode(row.content)
+                );
+              }),
+            ),
+          );
+        }
+        sendFenceMoves(movedFences, owner);
+        if (
+          readHoldsOnlyHeld(
+            {
+              drafts,
+              pendingSubmittedDraftDeletes,
+              restamped,
+              fencesMoved: movedFences.length > 0,
+            },
+            currentState,
+          )
+        ) {
+          unchangedByRead = currentState;
+          return currentState;
+        }
+        return { ...currentState, drafts, pendingSubmittedDraftDeletes };
+      },
+    },
+  ),
+);
+
+// Counted once the merged record is in the store, so a reader the count
+// wakes sees the projection it counts.
+useComposerDraftStore.persist.onFinishHydration((state) => {
+  const unchanged = state === unchangedByRead && !refusedRestoreOutstanding;
+  unchangedByRead = null;
+  if (unchanged) return;
+  refusedRestoreOutstanding = false;
+  useComposerDraftProjection.setState((projection) => ({
+    revision: projection.revision + 1,
+  }));
+});
+
+/**
+ * Whether a read of the record holds exactly what this window holds: every
+ * row, its place and main's stamp on it, and every fence. Such a read
+ * installs nothing and wakes no one.
+ */
+function readHoldsOnlyHeld(
+  read: Pick<ComposerDraftStore, "drafts" | "pendingSubmittedDraftDeletes"> & {
+    readonly restamped: boolean;
+    readonly fencesMoved: boolean;
+  },
+  current: ComposerDraftStore,
+): boolean {
+  return (
+    !read.restamped &&
+    !read.fencesMoved &&
+    sameRows(read.drafts, current.drafts) &&
+    sameFences(
+      read.pendingSubmittedDraftDeletes,
+      current.pendingSubmittedDraftDeletes,
+    )
+  );
+}
+
+function sameRows(
+  next: Partial<Record<string, DraftState>>,
+  current: Partial<Record<string, DraftState>>,
+): boolean {
+  const keys = Object.keys(next);
+  const currentKeys = Object.keys(current);
+  return (
+    keys.length === currentKeys.length &&
+    keys.every((key, index) => {
+      const row = next[key];
+      return (
+        key === currentKeys[index] && row !== undefined && row === current[key]
+      );
+    })
+  );
+}
+
+function keepUnchangedReceipts(
+  pendingSubmittedDraftDeletes: ComposerDraftStore["pendingSubmittedDraftDeletes"],
+  currentState: ComposerDraftStore,
+): void {
+  // The same operation may be rehydrated while its issuer awaits
+  // the host. Preserve that selection even if another row changed.
+  for (const [id, receipt] of Object.entries(pendingSubmittedDraftDeletes)) {
+    const prior = currentState.pendingSubmittedDraftDeletes[id];
+    if (receipt && prior && sameReceipt(receipt, prior))
+      pendingSubmittedDraftDeletes[id] = prior;
+  }
+}
+function sameReceipt(
+  a: PendingSubmittedDraftDelete,
+  b: PendingSubmittedDraftDelete,
+): boolean {
+  return (
+    a.hostId === b.hostId &&
+    a.retract === b.retract &&
+    a.receiptId === b.receiptId &&
+    (a.checked === b.checked ||
+      (a.checked !== undefined &&
+        b.checked !== undefined &&
+        sameCheckedDraftDelete(a.checked, b.checked)))
+  );
+}
+
+function sameFences(
+  next: Partial<Record<string, PendingSubmittedDraftDelete>>,
+  current: Partial<Record<string, PendingSubmittedDraftDelete>>,
+): boolean {
+  const ids = Object.keys(next);
+  return (
+    ids.length === Object.keys(current).length &&
+    ids.every((id) => {
+      const fence = next[id];
+      const held = current[id];
+      return (
+        fence !== undefined && held !== undefined && sameReceipt(fence, held)
+      );
+    })
+  );
+}
+
+/**
+ * A row as the record keeps it: browser annotations only (canvas evidence is
+ * the window's own), and never a pasted image still pending, whose caret
+ * goes with it.
+ */
+export function composerDraftTakeSource(address: ChatDraftAddress) {
+  const draft = readComposerDraftSnapshot(address);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  return desktopDraftTakeSource(
+    { kind: "chat-composer", key: chatDraftKey(address) },
+    draft.draftId,
+    row,
+  );
+}
+
+export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
+  const key = chatDraftKey(address);
+  const draft = readComposerDraftSnapshot(address);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const draftEditId = authoredDesktopDraft(
+    { kind: "chat-composer", key },
+    draft.draftId,
+    row,
+  );
+  if (draftEditId !== null)
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: { ...draft, draftEditId },
+      },
+    }));
+}
+
+/**
+ * What became of a prompt put back into a composer's draft. `claimed`: an
+ * earlier restore of the same claim was saved already; `unacknowledged`: one
+ * was, and the host has not been told it landed.
+ */
+export type ComposerDraftRestore =
+  | "restored"
+  | "claimed"
+  | "unacknowledged"
+  | "refused";
+
+// Receipt replay can be the first publication after interruption, or the
+// user may already have consumed the restored row.
+function publishRestoredComposerDraft(
+  address: ChatDraftAddress,
+  restoredId: string | null,
+): void {
+  const live = readComposerDraftSnapshot(address);
+  if (
+    restoredId !== null &&
+    live.draftId === restoredId &&
+    live.generation > live.syncedGeneration
+  )
+    notifyDraftLocalEdit(restoredId);
+}
+
+/** The journal replays the merged row and its receipt before another
+ * grant can consume, edit or restore the same delivery. */
+export async function restoreBrowserComposerDraft(
+  address: ChatDraftAddress,
+  merge: (content: JsonContent) => JsonContent | null,
+  claim: ChatDraftRestoreClaim | null,
+  current:
+    | (() => boolean)
+    | { readonly ordinaryDeliveryCurrent: () => boolean },
+): Promise<ComposerDraftRestore> {
+  const key = writableChatDraftKey(address);
+  const storage = phoneStorage;
+  const lifetime = captureDraftOwnerLifetime();
+  if (
+    !key ||
+    !storage ||
+    !claim ||
+    !lifetime ||
+    lifetime.owner !== claim.accountId ||
+    address.epicId !== claim.epicId ||
+    address.chatId !== claim.chatId
+  )
+    return "refused";
+  const active = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    (typeof current === "function"
+      ? supportsExclusiveDraftWrites() && current()
+      : claim.kind === "message-delivery" && current.ordinaryDeliveryCurrent());
+  if (!active()) return "refused";
+  const scope = [
+    claim.kind,
+    claim.hostId,
+    claim.epicId,
+    claim.chatId,
+    claim.id,
+  ];
+  const build = () => {
+    const prior = readComposerDraftSnapshot(address);
+    if (containsPendingInlineImageNode(prior.content)) return null;
+    const content = merge(prior.content);
+    if (!content || containsPendingInlineImageNode(content) || !active())
+      return null;
+    // A pre-restore tab still has the old identity. Its next keystroke
+    // must become a conflict rather than overwrite an acknowledged return.
+    const draftId = mintSendableComposerDraftId();
+    const base =
+      prior.draftId === null
+        ? prior
+        : forkedDraft(prior, draftId, prior.supersedes ?? prior.draftId);
+    const row: unknown = persistedDraftRow({
+      ...base,
+      draftId,
+      content,
+      selection: null,
+      lastTouchedAt: Date.now(),
+      generation: prior.generation + 1,
+      revision: prior.revision + 1,
+      resetEpoch: prior.resetEpoch + 1,
+    });
+    if (!isFieldRecord(row)) return null;
+    const undo = prior.browserAnnotations.some(
+      (card) => card.source.kind === "canvas",
+    )
+      ? prepareCanvasPromotion(lifetime, key, draftId, {
+          original: prior.browserAnnotations,
+          current: prior.browserAnnotations,
+        })
+      : undefined;
+    return { row, undo };
+  };
+  const projection = useComposerDraftProjection.getState();
+  const retry = () => {
+    if (
+      draftOwnerLifetimeCurrent(lifetime) &&
+      useComposerDraftProjection.getState() === projection
+    )
+      useComposerDraftProjection.setState({
+        revision: projection.revision + 1,
+      });
+  };
+  try {
+    const result = await requireAccountStorageLock((turn) =>
+      turn("save", () =>
+        storage.restore(key, scope, build, { current: active, retry }),
+      ),
+    );
+    if (result === "refused" || !draftOwnerLifetimeCurrent(lifetime))
+      return "refused";
+    publishRestoredComposerDraft(address, result.draftId);
+    return active() ? result.status : "refused";
+  } catch {
+    return "refused";
+  }
+}
+
+/** A row that keeps taking sibling edits leaves the restore for its next run. */
+const RESTORE_ATTEMPTS = 3;
+
+/**
+ * Puts a prompt back into the draft at `address` from outside its editor.
+ * `write` merges it into the draft as it stands, through the store's own
+ * actions; where the window keeps its own drafts, that is the restore.
+ *
+ * On the desktop main admits the result only over the slot as it was read
+ * before `write` ran ({@link observedDraftSlot}): the row's id and edit, or
+ * no row. Only a sibling's later edit of that same row sends `write` round
+ * again, over main's row; anything else - a row replaced or written into an
+ * empty slot since, a clear - is `refused` and leaves the draft as it was, for
+ * the restorer to resolve its target again when main's next projection
+ * arrives. `claim` is saved with the row before main answers, once across
+ * every window.
+ */
+export function restoreComposerDraft(
+  address: ChatDraftAddress,
+  write: () => void | boolean,
+  claim: ChatDraftRestoreClaim | null,
+): ComposerDraftRestore {
+  const restored = admitComposerDraftRestore(address, write, claim);
+  if (restored === "refused") refusedRestoreOutstanding = true;
+  return restored;
+}
+
+function admitComposerDraftRestore(
+  address: ChatDraftAddress,
+  write: () => void | boolean,
+  claim: ChatDraftRestoreClaim | null,
+): ComposerDraftRestore {
+  const key = writableChatDraftKey(address);
+  if (key === null || syncDraftOwnerFromAuth() === null) return "refused";
+  if (!desktopLandingSends()) {
+    return write() === false ? "refused" : "restored";
+  }
+  let expected = observedDraftSlot(key);
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
+    const before = useComposerDraftStore.getState().drafts[key];
+    const result = { refused: false };
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+      result.refused = write() === false;
+    });
+    if (result.refused) return "refused";
+    const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
+    const { returnedDraftDeliveries: _debts, ...row } =
+      persistedDraftRow(written);
+    const answer =
+      written.draftId === null
+        ? null
+        : restoredDesktopDraft(
+            { kind: "chat-composer", key },
+            { ...row, draftId: written.draftId },
+            expected,
+            claim,
+          );
+    // The editor took the written document; a new reset epoch hands it back
+    // the row as it was, and the record's baseline returns to it.
+    const resetEpoch = written.resetEpoch + 1;
+    projectDraftRow(
+      key,
+      before === undefined ? undefined : { ...before, resetEpoch },
+    );
+    if (answer?.kind === "restored") {
+      // Written as an ordinary edit, so the record saves the whole row over
+      // that baseline: its returned deliveries and this window's canvas
+      // evidence included.
+      useComposerDraftStore.setState((state) => ({
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...written,
+            draftId: answer.draftId,
+            draftEditId: answer.editId,
+            resetEpoch,
+          },
+        },
+      }));
+      return "restored";
+    }
+    if (answer === null || answer.kind === "refused") return "refused";
+    if (answer.kind === "claimed")
+      return answer.acknowledged ? "claimed" : "unacknowledged";
+    const base = sameRowConflictBase(key, expected, answer, before);
+    if (base === null) return "refused";
+    projectDraftRow(key, { ...base, resetEpoch });
+    expected = { kind: "row", draftId: answer.draftId, editId: answer.editId };
+  }
+  return "refused";
+}
+
+/** The slot at `key` as a restore reads it before writing. */
+function observedDraftSlot(key: string): DraftRestoreExpectation {
+  const row = useComposerDraftStore.getState().drafts[key];
+  return row === undefined || row.draftId === null
+    ? { kind: "empty" }
+    : { kind: "row", draftId: row.draftId, editId: row.draftEditId ?? null };
+}
+
+/**
+ * Main's row after a sibling's later edit of the row the restore read, as
+ * this store keeps it, with this window's canvas evidence carried over: the
+ * record never holds that. `null` for any other answer.
+ */
+function sameRowConflictBase(
+  key: string,
+  expected: DraftRestoreExpectation,
+  conflict: {
+    readonly draftId: string;
+    readonly row: string;
+  },
+  before: DraftState | undefined,
+): DraftState | null {
+  if (expected.kind !== "row" || conflict.draftId !== expected.draftId)
+    return null;
+  let saved: unknown;
+  try {
+    saved = JSON.parse(conflict.row);
+  } catch {
+    return null;
+  }
+  const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
+  if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  const canvas = (before?.browserAnnotations ?? []).filter(
+    (record) => record.source.kind !== "browser",
+  );
+  return {
+    ...parsed,
+    browserAnnotations: [...parsed.browserAnnotations, ...canvas],
+  };
+}
+
+/**
+ * Whether the composer restoring into `address` shows the draft main handed
+ * back: main still holds it at that slot and this window projects it there.
+ * `pending` while main holds it there and the projection has not arrived.
+ */
+export function composerShowsHandBack(
+  address: ChatDraftAddress,
+  handBack: MainDraftHandBack,
+): "shown" | "hidden" | "pending" {
+  const to = handBack.returnedTo;
+  const owner = currentDraftOwner();
+  const key = chatDraftKey(address);
+  if (
+    to === null ||
+    owner === null ||
+    !handBack.holdsReturn ||
+    to.address.kind !== "chat-composer" ||
+    to.address.key !== stampDraftKey(owner, key)
+  )
+    return "hidden";
+  return useComposerDraftStore.getState().drafts[key]?.draftId === to.draftId
+    ? "shown"
+    : "pending";
+}
+
+/** Sets this window's projection of one row without writing it to main. */
+function projectDraftRow(key: string, row: DraftState | undefined): void {
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const { [key]: _replaced, ...rest } = state.drafts;
+      return { drafts: row === undefined ? rest : { ...rest, [key]: row } };
+    });
+  });
+}
+
+function persistedDraftRow(draft: DraftState): DraftState {
+  return {
+    ...draft,
+    browserAnnotations: draft.browserAnnotations.filter(
+      (record) => record.source.kind === "browser",
+    ),
+    ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+  };
+}
+
+/**
+ * The rows this window holds whose saved copy is its own write of them, on
+ * the desktop. A read that comes after this window started writing (the
+ * record became known late: an open answered after the store loaded, or a
+ * held ledger released) keeps those rows as held, since only memory has a
+ * pasted image still pending and the caret around it. A row whose saved copy
+ * is anything else is read from the record, except one the last read
+ * decoded from the same string, which is already what it reads as.
+ *
+ * `restamped`: a row is kept whose saved copy main stamped with an edit
+ * other than the one this window holds, so main's slot moved on although
+ * the row reads the same. Counted once: the next read of the same string
+ * finds it in `readRows`.
+ */
+function rowsServedAsHeld(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+): {
+  readonly kept: Partial<Record<string, DraftState>>;
+  readonly restamped: boolean;
+} {
+  const kept: Partial<Record<string, DraftState>> = {};
+  let restamped = false;
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) {
+    return { kept, restamped };
+  }
+  for (const [key, draft] of Object.entries(held)) {
+    if (draft === undefined) continue;
+    const saved = persistedState.drafts[key];
+    if (saved === undefined) continue;
+    const read = readRows.get(key);
+    if (read !== undefined && read.draft === draft && read.raw === saved) {
+      kept[key] = draft;
+      continue;
+    }
+    // The same string is this window's own write; only a different one is
+    // decoded, to compare it without main's admission stamp.
+    const own = savedRow(draft);
+    if (saved === own) {
+      kept[key] = draft;
+      continue;
+    }
+    if (
+      serializeUnstampedMirroredDraft(saved) !==
+      serializeUnstampedMirroredDraft(own)
+    )
+      continue;
+    kept[key] = draft;
+    if (parseMirroredDraftRow(saved)?.draftEditId !== draft.draftEditId)
+      restamped = true;
+  }
+  return { kept, restamped };
+}
+
+function rowsPreservedOverStaleOwnProjection(
+  persisted: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  const kept: Partial<Record<string, DraftState>> = {};
+  if (draftHome.kind !== "desktop") return kept;
+  for (const [key, current] of Object.entries(held)) {
+    if (current === undefined) continue;
+    const incoming = persisted[key];
+    if (incoming === undefined) continue;
+    const stale = staleOwnDraftProjection(
+      { kind: "chat-composer", key },
+      current,
+      incoming,
+    );
+    if (stale === null) continue;
+    kept[key] =
+      current.draftId === stale.draftId
+        ? current
+        : {
+            ...current,
+            draftId: stale.draftId,
+            draftEditId: stale.draftEditId,
+            ownerHostId: null,
+            hostRevision: 0,
+            syncedGeneration: 0,
+            generation: Math.max(1, current.generation),
+            origin: null,
+            publication: null,
+            supersedes: null,
+          };
+  }
+  return kept;
+}
+
+/**
+ * The saved submitted-draft fences, each under the id the host now holds.
+ * On the desktop the record is written by key, never whole, so a fence this
+ * read moves to another id is moved there by name (`movedFences`): the saved
+ * key would otherwise outlive the fence's completion and come back on the
+ * next read.
+ */
+function savedFences(persistedState: unknown): {
+  readonly pendingSubmittedDraftDeletes: Partial<
+    Record<string, PendingSubmittedDraftDelete>
+  >;
+  readonly movedFences: FenceMove[];
+} {
+  const pendingSubmittedDraftDeletes: Partial<
+    Record<string, PendingSubmittedDraftDelete>
+  > = {};
+  const movedFences: FenceMove[] = [];
+  if (
+    !isRecord(persistedState) ||
+    !isRecord(persistedState.pendingSubmittedDraftDeletes)
+  ) {
+    return { pendingSubmittedDraftDeletes, movedFences };
+  }
+  for (const [draftId, value] of Object.entries(
+    persistedState.pendingSubmittedDraftDeletes,
+  )) {
+    if (!isRecord(value)) continue;
+    const hostId = normalizedNullableId(value.hostId);
+    if (draftId.length === 0 || hostId === null) continue;
+    // A fence keyed by the retired prefixed id guards the same row the host
+    // now holds under the derived id.
+    const fencedId = migratedLegacyComposerDraftId(draftId);
+    const checked =
+      value.checked === undefined
+        ? null
+        : draftsDeleteCheckedRequestSchema.safeParse(value.checked);
+    const fence = {
+      hostId,
+      retract: value.retract === true,
+      ...(typeof value.receiptId === "string"
+        ? { receiptId: value.receiptId }
+        : {}),
+      ...(checked?.success ? { checked: checked.data } : {}),
+    };
+    if (fencedId !== draftId) {
+      movedFences.push({ from: draftId, to: fencedId, fence });
+    }
+    if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
+    pendingSubmittedDraftDeletes[fencedId] = fence;
+  }
+  return { pendingSubmittedDraftDeletes, movedFences };
+}
+
+function parsePersistedComposerDrafts(
+  savedDrafts: Record<string, unknown>,
+): Partial<Record<string, DraftState>> {
+  const drafts: Partial<Record<string, DraftState>> = {};
+  for (const [key, value] of Object.entries(savedDrafts)) {
+    const address = chatDraftAddressFromKey(key);
+    if (address === null) continue;
+    if (!isRecord(value)) continue;
+    if (!isJsonContent(value.content, 0)) continue;
+    if (value.selection !== null && !isDraftSelection(value.selection)) {
+      continue;
+    }
+    const draftId = persistedComposerDraftId(value, address.chatId);
+    const hostRevision = normalizedNonNegative(value.hostRevision);
+    const savedGeneration = normalizedNonNegative(value.generation);
+    const hostAcknowledged =
+      hostRevision > 0 &&
+      savedGeneration === value.generation &&
+      savedGeneration === value.syncedGeneration;
+    drafts[key] = {
+      content: value.content,
+      selection: value.selection,
+      browserAnnotations: parseBrowserAnnotationRecords(
+        value.browserAnnotations,
+      ).filter((record) => record.source.kind === "browser"),
+      resetEpoch: normalizedLegacyResetEpoch(value) + 1,
+      revision: normalizedLegacyRevision(value),
+      draftId,
+      draftEditId:
+        typeof value.draftEditId === "string" ? value.draftEditId : undefined,
+      hostRevision,
+      lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
+      generation: 1,
+      // A cleared row owes no write. A saved, acknowledged row must take a
+      // newer host copy or tombstone without replaying its old content.
+      // Records without acknowledgement still retry their local changes.
+      syncedGeneration: draftId === null || hostAcknowledged ? 1 : 0,
+      ownerHostId: normalizedNullableId(value.ownerHostId),
+      origin: normalizedOrigin(value.origin),
+      supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
+      publication: null,
+      chatTitle: normalizedTitle(value.chatTitle),
+      epicTitle: normalizedTitle(value.epicTitle),
+      returnedDraftDeliveries: desktopDraftDeliverySchema
+        .array()
+        .safeParse(value.returnedDraftDeliveries).data,
+    };
+  }
+  return drafts;
+}
+
+function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
+  const resetEpoch = rawDraft.resetEpoch;
+  return typeof resetEpoch === "number" && Number.isFinite(resetEpoch)
+    ? resetEpoch
+    : 0;
+}
+
+/**
+ * Storage written before `revision` existed lacks the field despite the
+ * static `DraftState` type - JSON crossing the localStorage boundary is not
+ * guaranteed to match it. `current.revision + 1` on an `undefined` value
+ * produces `NaN`, which then never compares equal to itself
+ * (`NaN !== NaN` is always `true`), permanently blocking any compare-and-swap
+ * on this field from ever matching that draft again. Normalize once, here, at the one
+ * place untrusted persisted data enters the store - everywhere else
+ * (`ensureDraft`, `setSnapshot`, `replaceDraft`) only ever reads a value this
+ * function already produced or `EMPTY_COMPOSER_DRAFT.revision`, both real
+ * numbers, so `no-unnecessary-condition` correctly stays clean past this
+ * boundary.
+ */
+function normalizedLegacyRevision(rawDraft: unknown): number {
+  const revision = (rawDraft as { revision?: unknown } | null)?.revision;
+  return typeof revision === "number" && Number.isFinite(revision)
+    ? revision
+    : 0;
+}
+
+export function readComposerDraftSnapshot(
+  address: ChatDraftAddress | undefined,
+): DraftState {
+  if (address === undefined) return EMPTY_COMPOSER_DRAFT;
+  // A quote can arrive before the storage event announcing another tab's Clear.
+  if (phoneStorage !== null) syncDraftOwnerFromAuth();
+  return ensureDraft(
+    useComposerDraftStore.getState().drafts,
+    chatDraftKey(address),
+  );
+}
+
+/** A mismatch is an edit, never a queued send. Leave an occupied slot alone,
+ * including a sibling window's intervening write on a desktop restore. */
+export function retainUnsentOpening(
+  destination: ChatDraftAddress,
+  content: JsonContent,
+  annotations: readonly BrowserAnnotationRecord[],
+): boolean {
+  return (
+    restoreComposerDraft(
+      destination,
+      () => {
+        const prior = readComposerDraftSnapshot(destination);
+        if (
+          prior.draftId !== null ||
+          prior.browserAnnotations.length > 0 ||
+          !isEmptyLandingDraftContent(prior.content)
+        )
+          return false;
+        const store = useComposerDraftStore.getState();
+        store.replaceDraft(destination, content, null);
+        store.restoreBrowserAnnotations(destination, annotations);
+        return true;
+      },
+      null,
+    ) === "restored"
+  );
+}
+
+/**
+ * The content of the draft at `address` as this device last stored it, or
+ * null when none is stored. Every window of the app writes that copy on each
+ * edit, while a window's store hears another window's edits only once the
+ * host's draft mirror relays them.
+ */
+export function readStoredComposerDraftContent(
+  address: ChatDraftAddress,
+): JsonContent | null {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return null;
+  const { name, storage } = useComposerDraftStore.persist.getOptions();
+  if (name === undefined || storage === undefined) return null;
+  const stored = storage.getItem(name);
+  if (stored === null || "then" in stored) return null;
+  const persisted: unknown = stored.state;
+  if (!hasDraftMap(persisted)) return null;
+  const key = chatDraftKey(address);
+  const stamped = stampDraftKey(owner, key);
+  const raw = persisted.drafts[stamped];
+  const rows =
+    draftHome.kind === "desktop"
+      ? deserializedEntries({ [key]: raw })
+      : { [key]: raw };
+  const drafts = parsePersistedComposerDrafts(rows);
+  return drafts[key]?.content ?? null;
+}
+
+/**
+ * The dispatch owns the editor projection. Main holds the shared draft
+ * until delivery, so closing this editor cannot overwrite a sibling's edit.
+ */
+export function detachComposerDraftAfterDispatch(
+  address: ChatDraftAddress,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const current = ensureDraft(state.drafts, key);
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...EMPTY_COMPOSER_DRAFT,
+            resetEpoch: current.resetEpoch + 1,
+            revision: current.revision + 1,
+          },
+        },
+      };
+    });
+  });
+  scheduleLandingImageReconcile();
+}
+
+/** A refused send returns the same draft so a later send can retire its host row. */
+export function restoreComposerDraftIdentity(
+  address: ChatDraftAddress,
+  restore: {
+    readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+  } | null,
+  accountId: string | null,
+): void {
+  const deliveries = restore?.draftDeliveries?.flatMap(
+    ({ target, draftId, sourceChatId }) =>
+      target.accountId === accountId ? [{ draftId, target, sourceChatId }] : [],
+  );
+  if (deliveries === undefined || deliveries.length === 0) return;
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const original = deliveries.find(
+    ({ sourceChatId, target }) =>
+      sourceChatId === address.chatId && target.retract !== true,
+  );
+  if (
+    original === undefined ||
+    desktopLandingDraftAdmission(original.draftId) !== "allowed"
+  ) {
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: {
+          ...ensureDraft(state.drafts, key),
+          returnedDraftDeliveries: deliveries,
+        },
+      },
+    }));
+    return;
+  }
+  useComposerDraftStore.setState((state) => ({
+    drafts: {
+      ...state.drafts,
+      [key]: {
+        ...ensureDraft(state.drafts, key),
+        draftId: original.draftId,
+        ownerHostId: original.target.hostId,
+        returnedDraftDeliveries: deliveries.filter(
+          ({ draftId }) => draftId !== original.draftId,
+        ),
+      },
+    },
+  }));
+  notifyDraftLocalEdit(original.draftId);
+}
+
+/** Browser cards and text share one journal entry. Canvas cards stay out
+ * of the editor until the journal confirms which draft took this slot. */
+export function restorePhoneComposerDraft(
+  address: ChatDraftAddress,
+  draftId: string,
+  content: JsonContent,
+  browserAnnotations: readonly BrowserAnnotationRecord[],
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  useComposerDraftStore.setState(({ drafts }) => {
+    const previous = ensureDraft(drafts, key);
+    return {
+      drafts: {
+        ...drafts,
+        [key]: {
+          ...EMPTY_COMPOSER_DRAFT,
+          content,
+          browserAnnotations: browserAnnotations.filter(
+            (record) => record.source.kind === "browser",
+          ),
+          draftId,
+          revision: previous.revision + 1,
+          resetEpoch: previous.resetEpoch + 1,
+          generation: 1,
+          lastTouchedAt: Date.now(),
+          chatTitle: previous.chatTitle,
+          epicTitle: previous.epicTitle,
+        },
+      },
+    };
+  });
+  notifyDraftLocalEdit(draftId);
+}
+
+function forkedDraft(
+  current: DraftState,
+  draftId: string,
+  previousId: string,
+): DraftState {
+  return {
+    ...current,
+    draftId,
+    draftEditId: undefined,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: previousId,
+    publication: null,
+    generation: current.generation + 1,
+  };
+}
+
+/** A follow-up on a foreign draft must install both the new identity and
+ * the joined text before storage can refuse the write. */
+export function replaceForeignComposerDraft(
+  address: ChatDraftAddress,
+  content: JsonContent,
+  selection: DraftSelection | null,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const draftId = touchLocalComposerDraft(key, {
+    content,
+    selection,
+    bumpRevision: true,
+    bumpResetEpoch: true,
+    fork: true,
+  });
+  notifyDraftLocalEdit(draftId);
+}
+
+function touchLocalComposerDraft(
+  key: string,
+  patch: {
+    readonly content: JsonContent;
+    readonly selection: DraftSelection | null;
+    readonly bumpRevision: boolean;
+    readonly bumpResetEpoch: boolean;
+    readonly fork?: boolean;
+  },
+): string {
+  const lifetime = phoneStorage === null ? null : captureDraftOwnerLifetime();
+  const row = ensureDraft(useComposerDraftStore.getState().drafts, key);
+  const held =
+    patch.fork && row.draftId !== null
+      ? forkedDraft(row, mintDraftId(), row.draftId)
+      : row;
+  const replacement =
+    held.draftId === null
+      ? null
+      : (phoneStorage?.replacementIfRetired(held.draftId) ?? null);
+  const current = replacement === null ? held : detachedSubmittedRow(held);
+  const draftId =
+    replacement ?? current.draftId ?? mintSendableComposerDraftId();
+  const edit = () =>
+    useComposerDraftStore.setState((state) => {
+      return {
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...current,
+            content: patch.content,
+            selection: patch.selection,
+            draftId,
+            lastTouchedAt: Date.now(),
+            generation: current.generation + 1,
+            revision: patch.bumpRevision
+              ? current.revision + 1
+              : current.revision,
+            resetEpoch: patch.bumpResetEpoch
+              ? current.resetEpoch + 1
+              : current.resetEpoch,
+          },
+        },
+      };
+    });
+  const cards =
+    held.draftId === null && lifetime !== null
+      ? held.browserAnnotations.filter((card) => card.source.kind === "canvas")
+      : [];
+  if (lifetime === null || cards.length === 0) edit();
+  else {
+    promotePhoneDraft(
+      draftId,
+      () => {
+        const live = useComposerDraftStore.getState().drafts[key];
+        prepareCanvasPromotion(lifetime, key, draftId, {
+          original: cards,
+          current: live?.draftId === draftId ? live.browserAnnotations : cards,
+        });
+      },
+      edit,
+    );
+  }
+  return draftId;
+}
+
+export function composerDraftIsDirty(draftId: string): boolean {
+  const draft = findComposerDraftById(draftId);
+  if (draft === null) return false;
+  return draft.generation > draft.syncedGeneration;
+}
+
+export function composerSubmittedDraftDeleteIsPending(
+  draftId: string,
+): boolean {
+  return (
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] !==
+    undefined
+  );
+}
+
+export function composerDraftWriteIsRetired(draftId: string): boolean {
+  return (
+    composerSubmittedDraftDeleteIsPending(draftId) ||
+    phoneStorage?.blocked(draftId) === true
+  );
+}
+
+export function pendingSubmittedDraftDeleteHostId(
+  draftId: string,
+): string | null {
+  return (
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId]
+      ?.hostId ?? null
+  );
+}
+
+export function pendingSubmittedDraftDelete(
+  draftId: string,
+): PendingSubmittedDraftDelete | null {
+  if (pendingPhoneDraftWrite(draftId)) return null;
+  return (
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes[draftId] ??
+    null
+  );
+}
+
+/** A sibling can still hold the original draft when the deleting tab exits. */
+export function settleComposerTombstone(draftId: string, hostId: string): void {
+  const receipt = pendingSubmittedDraftDeleteHostId(draftId);
+  if (receipt === hostId) {
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    return;
+  }
+  if (
+    receipt !== null ||
+    !phoneStorage ||
+    !composerDeleteAwaitingProof(draftId)
+  )
+    return;
+  // No in-memory receipt to remove. The journal checks the issuing host
+  // again under the account grant before consuming the stored receipt.
+  phoneStorage.settle(
+    draftId,
+    { hostId, retract: false, unsupported: false },
+    () => undefined,
+  );
+}
+
+function composerDeleteAwaitingProof(draftId: string): boolean {
+  const owner = currentDraftOwner();
+  return (
+    phoneStorage !== null &&
+    owner !== null &&
+    phoneDeleteStatus(owner, draftId) === "issued"
+  );
+}
+
+export async function dispatchComposerDelete(
+  draftId: string,
+  hostId: string,
+  admitted: () => boolean,
+  { send, sendChecked }: DraftDeleteDelivery,
+): Promise<DraftDeleteOutcome | "conflict"> {
+  if (!admitted()) return "failed";
+  if (!phoneStorage) return send();
+  const owner = currentDraftOwner();
+  if (owner === null) return "failed";
+  if (isMobileApp() && phoneDeleteStatus(owner, draftId) === "ordinary")
+    return send();
+  const pending = pendingSubmittedDraftDelete(draftId);
+  if (!pending || pending.retract || pending.hostId !== hostId) return "failed";
+  const lifetime = captureDraftOwnerLifetime();
+  if (!lifetime) return "failed";
+  const current = () =>
+    draftOwnerLifetimeCurrent(lifetime) &&
+    pendingSubmittedDraftDelete(draftId) === pending;
+  let takeover: string | null;
+  try {
+    takeover = priorDeleteAttempt(owner, draftId);
+    if (takeover !== null && (await checkedDeleteBusy(takeover)))
+      return "failed";
+  } catch {
+    return "failed";
+  }
+  // Start the request in the same synchronous turn as the claim. Do not
+  // hold the account grant across a network await. A crash while queued
+  // leaves the original unclaimed receipt for the next bootstrap.
+  const start = () => {
+    if (!admitted() || !current()) return null;
+    const claim = claimPhoneDraftDelete(lifetime.owner, draftId, hostId, {
+      takeover,
+      expectedOperation: pending.checked ?? null,
+      receiptId: pending.receiptId,
+    });
+    if (claim === "held") return null;
+    if (claim === "settled" || claim === "conflict")
+      return {
+        outcome: Promise.resolve<DraftDeleteOutcome | "conflict">(
+          claim === "settled" ? "absent" : "conflict",
+        ),
+        finish: null,
+      };
+    if (claim === "legacy") return { outcome: send(), finish: null };
+    const outcome = deliverChecked(claim.attempt, () =>
+      sendChecked(claim.command),
+    );
+    return { outcome, finish: claim.finish };
+  };
+  // Only checked dispatch mutates a claim. Ordinary Send verifies its
+  // existing durable receipt even in a browser without IndexedDB.
+  const request = await requireAccountStorageLock((turn) =>
+    pending.checked ? turn("delete", start) : start(),
+  ).catch(() => null);
+  if (!request) return "failed";
+  return finishComposerDelete(draftId, request, () => admitted() && current());
+}
+async function finishComposerDelete(
+  draftId: string,
+  request: {
+    outcome: Promise<DraftDeleteOutcome | "conflict" | ReplacedDraftStore>;
+    finish:
+      | ((
+          result: "deleted" | "absent" | "conflict" | ReplacedDraftStore,
+        ) => boolean)
+      | null;
+  },
+  current: () => boolean,
+): Promise<DraftDeleteOutcome | "conflict"> {
+  const outcome = await request.outcome;
+  if (outcome === "failed" || !current()) return "failed";
+  if (request.finish !== null) {
+    if (outcome === "unsupported") return "failed";
+    const finish = request.finish;
+    const saved = await requireAccountStorageLock((turn) =>
+      turn("delete", () => current() && finish(outcome)),
+    ).catch(() => false);
+    if (!saved || !current()) return "failed";
+  }
+  if (outcome === "conflict" || typeof outcome === "object") {
+    // Discard only the rejected selection. The journal keeps the draft.
+    useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
+    return "conflict";
+  }
+  return outcome;
+}
+
+/** Every entry still pending a request through `hostId`, with its kind. */
+export function pendingSubmittedDraftDeletesForHost(
+  hostId: string,
+): readonly PendingHostDelete[] {
+  return submittedDraftReceiptsForHost(hostId).filter(
+    ({ draftId }) => pendingPhoneDraftWrite(draftId) === null,
+  );
+}
+
+/** Bootstrap also needs held IDs so it can resume them after a successful retry. */
+export function submittedDraftReceiptsForHost(
+  hostId: string,
+): readonly PendingHostDelete[] {
+  return Object.entries(
+    useComposerDraftStore.getState().pendingSubmittedDraftDeletes,
+  ).flatMap(([draftId, pending]) =>
+    pending?.hostId === hostId ? [{ draftId, retract: pending.retract }] : [],
+  );
+}
+
+/** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
+interface ComposerDraftSync {
+  readonly confirmedOwn?: boolean;
+  readonly draftId: string;
+  readonly hostRevision: number;
+  readonly collectedGeneration: number;
+  readonly ownerHostId: string | null;
+}
+
+export function composerDraftRememberSynced(
+  draftId: string,
+  hostRevision: number,
+  collectedGeneration: number,
+  ownerHostId: string | null,
+): void {
+  composerDraftsRememberSynced(
+    [{ draftId, hostRevision, collectedGeneration, ownerHostId }],
+    new Map(),
+  );
+}
+
+/**
+ * Records `syncs` in one store write, each as `composerDraftRememberSynced`
+ * would in turn: a drafts listing acknowledges every row it installed, and
+ * each write saves the whole store. `installedAt` names, by draft id, the row
+ * each listed document was installed into (`applyComposerHostDocuments`); its
+ * acknowledgement lands on that row, and only while the row has no unsent
+ * edits.
+ */
+export function composerDraftsRememberSynced(
+  syncs: ReadonlyArray<ComposerDraftSync>,
+  installedAt: ReadonlyMap<string, string>,
+): void {
+  const before = useComposerDraftStore.getState().drafts;
+  let drafts = before;
+  for (const sync of syncs) {
+    drafts = draftsWithSync(drafts, sync, installedAt.get(sync.draftId));
+  }
+  // An upsert can acknowledge an Undo before the restored draft has a
+  // shared row. Keep this metadata on the same conditional recovery entry.
+  if (drafts !== before)
+    withPhoneComposerWrite("host", () =>
+      useComposerDraftStore.setState({ drafts }),
+    );
+}
+
+// A local draft can receive its first positive ACK before any stream echo.
+function syncedOrigin(
+  current: DraftState,
+  hostRevision: number,
+  cleanOwnLine: boolean,
+  confirmedOwn: boolean | undefined,
+): DraftState["origin"] {
+  return confirmedOwn &&
+    cleanOwnLine &&
+    current.origin === null &&
+    current.hostRevision <= hostRevision
+    ? "own"
+    : current.origin;
+}
+
+function draftsWithSync(
+  drafts: Partial<Record<string, DraftState>>,
+  {
+    draftId,
+    hostRevision,
+    collectedGeneration,
+    ownerHostId,
+    confirmedOwn,
+  }: ComposerDraftSync,
+  installedAt: string | undefined,
+): Partial<Record<string, DraftState>> {
+  const found = installedAt ?? rowKeyIndex.find(drafts, draftId);
+  if (found === undefined) return drafts;
+  const current = drafts[found];
+  // A listed document is acknowledged on the row it was installed into, and
+  // only while that row still holds its id: a later row of the same listing
+  // can re-key it, and the id then finds a row that never took the document.
+  if (current?.draftId !== draftId) return drafts;
+  // The session acknowledges a listed document only while its id has no
+  // unsent edits, and asks that of the first row holding the id. The row the
+  // document went into answers for itself: its unsent edits stay unsent.
+  if (
+    installedAt !== undefined &&
+    current.generation > current.syncedGeneration
+  )
+    return drafts;
+  const clearDirty = collectedGeneration >= current.generation;
+  // The lookup above matched on `draftId`, so this row is the same draft
+  // line the ACK names; clamping is safe within it and only within it. A
+  // different owner is a different numbering and replaces rather than
+  // clamps, exactly as landing does, and a null on either side is
+  // "not known to be different" - which clamps, the safe half.
+  const sameLine =
+    ownerHostId === null ||
+    current.ownerHostId === null ||
+    current.ownerHostId === ownerHostId;
+  return withRowAt(drafts, found, {
+    ...current,
+    origin: syncedOrigin(
+      current,
+      hostRevision,
+      clearDirty && sameLine,
+      confirmedOwn,
+    ),
+    // Never backward within a line. This field IS the frontier
+    // `applyComposerHostDocument` fences on, so whatever lowers it
+    // re-opens the door that fence closes - and the store cannot check
+    // the ordering itself. Revisions arrive here from an upsert ACK, a
+    // subscribe-frame acknowledgement and the bootstrap list, and the
+    // session's held revision is not monotonic across a reconnect: a
+    // stale `drafts.list` can reset it below what is already installed,
+    // after which an acknowledgement carries that lower number through.
+    // The session guards its OWN `held` map with `>` on the ACK path;
+    // this is the store half of the same invariant, enforced where the
+    // value is read rather than at each of the callers.
+    hostRevision: sameLine
+      ? Math.max(current.hostRevision, hostRevision)
+      : hostRevision,
+    // Record whose revision it is: this is the ONLY thing that ever
+    // sets an owner on a draft that was published but never sent a
+    // host document, and the fence is keyed on owner equality.
+    ownerHostId:
+      hostRevision > 0 && ownerHostId !== null
+        ? ownerHostId
+        : current.ownerHostId,
+    syncedGeneration: clearDirty
+      ? current.generation
+      : current.syncedGeneration,
+    // The host holds the row (and the retraction debt) from the first
+    // ACK on: the one-shot pointer must not ride a later write.
+    supersedes: hostRevision > 0 ? null : current.supersedes,
+  });
+}
+
+/**
+ * Applies a chat-composer document to the store. Returns whether the row
+ * took it: an id the row no longer carries, or an id fenced by a submit, is
+ * rejected without touching the row.
+ */
+export function applyComposerHostDocument(document: DraftDocument): boolean {
+  return applyComposerHostDocuments([document])[0] !== null;
+}
+
+/**
+ * Applies a chat-composer document only when `sessionOwner` matches the
+ * currently bound account.
+ */
+export function applyComposerHostDocumentForOwner(
+  document: DraftDocument,
+  sessionOwner: string | null,
+): boolean {
+  return (
+    applyComposerHostDocumentsForOwner([document], sessionOwner, null)[0] !==
+    null
+  );
+}
+
+/**
+ * Applies chat-composer documents in one store write, each as
+ * `applyComposerHostDocument` would in turn, and returns for each the key of
+ * the row that took it, or `null`: a drafts listing installs every listed
+ * row, and each write saves the whole store.
+ */
+export function applyComposerHostDocuments(
+  documents: ReadonlyArray<DraftDocument>,
+): ReadonlyArray<string | null> {
+  return applyComposerHostDocumentsChecked(documents, undefined, null);
+}
+
+/**
+ * Applies chat-composer documents in one store write only when `sessionOwner`
+ * matches the currently bound account.
+ */
+export function applyComposerHostDocumentsForOwner(
+  documents: ReadonlyArray<DraftDocument>,
+  sessionOwner: string | null,
+  storeId: string | null,
+): ReadonlyArray<string | null> {
+  return applyComposerHostDocumentsChecked(documents, sessionOwner, storeId);
+}
+
+function replicaCanInstall(
+  owner: string,
+  key: string,
+  row: DraftState | undefined,
+): boolean {
+  try {
+    return (
+      row !== undefined &&
+      !phoneReplicaHidden(
+        window.localStorage,
+        owner,
+        stampDraftKey(owner, key),
+        persistedDraftRow(row),
+      )
+    );
+  } catch {
+    // An unreadable local receipt cannot authorize a replica to reappear.
+    return false;
+  }
+}
+
+function applyComposerHostDocumentsChecked(
+  documents: ReadonlyArray<DraftDocument>,
+  sessionOwner: string | null | undefined,
+  storeId: string | null,
+): ReadonlyArray<string | null> {
+  const owner = syncDraftOwnerFromAuth();
+  if (owner === null) return documents.map(() => null);
+  if (sessionOwner !== undefined && owner !== sessionOwner) {
+    return documents.map(() => null);
+  }
+  const before = useComposerDraftStore.getState().drafts;
+  let drafts = before;
+  const allowed = desktopAllowedDraftIds(
+    documents.flatMap((doc) =>
+      doc.kind === "chat-composer" ? [doc.draftId] : [],
+    ),
+  );
+  const takenBy = documents.map((document) => {
+    if (document.kind !== "chat-composer") return null;
+    if (
+      !(
+        allowed?.has(document.draftId) ??
+        desktopLandingDraftAdmission(document.draftId) === "allowed"
+      )
+    )
+      return null;
+    const next = draftsWithHostDocument(drafts, document, { owner, storeId });
+    if (next === null) return null;
+    if (
+      phoneStorage &&
+      document.origin === "replica" &&
+      !replicaCanInstall(owner, next.key, next.drafts[next.key])
+    )
+      return null;
+    drafts = next.drafts;
+    return next.key;
+  });
+  if (drafts !== before)
+    withPhoneComposerWrite("host", () =>
+      useComposerDraftStore.setState({ drafts }),
+    );
+  return takenBy;
+}
+
+// When the replacement store confirms the very same revision and text,
+// persistence can elide the write. Close its ordering exception before ACK.
+export function pendingComposerInstall(
+  key: string,
+  document: DraftDocument,
+  storeId: string | null,
+  stillCurrent: () => boolean,
+): Promise<boolean> | null {
+  const saving = pendingPhoneDraftWrite(document.draftId);
+  if (
+    !phoneStorage ||
+    !storeId ||
+    document.kind !== "chat-composer" ||
+    document.origin !== "own"
+  )
+    return saving;
+  const row = useComposerDraftStore.getState().drafts[key];
+  const owner = currentDraftOwner();
+  if (
+    !owner ||
+    !row ||
+    row.draftId !== document.draftId ||
+    row.ownerHostId !== document.ownerHostId ||
+    row.hostRevision !== document.revision ||
+    !sameDraftHostContent(row.content, document.portable.content) ||
+    !replacesSelectedRevision(row, key, { owner, storeId })
+  )
+    return saving;
+  const lifetime = captureDraftOwnerLifetime();
+  const current = () =>
+    stillCurrent() &&
+    lifetime?.owner === owner &&
+    draftOwnerLifetimeCurrent(lifetime) &&
+    useComposerDraftStore.getState().drafts[key] === row;
+  const confirm = () =>
+    requireAccountStorageLock((turn) =>
+      turn(
+        "delete",
+        () =>
+          current() &&
+          confirmPhoneReplacement(
+            owner,
+            stampDraftKey(owner, key),
+            storeId,
+            document.draftId,
+          ),
+      ),
+    );
+  return saving === null
+    ? confirm()
+    : saving.then((saved) => saved && confirm());
+}
+
+interface ComposerSource {
+  readonly owner: string;
+  readonly storeId: string | null;
+}
+
+// A replacement's revision sequence starts over. Require durable evidence
+// even if the first refresh was interrupted after releasing the delete.
+function replacesSelectedRevision(
+  current: DraftState,
+  key: string,
+  source: ComposerSource,
+): boolean {
+  if (
+    !phoneStorage ||
+    !source.storeId ||
+    !current.draftId ||
+    current.origin !== "own" ||
+    current.generation !== current.syncedGeneration
+  )
+    return false;
+  try {
+    return phoneReplacedSelection(
+      source.owner,
+      stampDraftKey(source.owner, key),
+      source.storeId,
+      persistedDraftRow(current),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `drafts` with `document` applied and the key of the row that took it, or
+ * `null` when its row does not take it.
+ */
+function draftsWithHostDocument(
+  drafts: Partial<Record<string, DraftState>>,
+  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  source: ComposerSource,
+): {
+  readonly drafts: Partial<Record<string, DraftState>>;
+  readonly key: string;
+} | null {
+  const { epicId, chatId } = document.target;
+  // A row is its chat in its task: a document that names no task, or an
+  // empty one, has no row to land on. A row saved under an empty task or chat
+  // would not survive the next load, which skips such keys.
+  if (epicId === null || chatId === null) return null;
+  const key = writableChatDraftKey({ epicId, chatId });
+  if (key === null) return null;
+  // A row re-keyed by the fork rule (or fenced after a submit) must not be
+  // pulled back to a retired identity by an echo for the old id that was
+  // already in flight; the host only ever echoes ids this client minted.
+  // The one echo allowed to move the row's id is a host re-mint that names
+  // the id it replaces.
+  const current = ensureDraft(drafts, key);
+  if (
+    current.draftId !== null &&
+    current.draftId !== document.draftId &&
+    document.supersedes !== current.draftId
+  ) {
+    return null;
+  }
+  // An id fenced by a submit is on its way to a tombstone; its late echo
+  // must not put the sent content back into the cleared composer.
+  if (composerDraftWriteIsRetired(document.draftId)) return null;
+  // Revision frontier, the same one `applyLandingHostDocument` keeps and for
+  // the same reason: image reads finish OUT OF ORDER after subscribe-frame
+  // admission. The stream handler admits a frame against the revision it
+  // holds and records the new one synchronously, then awaits the blob
+  // prefetch - so two upserts for this row can both be admitted, and the
+  // slower one lands last. Without this the older continuation overwrites
+  // the newer text, and nothing downstream can restore it.
+  //
+  // Only comparable revisions: the same draft line on the same host. A
+  // re-mint (handled above) and a cloud head's synthetic revision 0 are
+  // different numbering, not an older position in this one.
+  if (
+    current.draftId === document.draftId &&
+    current.ownerHostId === document.ownerHostId &&
+    document.revision > 0 &&
+    current.hostRevision > document.revision &&
+    !replacesSelectedRevision(current, key, source)
+  ) {
+    return null;
+  }
+  // Preserve a clean local caret only for an echo of the same draft.
+  if (
+    composerKeepsLocalContent(
+      drafts[key],
+      current,
+      document.draftId,
+      document.portable.content,
+    )
+  ) {
+    return {
+      key,
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+        ownerHostId: document.ownerHostId,
+        origin: document.origin,
+        publication: document.publication,
+        lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
+      }),
+    };
+  }
+  return {
+    key,
+    drafts: withRowAt(drafts, key, {
+      ...current,
+      content: document.portable.content,
+      selection: document.portable.selection,
+      draftId: document.draftId,
+      hostRevision: document.revision,
+      lastTouchedAt: document.lastTouchedAt,
+      resetEpoch: current.resetEpoch + 1,
+      [COMPOSER_HOST_REFRESH_EPOCH]:
+        current.draftId === document.draftId
+          ? current.resetEpoch + 1
+          : undefined,
+      revision: current.revision + 1,
+      generation: current.generation,
+      syncedGeneration: current.generation,
+      ownerHostId: document.ownerHostId,
+      origin: document.origin,
+      publication: document.publication,
+    }),
+  };
+}
+
+/** A dirty row wins; an unchanged echo preserves the local caret. */
+function composerKeepsLocalContent(
+  existing: DraftState | undefined,
+  current: DraftState,
+  draftId: string,
+  content: JsonContent,
+): boolean {
+  return (
+    current.generation > current.syncedGeneration ||
+    (existing !== undefined &&
+      current.draftId === draftId &&
+      sameDraftHostContent(current.content, content))
+  );
+}
+
+/** A dirty draft retains its local edit time; a clean copy takes newer recency. */
+function composerHostTouchedAt(current: DraftState, hostTime: number): number {
+  return current.generation > current.syncedGeneration
+    ? current.lastTouchedAt
+    : Math.max(current.lastTouchedAt, hostTime);
+}
+
+/** Clears the row holding `draftId`, and returns whether a row held it. */
+export function applyComposerHostDelete(draftId: string): boolean {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  return key !== null && clearComposerDraftLine(key, draftId);
+}
+
+/** Clears the selected chat's copy of a deleted draft. */
+export function applyComposerHostDeleteAtAddress(
+  address: ChatDraftAddress,
+  draftId: string,
+): boolean {
+  return clearComposerDraftLine(chatDraftKey(address), draftId);
+}
+
+function clearComposerDraftLine(key: string, draftId: string): boolean {
+  const drafts = useComposerDraftStore.getState().drafts;
+  const current = drafts[key];
+  if (current?.draftId !== draftId) return false;
+  if (phoneStorage !== null) {
+    const lifetime = captureDraftOwnerLifetime();
+    if (!lifetime) return false;
+    const successor = conditionalComposerSuccessor(
+      lifetime.owner,
+      key,
+      draftId,
+      current,
+    );
+    if (
+      successor === undefined ||
+      !draftOwnerLifetimeCurrent(lifetime) ||
+      useComposerDraftStore.getState().drafts[key] !== current
+    )
+      return false;
+    if (successor !== null) {
+      projectDraftRow(key, {
+        ...current,
+        draftId: successor,
+        draftEditId: undefined,
+        returnedDraftDeliveries: undefined,
+        ownerHostId: null,
+        origin: null,
+        publication: null,
+        supersedes: null,
+        generation: 1,
+        syncedGeneration: 0,
+        hostRevision: 0,
+      });
+      notifyDraftLocalEdit(successor);
+      return true;
+    }
+  }
+  withPhoneComposerWrite("host", () =>
+    useComposerDraftStore.setState({
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        content: EMPTY_COMPOSER_CONTENT,
+        selection: EMPTY_COMPOSER_SELECTION,
+        resetEpoch: current.resetEpoch + 1,
+        revision: current.revision + 1,
+        generation: current.generation,
+        syncedGeneration: current.generation,
+        hostRevision: 0,
+        // The row no longer holds the deleted draft's identity: the next edit
+        // here mints a new draft instead of re-creating the deleted one, and
+        // the host's tombstone, listed on every later connect, matches no row.
+        draftId: null,
+        ownerHostId: null,
+        origin: null,
+        supersedes: null,
+        publication: null,
+      }),
+    }),
+  );
+  releaseDeletedDraftSlot({ kind: "chat-composer", key }, draftId);
+  return true;
+}
+
+export function collectComposerDirtyWrites(): ReadonlyArray<{
+  readonly address: ChatDraftAddress;
+  readonly draft: DraftState;
+}> {
+  const out: Array<{
+    readonly address: ChatDraftAddress;
+    readonly draft: DraftState;
+  }> = [];
+  const drafts = useComposerDraftStore.getState().drafts;
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft === undefined) continue;
+    const address = chatDraftAddressFromKey(key);
+    if (address === null) continue;
+    if (draft.generation <= draft.syncedGeneration) continue;
+    if (draft.draftId === null) continue;
+    // A replica is never upserted under the owner's identity: an edit
+    // re-keys it first (`detachDraftIdentity`), so a dirty replica is a row
+    // whose content the fresh id already carries.
+    if (draft.origin === "replica") continue;
+    if (isNeverTypedEmptyComposerDraft(draft)) continue;
+    // A pending inline image node means its hash rewrite has not landed yet.
+    // Publishing NOW would put the whole base64 snapshot on the wire - the
+    // upsert, the host row, every subscribe frame and the cloud head - which is
+    // the exact payload this work exists to remove. The rewrite's own document
+    // change bumps `generation` again and schedules the small write moments
+    // later; a failed ingest removes the node and does the same. Either way
+    // this draft is collectable on the next pass.
+    if (containsPendingInlineImageNode(draft.content)) continue;
+    out.push({ address, draft });
+  }
+  return out;
+}
+
+/**
+ * A draft nobody has typed into has nothing to back up, and minting a row for
+ * it is not free: an empty row with no content edit recorded is never
+ * published, so an idle composer never becomes a cloud row or an "Untitled
+ * draft" on the landing page.
+ *
+ * The condition is `revision === 0` - no content edit recorded on this chat's
+ * composer yet - and deliberately not "has no host row yet". The two differ
+ * exactly where it matters: type, have that first upsert commit with
+ * its reply lost, then erase. A draft keyed on the missing host row would be
+ * withheld from then on, and the cloud would go on serving content the user
+ * deleted, because bootstrap suppresses the host's revision for a draft this
+ * store still holds dirty. `revision` was bumped by the typing, so that draft
+ * publishes its erasure.
+ *
+ * Nothing re-arms a withheld draft and nothing needs to: it stays dirty, and
+ * the first real edit bumps `revision` and schedules it through the usual path.
+ *
+ * KNOWN LIMIT: `revision` counts the CHAT's composer lifetime, not one draft
+ * id's. Accepted submissions bump it and standalone detaches preserve it,
+ * so a fresh id minted after a send starts at `revision > 0` and
+ * an empty row for it is still published. Closing that needs per-draft
+ * bookkeeping (a "revision when this id was minted" stamp), NOT resetting
+ * `revision` on detach: a compare-and-swap on `{address, revision}` compares
+ * nothing else, so making revisions repeat across sends would let an
+ * in-flight write match a LATER draft and erase it. Monotonic is what makes
+ * that token safe.
+ */
+function isNeverTypedEmptyComposerDraft(draft: DraftState): boolean {
+  return draft.revision === 0 && isEmptyLandingDraftContent(draft.content);
+}
+
+/** `boundHostByKey` is keyed by `chatDraftKey`, like the rows. */
+export function dropComposerAbsentFromList(
+  hostId: string,
+  listedIds: ReadonlySet<string>,
+  boundHostByKey: ReadonlyMap<string, string>,
+): void {
+  const drafts = useComposerDraftStore.getState().drafts;
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft === undefined || draft.draftId === null) continue;
+    const boundHostId = boundHostByKey.get(key);
+    // Unbound or bound to another host: KEEP. Absence from *this* host's
+    // list is not a delete.
+    if (boundHostId === undefined || boundHostId !== hostId) continue;
+    if (draft.generation > draft.syncedGeneration) continue;
+    if (listedIds.has(draft.draftId)) continue;
+    dropComposerLocalMirror(draft.draftId);
+  }
+}
+
+/**
+ * List-absence on the bound host drops the mirror bookkeeping, never the
+ * typed content. Authoritative host deletes go through
+ * `applyComposerHostDelete` (subscribe delete / `drafts.delete`).
+ */
+function dropComposerLocalMirror(draftId: string): void {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return;
+  useComposerDraftStore.setState((state) => {
+    const current = ensureDraft(state.drafts, key);
+    if (current.hostRevision === 0) return state;
+    return {
+      drafts: withRowAt(state.drafts, key, { ...current, hostRevision: 0 }),
+    };
+  });
+}
+
+function findComposerDraftById(draftId: string): DraftState | null {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return null;
+  return useComposerDraftStore.getState().drafts[key] ?? null;
+}
+
+/** Each draft id's row key in the current `drafts` record. */
+const rowKeyIndex = new DraftIdIndex<
+  Partial<Record<string, DraftState>>,
+  string
+>((drafts, add) => {
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft !== undefined && draft.draftId !== null) add(draft.draftId, key);
+  }
+});
+useComposerDraftStore.subscribe((state) => {
+  rowKeyIndex.release(state.drafts);
+});
+
+/**
+ * `drafts` with `row` at `key`, telling the id index which id the write moved
+ * so a lookup after it builds nothing.
+ */
+function withRowAt(
+  drafts: Partial<Record<string, DraftState>>,
+  key: string,
+  row: DraftState,
+): Partial<Record<string, DraftState>> {
+  const next = { ...drafts, [key]: row };
+  const left = drafts[key]?.draftId ?? null;
+  rowKeyIndex.carry(
+    drafts,
+    next,
+    left === row.draftId
+      ? { left: [], arrived: null, moved: [] }
+      : {
+          left: left === null ? [] : [left],
+          arrived:
+            row.draftId === null
+              ? null
+              : { draftId: row.draftId, location: key },
+          moved: [],
+        },
+  );
+  return next;
+}
+
+function findComposerDraftKeyByDraftId(draftId: string): string | null {
+  return (
+    rowKeyIndex.find(useComposerDraftStore.getState().drafts, draftId) ?? null
+  );
+}
+
+/** The address of the row carrying `draftId`, or `null` when none does. */
+export function findComposerDraftAddressByDraftId(
+  draftId: string,
+): ChatDraftAddress | null {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  return key === null ? null : chatDraftAddressFromKey(key);
+}
+
+function normalizedNullableId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function migratedNullableId(value: string | null): string | null {
+  return value === null ? null : migratedLegacyComposerDraftId(value);
+}
+
+/**
+ * A display snapshot written before the field existed (or by a build that
+ * stored something else there) is simply unknown - the list falls back to
+ * `Chat` / `Epic` rather than rendering whatever the JSON held.
+ */
+function normalizedTitle(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function normalizedOrigin(value: unknown): "own" | "replica" | null {
+  return value === "own" || value === "replica" ? value : null;
+}
+
+function normalizedNonNegative(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+registerDraftOwnerParticipant(COMPOSER_RECORD_KEY, {
+  resetMemory: () => {
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+      readRows = new Map();
+      unchangedByRead = null;
+      refusedRestoreOutstanding = false;
+      useComposerDraftStore.setState({
+        drafts: {},
+        pendingSubmittedDraftDeletes: {},
+      });
+    });
+  },
+  rehydrate: () => {
+    void useComposerDraftStore.persist.rehydrate();
+  },
+});
+
+if (draftHome.kind === "desktop") {
+  useComposerDraftStore.subscribe((next, previous) => {
+    mirrorNewlyProjectedDrafts(
+      COMPOSER_DRAFTS_KEY,
+      previous.drafts,
+      next.drafts,
+    );
+  });
+  hydrateWhenDraftRecordServed(COMPOSER_DRAFTS_KEY, () => {
+    void useComposerDraftStore.persist.rehydrate();
+  });
+}
+
+registerExtraImageRootSource({
+  hashes: () =>
+    collectDraftAnnotationImageHashes(useComposerDraftStore.getState().drafts),
+});
+
+registerExtraImageRootSource({
+  // A held index can hide saved annotations while this window has new ones.
+  hashes: () =>
+    draftHome.kind === "desktop"
+      ? desktopCanvasAnnotationImageHashes(
+          servedDraftRecord(COMPOSER_DRAFTS_KEY),
+        )
+      : persistedCanvasAnnotationImageHashes(),
+});

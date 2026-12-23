@@ -1,0 +1,34 @@
+import { useSyncExternalStore } from "react";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createsThreads } from "@/lib/bots-in-tasks";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { startNewBot } from "./new-conversation-actions";
+
+/**
+ * The plus beside "Bots" and in the hover card's header opens a draft.
+ */
+export const addBotAction: ((taskId: string) => void) | null = startNewBot;
+
+/**
+ * Whether a bot's fresh-thread plus shows: the host that serves the bot's
+ * chat must be able to create a thread. A row with no owner host is served
+ * by the session's.
+ */
+export function botStartsThreads(
+  botHostId: string | null,
+  sessionHostId: string,
+): boolean {
+  return createsThreads(
+    readNegotiatedMethodVersion(botHostId ?? sessionHostId, "epic.createChat"),
+  );
+}
+
+/** The same, followed: the host may be reached only after the row is drawn. */
+export function useBotStartsThreads(
+  botHostId: string | null,
+  sessionHostId: string,
+): boolean {
+  return useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    botStartsThreads(botHostId, sessionHostId),
+  );
+}

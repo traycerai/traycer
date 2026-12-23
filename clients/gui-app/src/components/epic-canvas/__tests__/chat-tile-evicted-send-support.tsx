@@ -1,0 +1,872 @@
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { expect } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { isValidElement } from "react";
+import { toast } from "sonner";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatRunSettings,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
+import type { HydrateChatResponse } from "@traycer/protocol/host/epic/chat-hydration";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  installLegendListTestClock,
+  installLegendListViewportMetrics,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import { setHostHeldImageHashes } from "@/lib/composer/host-held-image-hashes";
+import { composerContentImageRootHashes } from "@/lib/composer/composer-content-image-roots";
+import {
+  subscribeSentChatMessages,
+  type SentChatMessage,
+} from "@/components/share-on-x/sent-messages";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import {
+  __getChatSessionRegistryForTests,
+  __setChatStreamClientFactoryForTests,
+} from "@/lib/registries/chat-session-registry";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ListedEvicted } from "./chat-tile-evicted-send-listed";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { TestEpicSessionWrapper } from "./test-epic-session";
+import {
+  createEpicSessionTestHarness,
+  type EpicHarnessSeed,
+} from "./test-epic-session-harness";
+import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+
+import {
+  HOST_ID,
+  SAVED_CREATOR_USER_ID,
+  TEAM_ENVIRONMENT_OWNER_ID,
+  cloudChatListTestState,
+  environmentListTestState,
+  originSignInTestState,
+  hostDirectoryTestState,
+  hydrateBoundary,
+  layoutPhaseProbe,
+} from "./chat-tile-evicted-send-mock-state";
+
+export const EPIC_ID = "epic-evicted-send";
+export const CHAT_ARTIFACT = {
+  id: "chat-1",
+  instanceId: "inst-chat-1",
+  type: "chat" as const,
+  name: "Chat 1",
+  hostId: HOST_ID,
+};
+export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
+export interface ChatSourceFixture {
+  readonly ownerUserId: string;
+  readonly starterUserId: string | null;
+}
+
+export const TEAM_CREATOR_CHAT_SOURCE: ChatSourceFixture = {
+  ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+  starterUserId: SAVED_CREATOR_USER_ID,
+};
+
+export const TEAM_ENVIRONMENT_LIST_RESPONSE = {
+  environments: [
+    {
+      environmentId: TEAM_ENVIRONMENT_OWNER_ID,
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-team-1",
+      label: "Team",
+      effectiveRole: "owner",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: "team",
+    },
+  ],
+} satisfies EnvironmentListResponseV11;
+
+const PERSONAL_ENVIRONMENT_LIST_RESPONSE = {
+  environments: [
+    {
+      environmentId: SAVED_CREATOR_USER_ID,
+      ownerKind: "user",
+      ownerId: SAVED_CREATOR_USER_ID,
+      roomId: "room-personal-1",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+} satisfies EnvironmentListResponseV11;
+
+export const PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE = {
+  environments: [
+    ...PERSONAL_ENVIRONMENT_LIST_RESPONSE.environments,
+    {
+      ...TEAM_ENVIRONMENT_LIST_RESPONSE.environments[0],
+      effectiveRole: "viewer",
+    },
+  ],
+} satisfies EnvironmentListResponseV11;
+
+export type ChatAccessFixture =
+  | {
+      readonly role: "owner";
+      readonly ownerUserId: string;
+      readonly canAct: true;
+    }
+  | {
+      readonly role: "viewer";
+      readonly ownerUserId: string;
+      readonly canAct: false;
+    };
+
+export const ADMITTED_SAVED_CREATOR_ACCESS: ChatAccessFixture = {
+  role: "owner",
+  ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+  canAct: true,
+};
+export const POOL_VIEWER_ACCESS: ChatAccessFixture = {
+  role: "viewer",
+  ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+  canAct: false,
+};
+export const HOST_VIEWER_ACCESS: ChatAccessFixture = {
+  role: "viewer",
+  ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+  canAct: false,
+};
+export const HASH = "a".repeat(64);
+export const FIRST_TEXT = "fix the login bug";
+export const SECOND_TEXT = "then update the tests";
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet",
+  permissionMode: "supervised",
+  reasoningEffort: "medium",
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+export function draftOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text }] },
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "image-1",
+              fileName: "screenshot.png",
+              b64content: null,
+              hash: HASH,
+              mimeType: "image/png",
+              size: 68,
+              byHashEligible: true,
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function textOnlyDraftOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+export function expectRetainedDraftToast(content: string): void {
+  const retained = toast
+    .getToasts()
+    .find(
+      (entry) =>
+        "title" in entry &&
+        "duration" in entry &&
+        entry.duration === Number.POSITIVE_INFINITY,
+    );
+  const title: unknown =
+    retained !== undefined && "title" in retained ? retained.title : null;
+  if (!isValidElement<{ children: unknown }>(title)) {
+    throw new Error("expected retained draft notice content");
+  }
+  expect(title.props.children).toContain(content);
+}
+
+const epicHarness = createEpicSessionTestHarness(EPIC_ID);
+
+const SEED: EpicHarnessSeed = {
+  title: "Epic Evicted Send",
+  artifactRecords: [],
+  chats: [
+    listedChatRecord({
+      chatId: CHAT_ARTIFACT.id,
+      title: CHAT_ARTIFACT.name,
+      parentChatId: null,
+      ownerUserId: SAVED_CREATOR_USER_ID,
+      originHostId: HOST_ID,
+      docResident: true,
+    }),
+  ],
+};
+
+type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
+
+interface ChatStream {
+  readonly callbacks: ChatStreamCallbacks;
+  readonly sent: ChatSubscribeClientFrame[];
+}
+
+export const streams: ChatStream[] = [];
+
+export type SnapshotMessage = Extract<
+  ChatSubscribeServerFrame,
+  { readonly kind: "snapshot" }
+>["snapshot"]["chat"]["messages"][number];
+
+/**
+ * Messages a test adds to the transcript every opened stream's snapshot
+ * carries, after the fixture's earlier message. Reset for every test.
+ */
+export const snapshotMessages: SnapshotMessage[] = [];
+
+function installChatStreams(): void {
+  __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+    const sent: ChatSubscribeClientFrame[] = [];
+    streams.push({ callbacks, sent });
+    return {
+      sendAction: (frame) => {
+        sent.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => undefined,
+    };
+  });
+}
+
+export function sendFramesOf(stream: ChatStream): SendFrame[] {
+  return stream.sent.filter(
+    (frame): frame is SendFrame => frame.kind === "send",
+  );
+}
+
+export function openStream(
+  stream: ChatStream,
+  access: ChatAccessFixture,
+  managedCommands: readonly ManagedCommand[] | undefined,
+  ownerUserId: string,
+): void {
+  openStreamInTurn(stream, access, {
+    managedCommands,
+    ownerUserId,
+    turn: "settled",
+  });
+}
+
+/** `openStream` whose snapshot says a turn is streaming, or idle. */
+export function openStreamInTurn(
+  stream: ChatStream,
+  access: ChatAccessFixture,
+  options: {
+    readonly managedCommands: readonly ManagedCommand[] | undefined;
+    readonly ownerUserId: string;
+    readonly turn: "streaming" | "settled";
+  },
+): void {
+  const { managedCommands, ownerUserId, turn } = options;
+  if (
+    access.role === "owner" &&
+    (access.ownerUserId !== ownerUserId ||
+      useAuthStore.getState().profile?.userId !== SAVED_CREATOR_USER_ID)
+  ) {
+    throw new Error("expected live access for the saved creator");
+  }
+  act(() => {
+    // A streaming turn opens after its snapshot, so the session is never
+    // idle-and-open between the two, which a hidden tile would catch up on.
+    if (turn === "settled") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
+    stream.callbacks.onSnapshot({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      snapshot: {
+        chat: {
+          id: CHAT_ARTIFACT.id,
+          parentId: null,
+          userId: ownerUserId,
+          hostId: HOST_ID,
+          title: CHAT_ARTIFACT.name,
+          createdAt: 0,
+          updatedAt: 0,
+          archivedAt: null,
+          pinnedUserProviderHandle: null,
+          isTitleEditedByUser: false,
+          settings: SETTINGS,
+          activeSessionChain: null,
+          claudePendingWakes: [],
+          messages: [
+            {
+              role: "user",
+              messageId: "message-earlier",
+              sender: { type: "user", userId: "owner-1" },
+              message: {
+                kind: "user",
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "An earlier message" }],
+                    },
+                  ],
+                },
+                browserAnnotations: [],
+              },
+              timestamp: 1,
+              sessionAnchor: null,
+            },
+            ...snapshotMessages,
+          ],
+          events: [],
+        },
+        access: {
+          role: access.role,
+          ownerUserId: access.ownerUserId,
+          canAct: access.canAct,
+        },
+        chatRole: { kind: "bot" },
+        accessVerdict: access.canAct
+          ? { kind: "allowed" }
+          : { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+        queue: { status: "idle", items: [] },
+        runStatus: turn === "streaming" ? "running" : "idle",
+        activeTurn: null,
+        ...(turn === "streaming" ? { turnInProgress: true } : {}),
+        pendingApprovals: [],
+        pendingInterviews: [],
+        pendingRequests: [],
+        worktreeBinding: {
+          entries: [
+            {
+              workspacePath: "/Users/test/project",
+              mode: "local",
+              repoIdentifier: null,
+              worktreePath: null,
+              branch: "main",
+              isPrimary: true,
+              isImported: false,
+              setupState: "not_required",
+              setupTerminalSessionId: null,
+              setupExitCode: null,
+              setupFailedAt: null,
+              createdAt: 1,
+              ownedSubmodules: [],
+            },
+          ],
+        },
+        missingWorktreePaths: [],
+        pendingFileEditApprovals: [],
+        accumulatedFileChanges: [],
+        managedCommands: [...(managedCommands ?? [])],
+        heldUpdates: [],
+        portForwards: [],
+      },
+    });
+    if (turn === "streaming") {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    }
+  });
+}
+
+/**
+ * Arms one reconnect of the host's session for the layout phase of the first
+ * commit that draws its snapshot as granting access: after that render and
+ * before its passive effects, where nothing else can run.
+ */
+export function armReconnectBetweenGrantingRenderAndEffects(): void {
+  layoutPhaseProbe.current = () => {
+    const stream = streams.at(1);
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (stream === undefined || handle === null) return;
+    const live = handle.store.getState();
+    if (
+      !live.snapshotLoaded ||
+      live.connectionStatus !== "open" ||
+      connectionChatAccessVerdict(live).kind !== "allowed"
+    )
+      return;
+    layoutPhaseProbe.current = null;
+    stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    stream.callbacks.onConnectionStatus("open", null, null, null);
+  };
+}
+
+export function reconnectBetweenRenderAndEffectsHappened(): boolean {
+  return layoutPhaseProbe.current === null;
+}
+
+export function acceptMessage(stream: ChatStream, frame: SendFrame): void {
+  act(() => {
+    stream.callbacks.onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      message: {
+        role: "user",
+        messageId: frame.messageId,
+        sender: frame.sender,
+        message: {
+          kind: "user",
+          content: frame.content,
+          browserAnnotations: frame.browserAnnotations,
+        },
+        timestamp: 5,
+        sessionAnchor: null,
+      },
+    });
+  });
+}
+
+interface Hydrate {
+  readonly params: unknown;
+  readonly resolve: (response: HydrateChatResponse) => void;
+  readonly reject: (error: HostRpcError) => void;
+}
+
+export const hydrates: Hydrate[] = [];
+const sentMessageUnsubscribers: Array<() => void> = [];
+
+export function observeSentMessages(messages: SentChatMessage[]): void {
+  sentMessageUnsubscribers.push(
+    subscribeSentChatMessages((message) => messages.push(message)),
+  );
+}
+
+function buildHydrateClient(
+  queryClient: QueryClient,
+): HostClient<HostRpcRegistry> {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-hydrate-${String(hydrates.length + 1)}`,
+    handlers: {
+      "epic.hydrateChat": (params) =>
+        new Promise<HydrateChatResponse>((resolve, reject) => {
+          hydrates.push({ params, resolve, reject });
+        }),
+    },
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) =>
+      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  return spine.createRequester(mockLocalHostEntry);
+}
+
+function chatStarterRecord(
+  ownerUserId: string,
+  starterUserId: string | null,
+): ChatRecordSummaryV17 {
+  return {
+    chatId: CHAT_ARTIFACT.id,
+    ownerUserId,
+    originHostId: HOST_ID,
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+    head: null,
+    ...(starterUserId === null ? {} : { starterUserId }),
+  };
+}
+
+const AT_REST: ChatServing = {
+  ownerHostId: HOST_ID,
+  state: "at-rest",
+  catchingUp: null,
+};
+
+export interface Mounted {
+  readonly witnessClient: FakeStreamClient;
+  readonly witness: PoolChatServingWitness;
+  readonly queryClient: QueryClient;
+}
+
+function mountEvictedTile(
+  source: ChatSourceFixture,
+  tabHostId: string,
+): Mounted {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  hydrateBoundary.client = buildHydrateClient(queryClient);
+  const witnessClient = new FakeStreamClient(true);
+  const witness = new PoolChatServingWitness();
+  witness.setStreamClient(witnessClient, null);
+  render(
+    <TestRouterProvider>
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider
+          runnerHost={
+            new MockRunnerHost({
+              signInUrl: "https://example.com",
+              authnBaseUrl: "https://auth.example.com",
+              localHost: null,
+              hosts: [],
+              workspaceFolderPickerPaths: undefined,
+              hasLocalHost: undefined,
+              traycerCli: undefined,
+            })
+          }
+        >
+          <TooltipProvider>
+            <ChatServingWitnessContext.Provider value={witness}>
+              <TestEpicSessionWrapper epicId={EPIC_ID}>
+                <ListedEvicted
+                  chatId={CHAT_ARTIFACT.id}
+                  record={chatStarterRecord(
+                    source.ownerUserId,
+                    source.starterUserId,
+                  )}
+                >
+                  <TabHostProvider hostId={tabHostId}>
+                    <PaneVisibleHost>
+                      <ChatTile
+                        node={{ ...CHAT_ARTIFACT, hostId: tabHostId }}
+                        viewTabId="tab-evicted-send"
+                        tileId="pane-evicted-send"
+                        isActive
+                      />
+                    </PaneVisibleHost>
+                  </TabHostProvider>
+                </ListedEvicted>
+              </TestEpicSessionWrapper>
+            </ChatServingWitnessContext.Provider>
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    </TestRouterProvider>,
+  );
+  return { witnessClient, witness, queryClient };
+}
+
+export function mountOnThePool(
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  return mountOnThePoolBoundTo(HOST_ID, AT_REST, access, source);
+}
+
+/**
+ * The tile's bound host is `tabHostId`: its node and its tab both carry it.
+ * `serving` is what the serving witness first says of the chat.
+ */
+export async function mountOnThePoolBoundTo(
+  tabHostId: string,
+  serving: ChatServing,
+  access: ChatAccessFixture,
+  source: ChatSourceFixture,
+): Promise<Mounted> {
+  const mounted = mountEvictedTile(source, tabHostId);
+  // A tile bound to Traycer cloud has no computer to watch: it reads the chat
+  // from the cloud without the serving witness.
+  if (tabHostId !== POOL_HOST_ID) {
+    await waitFor(() => {
+      expect(mounted.witnessClient.sessions).toHaveLength(1);
+    });
+    act(() => {
+      mounted.witnessClient.sessions[0]?.emit(
+        { kind: "serving", hasBinaryPayload: false, serving },
+        null,
+      );
+    });
+  }
+  await waitFor(() => {
+    expect(streams).toHaveLength(1);
+  });
+  openStream(
+    streams[0],
+    { ...access, ownerUserId: source.ownerUserId },
+    undefined,
+    source.ownerUserId,
+  );
+  await waitFor(() => {
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+  });
+  return mounted;
+}
+
+export function putInComposer(text: string): void {
+  act(() => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(CHAT_ADDRESS, draftOf(text), null);
+  });
+}
+
+export function stageRebind(): void {
+  const entry: WorktreeFolderIntent = {
+    kind: "import",
+    workspacePath: "/Users/test/project",
+    repoIdentifier: null,
+    isPrimary: true,
+    worktreePath: "/worktrees/consent-test",
+  };
+  useWorktreeIntentStagingStore.getState().stageIntent(
+    {
+      surface: "owner",
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      ownerKind: "chat",
+      ownerId: CHAT_ARTIFACT.id,
+    },
+    { entries: [entry] },
+  );
+}
+
+export function runningShell(): ManagedCommand {
+  return {
+    id: "shell-consent-test",
+    monitoring: false,
+    description: "watch",
+    command: "npm run dev",
+    cwd: "/Users/test/project/apps",
+    cadence: null,
+    status: { state: "running", pid: 42, startedAtMs: 1 },
+    chatId: CHAT_ARTIFACT.id,
+    relaunchOnHostRestart: false,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+}
+
+export function clickSend(): void {
+  const button = screen.getByRole("button", { name: "Send" });
+  if (!(button instanceof HTMLButtonElement)) {
+    throw new Error("expected the send button");
+  }
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+}
+
+export async function answerHydrate(index: number): Promise<void> {
+  await waitFor(() => {
+    expect(hydrates.length).toBeGreaterThan(index);
+  });
+  act(() => {
+    hydrates[index]?.resolve({ outcome: "hydrated" });
+  });
+}
+
+export async function failHydrate(index: number): Promise<void> {
+  await waitFor(() => {
+    expect(hydrates.length).toBeGreaterThan(index);
+  });
+  act(() => {
+    hydrates[index]?.reject(
+      new HostRpcError({
+        code: "CHAT_EVICTED_UNREACHABLE",
+        message: "The host could not reach the chat's cloud copy.",
+        requestId: `req-hydrate-${String(index + 1)}`,
+        method: "epic.hydrateChat",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+/** Retained-draft notices on screen: a message the composer could not take back. */
+export function retainedToasts() {
+  return toast
+    .getToasts()
+    .filter(
+      (entry) =>
+        "duration" in entry && entry.duration === Number.POSITIVE_INFINITY,
+    );
+}
+
+/**
+ * The marks of messages the host has not accepted yet: a transcript row whose
+ * header reads "<sender> - Sending" (its hidden announcement is not counted),
+ * and, in a bot's conversation, the thin bar over a bubble drawn fainter
+ * because the host does not have its message.
+ */
+export function pendingRows(): HTMLElement[] {
+  return [
+    ...screen.queryAllByText(/ - Sending$/),
+    ...screen
+      .queryAllByTestId("courier-sending-bar")
+      .filter(
+        (bar) =>
+          bar.parentElement?.querySelector(
+            "[data-courier-stamp-body].opacity-55",
+          ) !== null,
+      ),
+  ];
+}
+
+export function rowsWithText(text: string): HTMLElement[] {
+  return screen.queryAllByText(text);
+}
+
+export function imageRootHeld(): boolean {
+  return composerContentImageRootHashes().includes(HASH);
+}
+
+export function textInContent(content: JsonContent): string {
+  if (content.type === "text") return content.text ?? "";
+  return content.content?.map(textInContent).join("") ?? "";
+}
+
+export function settleEvictedSendHostTier(): void {
+  settleProcessHostRpcTierPlan(poolEntry);
+}
+
+export function resetEvictedSendFixture(): void {
+  // The person made the fixture bot in this window, so it is open, and a
+  // conversation, before its host states a kind.
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
+  installLegendListViewportMetrics();
+  installLegendListTestClock();
+  // The chat is a bot's, which draws as a conversation (the Courier skin).
+  // That view's end-aligned list does not draw a row appended after mount
+  // under jsdom's layout. These files are about the parked send's delivery,
+  // so they read it in the Detailed view, which draws the same rows. The
+  // conversation's hand-off of the parked row is read at the renderer by
+  // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
+  // `browser-tests/chat-send-courier-pending.spec.ts`.
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
+  publishEnvironmentArmScope(null, false);
+  window.localStorage.clear();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: SAVED_CREATOR_USER_ID,
+      userName: "Owner",
+      email: "owner@example.com",
+    },
+    contextMetadata: { userId: SAVED_CREATOR_USER_ID, username: "Owner" },
+  });
+  environmentListTestState.data = TEAM_ENVIRONMENT_LIST_RESPONSE;
+  originSignInTestState.userId = SAVED_CREATOR_USER_ID;
+  originSignInTestState.generation = 0;
+  originSignInTestState.listeners.clear();
+  cloudChatListTestState.data = undefined;
+  cloudChatListTestState.requestCount = 0;
+  hostDirectoryTestState.teamSandboxForCurrentChat = false;
+  useComposerDraftStore.setState({ drafts: {} });
+  useComposerRunSettingsStore.getState().resetForTests();
+  useComposerHarnessMemoryStore.getState().resetForTests();
+  useSettingsStore.setState({
+    defaultSelection: {
+      harnessId: "claude",
+      modelSlug: "claude-sonnet",
+      profileId: null,
+    },
+  });
+  resetFocusedComposerControlsForTests();
+  // The image's bytes are already on the chat's host, so its hash goes bare.
+  setHostHeldImageHashes(CHAT_ARTIFACT.id, null, [HASH]);
+  resetEvictedTilePaneVisible();
+  layoutPhaseProbe.current = null;
+  streams.length = 0;
+  snapshotMessages.length = 0;
+  hydrates.length = 0;
+  installChatStreams();
+  epicHarness.install(SEED, "editor");
+}
+
+export function teardownEvictedSendFixture(): void {
+  for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
+  cleanup();
+  publishEnvironmentArmScope(null, false);
+  toast.dismiss();
+  __setChatStreamClientFactoryForTests(null);
+  __getChatSessionRegistryForTests().disposeAll();
+  epicHarness.teardown();
+  __getOpenEpicRegistryForTests().disposeAll();
+  resetFocusedComposerControlsForTests();
+  setHostHeldImageHashes(CHAT_ARTIFACT.id, null, []);
+  hydrateBoundary.client = null;
+}

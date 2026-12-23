@@ -1,0 +1,20 @@
+export const FEEDBACK_DRAFTED_ENTRY = {
+  id: "conformance-entry-1",
+  updatedAt: 1_700_000_000_000,
+  readAt: null,
+  sourceRef: "conformance-source",
+  epicId: "epic-1",
+  chatId: "chat-1",
+  kind: "feedback.drafted",
+  severity: "needs_action",
+  outcome: null,
+  resolvedAt: null,
+  payload: {
+    kind: "feedback_draft",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    chatTitle: "Chat",
+    taskTitle: "Task",
+    blockId: "block-1",
+  },
+} as const;

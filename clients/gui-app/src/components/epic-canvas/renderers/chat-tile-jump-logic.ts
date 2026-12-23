@@ -1,0 +1,768 @@
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
+import type {
+  ChatApprovalState,
+  ChatFileEditApprovalState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { normalizedQuoteLines } from "@/components/chat/quote/append-quote-to-draft";
+import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
+import {
+  unhydratedRowCount,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import {
+  segmentBlockChildren,
+  segmentContainsBlockId,
+  type SegmentBlockNode,
+} from "@/stores/chats/segment-block-ids";
+
+/**
+ * Where a cross-tile jump LANDS, and who is able to say.
+ *
+ * Split out of `chat-tile.tsx` rather than exported from it: the tile is a
+ * component module, so anything else it exports breaks fast refresh (and the
+ * lint rule that guards it). These are pure decisions over a jump target, a
+ * window and the rendered models, which is also what makes them testable
+ * without the 100 KB tile behind them.
+ *
+ * The two questions are deliberately separate. {@link hostLocatorForJumpTarget}
+ * decides whether to ASK the host, and answering `null` there means "this
+ * client can place the row itself" - a request sent anyway is a round trip
+ * whose answer is discarded. {@link coldJumpOrdinal} decides where the row IS,
+ * and reads the host's answer only where its own reads have nothing.
+ */
+
+/**
+ * How long a parked cross-tile transcript jump waits for its target row to
+ * stream in before it is dropped. Generous enough to cover a cold tile pulling
+ * a large transcript, short enough that a stale request cannot fire minutes
+ * later and yank the reader somewhere they no longer expect.
+ *
+ * Also the bound on a chat find index read waiting for its row's ordinal: the
+ * same wait on the same host, with the same cost of waiting forever.
+ */
+export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
+
+export function messageIdForBlock(
+  messages: ReadonlyArray<ChatMessageModel>,
+  blockId: string,
+): string | null {
+  const owner = messages.find((message) =>
+    message.segments.some((segment) =>
+      segmentContainsBlockId(segment, blockId),
+    ),
+  );
+  return owner?.id ?? null;
+}
+
+/**
+ * Resolve a durable protocol message id to the row id used by the rendered
+ * transcript. User rows keep their protocol id, while assistant records are
+ * projected into turn-keyed rows (`assistant:<turnId>`) and retain the
+ * protocol id only as `persistentMessageId`. Terminal notifications point at
+ * that durable id, so an id-only lookup silently waits forever for a row that
+ * can never exist.
+ *
+ * Prefer an exact rendered id. When projection split one assistant turn into
+ * several rows, choose the trailing matching slice: completion and failure
+ * notifications describe the terminal edge of that persisted assistant
+ * record, and the completion marker is stamped on the final assistant slice
+ * in the current transcript projection.
+ *
+ * A turn folded from several records carries only its LAST record as
+ * `persistentMessageId`; an earlier one resolves through the row's
+ * `turnMessageIds`, onto the turn's first row.
+ */
+export function messageIdForTranscriptTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  messageId: string,
+): string | null {
+  const exact = messages.find((message) => message.id === messageId);
+  if (exact !== undefined) return exact.id;
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.persistentMessageId === messageId) return message.id;
+  }
+  // An earlier record of a turn folded from several: the turn renders under
+  // its last record's id, and a History or find hit names the record it
+  // matched. The turn's first row, which is where its text starts.
+  const folded = messages.find(
+    (message) => message.turnMessageIds?.includes(messageId) === true,
+  );
+  return folded?.id ?? null;
+}
+
+/**
+ * Resolves a `sent-message` transcript jump: the message holding this chat's
+ * own "Sent message" card for one A2A exchange. Matched on receiver + the
+ * VERBATIM text because those are the only identifiers the send block and the
+ * comm-event row durably share - the sender's block id never reaches the
+ * host's capture (origin refs are receiver-side). When the same text went to
+ * the same receiver more than once, the send whose start time is nearest the
+ * event's capture time wins; both clocks are the same host's.
+ */
+function sentMessageAnchor(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: {
+    readonly receiverAgentId: string;
+    readonly messageText: string;
+    readonly timestamp: number;
+  },
+): { readonly messageId: string; readonly blockId: string } | null {
+  const candidates: Array<{
+    readonly messageId: string;
+    readonly blockId: string;
+    readonly distance: number;
+  }> = [];
+  const visit = (messageId: string, node: SegmentBlockNode): void => {
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.agentMessageSend !== null &&
+      node.agentMessageSend.receiverAgentId === target.receiverAgentId &&
+      node.agentMessageSend.message === target.messageText
+    ) {
+      candidates.push({
+        messageId,
+        blockId: node.id,
+        distance: Math.abs(node.startedAt - target.timestamp),
+      });
+    }
+    for (const child of segmentBlockChildren(node)) {
+      visit(messageId, child);
+    }
+  };
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      visit(message.id, segment);
+    }
+  }
+  let best: {
+    readonly messageId: string;
+    readonly blockId: string;
+    readonly distance: number;
+  } | null = null;
+  for (const candidate of candidates) {
+    if (best === null || candidate.distance < best.distance) best = candidate;
+  }
+  return best === null
+    ? null
+    : { messageId: best.messageId, blockId: best.blockId };
+}
+
+export function sentMessageAnchorId(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: {
+    readonly receiverAgentId: string;
+    readonly messageText: string;
+    readonly timestamp: number;
+  },
+): string | null {
+  return sentMessageAnchor(messages, target)?.messageId ?? null;
+}
+
+/**
+ * Resolves a `person-reply` transcript jump: the send to the person, among the
+ * rows record `messageId` is drawn as, that holds the search's first match.
+ * Only sends the bots view draws count (completed, no error), the same ones
+ * the host indexed. The host joins their trimmed texts one per line, so the
+ * snippet is found in that same joined text and the match's offset names the
+ * send it falls in. When the snippet is not found there, the record's first
+ * such send. `null` while none of those rows is rendered.
+ */
+function personReplyAnchor(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: {
+    readonly messageId: string;
+    readonly snippet: string;
+    readonly at: number;
+  },
+): { readonly messageId: string; readonly blockId: string } | null {
+  const sends: Array<{
+    readonly messageId: string;
+    readonly blockId: string;
+    readonly text: string;
+  }> = [];
+  const visit = (rowId: string, node: SegmentBlockNode): void => {
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.agentMessageSend !== null &&
+      node.agentMessageSend.receiverAgentId === COURIER_PERSON_RECIPIENT &&
+      node.status === "completed" &&
+      node.error === null
+    ) {
+      const text = node.agentMessageSend.message.trim();
+      if (text.length > 0) {
+        sends.push({ messageId: rowId, blockId: node.id, text });
+      }
+    }
+    for (const child of segmentBlockChildren(node)) {
+      visit(rowId, child);
+    }
+  };
+  for (const message of messages) {
+    if (
+      message.id !== target.messageId &&
+      message.persistentMessageId !== target.messageId &&
+      message.turnMessageIds?.includes(target.messageId) !== true
+    ) {
+      continue;
+    }
+    for (const segment of message.segments) {
+      visit(message.id, segment);
+    }
+  }
+  if (sends.length === 0) return null;
+  const first = sends[0];
+  const found =
+    target.snippet.length === 0
+      ? -1
+      : sends
+          .map((send) => send.text)
+          .join("\n")
+          .indexOf(target.snippet);
+  let send = first;
+  if (found >= 0) {
+    const at = found + target.at;
+    let start = 0;
+    for (const candidate of sends) {
+      if (at < start + candidate.text.length) {
+        send = candidate;
+        break;
+      }
+      start += candidate.text.length + 1;
+    }
+  }
+  return { messageId: send.messageId, blockId: send.blockId };
+}
+
+/**
+ * Resolves a `receipt` transcript jump: the block id of this chat's own "Sent
+ * message" card whose `agentMessageReceipt` names the delivered message. Exact
+ * where `sentMessageAnchorId` is nearest-by-clock: the receipt is a host-minted
+ * id one delivery owns. `null` when no rendered tool segment carries it - the
+ * row is cold, or the send predates receipts.
+ */
+export function receiptAnchorBlockId(
+  messages: ReadonlyArray<ChatMessageModel>,
+  messageId: string,
+): string | null {
+  const visit = (node: SegmentBlockNode): string | null => {
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.agentMessageReceipt !== null &&
+      node.agentMessageReceipt.messageId === messageId
+    ) {
+      return node.id;
+    }
+    for (const child of segmentBlockChildren(node)) {
+      const found = visit(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      const found = visit(segment);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/** True when this block is a streaming interview, which the transcript hides. */
+export function isStreamingInterviewBlock(
+  messages: ReadonlyArray<ChatMessageModel>,
+  blockId: string,
+): boolean {
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      if (
+        segment.kind === "interview" &&
+        segment.id === blockId &&
+        segment.status === "streaming"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isComposerPendingApproval(
+  pendingApprovals: ReadonlyArray<ChatApprovalState>,
+  pendingFileEditApprovals: ReadonlyArray<ChatFileEditApprovalState>,
+  approvalId: string,
+): boolean {
+  if (
+    visibleComposerApprovals(pendingApprovals).some(
+      (approval) => approval.approvalId === approvalId,
+    )
+  ) {
+    return true;
+  }
+  return pendingFileEditApprovals.some(
+    (approval) => approval.approvalId === approvalId,
+  );
+}
+
+export type ApprovalJumpLanding =
+  | { readonly kind: "composer"; readonly approvalId: string }
+  | { readonly kind: "plan"; readonly blockId: string }
+  | { readonly kind: "hold" };
+
+/** Where an `approval` jump paints: composer queue, inline plan card, or wait. */
+export function resolveApprovalJumpLanding(input: {
+  readonly approvalId: string;
+  readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
+  readonly pendingFileEditApprovals: ReadonlyArray<ChatFileEditApprovalState>;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+}): ApprovalJumpLanding {
+  if (
+    isComposerPendingApproval(
+      input.pendingApprovals,
+      input.pendingFileEditApprovals,
+      input.approvalId,
+    )
+  ) {
+    return { kind: "composer", approvalId: input.approvalId };
+  }
+  const planBlockId = planSegmentIdForApproval(
+    input.messages,
+    input.approvalId,
+  );
+  if (planBlockId !== null) {
+    return { kind: "plan", blockId: planBlockId };
+  }
+  return { kind: "hold" };
+}
+
+/** Plan approvals are answered on the inline plan card, not the composer queue. */
+export function planSegmentIdForApproval(
+  messages: ReadonlyArray<ChatMessageModel>,
+  approvalId: string,
+): string | null {
+  for (const message of messages) {
+    for (const segment of message.segments) {
+      if (segment.kind === "plan" && segment.approvalId === approvalId) {
+        return segment.id;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The block a jump LANDS ON, for the kinds that name a card rather than a
+ * row: a `block` target names it outright, a `receipt` target resolves it via
+ * {@link receiptAnchorBlockId}, and a `sent-message` or `person-reply` target
+ * resolves it via the send tool's own id. `null` for every row-landing kind,
+ * and for a receipt/send no rendered segment carries yet.
+ */
+export function landingBlockIdForJumpTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  target: ChatTranscriptJumpTarget,
+): string | null {
+  if (target.kind === "block") return target.blockId;
+  if (target.kind === "receipt") {
+    return receiptAnchorBlockId(messages, target.messageId);
+  }
+  if (target.kind === "sent-message") {
+    return sentMessageAnchor(messages, target)?.blockId ?? null;
+  }
+  if (target.kind === "person-reply") {
+    return personReplyAnchor(messages, target)?.blockId ?? null;
+  }
+  return null;
+}
+
+/**
+ * The ordinal a cold jump target sits at. `null` means "nothing to ask for":
+ * the legacy line, or a host-locatable target whose answer has not landed.
+ *
+ * Module scope rather than a closure over `hostLocatedOrdinal`, which is why
+ * that value is a parameter. A function declared in the render body is a new
+ * identity every render, so the effect that calls it would have to carry it as
+ * a dependency and would re-run on every frame - on the hot path this is
+ * deliberately not on.
+ */
+export function coldJumpOrdinal(
+  transcriptWindow: TranscriptWindow | null,
+  target: ChatTranscriptJumpTarget,
+  hostLocatedOrdinal: number | null,
+): number | null {
+  if (transcriptWindow === null) return null;
+  switch (target.kind) {
+    // The two whose row id needs rendered models, which a cold row has none of.
+    case "block":
+    case "sent-message":
+    case "receipt":
+      return hostLocatedOrdinal;
+    // A message id is a row id for a USER record only. An assistant record is
+    // projected into turn-keyed rows and keeps its durable id off the skeleton
+    // entirely, so the skeleton read misses and the host is the only answer -
+    // and it is asked only when this read has already missed, so the fallback
+    // costs a cold user row nothing.
+    case "message":
+    case "person-reply":
+      return (
+        skeletonOrdinalOf(transcriptWindow, target.messageId) ??
+        hostLocatedOrdinal
+      );
+    case "event":
+      return skeletonOrdinalOf(
+        transcriptWindow,
+        chatTranscriptEventRowId(target.eventId),
+      );
+    // Ordinal 0 of the WHOLE transcript. The skeleton is whole-chat, so its
+    // first entry names the real first row rather than the top of the
+    // hydrated tail.
+    case "first-message":
+      return transcriptWindow.skeleton[0] === undefined ? null : 0;
+    case "end":
+      return null;
+    case "approval":
+      // Composer-pending tool/file-edit approvals never reach here with a
+      // host answer: `hostLocatorForJumpTarget` returns null for those.
+      // A cold inline plan card is the same deadlock as a cold block — the
+      // host names the ordinal, the planner hydrates it.
+      return hostLocatedOrdinal;
+  }
+}
+
+/**
+ * The ordinal the skeleton places `rowId` at, or `null` when no skeleton entry
+ * names it. A user or steer row's id is its message id; an assistant record's
+ * row ids are turn-keyed.
+ */
+export function skeletonOrdinalOf(
+  transcriptWindow: TranscriptWindow,
+  rowId: string,
+): number | null {
+  const ordinal = transcriptWindow.skeleton.findIndex(
+    (entry) => entry !== undefined && entry.rowId === rowId,
+  );
+  return ordinal < 0 ? null : ordinal;
+}
+
+/**
+ * The locator to ask the host for, or `null` when this client can place the row
+ * itself.
+ *
+ * The gate is "every read this client has has already missed", never "this kind
+ * usually needs the host" - a request sent while the answer is derivable is a
+ * round trip whose result is discarded, and on the windowed line that is the
+ * common case for two of the three kinds.
+ *
+ * Scoped to the windowed line: with `transcriptWindow === null` the client
+ * holds the whole transcript, so an unmatched anchor genuinely is absent and
+ * there is nothing for the host to find that the client has not already looked
+ * at.
+ *
+ * A composer-pending interview is already on screen, so a `block` target
+ * matching `pendingInterviewBlockId` must not spend a locate-row RPC.
+ *
+ * Module scope for the same reason {@link coldJumpOrdinal} is, and so the
+ * decision can be tested without the tile.
+ */
+function hostLocatorForApprovalTarget(input: {
+  readonly approvalId: string;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
+  readonly pendingFileEditApprovals: ReadonlyArray<ChatFileEditApprovalState>;
+}): TranscriptRowLocator | null {
+  if (
+    isComposerPendingApproval(
+      input.pendingApprovals,
+      input.pendingFileEditApprovals,
+      input.approvalId,
+    ) ||
+    planSegmentIdForApproval(input.messages, input.approvalId) !== null
+  ) {
+    return null;
+  }
+  return { kind: "approval", approvalId: input.approvalId };
+}
+
+export function hostLocatorForJumpTarget(input: {
+  readonly target: ChatTranscriptJumpTarget;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly pendingInterviewBlockId: string | null;
+  readonly pendingApprovals?: ReadonlyArray<ChatApprovalState>;
+  readonly pendingFileEditApprovals?: ReadonlyArray<ChatFileEditApprovalState>;
+}): TranscriptRowLocator | null {
+  const { messages, pendingInterviewBlockId, target, transcriptWindow } = input;
+  if (transcriptWindow === null) return null;
+  if (target.kind === "block") {
+    return hostLocatorForBlockTarget(
+      messages,
+      pendingInterviewBlockId,
+      target.blockId,
+    );
+  }
+  if (target.kind === "sent-message") {
+    return sentMessageAnchorId(messages, target) === null
+      ? {
+          kind: "sent-message",
+          receiverAgentId: target.receiverAgentId,
+          messageText: target.messageText,
+          timestamp: target.timestamp,
+        }
+      : null;
+  }
+  if (target.kind === "receipt") {
+    return receiptAnchorBlockId(messages, target.messageId) === null
+      ? { kind: "receipt", messageId: target.messageId }
+      : null;
+  }
+  // The host locates the record; its rows then render, and the send among
+  // them resolves here.
+  if (target.kind === "person-reply") {
+    return personReplyAnchor(messages, target) === null
+      ? { kind: "message", messageId: target.messageId }
+      : null;
+  }
+  if (target.kind === "approval") {
+    return hostLocatorForApprovalTarget({
+      approvalId: target.approvalId,
+      messages,
+      pendingApprovals: input.pendingApprovals ?? [],
+      pendingFileEditApprovals: input.pendingFileEditApprovals ?? [],
+    });
+  }
+  if (target.kind === "message") {
+    return hostLocatorForMessageTarget(
+      transcriptWindow,
+      messages,
+      target.messageId,
+    );
+  }
+  return null;
+}
+
+function hostLocatorForBlockTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  pendingInterviewBlockId: string | null,
+  blockId: string,
+): TranscriptRowLocator | null {
+  if (
+    pendingInterviewBlockId === blockId ||
+    isStreamingInterviewBlock(messages, blockId)
+  ) {
+    return null;
+  }
+  return messageIdForBlock(messages, blockId) === null
+    ? { kind: "block", blockId }
+    : null;
+}
+
+function hostLocatorForMessageTarget(
+  transcriptWindow: TranscriptWindow,
+  messages: ReadonlyArray<ChatMessageModel>,
+  messageId: string,
+): TranscriptRowLocator | null {
+  // BOTH client reads have to miss before the host is worth asking, and they
+  // miss for different reasons. The skeleton read covers a cold USER row,
+  // whose row id IS its message id - the common case, and one no round trip
+  // should be spent on. The rendered read covers a HYDRATED assistant row,
+  // which carries the durable id as `persistentMessageId`. What is left over
+  // is exactly the case the host exists for here: an assistant record whose
+  // turn-keyed rows are cold.
+  const placeable =
+    skeletonOrdinalOf(transcriptWindow, messageId) !== null ||
+    messageIdForTranscriptTarget(messages, messageId) !== null;
+  return placeable ? null : { kind: "message", messageId };
+}
+
+/**
+ * The message a reply's quote answers: a bot's bubble by its send's block id,
+ * a person's message by its id, or, for a reply sent before replies named
+ * their message, the bot's send to the person found again by its text among
+ * the sends at or before the reply.
+ */
+export type ReplyQuoteTarget =
+  | { readonly kind: "block"; readonly blockId: string }
+  | { readonly kind: "message"; readonly messageId: string }
+  | {
+      readonly kind: "sent-text";
+      readonly receiverAgentId: string;
+      readonly messageText: string;
+      readonly repliedAt: number;
+    };
+
+/** One walk over a chat's rows, which every reply quote in it reads. */
+export interface ReplyQuoteIndex {
+  /** Every row of the chat is held: a miss means the message is gone. */
+  readonly complete: boolean;
+  readonly blockIds: ReadonlySet<string>;
+  /** Row ids, the durable ids assistant rows keep, and the skeleton's rows. */
+  readonly messageIds: ReadonlySet<string>;
+  readonly sends: ReadonlyArray<{
+    readonly blockId: string;
+    readonly receiverAgentId: string;
+    readonly message: string;
+    readonly startedAt: number;
+  }>;
+  /**
+   * Who wrote each person's message the rows hold, by its row id: another
+   * person's name, `""` for one the chat cannot name, or `null` for the
+   * viewer's own.
+   */
+  readonly personAuthors: ReadonlyMap<string, string | null>;
+  /**
+   * Who settled the request each person's answer the rows hold answers, by
+   * the answer's row id; `null` while the rows do not hold the request.
+   */
+  readonly answeredBy: ReadonlyMap<string, ChatRequestSettlement["by"] | null>;
+}
+
+/**
+ * Whether every row of the chat is held: the legacy line, or a window with no
+ * row left unhydrated. Elsewhere a miss may be a row not loaded yet, which
+ * the jump asks the host for (`hostLocatorForJumpTarget`).
+ */
+function replyQuoteRowsComplete(
+  transcriptWindow: TranscriptWindow | null,
+): boolean {
+  return (
+    transcriptWindow === null || unhydratedRowCount(transcriptWindow) === 0
+  );
+}
+
+/**
+ * Who wrote a person's row: `null` for the viewer's own, which names no
+ * sender, else the sender's label, `""` where that label is only the member
+ * id the chat could not put a name to.
+ */
+function personAuthorOf(message: ChatMessageModel): string | null {
+  const userId = message.senderUserId;
+  if (userId === undefined) return null;
+  const label = message.senderLabel?.trim() ?? "";
+  return label === userId ? "" : label;
+}
+
+export function buildReplyQuoteIndex(
+  messages: ReadonlyArray<ChatMessageModel>,
+  transcriptWindow: TranscriptWindow | null,
+): ReplyQuoteIndex {
+  const blockIds = new Set<string>();
+  const messageIds = new Set<string>();
+  const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
+  const personAuthors = new Map<string, string | null>();
+  const requestOfAnswer = new Map<string, string>();
+  const settledBy = new Map<string, ChatRequestSettlement["by"]>();
+  const visit = (node: SegmentBlockNode): void => {
+    blockIds.add(node.id);
+    // Only a send that reached its receiver is a message there: a refused
+    // one is drawn nowhere a quote could have been made from.
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.status === "completed" &&
+      node.error === null
+    ) {
+      const send = node.agentMessageSend;
+      if (send !== null) {
+        sends.push({
+          blockId: node.id,
+          receiverAgentId: send.receiverAgentId,
+          message: send.message,
+          startedAt: node.startedAt,
+        });
+      }
+    }
+    for (const child of segmentBlockChildren(node)) visit(child);
+  };
+  for (const message of messages) {
+    messageIds.add(message.id);
+    if (message.role === "user" && message.agentSenderInfo === null) {
+      personAuthors.set(message.id, personAuthorOf(message));
+    }
+    if (message.persistentMessageId !== null) {
+      messageIds.add(message.persistentMessageId);
+    }
+    for (const id of message.turnMessageIds ?? []) messageIds.add(id);
+    const requestId = requestIdOfAnswerMessage(message.id);
+    if (message.role === "user" && requestId !== null) {
+      requestOfAnswer.set(message.id, requestId);
+    }
+    for (const segment of message.segments) {
+      visit(segment);
+      const stamp = requestStampOf(segment);
+      if (stamp !== null && stamp.settlement !== null) {
+        settledBy.set(stamp.requestId, stamp.settlement.by);
+      }
+    }
+  }
+  for (const entry of transcriptWindow?.skeleton ?? []) {
+    if (entry !== undefined) messageIds.add(entry.rowId);
+  }
+  return {
+    complete: replyQuoteRowsComplete(transcriptWindow),
+    blockIds,
+    messageIds,
+    sends,
+    personAuthors,
+    answeredBy: new Map(
+      [...requestOfAnswer].map(([messageId, requestId]) => [
+        messageId,
+        settledBy.get(requestId) ?? null,
+      ]),
+    ),
+  };
+}
+
+/**
+ * The id a press on a reply's quote lands on, a block id or a message id as
+ * the target names, or `null` where the quote is only text. A message named
+ * by id is jumped to unless every row is held and none is it. A message named
+ * by text is the latest send at or before the reply among the rows held whose
+ * text, as a quote holds it, is the quote's, so a later send of the same text
+ * is never the one; while it is not among them the quote stays text.
+ */
+export function replyQuoteLandingId(
+  target: ReplyQuoteTarget,
+  index: ReplyQuoteIndex,
+): string | null {
+  switch (target.kind) {
+    case "block":
+      return !index.complete || index.blockIds.has(target.blockId)
+        ? target.blockId
+        : null;
+    case "message":
+      return !index.complete || index.messageIds.has(target.messageId)
+        ? target.messageId
+        : null;
+    case "sent-text": {
+      // Both sides as a quote holds its lines: a quote drops each line's
+      // trailing whitespace and the trailing blank lines.
+      const quoted = quotedText(target.messageText);
+      let best: ReplyQuoteIndex["sends"][number] | null = null;
+      for (const send of index.sends) {
+        if (
+          send.receiverAgentId === target.receiverAgentId &&
+          send.startedAt <= target.repliedAt &&
+          (best === null || send.startedAt > best.startedAt) &&
+          quotedText(send.message) === quoted
+        ) {
+          best = send;
+        }
+      }
+      return best?.blockId ?? null;
+    }
+  }
+}
+
+function quotedText(text: string): string {
+  return normalizedQuoteLines(text).join("\n");
+}

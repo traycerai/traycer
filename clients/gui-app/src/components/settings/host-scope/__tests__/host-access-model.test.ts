@@ -1,0 +1,210 @@
+import { describe, expect, it } from "vitest";
+import type { UndoOutcome } from "@traycer-clients/shared/environment/environment-review";
+import type {
+  EnvironmentNotice,
+  EnvironmentStatusResponse,
+} from "@traycer/protocol/host/environment-schemas";
+import {
+  noticeText,
+  SETUP_STEPS,
+  setupView,
+  teamOwnedText,
+  undoRefusalText,
+} from "@/components/settings/host-scope/host-access-model";
+
+type Setup = EnvironmentStatusResponse["setup"];
+
+function setup(stage: string, state: string): Setup {
+  return { stage, state };
+}
+
+function notice(overrides: Partial<EnvironmentNotice>): EnvironmentNotice {
+  return {
+    noticeId: "notice-1",
+    kind: "variable",
+    key: "LOG_LEVEL",
+    os: "any",
+    source: "offline",
+    from: { kind: "host", hostId: "host-a", hostLabel: "dev-box" },
+    writtenAt: 1,
+    undoAvailable: true,
+    ...overrides,
+  };
+}
+
+describe("the fixed copy", () => {
+  it("names the setup steps in order", () => {
+    expect(SETUP_STEPS).toEqual([
+      { stage: "registering", label: "Registering this host" },
+      {
+        stage: "moving_settings",
+        label: "Moving this host's settings to Personal",
+      },
+      { stage: "applying", label: "Applying your settings" },
+    ]);
+  });
+
+  it("words the team line", () => {
+    expect(teamOwnedText("Acme")).toBe("These settings belong to Acme.");
+  });
+});
+
+describe("setupView", () => {
+  it("is nothing without a setup record", () => {
+    expect(setupView(null)).toBeNull();
+  });
+
+  it("does not show an awaiting consent move as unfinished setup", () => {
+    expect(setupView(setup("moving_settings", "awaiting_consent"))).toBeNull();
+  });
+
+  it("is nothing once the setup is done, by state or by stage", () => {
+    expect(setupView(setup("applying", "done"))).toBeNull();
+    expect(setupView(setup("done", "running"))).toBeNull();
+    expect(setupView(setup("done", "done"))).toBeNull();
+    // A stage that is done wins over a failure recorded beside it.
+    expect(setupView(setup("done", "failed"))).toBeNull();
+  });
+
+  const running: ReadonlyArray<[stage: string, stepIndex: number]> = [
+    ["registering", 0],
+    ["moving_settings", 1],
+    ["applying", 2],
+  ];
+  it.each(running)("%s running names step index %i", (stage, stepIndex) => {
+    expect(setupView(setup(stage, "running"))).toEqual({
+      kind: "running",
+      stepIndex,
+    });
+  });
+
+  const stopped: ReadonlyArray<
+    [stage: string, state: string, stepIndex: number, text: string]
+  > = [
+    ["registering", "stalled", 0, "Setup stopped while registering this host."],
+    ["registering", "failed", 0, "Setup stopped while registering this host."],
+    [
+      "moving_settings",
+      "stalled",
+      1,
+      "Setup stopped while moving this host's settings to Personal.",
+    ],
+    ["applying", "stalled", 2, "Setup stopped while applying your settings."],
+    ["applying", "failed", 2, "Setup stopped while applying your settings."],
+  ];
+  it.each(stopped)(
+    "%s %s reads as stopped at step index %i",
+    (stage, state, stepIndex, text) => {
+      expect(setupView(setup(stage, state))).toEqual({
+        kind: "stopped",
+        stepIndex,
+        text,
+      });
+    },
+  );
+
+  it("gives a failed move its own sentence", () => {
+    expect(setupView(setup("moving_settings", "failed"))).toEqual({
+      kind: "stopped",
+      stepIndex: 1,
+      text: "Moving this host's settings to Personal failed.",
+    });
+  });
+
+  it("reads a stage newer than this desktop as running with no step named", () => {
+    expect(setupView(setup("provisioning", "running"))).toEqual({
+      kind: "running",
+      stepIndex: -1,
+    });
+  });
+
+  it("stops without naming a step for an unknown stage that stalled or failed", () => {
+    expect(setupView(setup("provisioning", "stalled"))).toEqual({
+      kind: "stopped",
+      stepIndex: -1,
+      text: "Setup stopped.",
+    });
+    expect(setupView(setup("provisioning", "failed"))).toEqual({
+      kind: "stopped",
+      stepIndex: -1,
+      text: "Setup stopped.",
+    });
+  });
+
+  it("reads a state newer than this desktop as running at its known step", () => {
+    expect(setupView(setup("applying", "queued"))).toEqual({
+      kind: "running",
+      stepIndex: 2,
+    });
+  });
+});
+
+describe("noticeText", () => {
+  it("names the dashboard", () => {
+    expect(
+      noticeText(notice({ key: "DATABASE_URL", from: { kind: "dashboard" } })),
+    ).toBe("DATABASE_URL now applies everywhere.");
+  });
+
+  it("names the host that made the change by its label", () => {
+    expect(
+      noticeText(
+        notice({
+          key: "DATABASE_URL",
+          from: { kind: "host", hostId: "host-a", hostLabel: "dev-box" },
+        }),
+      ),
+    ).toBe("DATABASE_URL from dev-box now applies everywhere.");
+  });
+
+  it("says another host when the host has no label", () => {
+    expect(
+      noticeText(
+        notice({
+          key: "DATABASE_URL",
+          from: { kind: "host", hostId: "host-a", hostLabel: null },
+        }),
+      ),
+    ).toBe("DATABASE_URL from another host now applies everywhere.");
+  });
+
+  it("labels a provider's variable by the variable and a singleton by its page", () => {
+    expect(
+      noticeText(
+        notice({
+          kind: "env_override",
+          key: "claude-code:ANTHROPIC_API_KEY",
+        }),
+      ),
+    ).toBe("ANTHROPIC_API_KEY from dev-box now applies everywhere.");
+    expect(noticeText(notice({ kind: "shell", key: "shell" }))).toBe(
+      "The shell from dev-box now applies everywhere.",
+    );
+  });
+});
+
+describe("undoRefusalText", () => {
+  const saved: UndoOutcome = { outcome: "saved", revision: 3 };
+  const stale: UndoOutcome = {
+    outcome: "stale",
+    currentRevision: 4,
+    changedBy: { kind: "dashboard" },
+  };
+  const needsGrant: UndoOutcome = { outcome: "needs_grant" };
+
+  it("says nothing for an undo that went through", () => {
+    expect(undoRefusalText(saved, "LOG_LEVEL")).toBeNull();
+  });
+
+  it("says the value was changed again since", () => {
+    expect(undoRefusalText(stale, "LOG_LEVEL")).toBe(
+      "Couldn't undo: LOG_LEVEL was changed again since.",
+    );
+  });
+
+  it("says the undo needs the person's confirmation", () => {
+    expect(undoRefusalText(needsGrant, "LOG_LEVEL")).toBe(
+      "Couldn't undo: it needs your confirmation. Sign in again and retry.",
+    );
+  });
+});

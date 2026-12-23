@@ -1,0 +1,564 @@
+import {
+  createContext,
+  createElement,
+  use,
+  useCallback,
+  useMemo,
+  useReducer,
+  type ReactNode,
+} from "react";
+import type { EpicTreeIndex } from "@/lib/epic-selectors";
+import {
+  sortNodeIdsWithClock,
+  type NodeComparator,
+  type NodeSortClock,
+} from "@/lib/epic-sort";
+import { withMemberToggled } from "@/lib/immutable-set";
+
+export type SidebarBulkSelectionPanelId = "artifacts";
+
+export type SidebarTreeFilterFn = (type: string | null | undefined) => boolean;
+
+interface SidebarBulkSelectionProviderProps {
+  readonly panelId: SidebarBulkSelectionPanelId;
+  readonly children: ReactNode;
+}
+
+interface SidebarBulkSelectionState {
+  readonly selectionMode: boolean;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly selectableIds: readonly string[];
+  readonly pendingDeleteIds: readonly string[] | null;
+  readonly deletePending: boolean;
+}
+
+type SidebarBulkSelectionAction =
+  | { readonly type: "enter" }
+  | { readonly type: "cancel" }
+  | { readonly type: "toggle"; readonly id: string }
+  | { readonly type: "selectAll" }
+  | { readonly type: "deselectAll" }
+  | { readonly type: "setSelectable"; readonly ids: readonly string[] }
+  | { readonly type: "requestDelete"; readonly ids: readonly string[] }
+  | { readonly type: "closeDelete" }
+  | { readonly type: "setDeletePending"; readonly pending: boolean }
+  | { readonly type: "clearSelected"; readonly ids: readonly string[] }
+  | { readonly type: "reset" };
+
+export interface SidebarBulkSelectionValue {
+  readonly panelId: SidebarBulkSelectionPanelId;
+  readonly selectionMode: boolean;
+  readonly selectedIds: ReadonlySet<string>;
+  readonly selectableIds: readonly string[];
+  readonly selectedVisibleIds: readonly string[];
+  readonly selectedCount: number;
+  readonly canSelect: boolean;
+  readonly allVisibleSelected: boolean;
+  readonly pendingDeleteIds: readonly string[] | null;
+  readonly deletePending: boolean;
+  readonly enterSelectionMode: () => void;
+  readonly cancelSelection: () => void;
+  readonly toggleSelection: (id: string) => void;
+  readonly selectAllVisible: () => void;
+  readonly deselectAllVisible: () => void;
+  readonly setSelectableIds: (ids: readonly string[]) => void;
+  readonly requestDeleteSelected: () => void;
+  readonly closeDeleteDialog: () => void;
+  readonly setDeletePending: (pending: boolean) => void;
+  readonly clearSelectedIds: (ids: readonly string[]) => void;
+  readonly resetSelection: () => void;
+}
+
+const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set();
+const EMPTY_SELECTABLE_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_TREE_IDS: readonly string[] = Object.freeze([]);
+
+const INITIAL_SELECTION_STATE: SidebarBulkSelectionState = {
+  selectionMode: false,
+  selectedIds: EMPTY_SELECTED_IDS,
+  selectableIds: EMPTY_SELECTABLE_IDS,
+  pendingDeleteIds: null,
+  deletePending: false,
+};
+
+const SidebarBulkSelectionContext =
+  createContext<SidebarBulkSelectionValue | null>(null);
+
+export function isSidebarBulkSelectionPanelId(
+  panelId: string,
+): panelId is SidebarBulkSelectionPanelId {
+  return panelId === "artifacts";
+}
+
+export function SidebarBulkSelectionProvider(
+  props: SidebarBulkSelectionProviderProps,
+): ReactNode {
+  const [state, dispatch] = useReducer(
+    sidebarBulkSelectionReducer,
+    INITIAL_SELECTION_STATE,
+  );
+
+  const selectedVisibleIds = useMemo(
+    () =>
+      state.selectableIds.reduce<string[]>((ids, id) => {
+        if (state.selectedIds.has(id)) ids.push(id);
+        return ids;
+      }, []),
+    [state.selectableIds, state.selectedIds],
+  );
+
+  const enterSelectionMode = useCallback(() => {
+    dispatch({ type: "enter" });
+  }, []);
+
+  const cancelSelection = useCallback(() => {
+    dispatch({ type: "cancel" });
+  }, []);
+
+  const toggleSelection = useCallback((id: string) => {
+    dispatch({ type: "toggle", id });
+  }, []);
+
+  const selectAllVisible = useCallback(() => {
+    dispatch({ type: "selectAll" });
+  }, []);
+
+  const deselectAllVisible = useCallback(() => {
+    dispatch({ type: "deselectAll" });
+  }, []);
+
+  const setSelectableIds = useCallback((ids: readonly string[]) => {
+    dispatch({ type: "setSelectable", ids });
+  }, []);
+
+  const requestDeleteSelected = useCallback(() => {
+    dispatch({ type: "requestDelete", ids: selectedVisibleIds });
+  }, [selectedVisibleIds]);
+
+  const closeDeleteDialog = useCallback(() => {
+    dispatch({ type: "closeDelete" });
+  }, []);
+
+  const setDeletePending = useCallback((pending: boolean) => {
+    dispatch({ type: "setDeletePending", pending });
+  }, []);
+
+  const clearSelectedIds = useCallback((ids: readonly string[]) => {
+    dispatch({ type: "clearSelected", ids });
+  }, []);
+
+  const resetSelection = useCallback(() => {
+    dispatch({ type: "reset" });
+  }, []);
+
+  const value = useMemo<SidebarBulkSelectionValue>(
+    () => ({
+      panelId: props.panelId,
+      selectionMode: state.selectionMode,
+      selectedIds: state.selectedIds,
+      selectableIds: state.selectableIds,
+      selectedVisibleIds,
+      selectedCount: selectedVisibleIds.length,
+      canSelect: state.selectableIds.length > 0,
+      allVisibleSelected:
+        state.selectableIds.length > 0 &&
+        selectedVisibleIds.length === state.selectableIds.length,
+      pendingDeleteIds: state.pendingDeleteIds,
+      deletePending: state.deletePending,
+      enterSelectionMode,
+      cancelSelection,
+      toggleSelection,
+      selectAllVisible,
+      deselectAllVisible,
+      setSelectableIds,
+      requestDeleteSelected,
+      closeDeleteDialog,
+      setDeletePending,
+      clearSelectedIds,
+      resetSelection,
+    }),
+    [
+      props.panelId,
+      state.selectionMode,
+      state.selectedIds,
+      state.selectableIds,
+      selectedVisibleIds,
+      state.pendingDeleteIds,
+      state.deletePending,
+      enterSelectionMode,
+      cancelSelection,
+      toggleSelection,
+      selectAllVisible,
+      deselectAllVisible,
+      setSelectableIds,
+      requestDeleteSelected,
+      closeDeleteDialog,
+      setDeletePending,
+      clearSelectedIds,
+      resetSelection,
+    ],
+  );
+
+  return createElement(
+    SidebarBulkSelectionContext.Provider,
+    { value },
+    props.children,
+  );
+}
+
+export function useSidebarBulkSelection(): SidebarBulkSelectionValue {
+  const context = use(SidebarBulkSelectionContext);
+  if (context === null) {
+    throw new Error(
+      "useSidebarBulkSelection must be used inside SidebarBulkSelectionProvider",
+    );
+  }
+  return context;
+}
+
+export function useMaybeSidebarBulkSelection(): SidebarBulkSelectionValue | null {
+  return use(SidebarBulkSelectionContext);
+}
+
+export function collectVisibleSidebarTreeIds(args: {
+  readonly rootIds: readonly string[];
+  readonly expandedIds: ReadonlySet<string>;
+  readonly tree: EpicTreeIndex;
+  /** Node types this tree is made of. Anything else prunes its whole subtree. */
+  readonly treeFilter: SidebarTreeFilterFn;
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly comparator: NodeComparator | null;
+  /**
+   * The per-node clock the panel sorts by in place of `updatedAt` (see
+   * `NodeSortClock`), applied at every child level so this walk lists nested
+   * siblings in the order the rendered panel shows them. `null` for a caller
+   * with no such clock.
+   */
+  readonly clock: NodeSortClock | null;
+}): readonly string[] {
+  const results: string[] = [];
+  const visit = (nodeId: string): void => {
+    if (!Object.hasOwn(args.tree.nodeById, nodeId)) return;
+    const node = args.tree.nodeById[nodeId];
+    if (!args.treeFilter(node.type)) return;
+    if (args.visibleIds !== null && !args.visibleIds.has(nodeId)) return;
+    results.push(nodeId);
+    if (!args.expandedIds.has(nodeId)) return;
+    const childIds = args.tree.childrenByParent[nodeId] ?? EMPTY_TREE_IDS;
+    const visibleChildIds = childIds.reduce<string[]>((ids, childId) => {
+      if (!Object.hasOwn(args.tree.nodeById, childId)) return ids;
+      if (!args.treeFilter(args.tree.nodeById[childId].type)) return ids;
+      if (args.visibleIds !== null && !args.visibleIds.has(childId)) {
+        return ids;
+      }
+      ids.push(childId);
+      return ids;
+    }, []);
+    sortNodeIdsWithClock(
+      visibleChildIds,
+      args.tree.nodeById,
+      args.comparator,
+      args.clock,
+    ).forEach(visit);
+  };
+  args.rootIds.forEach(visit);
+  return results;
+}
+
+export function rootmostSelectedSidebarIds(args: {
+  readonly ids: readonly string[];
+  readonly tree: EpicTreeIndex;
+}): readonly string[] {
+  const selectedIds = new Set(args.ids);
+  return args.ids.filter(
+    (id) => !hasSelectedAncestor(id, selectedIds, args.tree),
+  );
+}
+
+/**
+ * The rows a confirmed bulk delete dispatches, deepest agents first.
+ *
+ * An artifact's delete cascades to its subtree, so a selected descendant of a
+ * selected artifact is dropped: deleting it too would be a second delete of a
+ * row the first already removes. An agent's delete removes only that record -
+ * its nested agents survive and move to the top level - so every selected
+ * agent is its own delete, whatever else is selected above it.
+ */
+export function sidebarBulkDeleteIds(args: {
+  readonly ids: readonly string[];
+  readonly tree: EpicTreeIndex;
+  readonly isAgentId: (id: string) => boolean;
+}): readonly string[] {
+  const agentIds = args.ids.filter((id) => args.isAgentId(id));
+  const artifactIds = rootmostSelectedSidebarIds({
+    ids: args.ids.filter((id) => !args.isAgentId(id)),
+    tree: args.tree,
+  });
+  const depthOf = (id: string): number => {
+    let depth = 0;
+    let parentId = Object.hasOwn(args.tree.nodeById, id)
+      ? args.tree.nodeById[id].parentId
+      : null;
+    while (parentId !== null && Object.hasOwn(args.tree.nodeById, parentId)) {
+      depth += 1;
+      parentId = args.tree.nodeById[parentId].parentId;
+    }
+    return depth;
+  };
+  const deepestFirst = agentIds
+    .map((id, index) => ({ id, index, depth: depthOf(id) }))
+    .sort((a, b) => b.depth - a.depth || a.index - b.index)
+    .map((entry) => entry.id);
+  return [...deepestFirst, ...artifactIds];
+}
+
+/**
+ * Of `ids`, each beneath `rootId` when it was captured, the ones `tree` still
+ * places beneath it: `rootId` itself, and every row that is present with an
+ * ancestor chain passing `rootId`. A row missing from the tree, or beneath a
+ * missing row, is not counted - archived records stay in the tree, so a
+ * missing row was deleted, not hidden by the root's archive.
+ */
+export function sidebarIdsStillWithinRoot(args: {
+  readonly ids: readonly string[];
+  readonly rootId: string;
+  readonly tree: EpicTreeIndex;
+}): readonly string[] {
+  return args.ids.filter((id) => {
+    let currentId: string | null = id;
+    while (currentId !== null) {
+      if (currentId === args.rootId) return true;
+      if (!Object.hasOwn(args.tree.nodeById, currentId)) return false;
+      currentId = args.tree.nodeById[currentId].parentId;
+    }
+    return false;
+  });
+}
+
+export function sidebarIdsWithinRoots(args: {
+  readonly ids: readonly string[];
+  readonly rootIds: readonly string[];
+  readonly tree: EpicTreeIndex;
+}): readonly string[] {
+  if (args.rootIds.length === 0) return [];
+  const rootIds = new Set(args.rootIds);
+  return args.ids.filter((id) => {
+    let currentId: string | null = id;
+    while (currentId !== null) {
+      if (rootIds.has(currentId)) return true;
+      if (!Object.hasOwn(args.tree.nodeById, currentId)) return false;
+      currentId = args.tree.nodeById[currentId].parentId;
+    }
+    return false;
+  });
+}
+
+function sidebarBulkSelectionReducer(
+  state: SidebarBulkSelectionState,
+  action: SidebarBulkSelectionAction,
+): SidebarBulkSelectionState {
+  if (action.type === "setSelectable") {
+    return setSelectableSidebarIds(state, action.ids);
+  }
+  switch (action.type) {
+    case "enter":
+      return enterSidebarBulkSelection(state);
+    case "cancel":
+      return {
+        ...state,
+        selectionMode: false,
+        selectedIds: new Set(),
+        pendingDeleteIds: null,
+      };
+    case "toggle": {
+      if (!state.selectableIds.includes(action.id)) return state;
+      const nextSelectedIds = withMemberToggled(state.selectedIds, action.id);
+      return {
+        ...state,
+        selectionMode: true,
+        selectedIds: nextSelectedIds,
+        pendingDeleteIds: null,
+      };
+    }
+    case "selectAll":
+      return { ...state, selectedIds: new Set(state.selectableIds) };
+    case "deselectAll":
+      // Clear every check but stay in selection mode (unlike `clearSelected`,
+      // which exits when the set empties) so the toolbar's "Deselect all" is a
+      // pure toggle back to "Select all" without dropping the user out.
+      if (state.selectedIds.size === 0) return state;
+      return {
+        ...state,
+        selectedIds: new Set(),
+      };
+    case "requestDelete":
+      if (action.ids.length === 0) return state;
+      return { ...state, pendingDeleteIds: [...action.ids] };
+    case "closeDelete":
+      return { ...state, pendingDeleteIds: null };
+    case "setDeletePending":
+      return { ...state, deletePending: action.pending };
+    case "clearSelected":
+      return clearSelectedIds(state, action.ids);
+    case "reset":
+      return INITIAL_SELECTION_STATE;
+  }
+}
+
+function setSelectableSidebarIds(
+  state: SidebarBulkSelectionState,
+  ids: readonly string[],
+): SidebarBulkSelectionState {
+  if (sameStringArray(state.selectableIds, ids)) {
+    return state;
+  }
+  return {
+    ...state,
+    selectableIds: ids,
+    selectedIds: idsVisibleIn(ids, state.selectedIds),
+  };
+}
+
+function enterSidebarBulkSelection(
+  state: SidebarBulkSelectionState,
+): SidebarBulkSelectionState {
+  if (state.selectableIds.length === 0) return state;
+  return {
+    ...state,
+    selectionMode: true,
+    selectedIds: new Set(),
+    pendingDeleteIds: null,
+  };
+}
+
+function clearSelectedIds(
+  state: SidebarBulkSelectionState,
+  ids: readonly string[],
+): SidebarBulkSelectionState {
+  if (ids.length === 0) return state;
+  const idsToRemove = new Set(ids);
+  const nextSelectedIds = [...state.selectedIds].reduce<Set<string>>(
+    (next, id) => {
+      if (!idsToRemove.has(id)) next.add(id);
+      return next;
+    },
+    new Set(),
+  );
+  const nextSelectionMode = nextSelectedIds.size > 0;
+  if (
+    nextSelectedIds.size === state.selectedIds.size &&
+    state.selectionMode === nextSelectionMode
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    selectedIds: nextSelectedIds,
+    selectionMode: nextSelectionMode,
+    pendingDeleteIds: null,
+  };
+}
+
+function idsVisibleIn(
+  selectableIds: readonly string[],
+  candidateIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const selectableIdSet = new Set(selectableIds);
+  return [...candidateIds].reduce<Set<string>>((next, id) => {
+    if (selectableIdSet.has(id)) next.add(id);
+    return next;
+  }, new Set());
+}
+
+/**
+ * How many SELECTED rows each dispatched delete of
+ * {@link sidebarBulkDeleteIds} stands for: 1 for an agent, and for an
+ * artifact itself plus every selected artifact under it, whose rows its
+ * cascade removes with it. A batch notice counts selected rows, so a
+ * cascaded child counts as selected and as deleted (or not) with its root.
+ */
+export function sidebarBulkDeleteSelectedRows(args: {
+  readonly ids: readonly string[];
+  readonly tree: EpicTreeIndex;
+  readonly isAgentId: (id: string) => boolean;
+}): ReadonlyMap<string, number> {
+  const artifactIds = args.ids.filter((id) => !args.isAgentId(id));
+  const selectedArtifacts = new Set(artifactIds);
+  const rows = new Map<string, number>();
+  for (const id of args.ids) {
+    if (args.isAgentId(id)) rows.set(id, 1);
+  }
+  for (const id of artifactIds) {
+    const root = topmostSelectedAncestor(id, selectedArtifacts, args.tree);
+    const target = root ?? id;
+    rows.set(target, (rows.get(target) ?? 0) + 1);
+  }
+  return rows;
+}
+
+/**
+ * Where each dispatched delete of {@link sidebarBulkDeleteIds} first appears
+ * in the selection: its earliest selected row, which for an artifact can be a
+ * selected descendant its cascade removes. Dispatch order puts agents deepest
+ * first and artifacts last, which the deletes need; a batch notice lists
+ * refusal advice in selection order, so it sorts its outcomes by this.
+ */
+export function sidebarBulkDeleteSelectionOrder(args: {
+  readonly ids: readonly string[];
+  readonly tree: EpicTreeIndex;
+  readonly isAgentId: (id: string) => boolean;
+}): ReadonlyMap<string, number> {
+  const selectedArtifacts = new Set(
+    args.ids.filter((id) => !args.isAgentId(id)),
+  );
+  const order = new Map<string, number>();
+  args.ids.forEach((id, index) => {
+    const target = args.isAgentId(id)
+      ? id
+      : (topmostSelectedAncestor(id, selectedArtifacts, args.tree) ?? id);
+    if (!order.has(target)) order.set(target, index);
+  });
+  return order;
+}
+
+/** The highest ancestor of `id` that is in `selectedIds`, or `null`. */
+function topmostSelectedAncestor(
+  id: string,
+  selectedIds: ReadonlySet<string>,
+  tree: EpicTreeIndex,
+): string | null {
+  let topmost: string | null = null;
+  if (!Object.hasOwn(tree.nodeById, id)) return null;
+  let parentId = tree.nodeById[id].parentId;
+  while (parentId !== null) {
+    if (selectedIds.has(parentId)) topmost = parentId;
+    if (!Object.hasOwn(tree.nodeById, parentId)) break;
+    parentId = tree.nodeById[parentId].parentId;
+  }
+  return topmost;
+}
+
+function hasSelectedAncestor(
+  id: string,
+  selectedIds: ReadonlySet<string>,
+  tree: EpicTreeIndex,
+): boolean {
+  if (!Object.hasOwn(tree.nodeById, id)) return false;
+  let parentId = tree.nodeById[id].parentId;
+  while (parentId !== null) {
+    if (selectedIds.has(parentId)) return true;
+    if (!Object.hasOwn(tree.nodeById, parentId)) return false;
+    parentId = tree.nodeById[parentId].parentId;
+  }
+  return false;
+}
+
+function sameStringArray(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((id, index) => id === right[index])
+  );
+}

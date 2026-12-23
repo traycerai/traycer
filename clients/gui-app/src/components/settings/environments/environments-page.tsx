@@ -1,0 +1,2060 @@
+import { environmentReadData } from "@/hooks/environment/environment-read-data";
+import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/contracts";
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleArrowUp,
+  Cloud,
+  Laptop,
+  Monitor,
+  Plus,
+  Search,
+  Server,
+  Users,
+} from "lucide-react";
+import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import {
+  useEnvironmentPickerModel,
+  type EnvironmentPickerStatusModel,
+} from "@/components/settings/environment/use-environment-picker-model";
+import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import {
+  formatPlatform,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
+import { useDashboardPageOpener } from "@/components/settings/host-scope/use-dashboard-page-opener";
+import {
+  useHostScopeFor,
+  WINDOW_HOST_SELECTION,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
+import {
+  buildHostsPageRows,
+  type BuildHostsPageRowsInput,
+  type HostListRowItem,
+} from "@/components/settings/hosts/hosts-page-model";
+import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
+import { SettingsMasterDetail } from "@/components/settings/settings-master-detail";
+import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import type { LinkClickEvent } from "@/lib/links/open-link";
+import {
+  environmentPickValue,
+  PERSONAL_PICK,
+  type ConfigurationPick,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { cn } from "@/lib/utils";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import {
+  takeEnvironmentsSnapshot,
+  useEnvironmentsPageStore,
+  type EnvironmentsTransientSnapshot,
+} from "@/stores/settings/environments-page-store";
+import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
+import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useLocalSettingsCounts } from "./use-local-settings-counts";
+import { ENVIRONMENTS } from "./environments.definitions";
+import {
+  buildCloudDetailMetaLine,
+  buildLocalDetailViewModel,
+  buildShortHostIds,
+  DETAIL_HOSTS_PREVIEW_CAP,
+  environmentMatchesSearch,
+  formatHostDisplayName,
+  formatHostsCountWord,
+  formatLocalRowSubtitle,
+  formatMembersWord,
+  localOpenSettingsLabel,
+  hostMatchesSearch,
+  LOCAL_COLLAPSED_THRESHOLD,
+  localRowVerb,
+  resolveEnvironmentsDetail,
+  resolveTargetSectionForEnvironmentSwitch,
+  resolveThisMacEnvironment,
+  SEARCH_HOSTS_CAP,
+  sortPreviewHosts,
+  teamHostCount,
+  TEAMS_COLLAPSED_COUNT,
+  TEAMS_COLLAPSED_THRESHOLD,
+  type EnvironmentHostPreviewItem,
+  type EnvironmentsDetailResolution,
+  type LocalEnvironmentRowItem,
+  type ResolvedEnvironmentPick,
+  type TeamEnvironmentRowItem,
+  type ThisMacEnvironmentInfo,
+} from "./environments-page-model";
+
+function isScopeHostOnline(host: HostScopeOption): boolean {
+  if (host.sandbox !== null) {
+    const state = host.sandbox.state;
+    return (
+      state === "awake" ||
+      state === "creating" ||
+      state === "resuming" ||
+      state === "starting"
+    );
+  }
+  return (
+    host.health.state === "online" ||
+    host.health.state === "reported-reachable" ||
+    host.health.state === "restarting"
+  );
+}
+
+function previewStatus(
+  row: HostListRowItem,
+): EnvironmentHostPreviewItem["status"] {
+  if (row.sandboxBucket === "suspended") return "suspended";
+  if (!row.isOnline) return "offline";
+  return row.kind === "sandbox" ? "awake" : "online";
+}
+
+function formatPageSubtitle(thisMac: ThisMacEnvironmentInfo | null): string {
+  if (thisMac === null) return ENVIRONMENTS.page.description;
+  if (thisMac.pick.kind === "local") {
+    return `This Mac (${thisMac.hostName}) is a local environment`;
+  }
+  return `This Mac (${thisMac.hostName}) is in ${thisMac.envLabel}`;
+}
+
+function EnvironmentRowIcon(props: {
+  readonly tileKind: "personal" | "team" | "local";
+  readonly hostIcon: "computer" | "sandbox" | null;
+}): ReactNode {
+  if (props.hostIcon === "sandbox") {
+    return <Server className="size-4 shrink-0" />;
+  }
+  if (props.hostIcon === "computer") {
+    return <Monitor className="size-4 shrink-0" />;
+  }
+  if (props.tileKind === "local") {
+    return <Laptop className="size-4 shrink-0" />;
+  }
+  if (props.tileKind === "team") {
+    return <Users className="size-4 shrink-0" />;
+  }
+  return <Cloud className="size-4 shrink-0" />;
+}
+
+function CloudDetailTileIcon(props: {
+  readonly kind: "personal" | "team";
+}): ReactNode {
+  if (props.kind === "team") {
+    return <Users className="size-5 shrink-0" />;
+  }
+  return <Cloud className="size-5 shrink-0" />;
+}
+
+function HostKindIcon(props: {
+  readonly kind: "computer" | "sandbox";
+}): ReactNode {
+  if (props.kind === "sandbox") {
+    return (
+      <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    );
+  }
+  return (
+    <Monitor className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+  );
+}
+
+function listRowTileClass(tileKind: "personal" | "team" | "local"): string {
+  if (tileKind === "local") return "bg-foreground/8 text-foreground";
+  if (tileKind === "team") return "bg-info/15 text-info-foreground";
+  return "bg-primary/12 text-primary";
+}
+
+function previewDotClass(status: EnvironmentHostPreviewItem["status"]): string {
+  if (status === "online" || status === "awake") return "bg-success";
+  if (status === "suspended") return "bg-warning";
+  return "bg-muted-foreground/40";
+}
+
+function previewTrailingStateText(
+  host: EnvironmentHostPreviewItem,
+): string | null {
+  if (host.isThisMac) return "This Mac";
+  if (host.kind === "sandbox") return host.statusLabel;
+  if (host.status === "offline") return "Offline";
+  return null;
+}
+
+interface HostInventory {
+  readonly hosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly state: "loading" | "failed" | "ready";
+  readonly hasExactCount: boolean;
+  readonly retry: () => void;
+}
+
+interface EnvironmentsFleetData {
+  readonly failedEnvironmentIds: ReadonlySet<string>;
+  readonly retryFailed: () => void;
+  readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly teamLabelById: ReadonlyMap<string, string>;
+  readonly personalHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly teamHostsById: ReadonlyMap<
+    string,
+    ReadonlyArray<EnvironmentHostPreviewItem>
+  >;
+  readonly localItems: ReadonlyArray<LocalEnvironmentRowItem>;
+  readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
+  readonly thisMac: ThisMacEnvironmentInfo | null;
+}
+
+function useEnvironmentsFleetData(input: {
+  readonly globalScope: HostScope;
+  readonly status: EnvironmentPickerStatusModel;
+  readonly personal: HostsRunningConfiguration;
+  readonly rawEnvironments: readonly SettingsEnvironment[] | undefined;
+  readonly preview: EnvironmentPick;
+  readonly searching: boolean;
+}): EnvironmentsFleetData {
+  const { globalScope, status, personal, rawEnvironments } = input;
+  const personalRunningHosts = personal.hosts;
+
+  const scopeByHostId = useMemo(() => {
+    const map = new Map<string, HostScopeOption>();
+    for (const host of globalScope.hosts) {
+      map.set(host.hostId, host);
+    }
+    return map;
+  }, [globalScope.hosts]);
+
+  const teams: readonly TeamEnvironmentRowItem[] = useMemo(() => {
+    const entries = rawEnvironments ?? [];
+    return entries
+      .filter((entry) => entry.ownerKind === "organization")
+      .map((entry) => ({
+        environmentId: entry.environmentId,
+        label: entry.label,
+        effectiveRole: entry.effectiveRole,
+        hostCount: entry.hostCount,
+        memberCount: entry.memberCount ?? null,
+      }));
+  }, [rawEnvironments]);
+
+  const teamLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const team of teams) {
+      map.set(team.environmentId, team.label);
+    }
+    return map;
+  }, [teams]);
+
+  const { preview, searching } = input;
+  const environmentIds = useMemo(
+    () =>
+      (rawEnvironments ?? [])
+        .filter(
+          (entry) =>
+            entry.ownerKind === "user" ||
+            searching ||
+            (preview.kind === "team" &&
+              preview.environmentId === entry.environmentId),
+        )
+        .map((entry) => entry.environmentId),
+    [rawEnvironments, preview, searching],
+  );
+  const { hostsByEnvironmentId, failedEnvironmentIds, retryFailed } =
+    useEnvironmentHostLists(environmentIds, environmentIds.length > 0);
+  const personalId = rawEnvironments?.find(
+    (entry) => entry.ownerKind === "user",
+  )?.environmentId;
+  // Host scope already reads the sandbox list. Observe its existing answer.
+  const sandboxList = useSandboxList(false).data ?? null;
+
+  const { shortIds, names } = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const host of personalRunningHosts)
+      names.set(host.hostId, host.hostName);
+    for (const team of teams) {
+      const rows = hostsByEnvironmentId.get(team.environmentId) ?? [];
+      for (const row of rows) {
+        if (names.has(row.hostId)) continue;
+        const scopeHost = scopeByHostId.get(row.hostId);
+        names.set(row.hostId, scopeHost?.name ?? row.hostLabel ?? row.hostId);
+      }
+    }
+    for (const row of status.picker.localRows) {
+      if (!names.has(row.hostId)) names.set(row.hostId, row.name);
+    }
+    const shortIds = buildShortHostIds(
+      Array.from(names, ([hostId, name]) => ({ hostId, name })),
+    );
+    return { shortIds, names };
+  }, [
+    personalRunningHosts,
+    scopeByHostId,
+    status.picker.localRows,
+    hostsByEnvironmentId,
+    teams,
+  ]);
+
+  const { personalHosts, teamHostsById } = useMemo(() => {
+    // Use the sidebar's inventory and update rules. Only the picker knows
+    // about duplicate names across environments, so keep its global IDs.
+    const listedSandboxes =
+      sandboxList === null ? null : listedSandboxRows(sandboxList);
+    function preview(
+      environmentPick: EnvironmentPick,
+      environmentLabel: string,
+      envRecords: BuildHostsPageRowsInput["envRecords"],
+    ): readonly EnvironmentHostPreviewItem[] {
+      const { envHosts } = buildHostsPageRows({
+        isTeamEnvironment: environmentPick.kind === "team",
+        envRecords,
+        fallbackMembers:
+          environmentPick.kind === "personal" ? personalRunningHosts : [],
+        stillLocalRows: [],
+        scopeHosts: globalScope.hosts,
+        listedSandboxes,
+        summaryByHostId: null,
+      });
+      return envHosts.map((row) => {
+        const status = previewStatus(row);
+        const id = shortIds.get(row.hostId) ?? row;
+        return {
+          hostId: row.hostId,
+          name: names.get(row.hostId) ?? row.name,
+          shortId: id.shortId,
+          isDuplicateName: id.isDuplicateName,
+          kind: row.kind,
+          platformLabel: row.platformLabel,
+          isThisMac: row.isThisMac,
+          status,
+          statusLabel: status.charAt(0).toUpperCase() + status.slice(1),
+          canUpdate: row.canUpdate,
+          environmentPick,
+          environmentLabel,
+        };
+      });
+    }
+    // A listed computer can still be waiting on its first placement answer.
+    const personalRecords =
+      personalId === undefined || personalRunningHosts.length === 0
+        ? []
+        : (hostsByEnvironmentId.get(personalId) ?? []);
+    const teamHostsById = new Map<
+      string,
+      readonly EnvironmentHostPreviewItem[]
+    >();
+    for (const team of teams) {
+      const records = hostsByEnvironmentId.get(team.environmentId);
+      if (records === undefined) continue;
+      teamHostsById.set(
+        team.environmentId,
+        preview(
+          { kind: "team", environmentId: team.environmentId },
+          team.label,
+          records,
+        ),
+      );
+    }
+    return {
+      personalHosts: preview(PERSONAL_PICK, "Personal", personalRecords),
+      teamHostsById,
+    };
+  }, [
+    globalScope.hosts,
+    hostsByEnvironmentId,
+    names,
+    personalId,
+    personalRunningHosts,
+    sandboxList,
+    shortIds,
+    teams,
+  ]);
+
+  const localItems: readonly LocalEnvironmentRowItem[] = useMemo(() => {
+    const mapped = status.picker.localRows.map((pickerRow) => {
+      const scopeHost = scopeByHostId.get(pickerRow.hostId);
+      const isOnline =
+        scopeHost === undefined ? false : isScopeHostOnline(scopeHost);
+      const platform = scopeHost?.platform ?? null;
+      const idInfo = shortIds.get(pickerRow.hostId) ?? {
+        shortId: pickerRow.hostId.slice(0, 4),
+        isDuplicateName: false,
+      };
+      return {
+        hostId: pickerRow.hostId,
+        name: pickerRow.name,
+        shortId: idInfo.shortId,
+        isDuplicateName: idInfo.isDuplicateName,
+        platformLabel: formatPlatform(platform),
+        isThisMac: scopeHost?.isLocalMachine ?? false,
+        isOnline,
+        canUpdate: scopeHost?.updateState === "available" && isOnline,
+        pickerRow,
+        subtitle: formatLocalRowSubtitle({
+          platform,
+          isOnline,
+          pickerRow,
+        }),
+      };
+    });
+    return [...mapped].sort(
+      (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    );
+  }, [scopeByHostId, shortIds, status.picker.localRows]);
+
+  const localById = useMemo(() => {
+    const map = new Map<string, LocalEnvironmentRowItem>();
+    for (const item of localItems) {
+      map.set(item.hostId, item);
+    }
+    return map;
+  }, [localItems]);
+
+  const thisMac = useMemo(
+    () =>
+      resolveThisMacEnvironment({
+        scope: globalScope,
+        status,
+        personal,
+        environments: rawEnvironments ?? [],
+      }),
+    [globalScope, status, personal, rawEnvironments],
+  );
+
+  const countedTeams = useMemo(
+    () =>
+      teams.map((team) => ({
+        ...team,
+        hostCount: teamHostCount(
+          teamHostsById.get(team.environmentId)?.length,
+          team.hostCount,
+          typeof team.memberCount === "number",
+        ),
+      })),
+    [teams, teamHostsById],
+  );
+
+  return {
+    teams: countedTeams,
+    failedEnvironmentIds,
+    retryFailed,
+    teamLabelById,
+    personalHosts,
+    teamHostsById,
+    localItems,
+    localById,
+    thisMac,
+  };
+}
+
+let mountedEnvironmentsPages = 0;
+
+function useEnvironmentsPageLifecycle(): void {
+  const replayRef = useRef<EnvironmentsTransientSnapshot | null>(null);
+  useEffect(() => {
+    mountedEnvironmentsPages += 1;
+    const store = useEnvironmentsPageStore.getState();
+    if (replayRef.current !== null) {
+      store.restoreSnapshot(replayRef.current);
+      replayRef.current = null;
+    } else if (store.handoffPending) {
+      store.endHandoff();
+    }
+    return () => {
+      mountedEnvironmentsPages -= 1;
+      const current = useEnvironmentsPageStore.getState();
+      if (current.handoffPending || mountedEnvironmentsPages > 0) return;
+      replayRef.current = takeEnvironmentsSnapshot(current);
+      current.reset();
+    };
+  }, []);
+}
+
+/**
+ * Settings ▸ Environments: two-pane master-detail environment switcher and
+ * preview surface. Selecting any row or typing in search is strictly
+ * preview-only — the active edited environment never changes until the person
+ * presses an explicit `Open …` action button.
+ */
+export function EnvironmentsPage(): ReactNode {
+  useEnvironmentsPageLifecycle();
+  useRereadEnvironmentListOnFocus(true);
+
+  const isMobile = useIsMobileViewport();
+  const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);
+  const status = useEnvironmentPickerModel(globalScope);
+  const personalRunning = useHostsRunningPersonal(true);
+  const envListQuery = useEnvironmentListQuery(true);
+  const invitationsQuery = useEnvironmentInvitationsQuery();
+
+  const heldDefault = status.moved;
+  const activePick = useSettingsEnvironmentPickStore(
+    (state) => state.pick ?? heldDefault ?? status.picker.defaultPick,
+  );
+  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
+
+  const selectedEnv = useEnvironmentsPageStore((state) => state.selectedEnv);
+  const selectedHostId = useEnvironmentsPageStore(
+    (state) => state.selectedHostId,
+  );
+  const searchQuery = useEnvironmentsPageStore((state) => state.searchQuery);
+  const searchOrigin = useEnvironmentsPageStore((state) => state.searchOrigin);
+  const showMoreTeams = useEnvironmentsPageStore(
+    (state) => state.showMoreTeams,
+  );
+  const showMoreLocal = useEnvironmentsPageStore(
+    (state) => state.showMoreLocal,
+  );
+  const mobileDetailOpen = useEnvironmentsPageStore(
+    (state) => state.mobileDetailOpen,
+  );
+  const returnSection = useEnvironmentsPageStore(
+    (state) => state.returnSection,
+  );
+  const setSearchQuery = useEnvironmentsPageStore(
+    (state) => state.setSearchQuery,
+  );
+  const previewEnvironment = useEnvironmentsPageStore(
+    (state) => state.previewEnvironment,
+  );
+  const previewHost = useEnvironmentsPageStore((state) => state.previewHost);
+  const setShowMoreTeams = useEnvironmentsPageStore(
+    (state) => state.setShowMoreTeams,
+  );
+  const setShowMoreLocal = useEnvironmentsPageStore(
+    (state) => state.setShowMoreLocal,
+  );
+  const closeMobileDetail = useEnvironmentsPageStore(
+    (state) => state.closeMobileDetail,
+  );
+  const clearAfterSwitch = useEnvironmentsPageStore(
+    (state) => state.clearAfterSwitch,
+  );
+
+  const openAddHost = useAddHostDialogStore((state) => state.openDialog);
+  const openMoveSheet = (target: MoveSheetTarget): void => {
+    openMoveDialog({
+      hostId: target.hostId,
+      from: "local",
+      to: { kind: "personal" },
+    });
+  };
+  const openCreateTeam = useDashboardPageOpener(
+    (signInUrl) =>
+      `${resolvePlatformBaseUrl(signInUrl)}/settings?create-team=1`,
+  );
+
+  const [reviewingInvitation, setReviewingInvitation] =
+    useState<EnvironmentInvitation | null>(null);
+
+  const fleet = useEnvironmentsFleetData({
+    globalScope,
+    status,
+    personal: personalRunning,
+    rawEnvironments: environmentReadData(envListQuery)?.environments,
+    preview: selectedEnv ?? activePick,
+    searching: searchQuery.trim().length > 0,
+  });
+
+  // A removed preview must not keep the active team's inventory from loading.
+  useEffect(() => {
+    const localGone =
+      selectedEnv?.kind === "local" && !fleet.localById.has(selectedEnv.hostId);
+    const teamGone =
+      selectedEnv?.kind === "team" &&
+      envListQuery.isSuccess &&
+      !fleet.teamLabelById.has(selectedEnv.environmentId);
+    if (!localGone && !teamGone) return;
+    if (useEnvironmentsPageStore.getState().selectedEnv !== selectedEnv) return;
+    useEnvironmentsPageStore.setState({
+      selectedEnv: null,
+      selectedHostId: null,
+      searchOrigin: null,
+      mobileDetailOpen: false,
+    });
+  }, [
+    fleet.localById,
+    fleet.teamLabelById,
+    envListQuery.isSuccess,
+    selectedEnv,
+  ]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchingCloudHosts = useMemo(() => {
+    if (normalizedQuery.length === 0) return [];
+    const hits: EnvironmentHostPreviewItem[] = [];
+    for (const host of fleet.personalHosts) {
+      if (hostMatchesSearch(host, normalizedQuery)) hits.push(host);
+    }
+    for (const team of fleet.teams) {
+      const rows = fleet.teamHostsById.get(team.environmentId) ?? [];
+      for (const host of rows) {
+        if (hostMatchesSearch(host, normalizedQuery)) hits.push(host);
+      }
+    }
+    return hits;
+  }, [fleet.personalHosts, fleet.teamHostsById, fleet.teams, normalizedQuery]);
+
+  const matchesEnvironment = (pick: EnvironmentPick): boolean =>
+    environmentMatchesSearch({
+      pick,
+      teamLabelById: fleet.teamLabelById,
+      localById: fleet.localById,
+      normalizedQuery,
+    });
+  const personalMatches = matchesEnvironment(PERSONAL_PICK);
+  const matchingTeams = fleet.teams.filter((team) =>
+    matchesEnvironment({ kind: "team", environmentId: team.environmentId }),
+  );
+  const matchingLocal = fleet.localItems.filter((item) =>
+    hostMatchesSearch(item, normalizedQuery),
+  );
+  const anySearchMatch =
+    personalMatches ||
+    matchingTeams.length > 0 ||
+    matchingLocal.length > 0 ||
+    matchingCloudHosts.length > 0;
+
+  const searchFailed =
+    envListQuery.isError ||
+    personalRunning.state === "failed" ||
+    fleet.failedEnvironmentIds.size > 0;
+  const searchPending =
+    envListQuery.isPending ||
+    personalRunning.state === "loading" ||
+    fleet.teams.some((team) => !fleet.teamHostsById.has(team.environmentId));
+  const personalCountKnown =
+    personalRunning.state === "ready" && !personalRunning.thisComputerUnread;
+  const inventoryForEnv = (env: ConfigurationPick): HostInventory => {
+    if (env.kind === "team") {
+      const hosts = fleet.teamHostsById.get(env.environmentId);
+      const unreadState = fleet.failedEnvironmentIds.has(env.environmentId)
+        ? "failed"
+        : "loading";
+      return {
+        hosts: hosts ?? [],
+        state: hosts === undefined ? unreadState : "ready",
+        hasExactCount: hosts !== undefined,
+        retry: fleet.retryFailed,
+      };
+    }
+    return {
+      hosts: fleet.personalHosts,
+      state: personalRunning.state,
+      hasExactCount: personalCountKnown,
+      retry: personalRunning.retry,
+    };
+  };
+
+  const detail = resolveEnvironmentsDetail({
+    activePick,
+    selectedEnv,
+    selectedHostId,
+    searchOrigin,
+    normalizedQuery,
+    anySearchMatch: anySearchMatch || searchPending || searchFailed,
+    teamLabelById: fleet.teamLabelById,
+    localById: fleet.localById,
+    hostsForEnv: (env) => inventoryForEnv(env).hosts,
+  });
+
+  const openHostOverview = (hostId: string): void => {
+    carryViewedHostIntoSettingsScope(hostId);
+    navigateToSettingsSection("host");
+  };
+
+  const handleOpenEnvironmentSettings = (
+    targetEnv: ResolvedEnvironmentPick,
+  ): void => {
+    if (targetEnv.kind === "local" && !fleet.localById.has(targetEnv.hostId))
+      return;
+    const nextSection = resolveTargetSectionForEnvironmentSwitch(
+      targetEnv,
+      returnSection,
+    );
+    setPick(targetEnv);
+    clearAfterSwitch();
+    navigateToSettingsSection(nextSection);
+  };
+
+  const handleOpenHostInEnvironment = (
+    targetEnv: ResolvedEnvironmentPick,
+    host: EnvironmentHostPreviewItem,
+  ): void => {
+    const envVal = environmentPickValue(targetEnv);
+    useSettingsHostScopeStore.setState((state) => ({
+      hostByEnvironment: {
+        ...state.hostByEnvironment,
+        [envVal]: { hostId: host.hostId, name: host.name },
+      },
+    }));
+    if (environmentPickValue(activePick) !== envVal) {
+      setPick(targetEnv);
+    }
+    clearAfterSwitch();
+    navigateToSettingsSection("host");
+  };
+
+  const handleOpenAllEnvironmentHosts = (
+    targetEnv: ResolvedEnvironmentPick,
+  ): void => {
+    const envVal = environmentPickValue(targetEnv);
+    if (environmentPickValue(activePick) !== envVal) {
+      setPick(targetEnv);
+    }
+    clearAfterSwitch();
+    navigateToSettingsSection("host");
+  };
+
+  const openAddHostForFleet = (): void => {
+    openAddHost(globalScope.hosts.map((host) => host.hostId));
+  };
+
+  const leftListPane = (
+    <EnvironmentsListPane
+      searchQuery={searchQuery}
+      onSearchQueryChange={setSearchQuery}
+      isSearching={normalizedQuery.length > 0}
+      anySearchMatch={anySearchMatch}
+      searchFailed={searchFailed}
+      searchPending={searchPending}
+      retrySearch={() => {
+        if (envListQuery.isError) void envListQuery.refetch();
+        if (personalRunning.state === "failed") personalRunning.retry();
+        fleet.retryFailed();
+      }}
+      personalMatches={personalMatches}
+      personalCountKnown={personalCountKnown}
+      personalFailed={personalRunning.state === "failed"}
+      onRetryPersonalHosts={personalRunning.retry}
+      personalHostCount={fleet.personalHosts.length}
+      matchingTeams={matchingTeams}
+      showMoreTeams={showMoreTeams}
+      onExpandTeams={() => setShowMoreTeams(true)}
+      envListQuery={envListQuery}
+      invitationsQuery={invitationsQuery}
+      openCreateTeam={openCreateTeam}
+      onReviewInvitation={setReviewingInvitation}
+      matchingLocal={matchingLocal}
+      showMoreLocal={showMoreLocal}
+      onExpandLocal={() => setShowMoreLocal(true)}
+      matchingCloudHosts={matchingCloudHosts}
+      activePick={activePick}
+      thisMac={fleet.thisMac}
+      detail={detail}
+      onPreviewEnvironment={previewEnvironment}
+      onPreviewHost={(env, hostId) => previewHost(env, hostId, "host")}
+      onOpenAddHost={openAddHostForFleet}
+      onOpenMoveSheet={openMoveSheet}
+      onFinishMoving={openHostOverview}
+    />
+  );
+
+  const rightDetailPane = (
+    <EnvironmentsDetailPane
+      isMobile={isMobile}
+      onCloseMobileDetail={closeMobileDetail}
+      detail={detail}
+      activePick={activePick}
+      teams={fleet.teams}
+      localById={fleet.localById}
+      inventoryForEnv={inventoryForEnv}
+      onPreviewHost={(host) => {
+        const env = host.environmentPick;
+        const parentMatches = matchesEnvironment(env);
+        if (!parentMatches && !hostMatchesSearch(host, normalizedQuery)) {
+          setSearchQuery("");
+        }
+        previewHost(env, host.hostId, parentMatches ? "environment" : "host");
+      }}
+      onOpenEnvironmentSettings={handleOpenEnvironmentSettings}
+      onOpenHostInEnvironment={handleOpenHostInEnvironment}
+      onOpenAllHosts={handleOpenAllEnvironmentHosts}
+      onOpenAddHost={openAddHostForFleet}
+      onOpenMoveSheet={openMoveSheet}
+      onFinishMoving={openHostOverview}
+    />
+  );
+
+  return (
+    <div data-settings-page="environments" className="h-full">
+      <SettingsPanelShell
+        title={ENVIRONMENTS.page.label}
+        description={
+          <span data-testid="environments-page-subtitle">
+            {formatPageSubtitle(fleet.thisMac)}
+          </span>
+        }
+        fillHeight={!isMobile}
+      >
+        <EnvironmentsMasterDetailFrame
+          isMobile={isMobile}
+          mobileDetailOpen={mobileDetailOpen}
+          leftListPane={leftListPane}
+          rightDetailPane={rightDetailPane}
+        />
+      </SettingsPanelShell>
+
+      <InviteAcceptDialog
+        invitation={reviewingInvitation}
+        onClose={() => setReviewingInvitation(null)}
+        onAccepted={() => {
+          clearAfterSwitch();
+          setReviewingInvitation(null);
+        }}
+      />
+    </div>
+  );
+}
+
+function EnvironmentsMasterDetailFrame(props: {
+  readonly isMobile: boolean;
+  readonly mobileDetailOpen: boolean;
+  readonly leftListPane: ReactNode;
+  readonly rightDetailPane: ReactNode;
+}): ReactNode {
+  if (props.isMobile) {
+    return (
+      <div className="flex min-w-0 flex-col">
+        {props.mobileDetailOpen ? props.rightDetailPane : props.leftListPane}
+      </div>
+    );
+  }
+  return (
+    <SettingsMasterDetail
+      phoneDetailHidden={false}
+      railLabel="Environments"
+      mobileSelect={null}
+      rail={props.leftListPane}
+    >
+      {props.rightDetailPane}
+    </SettingsMasterDetail>
+  );
+}
+
+interface QueryStatusHandle {
+  readonly isError: boolean;
+  readonly errorUpdateCount: number;
+  readonly isPending: boolean;
+  readonly isEnabled: boolean;
+  readonly isFetching: boolean;
+  readonly refetch: () => Promise<unknown>;
+}
+
+function EnvironmentsListPane(props: {
+  readonly searchQuery: string;
+  readonly onSearchQueryChange: (value: string) => void;
+  readonly isSearching: boolean;
+  readonly anySearchMatch: boolean;
+  readonly searchFailed: boolean;
+  readonly searchPending: boolean;
+  readonly retrySearch: () => void;
+  readonly personalMatches: boolean;
+  readonly personalCountKnown: boolean;
+  readonly personalFailed: boolean;
+  readonly onRetryPersonalHosts: () => void;
+  readonly personalHostCount: number;
+  readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly showMoreTeams: boolean;
+  readonly onExpandTeams: () => void;
+  readonly envListQuery: QueryStatusHandle;
+  readonly invitationsQuery: QueryStatusHandle & {
+    readonly data:
+      | { readonly invitations: ReadonlyArray<EnvironmentInvitation> }
+      | undefined;
+  };
+  readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
+  readonly onReviewInvitation: (invitation: EnvironmentInvitation) => void;
+  readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
+  readonly showMoreLocal: boolean;
+  readonly onExpandLocal: () => void;
+  readonly matchingCloudHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly activePick: EnvironmentPick;
+  readonly thisMac: ThisMacEnvironmentInfo | null;
+  readonly detail: EnvironmentsDetailResolution;
+  readonly onPreviewEnvironment: (env: EnvironmentPick) => void;
+  readonly onPreviewHost: (env: EnvironmentPick, hostId: string) => void;
+  readonly onOpenAddHost: () => void;
+  readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
+  readonly onFinishMoving: (hostId: string) => void;
+}): ReactNode {
+  const activeValue = environmentPickValue(props.activePick);
+  const thisMacValue =
+    props.thisMac === null ? null : environmentPickValue(props.thisMac.pick);
+  const isRowSelected = (rowPick: EnvironmentPick): boolean => {
+    if (props.detail.kind !== "detail" || props.detail.selectedHost !== null) {
+      return false;
+    }
+    return (
+      environmentPickValue(props.detail.env) === environmentPickValue(rowPick)
+    );
+  };
+  const invitations = props.invitationsQuery.data?.invitations ?? [];
+
+  return (
+    <div
+      data-testid="environments-list-pane"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
+      <div className="shrink-0 p-2.5 pb-1.5">
+        <label className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-foreground/5 px-2.5 py-1.5 text-ui-sm focus-within:ring-2 focus-within:ring-ring/50">
+          <Search
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <input
+            type="search"
+            value={props.searchQuery}
+            onChange={(event) => props.onSearchQueryChange(event.target.value)}
+            placeholder="Find an environment or host"
+            aria-label="Find an environment or host"
+            data-testid="environments-search-input"
+            autoComplete="off"
+            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+        </label>
+      </div>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 pt-1.5 pb-3">
+        {props.personalMatches ? (
+          <EnvironmentListRow
+            testId="environments-row-personal"
+            selected={isRowSelected(PERSONAL_PICK)}
+            isActiveEnv={activeValue === environmentPickValue(PERSONAL_PICK)}
+            isThisMac={thisMacValue === environmentPickValue(PERSONAL_PICK)}
+            tileKind="personal"
+            hostIcon={null}
+            title="Personal"
+            shortId={null}
+            subtitle={
+              props.personalCountKnown
+                ? `Cloud · ${formatHostsCountWord(props.personalHostCount)}`
+                : "Cloud"
+            }
+            trailingAction={null}
+            onSelect={() => props.onPreviewEnvironment(PERSONAL_PICK)}
+          />
+        ) : null}
+
+        <TeamsListSection
+          isSearching={props.isSearching}
+          matchingTeams={props.matchingTeams}
+          showMoreTeams={props.showMoreTeams}
+          onExpandTeams={props.onExpandTeams}
+          envListQuery={props.envListQuery}
+          invitationsQuery={props.invitationsQuery}
+          openCreateTeam={props.openCreateTeam}
+          activeValue={activeValue}
+          thisMacValue={thisMacValue}
+          isRowSelected={isRowSelected}
+          onPreviewEnvironment={props.onPreviewEnvironment}
+          onOpenAddHost={props.onOpenAddHost}
+        />
+
+        {invitations.length > 0 && !props.isSearching ? (
+          <InvitationsListSection
+            invitations={invitations}
+            onReview={props.onReviewInvitation}
+          />
+        ) : null}
+
+        <LocalComputersListSection
+          isSearching={props.isSearching}
+          matchingLocal={props.matchingLocal}
+          showMoreLocal={props.showMoreLocal}
+          onExpandLocal={props.onExpandLocal}
+          personalFailed={props.personalFailed}
+          onRetryPersonalHosts={props.onRetryPersonalHosts}
+          activeValue={activeValue}
+          thisMacValue={thisMacValue}
+          isRowSelected={isRowSelected}
+          onPreviewEnvironment={props.onPreviewEnvironment}
+          onOpenMoveSheet={props.onOpenMoveSheet}
+          onFinishMoving={props.onFinishMoving}
+        />
+
+        {props.matchingCloudHosts.length > 0 ? (
+          <SearchHostsListSection
+            hosts={props.matchingCloudHosts}
+            detail={props.detail}
+            onPreviewHost={props.onPreviewHost}
+          />
+        ) : null}
+
+        {props.isSearching ? (
+          <HostSearchStatus
+            failed={props.searchFailed}
+            pending={props.searchPending}
+            retrySearch={props.retrySearch}
+            anyMatch={props.anySearchMatch}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function HostSearchStatus(props: {
+  readonly failed: boolean;
+  readonly pending: boolean;
+  readonly anyMatch: boolean;
+  readonly retrySearch: () => void;
+}): ReactNode {
+  if (props.failed)
+    return (
+      <div role="status" className="px-2.5 py-3 text-ui-xs">
+        Some hosts could not be searched.{" "}
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          onClick={props.retrySearch}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  if (props.pending)
+    return (
+      <p role="status" className="px-2.5 py-3 text-ui-xs text-muted-foreground">
+        Searching hosts…
+      </p>
+    );
+  if (props.anyMatch) return null;
+  return (
+    <p
+      data-testid="environments-no-matches"
+      className="px-2.5 py-3 text-ui-xs text-muted-foreground"
+    >
+      No environment or host matches
+    </p>
+  );
+}
+
+interface TeamsListSectionProps {
+  readonly isSearching: boolean;
+  readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly showMoreTeams: boolean;
+  readonly onExpandTeams: () => void;
+  readonly envListQuery: QueryStatusHandle;
+  readonly invitationsQuery: QueryStatusHandle;
+  readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
+  readonly activeValue: string;
+  readonly thisMacValue: string | null;
+  readonly isRowSelected: (pick: EnvironmentPick) => boolean;
+  readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
+  readonly onOpenAddHost: () => void;
+}
+
+function TeamsListSection(props: TeamsListSectionProps): ReactNode {
+  const results = [props.envListQuery, props.invitationsQuery];
+  // A retry without cached data goes back to pending until it answers.
+  const unread = results.filter(
+    (result) =>
+      result.isError ||
+      (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0)),
+  );
+  const loading = results.some(
+    (result) => result.isPending && !unread.includes(result),
+  );
+  const visible = props.isSearching
+    ? props.matchingTeams.length > 0
+    : props.matchingTeams.length > 0 ||
+      loading ||
+      unread.length > 0 ||
+      props.openCreateTeam !== null;
+  if (!visible) return null;
+
+  const shownTeams =
+    props.isSearching ||
+    props.showMoreTeams ||
+    props.matchingTeams.length <= TEAMS_COLLAPSED_THRESHOLD
+      ? props.matchingTeams
+      : props.matchingTeams.slice(0, TEAMS_COLLAPSED_COUNT);
+
+  return (
+    <section className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
+        <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+          {props.matchingTeams.length > 0
+            ? `Teams · ${props.matchingTeams.length}`
+            : "Teams"}
+        </h3>
+        {props.openCreateTeam !== null && !props.isSearching ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="inline-xs"
+            data-testid="environments-create-team"
+            onClick={(event) => props.openCreateTeam?.(event)}
+          >
+            <Plus className="size-3 shrink-0" aria-hidden />
+            Create team
+          </Button>
+        ) : null}
+      </div>
+
+      {loading ? (
+        <div
+          className="flex flex-col gap-1.5 px-2 py-2"
+          role="status"
+          aria-label="Reading your teams"
+        >
+          <Skeleton className="h-2 w-3/5" />
+          <Skeleton className="h-2 w-2/5" />
+        </div>
+      ) : null}
+
+      {unread.length > 0 && !props.isSearching ? (
+        <TeamsUnreadNotice
+          unread={unread}
+          onOpenAddHost={props.onOpenAddHost}
+        />
+      ) : null}
+
+      {shownTeams.map((team) => (
+        <TeamListRow key={team.environmentId} team={team} section={props} />
+      ))}
+
+      {shownTeams.length < props.matchingTeams.length ? (
+        <button
+          type="button"
+          data-testid="environments-show-more-teams"
+          onClick={props.onExpandTeams}
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          <span>{`${props.matchingTeams.length - shownTeams.length} more teams`}</span>
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+function TeamListRow(props: {
+  readonly team: TeamEnvironmentRowItem;
+  readonly section: TeamsListSectionProps;
+}): ReactNode {
+  const { team, section } = props;
+  const pick: EnvironmentPick = {
+    kind: "team",
+    environmentId: team.environmentId,
+  };
+  const value = environmentPickValue(pick);
+  const members = formatMembersWord(team.memberCount ?? null);
+  const hosts =
+    team.hostCount === null ? null : formatHostsCountWord(team.hostCount);
+  return (
+    <EnvironmentListRow
+      testId={`environments-row-team-${team.environmentId}`}
+      selected={section.isRowSelected(pick)}
+      isActiveEnv={section.activeValue === value}
+      isThisMac={section.thisMacValue === value}
+      tileKind="team"
+      hostIcon={null}
+      title={team.label}
+      shortId={null}
+      subtitle={[members, hosts].filter(Boolean).join(" · ") || "Team"}
+      trailingAction={null}
+      onSelect={() => section.onPreviewEnvironment(pick)}
+    />
+  );
+}
+
+function TeamsUnreadNotice(props: {
+  readonly unread: ReadonlyArray<QueryStatusHandle>;
+  readonly onOpenAddHost: () => void;
+}): ReactNode {
+  const retrying = props.unread.some((result) => result.isFetching);
+  return (
+    <div
+      className="flex flex-col items-start gap-1.5 rounded-md border border-border/60 bg-foreground/5 p-2.5 text-ui-xs"
+      data-testid="environments-teams-failed"
+    >
+      <p className="text-muted-foreground" role="status">
+        Your teams couldn&apos;t be read from here.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          data-testid="environments-teams-retry"
+          disabled={retrying}
+          aria-busy={retrying}
+          onClick={() => {
+            for (const result of props.unread) {
+              void result.refetch();
+            }
+          }}
+        >
+          Try again
+          {retrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="environments-teams-retrying"
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          data-testid="environments-connect-computer"
+          onClick={props.onOpenAddHost}
+        >
+          Connect a computer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function InvitationsListSection(props: {
+  readonly invitations: ReadonlyArray<EnvironmentInvitation>;
+  readonly onReview: (invitation: EnvironmentInvitation) => void;
+}): ReactNode {
+  return (
+    <section className="flex min-w-0 flex-col gap-1">
+      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        {`Invitations · ${props.invitations.length}`}
+      </h3>
+      {props.invitations.map((invitation) => (
+        <div
+          key={invitation.environmentId}
+          data-testid={`environments-invitation-${invitation.environmentId}`}
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-foreground/5 px-2.5 py-2"
+        >
+          <div className="min-w-0 flex-1">
+            <TruncatedTextWithTooltip
+              text={invitation.teamName}
+              className="block min-w-0 truncate text-ui-sm font-medium text-foreground"
+            />
+            <p className="text-ui-xs text-muted-foreground">
+              Invited you · not yours to edit until you accept
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid={`environments-invitation-review-${invitation.environmentId}`}
+            onClick={() => props.onReview(invitation)}
+          >
+            Review
+          </Button>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function selectShownLocalItems(
+  items: ReadonlyArray<LocalEnvironmentRowItem>,
+  isSearching: boolean,
+  showMoreLocal: boolean,
+): ReadonlyArray<LocalEnvironmentRowItem> {
+  if (
+    isSearching ||
+    showMoreLocal ||
+    items.length <= LOCAL_COLLAPSED_THRESHOLD
+  ) {
+    return items;
+  }
+  const onlineOnly = items.filter((item) => item.isOnline);
+  if (onlineOnly.length > 0 && onlineOnly.length < items.length) {
+    return onlineOnly;
+  }
+  return items.slice(0, LOCAL_COLLAPSED_THRESHOLD);
+}
+
+function LocalComputersListSection(props: {
+  readonly isSearching: boolean;
+  readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
+  readonly showMoreLocal: boolean;
+  readonly onExpandLocal: () => void;
+  readonly personalFailed: boolean;
+  readonly onRetryPersonalHosts: () => void;
+  readonly activeValue: string;
+  readonly thisMacValue: string | null;
+  readonly isRowSelected: (pick: EnvironmentPick) => boolean;
+  readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
+  readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
+  readonly onFinishMoving: (hostId: string) => void;
+}): ReactNode {
+  const showFailed = props.personalFailed && !props.isSearching;
+  if (props.matchingLocal.length === 0 && !showFailed) return null;
+
+  const shownLocal = selectShownLocalItems(
+    props.matchingLocal,
+    props.isSearching,
+    props.showMoreLocal,
+  );
+  const shownIds = new Set(shownLocal.map((item) => item.hostId));
+  const hidden = props.matchingLocal.filter(
+    (item) => !shownIds.has(item.hostId),
+  );
+  const remaining = hidden.length;
+  const remainingAllOffline = hidden.every((item) => !item.isOnline);
+
+  return (
+    <section className="flex min-w-0 flex-col gap-1">
+      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        {props.matchingLocal.length > 0
+          ? `Local · ${props.matchingLocal.length}`
+          : "Local"}
+      </h3>
+      {shownLocal.map((item) => {
+        const localPick: EnvironmentPick = {
+          kind: "local",
+          hostId: item.hostId,
+          hostName: item.name,
+        };
+        const localVal = environmentPickValue(localPick);
+        const verb = localRowVerb(
+          item.pickerRow,
+          props.onOpenMoveSheet,
+          props.onFinishMoving,
+        );
+        return (
+          <EnvironmentListRow
+            key={item.hostId}
+            testId={`environments-row-local-${item.hostId}`}
+            selected={props.isRowSelected(localPick)}
+            isActiveEnv={props.activeValue === localVal}
+            isThisMac={props.thisMacValue === localVal}
+            tileKind="local"
+            hostIcon={null}
+            title={item.name}
+            shortId={item.isDuplicateName ? item.shortId : null}
+            subtitle={item.subtitle}
+            trailingAction={
+              verb?.label === "Finish moving" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid={`environments-list-finish-${item.hostId}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    verb.onSelect();
+                  }}
+                >
+                  Finish moving
+                </Button>
+              ) : null
+            }
+            onSelect={() => props.onPreviewEnvironment(localPick)}
+          />
+        );
+      })}
+
+      {remaining > 0 ? (
+        <button
+          type="button"
+          data-testid="environments-show-more-local"
+          onClick={props.onExpandLocal}
+          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+        >
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+          <span>
+            {remainingAllOffline
+              ? `${remaining} offline`
+              : `Show ${remaining} more`}
+          </span>
+        </button>
+      ) : null}
+
+      {showFailed ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-foreground/5 px-2.5 py-2 text-ui-xs"
+          data-testid="environments-computers-failed"
+        >
+          <span className="text-muted-foreground">
+            Couldn&apos;t load your hosts
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="environments-computers-retry"
+            onClick={props.onRetryPersonalHosts}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SearchHostsListSection(props: {
+  readonly hosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly detail: EnvironmentsDetailResolution;
+  readonly onPreviewHost: (env: EnvironmentPick, hostId: string) => void;
+}): ReactNode {
+  return (
+    <section className="flex min-w-0 flex-col gap-1">
+      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        {`Hosts · ${props.hosts.length}`}
+      </h3>
+      {props.hosts.slice(0, SEARCH_HOSTS_CAP).map((host) => {
+        const selected =
+          props.detail.kind === "detail" &&
+          props.detail.selectedHost?.hostId === host.hostId &&
+          environmentPickValue(props.detail.env) ===
+            environmentPickValue(host.environmentPick);
+        const whereLabel =
+          host.kind === "sandbox"
+            ? "Sandbox"
+            : (host.platformLabel ?? "Computer");
+        return (
+          <EnvironmentListRow
+            key={`${environmentPickValue(host.environmentPick)}:${host.hostId}`}
+            testId={`environments-search-host-${host.hostId}`}
+            selected={selected}
+            isActiveEnv={false}
+            isThisMac={host.isThisMac}
+            tileKind={
+              host.environmentPick.kind === "team" ? "team" : "personal"
+            }
+            hostIcon={host.kind}
+            title={host.name}
+            shortId={host.isDuplicateName ? host.shortId : null}
+            subtitle={`In ${host.environmentLabel} · ${whereLabel}`}
+            trailingAction={null}
+            onSelect={() =>
+              props.onPreviewHost(host.environmentPick, host.hostId)
+            }
+          />
+        );
+      })}
+      {props.hosts.length > SEARCH_HOSTS_CAP ? (
+        <p className="px-2.5 py-1 text-ui-xs text-muted-foreground">
+          {`${props.hosts.length - SEARCH_HOSTS_CAP} more · keep typing`}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function EnvironmentsDetailPane(props: {
+  readonly isMobile: boolean;
+  readonly onCloseMobileDetail: () => void;
+  readonly detail: EnvironmentsDetailResolution;
+  readonly activePick: EnvironmentPick;
+  readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
+  readonly inventoryForEnv: (env: ConfigurationPick) => HostInventory;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenEnvironmentSettings: (env: ResolvedEnvironmentPick) => void;
+  readonly onOpenHostInEnvironment: (
+    env: ResolvedEnvironmentPick,
+    host: EnvironmentHostPreviewItem,
+  ) => void;
+  readonly onOpenAllHosts: (env: ResolvedEnvironmentPick) => void;
+  readonly onOpenAddHost: () => void;
+  readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
+  readonly onFinishMoving: (hostId: string) => void;
+}): ReactNode {
+  const { detail } = props;
+  let body: ReactNode = null;
+  if (detail.kind === "select-result") {
+    body = (
+      <div
+        data-testid="environments-select-result"
+        className="flex min-h-32 flex-1 items-center justify-center rounded-lg border border-dashed border-border/60 p-6 text-ui-sm text-muted-foreground"
+      >
+        Select a result
+      </div>
+    );
+  } else if (detail.kind === "detail") {
+    body = (
+      <EnvironmentDetailView
+        env={detail.env}
+        selectedHost={detail.selectedHost}
+        activePick={props.activePick}
+        teams={props.teams}
+        localById={props.localById}
+        inventoryForEnv={props.inventoryForEnv}
+        onPreviewHost={props.onPreviewHost}
+        onOpenEnvironmentSettings={() =>
+          props.onOpenEnvironmentSettings(detail.env)
+        }
+        onOpenHostInEnvironment={(host) =>
+          props.onOpenHostInEnvironment(detail.env, host)
+        }
+        onOpenAllHosts={() => props.onOpenAllHosts(detail.env)}
+        onOpenAddHost={props.onOpenAddHost}
+        onOpenMoveSheet={props.onOpenMoveSheet}
+        onFinishMoving={props.onFinishMoving}
+      />
+    );
+  }
+
+  return (
+    <div
+      data-testid="environments-detail-pane"
+      className={cn(
+        "flex min-w-0 flex-1 flex-col gap-5 pb-5 md:min-h-0 md:overflow-y-auto",
+        props.isMobile && "p-4",
+      )}
+    >
+      {props.isMobile ? (
+        <div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            data-testid="environments-mobile-back"
+            onClick={props.onCloseMobileDetail}
+          >
+            <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+            Environments
+          </Button>
+        </div>
+      ) : null}
+      {body}
+    </div>
+  );
+}
+
+function EnvironmentListRow(props: {
+  readonly testId: string;
+  readonly selected: boolean;
+  readonly isActiveEnv: boolean;
+  readonly isThisMac: boolean;
+  readonly tileKind: "personal" | "team" | "local";
+  readonly hostIcon: "computer" | "sandbox" | null;
+  readonly title: string;
+  readonly shortId: string | null;
+  readonly subtitle: string;
+  readonly trailingAction: ReactNode;
+  readonly onSelect: () => void;
+}): ReactNode {
+  const tileClass = cn(
+    "flex size-7 shrink-0 items-center justify-center rounded-md",
+    listRowTileClass(props.tileKind),
+  );
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+        props.selected
+          ? "bg-accent text-accent-foreground"
+          : "hover:bg-accent/50",
+      )}
+    >
+      <button
+        type="button"
+        data-testid={props.testId}
+        aria-pressed={props.selected}
+        onClick={props.onSelect}
+        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <span className={tileClass} aria-hidden>
+          <EnvironmentRowIcon
+            tileKind={props.tileKind}
+            hostIcon={props.hostIcon}
+          />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <TruncatedTextWithTooltip
+              text={props.title}
+              className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+            />
+            {props.shortId === null ? null : (
+              <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
+                {props.shortId}
+              </span>
+            )}
+          </span>
+          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            {props.subtitle}
+          </span>
+        </span>
+        {props.isThisMac ? (
+          <Badge variant="secondary" size="xs" className="shrink-0">
+            This Mac
+          </Badge>
+        ) : null}
+        {props.isActiveEnv ? (
+          <span
+            aria-label="Current environment"
+            className="shrink-0 text-primary"
+          >
+            <Check className="size-3.5" aria-hidden />
+          </span>
+        ) : null}
+      </button>
+      {props.trailingAction}
+    </div>
+  );
+}
+
+function EnvironmentDetailView(props: {
+  readonly env: ResolvedEnvironmentPick;
+  readonly selectedHost: EnvironmentHostPreviewItem | null;
+  readonly activePick: EnvironmentPick;
+  readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
+  readonly inventoryForEnv: (env: ConfigurationPick) => HostInventory;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenEnvironmentSettings: () => void;
+  readonly onOpenHostInEnvironment: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenAllHosts: () => void;
+  readonly onOpenAddHost: () => void;
+  readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
+  readonly onFinishMoving: (hostId: string) => void;
+}): ReactNode {
+  const isCurrentEnv =
+    props.activePick.kind !== "unresolved" &&
+    environmentPickValue(props.activePick) === environmentPickValue(props.env);
+
+  if (props.env.kind === "local") {
+    return (
+      <LocalEnvironmentDetailView
+        env={props.env}
+        isCurrentEnv={isCurrentEnv}
+        local={props.localById.get(props.env.hostId)}
+        onOpenEnvironmentSettings={props.onOpenEnvironmentSettings}
+        onOpenMoveSheet={props.onOpenMoveSheet}
+        onFinishMoving={props.onFinishMoving}
+      />
+    );
+  }
+
+  return (
+    <CloudEnvironmentDetailView
+      env={props.env}
+      isCurrentEnv={isCurrentEnv}
+      selectedHost={props.selectedHost}
+      teams={props.teams}
+      inventory={props.inventoryForEnv(props.env)}
+      onPreviewHost={props.onPreviewHost}
+      onOpenEnvironmentSettings={props.onOpenEnvironmentSettings}
+      onOpenHostInEnvironment={props.onOpenHostInEnvironment}
+      onOpenAllHosts={props.onOpenAllHosts}
+      onOpenAddHost={props.onOpenAddHost}
+    />
+  );
+}
+
+function LocalEnvironmentDetailView(props: {
+  readonly env: Extract<ResolvedEnvironmentPick, { readonly kind: "local" }>;
+  readonly isCurrentEnv: boolean;
+  readonly local: LocalEnvironmentRowItem | undefined;
+  readonly onOpenEnvironmentSettings: () => void;
+  readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
+  readonly onFinishMoving: (hostId: string) => void;
+}): ReactNode {
+  const { env, local } = props;
+  const settingsCounts = useLocalSettingsCounts(env.hostId);
+  const view = buildLocalDetailViewModel(env, local, settingsCounts);
+  const verb =
+    local === undefined
+      ? null
+      : localRowVerb(
+          local.pickerRow,
+          props.onOpenMoveSheet,
+          props.onFinishMoving,
+        );
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-auto w-max max-w-full items-start gap-3">
+          <span
+            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-foreground"
+            aria-hidden
+          >
+            <Laptop className="size-5 shrink-0" />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h2 className="min-w-0 max-w-full font-semibold text-base text-foreground">
+                <span className="wrap-anywhere">{view.displayName}</span>
+              </h2>
+              {view.shortId === null ? null : (
+                <span className="shrink-0 font-mono text-ui-xs text-muted-foreground">
+                  {view.shortId}
+                </span>
+              )}
+            </div>
+            <p
+              data-testid="environments-detail-meta"
+              className="text-ui-sm text-muted-foreground"
+            >
+              {view.metaLine}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {verb?.label === "Finish moving" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid={verb.testId}
+              onClick={verb.onSelect}
+            >
+              Finish moving
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid={`environments-move-${env.hostId}`}
+              disabled={view.moveButtonDisabled}
+              onClick={() =>
+                props.onOpenMoveSheet({
+                  hostId: env.hostId,
+                  hostName: view.displayName,
+                })
+              }
+            >
+              {view.moveButtonLabel}
+            </Button>
+          )}
+
+          {props.isCurrentEnv ? (
+            <CurrentEnvironmentBadge />
+          ) : (
+            <OverflowButtonTooltip label={localOpenSettingsLabel(view)}>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="environments-open-settings"
+                disabled={view.openSettingsDisabled}
+                onClick={props.onOpenEnvironmentSettings}
+                className="max-w-[min(100%,18rem)] min-w-0"
+              >
+                <span className="min-w-0 truncate">
+                  {localOpenSettingsLabel(view)}
+                </span>
+              </Button>
+            </OverflowButtonTooltip>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CloudEnvironmentDetailView(props: {
+  readonly env: Extract<
+    ResolvedEnvironmentPick,
+    { readonly kind: "personal" | "team" }
+  >;
+  readonly isCurrentEnv: boolean;
+  readonly selectedHost: EnvironmentHostPreviewItem | null;
+  readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
+  readonly inventory: HostInventory;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenEnvironmentSettings: () => void;
+  readonly onOpenHostInEnvironment: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenAllHosts: () => void;
+  readonly onOpenAddHost: () => void;
+}): ReactNode {
+  const { env, selectedHost, inventory } = props;
+  const { hosts } = inventory;
+
+  const team =
+    env.kind === "team"
+      ? props.teams.find((entry) => entry.environmentId === env.environmentId)
+      : undefined;
+  const { envName, metaLine } = buildCloudDetailMetaLine({
+    env,
+    team,
+    hosts: inventory.hasExactCount ? hosts : undefined,
+    memberCount: team?.memberCount ?? null,
+  });
+
+  const selectedHostId = selectedHost === null ? null : selectedHost.hostId;
+  const previewHosts = sortPreviewHosts(hosts, selectedHostId).slice(
+    0,
+    DETAIL_HOSTS_PREVIEW_CAP,
+  );
+
+  return (
+    <div className="flex min-w-0 flex-col gap-5">
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-[min(100%,10rem)] flex-[1_1_12rem] items-start gap-3">
+          <span
+            className={cn(
+              "flex size-10 shrink-0 items-center justify-center rounded-lg",
+              env.kind === "team"
+                ? "bg-info/15 text-info-foreground"
+                : "bg-primary/12 text-primary",
+            )}
+            aria-hidden
+          >
+            <CloudDetailTileIcon kind={env.kind} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h2 className="min-w-0 max-w-full font-semibold text-base text-foreground">
+              <TruncatedTextWithTooltip
+                text={envName}
+                className="block min-w-0 truncate"
+              />
+            </h2>
+            <p
+              data-testid="environments-detail-meta"
+              className="text-ui-sm text-muted-foreground"
+            >
+              {metaLine}
+            </p>
+          </div>
+        </div>
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+          <CloudDetailPrimaryAction
+            envName={envName}
+            isCurrentEnv={props.isCurrentEnv}
+            selectedHost={selectedHost}
+            onOpenEnvironmentSettings={props.onOpenEnvironmentSettings}
+            onOpenHostInEnvironment={props.onOpenHostInEnvironment}
+          />
+        </div>
+      </div>
+
+      {hosts.length > 0 ? (
+        <CloudHostsPreviewSection
+          envName={envName}
+          isCurrentEnv={props.isCurrentEnv}
+          knownHostCount={hosts.length}
+          hasExactCount={inventory.hasExactCount}
+          previewHosts={previewHosts}
+          selectedHostId={selectedHostId}
+          onPreviewHost={props.onPreviewHost}
+          onOpenAllHosts={props.onOpenAllHosts}
+        />
+      ) : (
+        <CloudHostsNotice
+          inventory={inventory}
+          onOpenAddHost={props.onOpenAddHost}
+        />
+      )}
+    </div>
+  );
+}
+
+function CloudHostsNotice(props: {
+  readonly inventory: HostInventory;
+  readonly onOpenAddHost: () => void;
+}): ReactNode {
+  const { inventory } = props;
+  if (inventory.state === "loading") {
+    return (
+      <p role="status" className="text-ui-sm text-muted-foreground">
+        Loading hosts…
+      </p>
+    );
+  }
+  if (inventory.state === "failed") {
+    return (
+      <div className="flex items-center justify-between gap-2 text-ui-sm text-muted-foreground">
+        <span role="status">Couldn&apos;t load hosts</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={inventory.retry}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div
+      data-testid={
+        inventory.hasExactCount ? "environments-no-hosts" : undefined
+      }
+      className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-foreground/5 px-3.5 py-3 text-ui-sm"
+    >
+      <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <Monitor className="size-4 shrink-0" aria-hidden />
+        <span>{inventory.hasExactCount ? "No hosts yet" : "Hosts"}</span>
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        data-testid="environments-add-host"
+        onClick={props.onOpenAddHost}
+      >
+        <Plus className="size-3.5 shrink-0" aria-hidden />
+        Add a host
+      </Button>
+    </div>
+  );
+}
+
+function CurrentEnvironmentBadge(): ReactNode {
+  return (
+    <Badge variant="secondary" data-testid="environments-current-badge">
+      <Check className="size-3 shrink-0" aria-hidden />
+      Current
+    </Badge>
+  );
+}
+
+function CloudDetailPrimaryAction(props: {
+  readonly envName: string;
+  readonly isCurrentEnv: boolean;
+  readonly selectedHost: EnvironmentHostPreviewItem | null;
+  readonly onOpenEnvironmentSettings: () => void;
+  readonly onOpenHostInEnvironment: (host: EnvironmentHostPreviewItem) => void;
+}): ReactNode {
+  const { selectedHost } = props;
+  if (selectedHost !== null) {
+    const label = props.isCurrentEnv
+      ? `Open ${formatHostDisplayName(selectedHost)}`
+      : `Open ${formatHostDisplayName(selectedHost)} in ${props.envName}`;
+    return (
+      <OverflowButtonTooltip label={label}>
+        <Button
+          type="button"
+          size="sm"
+          data-testid="environments-open-host"
+          onClick={() => props.onOpenHostInEnvironment(selectedHost)}
+          className="max-w-[min(100%,18rem)] min-w-0"
+        >
+          <span className="min-w-0 truncate">{label}</span>
+        </Button>
+      </OverflowButtonTooltip>
+    );
+  }
+  if (props.isCurrentEnv) {
+    return <CurrentEnvironmentBadge />;
+  }
+  const envSettingsLabel = `Open ${props.envName}'s settings`;
+  return (
+    <OverflowButtonTooltip label={envSettingsLabel}>
+      <Button
+        type="button"
+        size="sm"
+        data-testid="environments-open-settings"
+        onClick={props.onOpenEnvironmentSettings}
+        className="max-w-[min(100%,18rem)] min-w-0"
+      >
+        <span className="min-w-0 truncate">{envSettingsLabel}</span>
+      </Button>
+    </OverflowButtonTooltip>
+  );
+}
+
+function CloudHostsPreviewSection(props: {
+  readonly envName: string;
+  readonly isCurrentEnv: boolean;
+  readonly knownHostCount: number;
+  readonly hasExactCount: boolean;
+  readonly previewHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
+  readonly selectedHostId: string | null;
+  readonly onPreviewHost: (host: EnvironmentHostPreviewItem) => void;
+  readonly onOpenAllHosts: () => void;
+}): ReactNode {
+  const hostsLabel = props.hasExactCount
+    ? `${props.knownHostCount} hosts`
+    : "hosts";
+  const allLabel = props.isCurrentEnv
+    ? `All ${hostsLabel}`
+    : `Open ${props.envName}'s ${hostsLabel}`;
+  return (
+    <section
+      data-testid="environments-hosts-preview"
+      className="flex min-w-0 flex-col gap-2"
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <h3 className="font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+          Hosts
+        </h3>
+        {props.knownHostCount > props.previewHosts.length ? (
+          <OverflowButtonTooltip label={allLabel}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="environments-all-hosts"
+              onClick={props.onOpenAllHosts}
+              className="max-w-[min(100%,16rem)] min-w-0"
+            >
+              <span className="min-w-0 truncate">{allLabel}</span>
+              <ChevronRight className="size-3.5 shrink-0" aria-hidden />
+            </Button>
+          </OverflowButtonTooltip>
+        ) : null}
+      </div>
+
+      <div className="flex min-w-0 flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60 bg-foreground/5">
+        {props.previewHosts.map((host) => {
+          const picked = props.selectedHostId === host.hostId;
+          const stateText = previewTrailingStateText(host);
+          return (
+            <button
+              key={host.hostId}
+              type="button"
+              data-testid={`environments-preview-host-${host.hostId}`}
+              aria-pressed={picked}
+              onClick={() => props.onPreviewHost(host)}
+              className={cn(
+                "flex min-w-0 items-center gap-2.5 px-3 py-2 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                picked
+                  ? "bg-accent text-accent-foreground"
+                  : "hover:bg-accent/50",
+              )}
+            >
+              <span
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  previewDotClass(host.status),
+                )}
+                aria-hidden
+              />
+              <HostKindIcon kind={host.kind} />
+              <TruncatedTextWithTooltip
+                text={host.name}
+                className="min-w-0 flex-1 truncate font-medium text-foreground"
+              />
+              <span className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+                {host.isDuplicateName ? (
+                  <span className="font-mono">{host.shortId}</span>
+                ) : null}
+                {stateText === null ? null : <span>{stateText}</span>}
+                {host.canUpdate ? (
+                  <CircleArrowUp
+                    className="size-3.5 shrink-0 text-info"
+                    aria-label="Update available"
+                  />
+                ) : null}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

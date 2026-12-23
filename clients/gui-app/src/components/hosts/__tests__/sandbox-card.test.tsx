@@ -1,0 +1,3492 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { SandboxEgressEvent } from "@traycer/protocol/host/sandbox-egress";
+import type { SandboxPolicyObservation } from "@/hooks/sandboxes/use-sandbox-egress-events";
+import type {
+  SandboxGrant,
+  SandboxGrantsSummary,
+} from "@traycer/protocol/host/sandbox-secrets";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type {
+  SandboxCatalogue,
+  SandboxCost,
+  SandboxSummary,
+  UserSandboxCost,
+} from "@traycer/protocol/host/sandbox-control";
+import {
+  frozenDestroyAt,
+  type SandboxRunwayWarning,
+} from "@/lib/sandboxes/sandbox-balance";
+import {
+  createFakeSandboxBinding,
+  refusal,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import {
+  sandboxOperationFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  expectGrowingRestingAwakeRateCard,
+  GROWING_RESTING_CARD_OVERRIDES,
+} from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ConfigurationSourceContext,
+  type ConfigurationRole,
+} from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
+
+const WINDOWS_SANDBOX_LIMITATION =
+  "Windows sandboxes have no desktop or Computer Use.";
+
+interface RepairGuestResult {
+  readonly guestConfigured: boolean;
+  readonly guestConfigFailureReason: string | null;
+}
+
+interface RepairGuestOptions {
+  readonly onSuccess: (result: RepairGuestResult) => void;
+}
+
+const mocks = vi.hoisted(() => ({
+  binding: null as FakeSandboxBinding | null,
+  toastSuccess: vi.fn(),
+  toastInfo: vi.fn(),
+  toastWarning: vi.fn(),
+  toastFromAuthError: vi.fn<(error: Error, title: string) => void>(),
+  catalogue: null as SandboxCatalogue | null,
+  costs: null as UserSandboxCost | null,
+  warning: { kind: "none" } as SandboxRunwayWarning,
+  /** What `useSandboxEgressEvents` returns; the hook spy records its argument. */
+  egressEvents: {
+    events: [] as readonly SandboxEgressEvent[],
+    applied: null as SandboxPolicyObservation | null,
+  },
+  useEgressEvents: vi.fn<(hostId: string | null) => void>(),
+  /** What `useHostSupportsMethod` answers for every method. */
+  supportsMethod: false,
+  useSupportsMethod: vi.fn<(hostId: string | null, method: string) => void>(),
+  repairPending: false,
+  repairMutate:
+    vi.fn<(variables: object, options: RepairGuestOptions) => void>(),
+  /** What `useSandboxGrants` returns; the hook spy records its argument. */
+  grantsData: undefined as SandboxGrantsSummary | null | undefined,
+  grantsError: false,
+  grantsFetchStatus: "idle" as "idle" | "paused" | "fetching",
+  grantsFetching: false,
+  grantsSuccess: false,
+  grantsRefetch: vi.fn<
+    () => Promise<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>
+  >(),
+  useGrants:
+    vi.fn<(environmentId: string | null, hostId: string | null) => void>(),
+  openEnvironmentPage:
+    vi.fn<
+      (address: {
+        readonly configurationId: string | null;
+        readonly pageId: string;
+      }) => void
+    >(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    info: mocks.toastInfo,
+    warning: mocks.toastWarning,
+  },
+}));
+vi.mock("@/lib/auth-error-toast", () => ({
+  toastFromAuthError: mocks.toastFromAuthError,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => mocks.binding,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
+  useRunnerHostOrNull: () => ({}),
+}));
+vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
+// The destroy dialog reads the host's running-session count; this suite has no
+// host runtime.
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+  }),
+}));
+// The secrets section's live parts talk to the sandbox host itself; the card's
+// own suite has no host runtime, and they have their own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
+  useSandboxEgressEvents: (hostId: string | null) => {
+    mocks.useEgressEvents(hostId);
+    return mocks.egressEvents;
+  },
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
+  useSandboxGrants: (environmentId: string | null, hostId: string | null) => {
+    mocks.useGrants(environmentId, hostId);
+    return {
+      data: mocks.grantsData,
+      isError: mocks.grantsError,
+      fetchStatus: mocks.grantsFetchStatus,
+      isFetching: mocks.grantsFetching,
+      isSuccess: mocks.grantsSuccess,
+      isEnabled: true,
+      refetch: mocks.grantsRefetch,
+    };
+  },
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: (hostId: string | null, method: string) => {
+    mocks.useSupportsMethod(hostId, method);
+    return mocks.supportsMethod;
+  },
+}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
+  () => ({
+    useSandboxRepairGuestConfiguration: () => ({
+      isPending: mocks.repairPending,
+      mutate: mocks.repairMutate,
+    }),
+  }),
+);
+vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
+  useRefreshSandboxCosts: () => undefined,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => ({ data: mocks.catalogue }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+  }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
+  useSandboxCosts: () => ({ data: mocks.costs, isError: false }),
+}));
+vi.mock("@/hooks/home-focus/use-focus-model", async () => {
+  const { EMPTY_FOCUS_MODEL } =
+    await import("@/lib/home-focus/build-focus-model");
+  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
+});
+vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
+  useSandboxRunwayWarning: () => mocks.warning,
+}));
+vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+  useAuthUser: () => ({ data: null }),
+}));
+vi.mock("@/components/settings/environment/open-environment-page", () => ({
+  openEnvironmentPage: (address: {
+    readonly configurationId: string | null;
+    readonly pageId: string;
+  }) => mocks.openEnvironmentPage(address),
+}));
+
+import {
+  SandboxHeaderActions,
+  SandboxHeaderCost,
+  SandboxHeaderNotices,
+  SandboxInstallationGroup,
+} from "@/components/hosts/sandbox-card";
+import { HostOverviewCostsTab } from "@/components/settings/panels/host-overview-costs-tab";
+import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
+import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import {
+  buildHostScopeOptions,
+  type HostScopeSandbox,
+} from "@/components/settings/host-scope/host-scope-model";
+
+const NAME = "build-box";
+const AUTOMATION_PRICE = { awakeMc: 120, suspendedMc: 40, stoppedMc: 20 };
+
+/** The card's GitHub block: one list item per line, with no bare GitHub label above them. */
+function expectGithubLines(lines: readonly string[]): void {
+  const block = screen.getByTestId("sandbox-card-github");
+  expect(block.closest("details:not([open])")).toBeNull();
+  expect(within(block).queryByText("GitHub", { exact: true })).toBeNull();
+  expect(within(block).queryByRole("heading")).toBeNull();
+  expect(block.querySelectorAll("ul")).toHaveLength(1);
+  expect(block.querySelector(":scope > ul")).not.toBeNull();
+  expect(
+    within(block)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual(lines);
+}
+
+function renderCard(sandbox: HostScopeSandbox): () => void {
+  return renderCardOnHost(sandbox, null, "online");
+}
+
+function renderCardDestroyed(
+  sandbox: HostScopeSandbox,
+  onDestroyed: (() => void) | null,
+): void {
+  renderCardOnHost(sandbox, onDestroyed, "online");
+}
+
+function renderCardOnHost(
+  sandbox: HostScopeSandbox,
+  onDestroyed: (() => void) | null,
+  hostState: HostHealthState,
+): () => void {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const tree = () => (
+    <QueryClientProvider client={queryClient}>
+      <SandboxHeaderActions
+        hostName="Host name"
+        sandbox={sandbox}
+        onDestroyed={onDestroyed}
+        renderActions={renderSandboxHeaderActions}
+      />
+      <div data-testid="sandbox-header-cost">
+        <SandboxHeaderCost sandbox={sandbox} />
+      </div>
+      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxInstallationGroup sandbox={sandbox} />
+      {sandbox.summary === null ? null : (
+        <HostOverviewSecretsTab hostState={hostState} sandbox={sandbox} />
+      )}
+    </QueryClientProvider>
+  );
+  const view = render(tree());
+  return () => view.rerender(tree());
+}
+
+function renderSandboxHeaderActions(
+  primary: ReactNode,
+  menuItems: ReactNode,
+): ReactNode {
+  return (
+    <>
+      {primary}
+      <DropdownMenu modal={false} open>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="More actions for Host name">
+            More
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+      </DropdownMenu>
+    </>
+  );
+}
+
+function sandboxOf(
+  state: HostScopeSandbox["state"],
+  frozen: boolean,
+  overrides: Parameters<typeof sandboxSummaryFixture>[0],
+): HostScopeSandbox {
+  return {
+    state,
+    registryState: state,
+    frozen,
+    summary: sandboxSummaryFixture({
+      displayName: NAME,
+      state: state ?? "awake",
+      frozen,
+      ...overrides,
+    }),
+    ownerKind: "user",
+    teamOwned: false,
+  };
+}
+
+function oneSecretGrant(): SandboxGrantsSummary {
+  return {
+    version: 3,
+    grants: [
+      {
+        secretName: "PROD_DB",
+        kind: "password",
+        protocol: "postgres",
+        source: "approved",
+        connectorName: null,
+        rotation: null,
+        routes: [
+          {
+            route: "route-1",
+            destination: "db.internal",
+            port: 5432,
+            unready: null,
+          },
+        ],
+      },
+    ],
+    github: null,
+  };
+}
+
+function actionTestIds(): string[] {
+  return screen
+    .queryAllByTestId(/^sandbox-card-(suspend|resume|stop|start|destroy)$/)
+    .map((el) => el.getAttribute("data-testid") ?? "");
+}
+
+const COST: SandboxCost = {
+  sandboxId: "sbx_1",
+  currentRateMillicreditsPerHour: 120,
+  state: "awake",
+  frozen: false,
+  charged: {
+    computeMillicredits: 5_000,
+    storageMillicredits: 1_000,
+    sinceCreatedAt: new Date(2026, 9, 1, 12).getTime(),
+  },
+  pendingMillicredits: 500,
+  segments: [],
+  todayMillicredits: 0,
+  todayAwakeMs: null,
+  history: [],
+  keptFilesMillicredits: null,
+};
+
+/** A cost whose ledger posted `millicredits` in the last millisecond. */
+function costToday(millicredits: number): SandboxCost {
+  const now = Date.now();
+  return {
+    ...COST,
+    segments: [{ state: "awake", fromAt: now - 1, toAt: now, millicredits }],
+  };
+}
+
+beforeEach(() => {
+  useSetupAfter.setState(new Map(), true);
+  mocks.binding = createFakeSandboxBinding();
+  mocks.catalogue = null;
+  mocks.costs = null;
+  mocks.warning = { kind: "none" };
+  mocks.egressEvents = {
+    events: [],
+    applied: null,
+  };
+  mocks.supportsMethod = false;
+  mocks.repairPending = false;
+  mocks.grantsData = undefined;
+  mocks.grantsError = false;
+  mocks.grantsFetchStatus = "idle";
+  mocks.grantsFetching = false;
+  mocks.grantsSuccess = false;
+  mocks.grantsRefetch.mockReset();
+  mocks.grantsRefetch.mockResolvedValue({ data: undefined, isSuccess: false });
+  mocks.openEnvironmentPage.mockClear();
+  mocks.useGrants.mockClear();
+  mocks.useEgressEvents.mockClear();
+  mocks.useSupportsMethod.mockClear();
+  mocks.repairMutate.mockClear();
+  mocks.toastSuccess.mockClear();
+  mocks.toastInfo.mockClear();
+  mocks.toastWarning.mockClear();
+  mocks.toastFromAuthError.mockClear();
+});
+afterEach(cleanup);
+
+const FIRECRACKER_CATALOGUE: SandboxCatalogue = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [],
+    },
+  ],
+};
+
+describe("per state", () => {
+  const ACTIONS: Record<string, readonly string[]> = {
+    creating: ["destroy"],
+    awake: ["suspend", "stop", "destroy"],
+    suspending: ["destroy"],
+    suspended: ["resume", "destroy"],
+    resuming: [],
+    stopping: ["destroy"],
+    stopped: ["start", "destroy"],
+    starting: [],
+    destroying: [],
+    destroyed: [],
+    failed: ["destroy"],
+    released: [],
+  };
+
+  it("renders exactly the allowed header actions in every lifecycle state", () => {
+    for (const state of HOST_SANDBOX_STATES) {
+      renderCard(sandboxOf(state, false, {}));
+      expect(screen.queryByTestId("sandbox-card-state")).toBeNull();
+      expect(actionTestIds()).toEqual(
+        ACTIONS[state].map((action) => `sandbox-card-${action}`),
+      );
+      cleanup();
+    }
+  });
+
+  it.each([
+    ["creating", false, "This takes about 10 seconds once there is room."],
+    ["stopping", false, "Its disk is kept; running processes end."],
+    [
+      "stopped",
+      false,
+      "Disk kept, processes ended. Start boots it again; shells marked relaunch-on-restart come back.",
+    ],
+    ["suspended", false, "Resumes on your next action."],
+    ["released", false, "Files kept. The next shell starts it."],
+    ["destroying", false, "Its disk is being deleted."],
+    ["destroyed", false, "Its disk is gone."],
+  ] as const)("shows the operational fact for %s", (state, frozen, line) => {
+    renderCard(sandboxOf(state, frozen, {}));
+
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe(line);
+  });
+
+  it.each([
+    ["awake", false],
+    ["suspending", false],
+    ["resuming", false],
+    ["starting", false],
+    ["suspended", true],
+    ["failed", false],
+  ] as const)(
+    "does not show a separate operational fact for %s (frozen: %s)",
+    (state, frozen) => {
+      renderCard(sandboxOf(state, frozen, {}));
+
+      expect(screen.queryByTestId("sandbox-card-operational-line")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["awake", false, "Suspend", ["Stop", "Destroy"]],
+    ["suspended", false, "Resume", ["Destroy"]],
+    ["stopped", false, "Start", ["Destroy"]],
+    ["suspended", true, null, ["Destroy"]],
+    ["failed", false, null, ["Destroy"]],
+  ] as const)(
+    "keeps the %s %s sandbox's primary separate from More",
+    (state, frozen, primary, menu) => {
+      renderCard(sandboxOf(state, frozen, {}));
+
+      if (primary === null) {
+        expect(
+          screen.queryByRole("button", {
+            name: /^(Suspend|Resume|Start|Stop)$/,
+          }),
+        ).toBeNull();
+      } else {
+        expect(screen.getByRole("button", { name: primary })).toBeTruthy();
+      }
+      for (const label of menu) {
+        expect(screen.getByRole("menuitem", { name: label })).toBeTruthy();
+      }
+      expect(
+        screen.getAllByTestId(
+          /^sandbox-card-(suspend|resume|stop|start|destroy)$/,
+        ),
+      ).toHaveLength((primary === null ? 0 : 1) + menu.length);
+    },
+  );
+
+  it("shows a suspended state, a separate Out of credits badge and Destroy alone for a frozen row", () => {
+    renderCard(
+      sandboxOf("suspended", true, {
+        frozenAt: new Date(2026, 9, 9, 12).getTime(),
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toMatch(
+      /^Your credits ran out · Will be removed on /,
+    );
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it.each([
+    [
+      "start:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "resume:firecracker-node-slot-unavailable",
+      "No room to start this sandbox right now. Its files are safe.",
+    ],
+    [
+      "start:provider-timeout",
+      "The last start didn't finish (SBX-0508). Start tries again.",
+    ],
+    [
+      "start:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
+  ])("shows the stopped row's explanation for %s", (failureCode, expected) => {
+    renderCard(sandboxOf("stopped", false, { failureCode }));
+
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+      expected,
+    );
+  });
+
+  it("keeps the suspended card's usual status without a last-attempt line", () => {
+    renderCard(
+      sandboxOf("suspended", false, {
+        failureCode: "resume:firecracker-node-slot-unavailable",
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe("Resumes on your next action.");
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+  });
+
+  it("does not show a frozen notice for a destroyed row whose summary kept the frozen flag", () => {
+    renderCard(sandboxOf("destroyed", false, { frozen: true }));
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual([]);
+  });
+
+  it("offers a frozen-but-awake row Destroy as well: the meter freezes before it suspends", () => {
+    renderCard(sandboxOf("awake", true, {}));
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("shows its shape, region, rate and idle rule, and the Created-by line only for a burst row", () => {
+    renderCard(
+      sandboxOf("awake", false, {
+        burst: true,
+        idleMinutes: 120,
+        cpus: 4,
+        memoryMb: 8192,
+        region: "eu-west",
+        regionLabel: null,
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-shape").textContent).toContain(
+      "4 vCPU",
+    );
+    // The server sent no label for "eu-west": the raw id is not shown.
+    expect(screen.queryByTestId("sandbox-card-region")).toBeNull();
+    expect(screen.getByText("$0.12 an hour")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 2 h idle",
+    );
+    expect(screen.getByText("An agent, for one task")).toBeDefined();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { burst: false }));
+    expect(screen.queryByText("An agent, for one task")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 10 min idle",
+    );
+  });
+
+  it("says a setup build's sandbox is removed when the build ends, awake or kept, and still offers Suspend", () => {
+    renderCard(sandboxOf("awake", false, { burst: true, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+    expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { burst: false, setupBuild: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Removed when the setup build ends",
+    );
+  });
+
+  it.each([null, "boot-timeout", "stop:provider-error"])(
+    "gives a failed setup build's sandbox its build lifetime (%s)",
+    (failureCode) => {
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: true,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Removed when the setup build ends",
+      );
+      cleanup();
+      renderCard(
+        sandboxOf("failed", false, {
+          burst: true,
+          setupBuild: false,
+          failureCode,
+        }),
+      );
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        "Destroyed after 10 min idle",
+      );
+    },
+  );
+
+  const removalDate = Date.UTC(2027, 0, 15, 12);
+  const removalLine = `Will be removed on ${formatSandboxDate(removalDate, true)}`;
+
+  /** Renders the card with its header `More` menu closed, as in the live app, so `MenuOpenMarker` does not suppress hover tooltips. */
+  function renderCardWithMenuClosed(sandbox: HostScopeSandbox): void {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SandboxHeaderActions
+          hostName="Host name"
+          sandbox={sandbox}
+          onDestroyed={null}
+          renderActions={(primary, menuItems) => (
+            <>
+              {primary}
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" aria-label="More actions for Host name">
+                    More
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
+        />
+        <div data-testid="sandbox-header-cost">
+          <SandboxHeaderCost sandbox={sandbox} />
+        </div>
+        <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+        <SandboxInstallationGroup sandbox={sandbox} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    { frozen: true, destroyAt: null, period: null },
+    { frozen: false, destroyAt: removalDate - 86_400_000, period: 10_080 },
+  ])(
+    "hides removal policy after a failed sandbox refresh (frozen $frozen)",
+    ({ frozen, destroyAt, period }) => {
+      const sandbox = resolvedSandbox({
+        listed: { state: "suspended", frozen },
+        sandboxListFailed: true,
+        summary: {
+          state: "awake",
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      expect(sandbox).toMatchObject({
+        state: "suspended",
+        frozen,
+        lifecycleFromRegistry: true,
+        summary: {
+          state: "awake",
+          frozen: false,
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        },
+      });
+      renderCardWithMenuClosed(sandbox);
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it("hides removal policy after a failed sandbox refresh with only a cached summary", () => {
+    const destroyAt = removalDate - 86_400_000;
+    const sandbox = resolvedSandbox({
+      listed: "absent",
+      sandboxListFailed: true,
+      summary: {
+        destroyAt,
+        destroyAfterRestingMinutes: 10_080,
+      },
+    });
+    expect(sandbox.lifecycleFromRegistry).not.toBe(true);
+    expect(sandbox).toMatchObject({
+      state: "suspended",
+      frozen: false,
+      summary: { state: "suspended", destroyAt },
+    });
+    renderCardWithMenuClosed(sandbox);
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  });
+
+  it("shows the current removal deadline after a successful sandbox refresh", async () => {
+    renderCardWithMenuClosed(
+      resolvedSandbox({
+        listed: { state: "suspended", frozen: false },
+        sandboxListFailed: false,
+        summary: {
+          destroyAt: removalDate,
+          destroyAfterRestingMinutes: 10_080,
+        },
+      }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+  });
+
+  it.each(["suspended", "stopped"] as const)(
+    "shows the %s card's removal deadline on hover",
+    (state) => {
+      vi.useFakeTimers();
+      try {
+        renderCardWithMenuClosed(
+          sandboxOf(state, false, { destroyAt: removalDate }),
+        );
+        const trigger = screen.getByRole("button", { name: "Removal policy" });
+        const idle = screen.getByTestId("sandbox-card-idle");
+        const inline = idle.textContent;
+        expect(inline).toMatch(/^Suspends after 10 min idle/);
+        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+        fireEvent.mouseEnter(trigger);
+        act(() => {
+          vi.advanceTimersByTime(500);
+        });
+        expect(screen.getByRole("tooltip").textContent).toBe(removalLine);
+        expect(idle.textContent).toBe(inline);
+        expect(inline).not.toContain(removalLine);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("shows the removal deadline on keyboard focus and dismisses it on Escape", async () => {
+    renderCardWithMenuClosed(
+      sandboxOf("suspended", false, { destroyAt: removalDate }),
+    );
+    const trigger = screen.getByRole("button", { name: "Removal policy" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    fireEvent.focus(trigger);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it.each([
+    { destroyAt: removalDate, period: 10_080, line: removalLine },
+    { destroyAt: null, period: 0, line: "Kept until you destroy it" },
+    {
+      destroyAt: null,
+      period: 10_080,
+      line: "Destroyed after 7 days suspended or stopped",
+    },
+  ])(
+    "opens one removal policy on tap ($line)",
+    async ({ destroyAt, period, line }) => {
+      renderCardWithMenuClosed(
+        sandboxOf("stopped", false, {
+          destroyAt,
+          destroyAfterRestingMinutes: period,
+        }),
+      );
+      const trigger = screen.getByRole("button", { name: "Removal policy" });
+      fireEvent.pointerDown(trigger, { pointerType: "touch" });
+      fireEvent.pointerUp(trigger, { pointerType: "touch" });
+      fireEvent.click(trigger);
+      const popover = await screen.findByRole("dialog");
+      expect(popover.textContent).toBe(line);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
+        line,
+      );
+    },
+  );
+
+  it.each(["awake", "suspending", "stopping", "destroying"] as const)(
+    "has no removal policy while %s",
+    (state) => {
+      renderCard(sandboxOf(state, false, { destroyAt: removalDate }));
+      expect(
+        screen.queryByRole("button", { name: "Removal policy" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    { frozen: true },
+    { withdrawalEndsAt: removalDate },
+    { kind: "automation" },
+    { burst: true, setupBuild: true },
+    { burst: true, destroyAfterRestingMinutes: null },
+  ] as const)("has no removal policy for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, { destroyAt: null, ...overrides }));
+    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  });
+
+  it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
+    mocks.catalogue = {
+      providers: FIRECRACKER_CATALOGUE.providers.map((provider) => ({
+        ...provider,
+        suspendFidelity: "future-fidelity",
+      })),
+    };
+    renderCard(sandboxOf("awake", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Suspends after 10 min idle",
+    );
+  });
+
+  it.each([
+    ["guest-config", "Sandbox settings couldn't be applied."],
+    ["canary", "The sandbox couldn't connect to Traycer."],
+    ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+    [
+      "<b>broker</b> unreachable",
+      "Settings did not apply. Agents can't start here until they do.",
+    ],
+    [null, "Settings did not apply. Agents can't start here until they do."],
+  ] as const)(
+    "renders safe guest setup copy for %s",
+    (guestConfigFailureReason, expected) => {
+      renderCard(
+        sandboxOf("awake", false, {
+          guestConfigured: false,
+          guestConfigFailureReason,
+        }),
+      );
+      const failure = screen.getByTestId("sandbox-card-guest-config-failure");
+      expect(failure.textContent).toBe(expected);
+      expect(failure.querySelector("b")).toBeNull();
+    },
+  );
+
+  it("does not show the guest's configuration failure after it applied", () => {
+    renderCard(sandboxOf("awake", false, { guestConfigured: true }));
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+  });
+
+  // The day the notice names is pinned where it is formatted, against both
+  // call sites of the UTC formatter; this case is the card's own contract,
+  // that the notice appears exactly when the server announces a withdrawal.
+  it("shows the withdrawal notice only when the server announces one", () => {
+    const endsAt = new Date(2026, 11, 1).getTime();
+    renderCard(sandboxOf("stopped", false, { withdrawalEndsAt: endsAt }));
+    expect(screen.getByTestId("sandbox-card-withdrawal").textContent).toContain(
+      "stops running",
+    );
+    cleanup();
+
+    renderCard(sandboxOf("stopped", false, { withdrawalEndsAt: null }));
+    expect(screen.queryByTestId("sandbox-card-withdrawal")).toBeNull();
+  });
+
+  // A frozen row ends on its own day-30 deadline, which the state line above
+  // already names, and that day can fall well BEFORE the announced one — it
+  // does here by more than three weeks. A notice naming the announced day
+  // beside it would put two stop dates on one card and let the person read
+  // the later, wrong one as how long the row has left.
+  it("drops the announced day from a frozen row's notice, leaving the state line's day-30 date the only one on the card", () => {
+    const frozenAt = Date.UTC(2026, 9, 9);
+    renderCard(
+      sandboxOf("suspended", true, {
+        frozenAt,
+        destroyAt: frozenDestroyAt(frozenAt),
+        withdrawalEndsAt: Date.UTC(2026, 11, 1),
+      }),
+    );
+
+    expect(screen.getByTestId("sandbox-card-withdrawal").textContent).toBe(
+      "This sandbox stops running and is rebuilt from your environment. Files outside the repository are lost.",
+    );
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toMatch(
+      /Will be removed on /,
+    );
+  });
+
+  it("says a Windows sandbox has no desktop or Computer Use, and a Linux one says nothing of it", () => {
+    renderCard(sandboxOf("awake", false, { os: "windows" }));
+    expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { os: "linux" }));
+    expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
+  });
+
+  it("names the region by the server's label, never its id", () => {
+    renderCard(
+      sandboxOf("awake", false, {
+        region: "us-west-3",
+        regionLabel: "United States (West)",
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-region").textContent).toBe(
+      "United States (West)",
+    );
+  });
+
+  it("reads a day's cost below a cent as under $0.01, with no credits in the Charged row", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandboxOf("awake", false, {}));
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "under $0.01 today",
+    );
+  });
+
+  it("reads a cent or more of today's cost in dollars", () => {
+    mocks.costs = {
+      sandboxes: [costToday(20)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandboxOf("awake", false, {}));
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "$0.02 today",
+    );
+  });
+
+  it("says what a suspend keeps from the provider's catalogue, on an agent's sandbox as on any, but not on a failed agent's", () => {
+    mocks.catalogue = FIRECRACKER_CATALOGUE;
+    renderCard(sandboxOf("awake", false, { burst: false }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
+      "keeps memory",
+    );
+    cleanup();
+    renderCard(sandboxOf("awake", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
+      "keeps memory",
+    );
+    cleanup();
+    // A failed agent's sandbox is destroyed once idle, never suspended.
+    renderCard(sandboxOf("failed", false, { burst: true }));
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Destroyed after 10 min idle",
+    );
+    cleanup();
+    // An Automations row is released, never suspended.
+    renderCard(
+      sandboxOf("released", false, { burst: false, kind: "automation" }),
+    );
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Stops after 10 min idle",
+    );
+  });
+
+  it("reads what a suspend keeps from the catalogue entry of the sandbox's own OS", () => {
+    // A provider serving two OSes is one catalogue entry per OS, each with
+    // its own suspend: the card of one OS never says what the other keeps.
+    const entry = {
+      provider: "multi-os-test-provider",
+      shape: {
+        cpuMin: 1,
+        cpuMax: 4,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 16384,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 51200,
+        diskDefaultMb: 10240,
+      },
+      stoppedStorage: "disk",
+      shapes: null,
+      dockerInGuest: false,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [],
+    };
+    mocks.catalogue = {
+      providers: [
+        {
+          ...entry,
+          os: ["linux"],
+          suspendFidelity: "disk",
+          wakeClass: "cold-boot",
+        },
+        {
+          ...entry,
+          os: ["windows"],
+          suspendFidelity: "memory",
+          wakeClass: "resume",
+        },
+      ],
+    };
+    renderCard(
+      sandboxOf("awake", false, {
+        provider: "multi-os-test-provider",
+        os: "windows",
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
+      "keeps memory",
+    );
+    cleanup();
+    renderCard(
+      sandboxOf("awake", false, {
+        provider: "multi-os-test-provider",
+        os: "linux",
+      }),
+    );
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
+      "disk only",
+    );
+  });
+});
+
+describe("size line", () => {
+  it.each([
+    [0, "2 vCPU · 4 GB memory"],
+    [1, "2 vCPU · 4 GB memory · 1 MB disk"],
+  ])("formats an awake sandbox with a %i MB disk", (diskMb, expected) => {
+    renderCard(sandboxOf("awake", false, { diskMb }));
+
+    expect(screen.getByTestId("sandbox-card-shape").textContent).toBe(expected);
+  });
+});
+
+describe("rates", () => {
+  it.each([
+    ["awake", "$0.12 an hour", "under $0.01 an hour", "Storage rate"],
+    ["suspended", "under $0.01 an hour", "$0.12 an hour", "Awake rate"],
+    ["stopped", "under $0.01 an hour", "$0.12 an hour", "Awake rate"],
+  ] as const)(
+    "shows the current and other-state rates once each when %s",
+    (state, currentRate, otherRate, otherRateLabel) => {
+      renderCard(sandboxOf(state, false, {}));
+
+      expect(screen.getAllByText(currentRate)).toHaveLength(1);
+      expect(screen.getAllByText(otherRate)).toHaveLength(1);
+      expect(screen.getByText(otherRateLabel)).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-shape")).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-idle")).toBeTruthy();
+      expect(screen.getByTestId("sandbox-card-last-active")).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-card-cost-now")).toBeNull();
+    },
+  );
+
+  it("shows a growing sandbox's awake range on its resting card", () => {
+    renderCard(sandboxOf("suspended", false, GROWING_RESTING_CARD_OVERRIDES));
+
+    expectGrowingRestingAwakeRateCard();
+  });
+
+  it("uses the higher stopped rate for storage on an awake card", () => {
+    renderCard(
+      sandboxOf("awake", false, {
+        priceMcPerHour: { awakeMc: 120, suspendedMc: 40, stoppedMc: 80 },
+      }),
+    );
+
+    expect(screen.getByText("Storage rate")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-other-rate").textContent).toBe(
+      "$0.08 an hour",
+    );
+  });
+
+  it("does not mistake an unpriced ledger zero for no billing", () => {
+    mocks.costs = {
+      sandboxes: [{ ...costToday(100), currentRateMillicreditsPerHour: 0 }],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandboxOf("awake", false, { priceMcPerHour: null }));
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "·$0.10 today",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "$0.10 today",
+    );
+  });
+
+  it("keeps the authoritative personal ledger rate during a transition", () => {
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          state: "resuming",
+          currentRateMillicreditsPerHour: 250,
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 250,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard(sandboxOf("resuming", false, {}));
+
+    expect(screen.getAllByText("$0.25 an hour")).toHaveLength(1);
+    expect(screen.queryByText("$0.12 an hour")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+  });
+
+  it("says Not billing for a frozen personal sandbox and shows its awake rate once", () => {
+    mocks.costs = {
+      sandboxes: [
+        {
+          ...COST,
+          currentRateMillicreditsPerHour: 0,
+          frozen: true,
+          state: "suspended",
+        },
+      ],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard(sandboxOf("suspended", true, {}));
+
+    expect(screen.getAllByText("Not billing")).toHaveLength(1);
+    expect(screen.getAllByText("$0.12 an hour")).toHaveLength(1);
+    expect(screen.getByText("Awake rate")).toBeTruthy();
+  });
+});
+
+/**
+ * The card's `sandbox` prop as the scope builder resolves it, for the cases
+ * that are about WHICH answer the card shows: the host list's facts (registry
+ * row, then directory entry) when it has them, the sandbox list's summary
+ * otherwise. `listed` is what `GET /api/v3/hosts?include=sandboxState` said;
+ * `null` is a registry row that carried no sandbox facts (and no directory
+ * entry to copy them from). `"absent"` leaves both host lists empty.
+ */
+function resolvedSandbox(input: {
+  readonly listed:
+    | {
+        readonly state: HostScopeSandbox["state"];
+        readonly frozen: boolean;
+      }
+    | "absent"
+    | null;
+  readonly sandboxListFailed: boolean;
+  readonly summary: Partial<SandboxSummary>;
+}): HostScopeSandbox {
+  const item: HostListItem = {
+    hostId: "sbx-host",
+    displayName: "Build box",
+    platform: "linux",
+    kind: "sandbox",
+    publicKey: "pk",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatePolicy: "manual",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "unknown",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "1.5.0",
+      lastSeenAt: "2026-01-01T00:00:00Z",
+    },
+    profile: "agent",
+    ...(input.listed === null || input.listed === "absent"
+      ? {}
+      : {
+          sandboxState: input.listed.state,
+          sandboxFrozen: input.listed.frozen,
+        }),
+  };
+  const options = buildHostScopeOptions({
+    leases: [],
+    authorityAttached: false,
+    directory:
+      input.listed === null || input.listed === "absent"
+        ? []
+        : [hostListItemToDirectoryEntry(item, "wss://relay.example.test")],
+    registry: input.listed === "absent" ? [] : [item],
+    localHostId: null,
+    activeHostId: null,
+    localService: undefined,
+    localPlatform: null,
+    hasLiveSession: () => false,
+    localHostSettingUp: false,
+    localHostTerminalRunNote: null,
+    sandboxes: [
+      sandboxSummaryFixture({
+        id: "sbx_1",
+        hostId: "sbx-host",
+        displayName: NAME,
+        state: "suspended",
+        ...input.summary,
+      }),
+    ],
+    sandboxListFailed: input.sandboxListFailed,
+    nowMs: 0,
+  });
+  const sandbox = options.find(
+    (option) => option.hostId === "sbx-host",
+  )?.sandbox;
+  if (sandbox === undefined || sandbox === null) {
+    throw new Error("the builder produced no sandbox facts for the row");
+  }
+  return sandbox;
+}
+
+describe("facts as the scope resolves them", () => {
+  const resolvedLifecycleCases = [
+    {
+      label: "registry failure over a cached creating burst",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: false,
+      expectedIdle: "Destroyed after 12 min idle",
+    },
+    {
+      label: "registry awake over a cached failed burst",
+      listed: { state: "awake", frozen: false },
+      summaryState: "failed",
+      setupBuild: false,
+      expectedIdle: "Suspends after 12 min idle · keeps memory",
+    },
+    {
+      label: "failed setup build before ordinary burst policy",
+      listed: { state: "failed", frozen: false },
+      summaryState: "creating",
+      setupBuild: true,
+      expectedIdle: "Removed when the setup build ends",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly listed: {
+      readonly state: Exclude<HostScopeSandbox["state"], null>;
+      readonly frozen: boolean;
+    };
+    readonly summaryState: SandboxSummary["state"];
+    readonly setupBuild: boolean;
+    readonly expectedIdle: string;
+  }[];
+
+  it.each(resolvedLifecycleCases)(
+    "uses resolved lifecycle state for $label",
+    ({ listed, summaryState, setupBuild, expectedIdle }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          setupBuild,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox.state).toBe(listed.state);
+      expect(sandbox.lifecycleFromRegistry).toBe(true);
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+        expectedIdle,
+      );
+    },
+  );
+
+  const unknownSummaryStates = [
+    { summaryState: "creating", listed: null },
+    { summaryState: "failed", listed: null },
+    { summaryState: "failed", listed: "absent" },
+  ] satisfies readonly {
+    readonly summaryState: SandboxSummary["state"];
+    readonly listed: "absent" | null;
+  }[];
+
+  it.each(unknownSummaryStates)(
+    "makes no ordinary-burst idle promise when the host state is unknown over stale $summaryState data (registry $listed)",
+    ({ summaryState, listed }) => {
+      const sandbox = resolvedSandbox({
+        listed,
+        sandboxListFailed: true,
+        summary: {
+          state: summaryState,
+          burst: true,
+          idleMinutes: 12,
+        },
+      });
+      expect(sandbox).toMatchObject(
+        listed === "absent"
+          ? { cachedListOnly: true, state: summaryState }
+          : { lifecycleFromRegistry: true, state: null },
+      );
+
+      mocks.catalogue = FIRECRACKER_CATALOGUE;
+      renderCard(sandbox);
+
+      expect(screen.getByTestId("sandbox-card-last-active")).toBeDefined();
+      expect(screen.queryByTestId("sandbox-card-idle")).toBeNull();
+    },
+  );
+
+  it("shows the control plane's frozen flag, not the host list's thaw", () => {
+    const sandbox = resolvedSandbox({
+      listed: { state: "suspended", frozen: false },
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
+    });
+    // The control plane's row is the record: it says frozen.
+    expect(sandbox.frozen).toBe(true);
+
+    renderCard(sandbox);
+
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("shows the control plane's thaw while the host list still says frozen", () => {
+    const sandbox = resolvedSandbox({
+      listed: { state: "suspended", frozen: true },
+      sandboxListFailed: false,
+      summary: {},
+    });
+    expect(sandbox.frozen).toBe(false);
+
+    renderCard(sandbox);
+
+    expect(screen.queryByTestId("sandbox-card-state")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual([
+      "sandbox-card-resume",
+      "sandbox-card-destroy",
+    ]);
+  });
+
+  it("keeps a frozen summary's payer unknown when the host list carries no sandbox facts", () => {
+    const sandbox = resolvedSandbox({
+      listed: null,
+      sandboxListFailed: false,
+      summary: {
+        frozen: true,
+      },
+    });
+    // The builder's fallback, not a hand-written prop.
+    expect(sandbox.frozen).toBe(true);
+    expect(sandbox.state).toBe("suspended");
+
+    renderCard(sandbox);
+
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+});
+
+describe("<SandboxHeaderNotices /> session notice follows the resolved state and frozen flag", () => {
+  const NOTICE = "sandbox-card-session-notice";
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("tells an awake sandbox its paused session was lost in the restart and its files are unchanged", () => {
+    renderCard(
+      sandboxOf("awake", false, {
+        operation: sandboxOperationFixture({
+          fromState: "suspended",
+          state: "awake",
+          outcomeDetail: "wake-retried",
+        }),
+      }),
+    );
+
+    expect(screen.getByTestId("sandbox-card-session-notice").textContent).toBe(
+      "Your paused session was lost when your sandbox restarted. Your files are unchanged.",
+    );
+  });
+
+  it("says an expired paused session is being stopped with its sandbox", () => {
+    renderCard(
+      sandboxOf("stopping", false, {
+        operation: sandboxOperationFixture({
+          fromState: "suspended",
+          state: "stopping",
+          outcomeDetail: "suspended-session-lost",
+        }),
+      }),
+    );
+
+    expect(screen.getByTestId("sandbox-card-session-notice").textContent).toBe(
+      "Your paused session has expired. Your sandbox is being stopped.",
+    );
+  });
+
+  it("shows no resume warning for a row resolved stopped whose stale summary still says suspended", () => {
+    renderCard(
+      sandboxOf("stopped", false, {
+        state: "suspended",
+        suspendedSessionEndsAt: Date.now() + DAY,
+      }),
+    );
+
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+  });
+
+  it("control: shows the resume warning for a row resolved suspended whose summary says stopped", () => {
+    const endsAt = Date.now() + DAY;
+    const day = new Date(endsAt).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+    renderCard(
+      sandboxOf("suspended", false, {
+        state: "stopped",
+        suspendedSessionEndsAt: endsAt,
+      }),
+    );
+
+    expect(screen.getByTestId(NOTICE).textContent).toBe(
+      `Your paused session will be lost on ${day}. Resume your sandbox before then to keep it.`,
+    );
+  });
+
+  it("says restarting for a row resolved resuming whose summary has not caught up, and nothing for one resolved awake", () => {
+    const operation = sandboxOperationFixture({
+      state: "starting",
+      outcomeDetail: "wake-retry",
+    });
+    renderCard(sandboxOf("resuming", false, { state: "awake", operation }));
+    expect(screen.getByTestId(NOTICE).textContent).toBe(
+      "Restarting your sandbox",
+    );
+
+    cleanup();
+    renderCard(sandboxOf("awake", false, { state: "starting", operation }));
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+  });
+
+  it("says nothing while the state is unresolved, whatever the summary carries", () => {
+    renderCard(
+      sandboxOf(null, false, {
+        state: "stopped",
+        operation: sandboxOperationFixture({
+          state: "stopped",
+          outcomeDetail: "suspended-session-lost",
+        }),
+      }),
+    );
+
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+  });
+
+  it("adds the files clause for a row resolved stopped and frozen, though its summary says not frozen", () => {
+    renderCard(
+      sandboxOf("stopped", true, {
+        frozen: false,
+        operation: sandboxOperationFixture({
+          state: "stopped",
+          outcomeDetail: "suspended-session-lost",
+        }),
+      }),
+    );
+
+    expect(screen.getByTestId(NOTICE).textContent).toBe(
+      "Your paused session was lost when your sandbox stopped. Your files are unchanged.",
+    );
+  });
+
+  it("leaves the files clause out for a row resolved stopped whose stale summary does not yet say stopped", () => {
+    renderCard(
+      sandboxOf("stopped", false, {
+        state: "suspended",
+        operation: sandboxOperationFixture({
+          state: "stopped",
+          outcomeDetail: "suspended-session-lost",
+        }),
+      }),
+    );
+
+    expect(screen.getByTestId(NOTICE).textContent).toBe(
+      "Your paused session was lost when your sandbox stopped.",
+    );
+  });
+
+  it("leaves the files clause out for a row resolved stopped and not frozen, though its summary says frozen", () => {
+    renderCard(
+      sandboxOf("stopped", false, {
+        frozen: true,
+        operation: sandboxOperationFixture({
+          state: "stopped",
+          outcomeDetail: "suspended-session-lost",
+        }),
+      }),
+    );
+
+    expect(screen.getByTestId(NOTICE).textContent).toBe(
+      "Your paused session was lost when your sandbox stopped.",
+    );
+  });
+});
+
+describe("without a summary", () => {
+  // The details come from the sandbox list, which loads for a signed-in user.
+  beforeEach(() => {
+    useAuthStore.setState({ status: "signed-in" });
+  });
+  afterEach(() => {
+    useAuthStore.setState({ status: "signed-out" });
+  });
+
+  function renderWithoutSummary(state: HostScopeSandbox["state"]): void {
+    renderCard({
+      state,
+      registryState: state,
+      frozen: false,
+      summary: null,
+      ownerKind: "unknown",
+      teamOwned: false,
+    });
+  }
+
+  it("says it is loading while the list has not answered", async () => {
+    mocks.binding?.auth.listSandboxes.mockImplementation(
+      () => new Promise(() => undefined),
+    );
+    renderWithoutSummary("suspended");
+
+    await screen.findByText("Loading this sandbox's details…");
+    expect(screen.queryByTestId("sandbox-card-details-reload")).toBeNull();
+  });
+
+  it("says the details could not be loaded when the list failed, and Retry reads the list again", async () => {
+    mocks.binding?.auth.listSandboxes.mockResolvedValue({
+      kind: "network-error",
+      detail: "the request never completed (TypeError)",
+    });
+    renderWithoutSummary("suspended");
+
+    const failed = await screen.findByTestId("sandbox-card-details-failed");
+    expect(failed.textContent).toContain(
+      "Couldn't load this sandbox's details.",
+    );
+    const retry = screen.getByTestId("sandbox-card-details-reload");
+    expect(retry.textContent).toBe("Retry");
+    const reads = mocks.binding?.auth.listSandboxes.mock.calls.length ?? 0;
+
+    fireEvent.click(retry);
+
+    await waitFor(() => {
+      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(
+        reads + 1,
+      );
+    });
+  });
+
+  it("says a destroyed sandbox was destroyed once the list answered without it", async () => {
+    mocks.binding?.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    renderWithoutSummary("destroyed");
+
+    const destroyed = await screen.findByTestId(
+      "sandbox-card-details-destroyed",
+    );
+    expect(destroyed.textContent).toBe("This sandbox was destroyed.");
+    expect(
+      screen.getByTestId("sandbox-card-operational-line").textContent,
+    ).toBe("Its disk is gone.");
+    expect(screen.queryByTestId("sandbox-card-details-reload")).toBeNull();
+  });
+
+  it("says any other sandbox missing from an answered list is not in it, and Refresh reads the list again", async () => {
+    mocks.binding?.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+    renderWithoutSummary("suspended");
+
+    const absent = await screen.findByTestId("sandbox-card-details-absent");
+    expect(absent.textContent).toContain("Not in your sandbox list.");
+    const refresh = screen.getByTestId("sandbox-card-details-reload");
+    expect(refresh.textContent).toBe("Refresh");
+    const reads = mocks.binding?.auth.listSandboxes.mock.calls.length ?? 0;
+
+    fireEvent.click(refresh);
+
+    await waitFor(() => {
+      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(
+        reads + 1,
+      );
+    });
+  });
+});
+
+describe("verbs", () => {
+  function suspend(): void {
+    fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
+  }
+
+  it("shows the typed start refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Its files are safe\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the typed resume refusal in the card's operation failure", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "resume:firecracker-node-slot-unavailable",
+    });
+    renderCard(sandboxOf("suspended", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
+
+    expect(
+      await screen.findByText(
+        /No room to start this sandbox right now\. Its files are safe\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the generic operation wording for another provider failure code", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      ...refusal(502, "provider_failed"),
+      failureCode: "start:provider-timeout",
+    });
+    renderCard(sandboxOf("stopped", false, {}));
+
+    fireEvent.click(screen.getByTestId("sandbox-card-start"));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      `Couldn't start ${NAME}. Couldn't complete the sandbox action.`,
+    );
+  });
+
+  it("toasts success naming the sandbox when the verb lands at rest (200)", async () => {
+    renderCard(sandboxOf("awake", false, {}));
+    suspend();
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(`Suspended ${NAME}`);
+    });
+    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledWith(
+      "sbx_1",
+      "suspend",
+      { gesture: null, answerOnceRecorded: true },
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("a Suspend the server answers with a stopped row toasts Stopped, not Suspended", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+      state: "stopped",
+    });
+    renderCard(sandboxOf("awake", false, {}));
+    suspend();
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(`Stopped ${NAME}`);
+    });
+    expect(mocks.toastSuccess).not.toHaveBeenCalledWith(`Suspended ${NAME}`);
+  });
+
+  it("toasts info, not success, when the server's deadline passed with the row still moving (202)", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "suspending",
+    });
+    renderCard(sandboxOf("awake", false, {}));
+    suspend();
+    await waitFor(() => {
+      expect(mocks.toastInfo).toHaveBeenCalledWith(`Suspending ${NAME}…`);
+    });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("says nothing when the row was destroyed while the verb waited (404 sandbox_not_found)", async () => {
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValue(
+      refusal(404, "sandbox_not_found"),
+    );
+    renderCard(sandboxOf("awake", false, {}));
+    suspend();
+    await waitFor(() => {
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    });
+    // Let the mutation settle before asserting the absence of a toast.
+    await waitFor(() => {
+      expect(mocks.binding?.directory.refresh).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+    expect(mocks.toastFromAuthError).not.toHaveBeenCalled();
+  });
+
+  it("disables the other verbs while one runs but leaves Destroy usable", async () => {
+    // Held in an object: TS narrows a `let` assigned only in a callback to `never`.
+    const gate: { finish: (() => void) | null } = { finish: null };
+    mocks.binding?.auth.runSandboxVerb.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          gate.finish = () =>
+            resolve({ kind: "ok", settled: true, state: "suspended" });
+        }),
+    );
+    renderCard(sandboxOf("awake", false, {}));
+    suspend();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sandbox-card-stop").getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+    expect(
+      screen.getByTestId("sandbox-card-suspend").hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Suspending · pending",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-destroy").hasAttribute("disabled"),
+    ).toBe(false);
+
+    gate.finish?.();
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("sandbox-card-stop").getAttribute("aria-disabled"),
+      ).toBe(null);
+    });
+  });
+});
+
+describe("Automations row", () => {
+  it("keeps a personal awake row free", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
+    expect(actionTestIds()).toEqual([]);
+    expect(screen.queryByTestId("sandbox-card-stop")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-destroy")).toBeNull();
+    expect(screen.getByText("Free", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "Free today",
+    );
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
+      "Stops after 10 min idle · files kept · the next shell starts it",
+    );
+    expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+  });
+
+  it("shows a priced personal Automations row's rates and today's cost, never Free", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+
+    renderCard(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.getByText("$0.12 an hour", { exact: true })).toBeTruthy();
+    expect(screen.getByText("Storage rate", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-other-rate").textContent).toBe(
+      "$0.04 an hour",
+    );
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "under $0.01 today",
+    );
+  });
+
+  it("shows the listed rate for a team-owned awake Automations row", () => {
+    mocks.costs = {
+      sandboxes: [costToday(3)],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    const sandbox = {
+      ...sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+      teamOwned: true,
+    };
+
+    renderCard(sandbox);
+
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.queryByText("Free today", { exact: true })).toBeNull();
+    expect(screen.getByText("$0.12 an hour", { exact: true })).toBeTruthy();
+    expect(screen.getByText("Storage rate", { exact: true })).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-other-rate").textContent).toBe(
+      "$0.04 an hour",
+    );
+  });
+
+  it("does not call an unpriced team Automations row free", () => {
+    const sandbox = {
+      ...sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+      teamOwned: true,
+    };
+
+    renderCard(sandbox);
+
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.queryByText("Free today", { exact: true })).toBeNull();
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe("");
+    expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+  });
+
+  it("guard: keeps a personal Automations row free during a transition", () => {
+    renderCard(
+      sandboxOf("resuming", false, {
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+    );
+
+    expect(screen.getByText("Free", { exact: true })).toBeTruthy();
+  });
+
+  it("offers a released row no action", () => {
+    renderCard(sandboxOf("released", false, { kind: "automation" }));
+    expect(actionTestIds()).toEqual([]);
+  });
+});
+
+it.each(["suspend", "destroy"] as const)(
+  "keeps the failed %s details visible but allows Retry only with edit access",
+  async (action) => {
+    const request =
+      action === "destroy"
+        ? mocks.binding?.auth.destroySandbox
+        : mocks.binding?.auth.runSandboxVerb;
+    request?.mockResolvedValueOnce(refusal(502, "provider_failed"));
+    const sandbox = sandboxOf("awake", false, {});
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const tree = (role: ConfigurationRole) => (
+      <QueryClientProvider client={queryClient}>
+        <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+          <SandboxHeaderActions
+            hostName="Host name"
+            sandbox={sandbox}
+            onDestroyed={null}
+            renderActions={renderSandboxHeaderActions}
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("editor"));
+    fireEvent.click(screen.getByTestId(`sandbox-card-${action}`));
+    if (action === "destroy") {
+      fireEvent.change(
+        await screen.findByTestId("sandbox-confirm-destroy-typed"),
+        {
+          target: { value: NAME },
+        },
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    }
+    await screen.findByRole("alert");
+
+    view.rerender(tree("viewer"));
+    const failure = within(screen.getByRole("alert"));
+    expect(
+      failure.getByRole<HTMLButtonElement>("button", { name: "Details" })
+        .disabled,
+    ).toBe(false);
+    const retry = failure.getByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree("editor"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  },
+);
+
+describe("destroy", () => {
+  function openDestroy(): void {
+    fireEvent.click(screen.getByTestId("sandbox-card-destroy"));
+  }
+  function typeName(): void {
+    fireEvent.change(screen.getByTestId("sandbox-confirm-destroy-typed"), {
+      target: { value: NAME },
+    });
+  }
+
+  it("asks for confirmation on a non-burst row and destroys nothing until it is given", async () => {
+    renderCard(sandboxOf("suspended", false, { burst: false }));
+    openDestroy();
+
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    expect(within(dialog).getByText(`Destroy ${NAME}?`)).toBeDefined();
+    expect(
+      within(dialog).getByText(/The disk is not recoverable/),
+    ).toBeDefined();
+    expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+
+    typeName();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
+        "sbx_1",
+        false,
+        true,
+      );
+    });
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(`Destroyed ${NAME}`);
+    });
+  });
+
+  it("destroys nothing when the confirmation is cancelled", async () => {
+    renderCard(sandboxOf("suspended", false, {}));
+    openDestroy();
+    await screen.findByTestId("confirm-destructive-dialog");
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    });
+    expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("toasts Destroying…, not Destroyed, when the server answers 202", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+    });
+    renderCard(sandboxOf("suspended", false, {}));
+    openDestroy();
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(mocks.toastInfo).toHaveBeenCalledWith(`Destroying ${NAME}…`);
+    });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("toasts Destroyed when the row was already gone (404 sandbox_not_found)", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(404, "sandbox_not_found"),
+    );
+    renderCard(sandboxOf("suspended", false, {}));
+    openDestroy();
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(`Destroyed ${NAME}`);
+    });
+  });
+
+  describe("onDestroyed returns Settings to its default after removing an unenrolled sandbox", () => {
+    async function confirmDestroy(): Promise<void> {
+      openDestroy();
+      await screen.findByTestId("confirm-destructive-dialog");
+      typeName();
+      fireEvent.click(screen.getByTestId("confirm-action"));
+    }
+
+    it("calls onDestroyed once when the destroy settled (gone)", async () => {
+      const onDestroyed = vi.fn<() => void>();
+      renderCardDestroyed(sandboxOf("suspended", false, {}), onDestroyed);
+      await confirmDestroy();
+
+      await waitFor(() => {
+        expect(mocks.toastSuccess).toHaveBeenCalledWith(`Destroyed ${NAME}`);
+      });
+      expect(onDestroyed).toHaveBeenCalledTimes(1);
+    });
+
+    it("calls onDestroyed when the row was already gone (404 sandbox_not_found)", async () => {
+      mocks.binding?.auth.destroySandbox.mockResolvedValue(
+        refusal(404, "sandbox_not_found"),
+      );
+      const onDestroyed = vi.fn<() => void>();
+      renderCardDestroyed(sandboxOf("suspended", false, {}), onDestroyed);
+      await confirmDestroy();
+
+      await waitFor(() => {
+        expect(mocks.toastSuccess).toHaveBeenCalledWith(`Destroyed ${NAME}`);
+      });
+      expect(onDestroyed).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not call onDestroyed when the destroy was accepted but is not gone yet (202)", async () => {
+      mocks.binding?.auth.destroySandbox.mockResolvedValue({
+        kind: "ok",
+        settled: false,
+      });
+      const onDestroyed = vi.fn<() => void>();
+      renderCardDestroyed(sandboxOf("suspended", false, {}), onDestroyed);
+      await confirmDestroy();
+
+      await waitFor(() => {
+        expect(mocks.toastInfo).toHaveBeenCalledWith(`Destroying ${NAME}…`);
+      });
+      expect(onDestroyed).not.toHaveBeenCalled();
+    });
+
+    it("destroys without throwing when onDestroyed is null", async () => {
+      renderCardDestroyed(sandboxOf("suspended", false, {}), null);
+      await confirmDestroy();
+
+      await waitFor(() => {
+        expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
+          "sbx_1",
+          false,
+          true,
+        );
+      });
+      await waitFor(() => {
+        expect(mocks.toastSuccess).toHaveBeenCalledWith(`Destroyed ${NAME}`);
+      });
+    });
+  });
+
+  describe("the typed-name gate", () => {
+    async function openFrozen(): Promise<HTMLElement> {
+      renderCard(sandboxOf("suspended", true, {}));
+      openDestroy();
+      await screen.findByTestId("confirm-destructive-dialog");
+      const input = screen.getByTestId("sandbox-confirm-destroy-typed");
+      if (!(input instanceof HTMLInputElement)) {
+        throw new Error("the typed confirmation is not an input");
+      }
+      return input;
+    }
+
+    it("keeps Confirm disabled while the field is empty and shows no red reason yet", async () => {
+      await openFrozen();
+      expect(
+        screen.getByTestId("confirm-action").hasAttribute("disabled"),
+      ).toBe(true);
+      expect(screen.queryByTestId("confirm-blocked-reason")).toBeNull();
+    });
+
+    it("explains itself once something wrong is typed, and stays disabled", async () => {
+      const input = await openFrozen();
+      fireEvent.change(input, { target: { value: "build" } });
+      expect(screen.getByTestId("confirm-blocked-reason").textContent).toBe(
+        `Type ${NAME} below to destroy it.`,
+      );
+      expect(
+        screen.getByTestId("confirm-action").hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    it("enables Confirm on the exact name, ignoring surrounding spaces, and then destroys", async () => {
+      const input = await openFrozen();
+      fireEvent.change(input, { target: { value: `  ${NAME} ` } });
+      expect(screen.queryByTestId("confirm-blocked-reason")).toBeNull();
+      const confirm = screen.getByTestId("confirm-action");
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(confirm);
+      await waitFor(() => {
+        expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledWith(
+          "sbx_1",
+          false,
+          true,
+        );
+      });
+    });
+
+    it("clears what was typed when the dialog is opened again", async () => {
+      const input = await openFrozen();
+      fireEvent.change(input, { target: { value: "build" } });
+      fireEvent.click(screen.getByTestId("confirm-cancel"));
+      await waitFor(() => {
+        expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+      });
+      openDestroy();
+      const reopened = await screen.findByTestId(
+        "sandbox-confirm-destroy-typed",
+      );
+      expect(reopened).toHaveProperty("value", "");
+    });
+  });
+});
+
+describe("inline secrets readiness", () => {
+  it("shows ready routes inline for an awake sandbox", () => {
+    mocks.grantsData = oneSecretGrant();
+    renderCard(
+      sandboxOf("awake", false, {
+        phase: "proxy-reachable",
+        routes: [{ route: "route-1", state: "ready", code: null }],
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-grant-route").textContent,
+    ).toContain("ready");
+    expect(
+      screen
+        .getByText("PROD_DB", { exact: true })
+        .closest("details:not([open])"),
+    ).toBeNull();
+  });
+
+  it("says connecting while the sandbox is attaching", () => {
+    mocks.grantsData = oneSecretGrant();
+    renderCard(sandboxOf("awake", false, { phase: "attaching" }));
+
+    expect(
+      screen
+        .getByTestId("sandbox-card-secrets-readiness")
+        .getAttribute("data-tone"),
+    ).toBe("pending");
+  });
+
+  it("does not claim a route is ready when its host is offline", () => {
+    mocks.grantsData = oneSecretGrant();
+    renderCardOnHost(
+      sandboxOf("awake", false, {
+        phase: "ready",
+        routes: [{ route: "route-1", state: "ready", code: null }],
+      }),
+      null,
+      "offline",
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-grant-route").textContent,
+    ).not.toContain("ready");
+  });
+
+  it("lists an environment key with no routes by name and mode, with no route line or reserved name", () => {
+    mocks.grantsData = {
+      version: 3,
+      grants: [
+        {
+          secretName: "API_KEY",
+          kind: "api_key",
+          protocol: "https",
+          source: "default",
+          connectorName: null,
+          rotation: null,
+          routes: [],
+        },
+      ],
+      github: null,
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const grant = screen.getByTestId("sandbox-card-grant");
+    expect(grant.textContent).toContain("API_KEY");
+    expect(grant.textContent).toContain("https · brokered");
+    expect(grant.textContent).toContain("granted to every sandbox");
+    expect(screen.queryByTestId("sandbox-card-grant-route")).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      "environment.sandbox.local",
+    );
+  });
+});
+
+describe("secrets section", () => {
+  function untrustedRefusalEvent(): Extract<
+    SandboxEgressEvent,
+    { kind: "egress.refused" }
+  > {
+    return {
+      kind: "egress.refused",
+      id: "ev-refused",
+      at: new Date(2026, 9, 1, 12).getTime(),
+      emitter: "reporter",
+      untrusted: true,
+      code: "grant_missing",
+      route: null,
+      host: "db.internal",
+      protocol: "postgres",
+      secret: "PROD_DB",
+      howToRequest: null,
+    };
+  }
+
+  it.each([false, true] as const)(
+    "hides the empty secrets section while phase is absent (grants error: %s)",
+    (grantsError) => {
+      mocks.grantsError = grantsError;
+      renderCard(sandboxOf("awake", false, { phase: null }));
+
+      expect(screen.queryByTestId("sandbox-card-secrets")).toBeNull();
+      expect(screen.queryByTestId("sandbox-card-secret-details")).toBeNull();
+    },
+  );
+
+  it("mounts none of its live hooks while the sandbox reports no phase", () => {
+    mocks.supportsMethod = true;
+
+    renderCard(sandboxOf("awake", false, { phase: null }));
+
+    expect(mocks.useEgressEvents).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+  });
+
+  it("shows the section and no Docker note for an awake, ready sandbox", () => {
+    mocks.grantsData = oneSecretGrant();
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    // No sandbox image carries Docker, so the card says nothing about
+    // using secrets from a container.
+    expect(screen.getByTestId("sandbox-card-secrets")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-card-docker-note")).toBeNull();
+  });
+
+  it("shows no event list while there are no events", () => {
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.queryByTestId("sandbox-card-egress-events")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-egress-event")).toBeNull();
+  });
+
+  it("shows a refused network event inline", () => {
+    mocks.grantsData = { version: 3, grants: [], github: null };
+    mocks.egressEvents = {
+      events: [untrustedRefusalEvent()],
+      applied: null,
+    };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const events = screen.getByTestId("sandbox-card-egress-events");
+    expect(
+      within(events)
+        .getByTestId("sandbox-card-egress-event")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    const item = screen.getByTestId("sandbox-card-egress-event");
+    expect(item.getAttribute("data-tone")).toBe("refused");
+    expect(item.textContent).toContain("reported by the sandbox");
+  });
+
+  it("shows an allowed connection without a warning", () => {
+    mocks.egressEvents = {
+      events: [{ ...untrustedRefusalEvent(), code: "egress_unlisted" }],
+      applied: null,
+    };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const item = screen.getByTestId("sandbox-card-egress-event");
+    expect(item.className).not.toContain("warning");
+    expect(item.textContent).toContain("Not on your allowed list");
+    expect(item.textContent).toContain(
+      "A connection to db.internal was allowed.",
+    );
+  });
+
+  it("subscribes to the egress events of the summary's host while awake", () => {
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(mocks.useEgressEvents).toHaveBeenLastCalledWith("host-sbx-1");
+  });
+
+  it("subscribes to nothing while the sandbox is suspended", () => {
+    mocks.grantsData = { version: 3, grants: [], github: null };
+    renderCard(sandboxOf("suspended", false, { phase: "ready" }));
+
+    expect(screen.getByTestId("sandbox-card-secrets")).toBeTruthy();
+    expect(mocks.useEgressEvents).toHaveBeenLastCalledWith(null);
+    expect(mocks.useEgressEvents).not.toHaveBeenCalledWith("host-sbx-1");
+  });
+
+  it("subscribes to nothing for a frozen sandbox", () => {
+    renderCard(sandboxOf("awake", true, { phase: "ready" }));
+
+    expect(mocks.useEgressEvents).toHaveBeenLastCalledWith(null);
+  });
+
+  describe("the repair action", () => {
+    it("is hidden when the host does not serve the verb", () => {
+      mocks.supportsMethod = false;
+
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: false }),
+      );
+
+      expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    });
+
+    it("is hidden for a healthy guest, even on an awake sandbox whose host serves the verb", () => {
+      mocks.supportsMethod = true;
+
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: true }),
+      );
+
+      expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    });
+
+    it("is hidden while the guest's state is unknown", () => {
+      mocks.supportsMethod = true;
+
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: null }),
+      );
+
+      expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    });
+
+    it("is hidden while the sandbox is not awake, even when the host serves the verb", () => {
+      mocks.supportsMethod = true;
+
+      renderCard(
+        sandboxOf("suspended", false, {
+          phase: "ready",
+          guestConfigured: false,
+        }),
+      );
+
+      expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    });
+
+    it("asks the summary's host about the verb", () => {
+      mocks.supportsMethod = true;
+
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: false }),
+      );
+
+      expect(mocks.useSupportsMethod).toHaveBeenLastCalledWith(
+        "host-sbx-1",
+        "host.sandbox.repairGuestConfiguration",
+      );
+    });
+
+    it("is shown for an awake sandbox whose guest failed, on a host that serves the verb, and runs the mutation with an empty request", () => {
+      mocks.supportsMethod = true;
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: false }),
+      );
+
+      const button = screen.getByTestId("sandbox-card-repair");
+      expect(button.hasAttribute("disabled")).toBe(false);
+      expect(screen.queryByTestId("sandbox-card-repair-spinner")).toBeNull();
+      fireEvent.click(button);
+
+      expect(mocks.repairMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.repairMutate.mock.lastCall?.[0]).toEqual({});
+    });
+
+    it.each([
+      ["guest-config", "Sandbox settings couldn't be applied."],
+      ["canary", "The sandbox couldn't connect to Traycer."],
+      ["guest-runtime-unavailable", "Sandbox setup isn't available right now."],
+      [null, "Settings did not apply. Agents can't start here until they do."],
+      [
+        "unknown-step",
+        "Settings did not apply. Agents can't start here until they do.",
+      ],
+    ] as const)(
+      "toasts safe repair copy for %s",
+      (guestConfigFailureReason, reason) => {
+        mocks.supportsMethod = true;
+        renderCard(
+          sandboxOf("awake", false, {
+            phase: "ready",
+            guestConfigured: false,
+          }),
+        );
+        fireEvent.click(screen.getByTestId("sandbox-card-repair"));
+
+        const options = mocks.repairMutate.mock.lastCall?.[1];
+        if (options === undefined) {
+          throw new Error("expected repair success options");
+        }
+        act(() => {
+          options.onSuccess({
+            guestConfigured: false,
+            guestConfigFailureReason,
+          });
+        });
+
+        expect(mocks.toastWarning).toHaveBeenCalledWith(
+          `Sandbox setup is still failing. ${reason}`,
+        );
+      },
+    );
+
+    it("keeps the lifecycle primary when guest setup failed but the phase is unknown", () => {
+      mocks.supportsMethod = true;
+      renderCard(
+        sandboxOf("awake", false, { phase: null, guestConfigured: false }),
+      );
+
+      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+      expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    });
+
+    it("is disabled and shows a spinner while the repair is pending", () => {
+      mocks.supportsMethod = true;
+      mocks.repairPending = true;
+
+      renderCard(
+        sandboxOf("awake", false, { phase: "ready", guestConfigured: false }),
+      );
+
+      expect(
+        screen.getByTestId("sandbox-card-repair").hasAttribute("disabled"),
+      ).toBe(true);
+      expect(screen.getByTestId("sandbox-card-repair-spinner")).toBeTruthy();
+    });
+  });
+});
+
+describe("host overview holds stale setup evidence", () => {
+  it("hides stale guest failure on a frozen row while keeping credits and lifecycle actions", () => {
+    const sandbox = sandboxOf("suspended", true, {
+      guestConfigured: false,
+      frozenAt: new Date(2026, 9, 9, 12).getTime(),
+    });
+    const summary = sandbox.summary;
+    if (summary === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(summary.hostId)], new Set());
+    });
+
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toMatch(
+      /^Your credits ran out · Will be removed on /,
+    );
+    expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
+  });
+
+  it("restores failure and Repair setup after the same pair has a fresh list read", () => {
+    mocks.supportsMethod = true;
+    const sandbox = sandboxOf("awake", false, {
+      phase: "ready",
+      guestConfigured: false,
+    });
+    const original = sandbox.summary;
+    if (original === null) throw new Error("expected sandbox summary");
+    renderCard(sandbox);
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost(original.hostId)], new Set());
+    });
+    expect(
+      screen.queryByTestId("sandbox-card-guest-config-failure"),
+    ).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-repair")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
+
+    const fresh = { ...original, guestConfigured: false };
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry(original.hostId, null)], new Set());
+      const seq = nextListRead();
+      recordSetupRead([fresh], seq);
+    });
+    cleanup();
+    renderCard({ ...sandbox, summary: fresh });
+
+    expect(
+      screen.getByTestId("sandbox-card-guest-config-failure"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-repair")).toBeTruthy();
+  });
+});
+
+describe("egress events without refusals", () => {
+  it.each([
+    [
+      "teardown-only",
+      {
+        kind: "egress.teardown",
+        id: "ev-closed-only",
+        at: new Date(2026, 9, 1, 12).getTime(),
+        emitter: "gateway",
+        untrusted: false,
+        route: "route-1",
+        reason: "secret_rotated",
+      },
+      "Connections closed",
+    ],
+    [
+      "held-only",
+      {
+        kind: "egress.held",
+        id: "ev-held-only",
+        at: new Date(2026, 9, 1, 12).getTime(),
+        emitter: "gateway",
+        untrusted: false,
+        route: "route-1",
+        waitedMs: 1200,
+      },
+      "Connection held while waking",
+    ],
+  ] as const)("shows inline events for a %s list", (_name, event, headline) => {
+    mocks.egressEvents = { events: [event], applied: null };
+
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const events = screen.getByTestId("sandbox-card-egress-events");
+    expect(
+      within(events)
+        .getByTestId("sandbox-card-egress-event")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("sandbox-card-egress-event").textContent,
+    ).toContain(headline);
+  });
+});
+
+describe("inline secrets and network", () => {
+  function grant(
+    secretName: string,
+    route: string,
+    destination: string,
+  ): SandboxGrant {
+    return {
+      secretName,
+      kind: "password",
+      protocol: "postgres",
+      source: "approved",
+      connectorName: "private-connector",
+      rotation: null,
+      routes: [{ route, destination, port: 5432, unready: null }],
+    };
+  }
+
+  function grantsOf(grants: readonly SandboxGrant[]): SandboxGrantsSummary {
+    return { version: 3, grants, github: null };
+  }
+
+  it("shows grant and GitHub facts immediately", () => {
+    mocks.grantsData = grantsOf([
+      {
+        ...grant("PROD_DB", "route-1", "db.internal"),
+        rotation: {
+          state: "enforced",
+          classes: [
+            {
+              workerClass: "postgres",
+              status: "acknowledged",
+              evidence: [{ kind: "session_closed", count: 1 }],
+            },
+          ],
+        },
+      },
+      grant("CACHE_KEY", "route-2", "cache.internal"),
+    ]);
+    mocks.grantsData = {
+      ...mocks.grantsData,
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          {
+            account: "traycerai",
+            repositorySelection: "selected",
+            repositories: ["traycerai/traycer"],
+          },
+        ],
+      },
+    };
+
+    renderCard(
+      sandboxOf("awake", false, {
+        phase: "ready",
+        routes: [
+          { route: "route-1", state: "ready", code: null },
+          { route: "route-2", state: "ready", code: null },
+        ],
+      }),
+    );
+
+    const row = screen.getByTestId("sandbox-card-secrets");
+    expect(row.textContent).toContain("Manage");
+    const details = screen.getByTestId("sandbox-card-grants");
+    expect(
+      within(details)
+        .getByTestId("sandbox-card-stand-in")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    expect(screen.queryByText("Details")).toBeNull();
+    expect(
+      within(details).getByTestId("sandbox-card-stand-in").textContent,
+    ).toMatch(/stand-in|real value/);
+    const database = within(details).getAllByTestId("sandbox-card-grant")[0];
+    expect(database.textContent).toContain("PROD_DB");
+    expect(database.querySelector("p")?.textContent).toBe(
+      "PROD_DB · postgres · brokered · through connector private-connector · approved for this sandbox",
+    );
+    expect(
+      within(database).getByTestId("sandbox-card-grant-route").textContent,
+    ).toBe("db.internal:5432 · ready");
+    expect(screen.getByTestId("sandbox-card-grant-rotation").textContent).toBe(
+      "New value enforced: postgres, 1 session closed.",
+    );
+    expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
+    fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
+    expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
+      configurationId: "personal",
+      pageId: "secrets",
+    });
+  });
+
+  it("waits for a fresh grants read after observation and recovers on a later matching read", async () => {
+    const target = {
+      policyRevision: 12,
+      bindingGeneration: 4,
+      sharingGeneration: 8,
+      registrationGen: 3,
+    };
+    const freshTarget = { ...target };
+    const summary = { ...grantsOf([]), policyTarget: target };
+    const pendingInitial = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    const pendingCheck = Promise.withResolvers<{
+      data: SandboxGrantsSummary | null | undefined;
+      isSuccess: boolean;
+    }>();
+    mocks.grantsData = undefined;
+    mocks.grantsFetchStatus = "fetching";
+    mocks.grantsFetching = true;
+    mocks.grantsRefetch
+      .mockImplementationOnce(() => pendingInitial.promise)
+      .mockImplementationOnce(() => pendingCheck.promise);
+    mocks.egressEvents = {
+      events: [],
+      applied: { ...target, isFresh: () => true, remainingMs: () => 90_000 },
+    };
+    const rerender = renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+    expect(mocks.grantsRefetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mocks.grantsData = summary;
+      mocks.grantsFetchStatus = "idle";
+      mocks.grantsFetching = false;
+      mocks.grantsSuccess = true;
+      pendingInitial.resolve({ data: summary, isSuccess: true });
+      await pendingInitial.promise;
+      rerender();
+    });
+    await waitFor(() => expect(mocks.grantsRefetch).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    await act(async () => {
+      mocks.grantsError = true;
+      mocks.grantsSuccess = false;
+      pendingCheck.resolve({ data: summary, isSuccess: false });
+      await pendingCheck.promise;
+      rerender();
+    });
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    // A successful focus read can first lack the mirror's target.
+    mocks.grantsError = false;
+    mocks.grantsSuccess = true;
+    mocks.grantsData = grantsOf([]);
+    rerender();
+    expect(screen.getByText("Network policy · Unconfirmed")).toBeTruthy();
+
+    mocks.grantsData = { ...summary, policyTarget: freshTarget };
+    rerender();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Network policy · Last confirmed revision 12"),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("shows failed routes inline and keeps Manage available", () => {
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+
+    renderCard(
+      sandboxOf("awake", false, {
+        phase: "ready",
+        routes: [
+          { route: "route-1", state: "unavailable", code: "connector_offline" },
+        ],
+      }),
+    );
+
+    const row = screen.getByTestId("sandbox-card-secrets");
+    expect(row.textContent).toContain("Manage");
+
+    expect(
+      screen.getByTestId("sandbox-card-grant-route").textContent,
+    ).toContain("Connector is offline");
+    fireEvent.click(within(row).getByRole("button", { name: "Manage" }));
+    expect(mocks.openEnvironmentPage).toHaveBeenCalledWith({
+      configurationId: "personal",
+      pageId: "secrets",
+    });
+  });
+
+  it("retries a failed grants read and disables Retry during a refetch", () => {
+    mocks.grantsError = true;
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const row = screen.getByTestId("sandbox-card-secrets");
+    expect(row.textContent).toContain("Couldn't load this sandbox's secrets");
+    fireEvent.click(within(row).getByRole("button", { name: "Retry" }));
+    expect(mocks.grantsRefetch).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    mocks.grantsFetching = true;
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+    expect(
+      within(screen.getByTestId("sandbox-card-secrets"))
+        .getByRole("button", { name: "Retry" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("keeps cached grant facts without Retry when a refetch fails", () => {
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+    mocks.grantsError = true;
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    const row = screen.getByTestId("sandbox-card-secrets");
+    expect(row.textContent).not.toContain("Couldn't load");
+    expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
+
+    const details = screen.getByTestId("sandbox-card-grants");
+    expect(
+      within(details).getByTestId("sandbox-card-grant").textContent,
+    ).toContain("PROD_DB");
+    expect(mocks.grantsRefetch).not.toHaveBeenCalled();
+  });
+
+  it("shows saved grants while suspended and while the sandbox has no phase", () => {
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+    renderCard(sandboxOf("suspended", false, { phase: "ready" }));
+    let details = screen.getByTestId("sandbox-card-grants");
+    expect(
+      within(details).getByTestId("sandbox-card-grant").textContent,
+    ).toContain("PROD_DB");
+    cleanup();
+
+    renderCard(sandboxOf("awake", false, { phase: null }));
+    details = screen.getByTestId("sandbox-card-grants");
+    expect(
+      within(details).getByTestId("sandbox-card-grant").textContent,
+    ).toContain("PROD_DB");
+    expect(mocks.useEgressEvents).not.toHaveBeenCalledWith("host-sbx-1");
+  });
+
+  it("shows broker unavailability even when the sandbox reports the route ready", () => {
+    mocks.grantsData = grantsOf([
+      {
+        ...grant("PROD_DB", "route-1", "db.internal"),
+        routes: [
+          {
+            route: "route-1",
+            destination: "db.internal",
+            port: 5432,
+            unready: "connector_offline",
+          },
+        ],
+      },
+    ]);
+    renderCard(
+      sandboxOf("awake", false, {
+        phase: "ready",
+        routes: [{ route: "route-1", state: "ready", code: null }],
+      }),
+    );
+
+    expect(
+      screen.getByTestId("sandbox-card-grant-route").textContent,
+    ).toContain("connector private-connector offline");
+  });
+
+  it("shows degraded readiness inline before and after grants load", () => {
+    renderCard(sandboxOf("awake", false, { phase: "degraded(gateway)" }));
+    expect(
+      screen
+        .getByTestId("sandbox-card-secrets-readiness")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("sandbox-card-secrets-readiness").textContent,
+    ).toBe(
+      "Degraded: requests to granted destinations are refused until it recovers.",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-secrets-readiness").textContent,
+    ).not.toContain("gateway");
+    cleanup();
+
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+    renderCard(sandboxOf("awake", false, { phase: "degraded(gateway)" }));
+    const details = screen.getByTestId("sandbox-card-grants");
+    expect(
+      screen.getByTestId("sandbox-card-secrets-readiness").textContent,
+    ).toBe(
+      "Degraded: requests to granted destinations are refused until it recovers.",
+    );
+    expect(
+      within(details).getByTestId("sandbox-card-grant").textContent,
+    ).toContain("PROD_DB");
+  });
+
+  it.each([
+    [
+      "unknown",
+      { reach: "unknown", linked: true, installations: [] },
+      "Couldn't check GitHub access.",
+    ],
+    [
+      "no_grant",
+      { reach: "no_grant", linked: true, installations: [] },
+      "No GitHub grant on this sandbox",
+    ],
+    [
+      "available with no installations",
+      { reach: "available", linked: true, installations: [] },
+      "No GitHub repositories are available.",
+    ],
+  ] as const)("says GitHub reach is %s", (_state, github, exactLine) => {
+    mocks.grantsData = { ...grantsOf([]), github };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(
+      screen.getByTestId("sandbox-card-github").closest("details:not([open])"),
+    ).toBeNull();
+    expectGithubLines([exactLine]);
+  });
+
+  it("gives each account its own line with the account when its repositories are unavailable or none", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          { account: "traycerai", repositorySelection: "all" },
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+          {
+            account: "bob",
+            repositorySelection: "selected",
+            repositories: ["bob/site"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expectGithubLines([
+      "traycerai · Repository list unavailable",
+      "alice · No repositories",
+      "GitHub: bob: bob/site",
+    ]);
+  });
+
+  it("lists an account with no repositories on its own line", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        reach: "available",
+        linked: true,
+        installations: [
+          {
+            account: "alice",
+            repositorySelection: "selected",
+            repositories: [],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expectGithubLines(["alice · No repositories"]);
+  });
+
+  it.each([
+    ["unknown", "Couldn't check GitHub access."],
+    ["no_grant", "No GitHub grant on this sandbox"],
+  ] as const)(
+    "names no repository when reach is %s, even with installations present",
+    (reach, exactLine) => {
+      mocks.grantsData = {
+        ...grantsOf([]),
+        github: {
+          reach,
+          linked: true,
+          installations: [
+            {
+              account: "traycerai",
+              repositorySelection: "selected",
+              repositories: ["traycerai/private"],
+            },
+          ],
+        },
+      };
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expectGithubLines([exactLine]);
+      expect(document.body.textContent).not.toContain("traycerai/private");
+    },
+  );
+
+  it("shows no GitHub line for a legacy host that sends no reach, even when linked", () => {
+    mocks.grantsData = {
+      ...grantsOf([]),
+      github: {
+        linked: true,
+        installations: [
+          {
+            account: "traycerai",
+            repositorySelection: "all",
+            repositories: ["traycerai/private"],
+          },
+        ],
+      },
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+    expect(document.body.textContent).not.toContain("traycerai/private");
+  });
+
+  describe("GitHub reach beside a grants read that is not current", () => {
+    const AVAILABLE = {
+      reach: "available",
+      linked: true,
+      installations: [
+        {
+          account: "traycerai",
+          repositorySelection: "selected",
+          repositories: ["traycerai/traycer"],
+        },
+      ],
+    } as const;
+
+    it("replaces stale GitHub names on error, hides them on pause and keeps the grants", () => {
+      mocks.grantsData = {
+        ...grantsOf([grant("PROD_DB", "route-1", "db.internal")]),
+        github: AVAILABLE,
+      };
+      mocks.grantsError = true;
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expectGithubLines(["Couldn't check GitHub access."]);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+      cleanup();
+
+      mocks.grantsError = false;
+      mocks.grantsFetchStatus = "paused";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+      expect(screen.queryByTestId("sandbox-card-github")).toBeNull();
+      expect(
+        within(screen.getByTestId("sandbox-card-grants")).getByTestId(
+          "sandbox-card-grant",
+        ).textContent,
+      ).toContain("PROD_DB");
+    });
+
+    it("keeps the GitHub line while a refetch is in flight", () => {
+      mocks.grantsData = { ...grantsOf([]), github: AVAILABLE };
+      mocks.grantsFetching = true;
+      mocks.grantsFetchStatus = "fetching";
+      renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+      expectGithubLines(["GitHub: traycerai: traycerai/traycer"]);
+    });
+  });
+
+  it("shows a failed rotation inline beside its granted secret", () => {
+    mocks.grantsData = grantsOf([
+      {
+        ...grant("PROD_DB", "route-1", "db.internal"),
+        rotation: { state: "failed", classes: [] },
+      },
+    ]);
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+    expect(
+      screen
+        .getByTestId("sandbox-card-grant-rotation")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("sandbox-card-grant-rotation").textContent,
+    ).toContain("failed");
+  });
+
+  it("joins a known route address for an inline event beside a refusal", () => {
+    mocks.grantsData = grantsOf([grant("PROD_DB", "route-1", "db.internal")]);
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.teardown",
+          id: "ev-closed",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "gateway",
+          untrusted: false,
+          route: "route-1",
+          reason: "secret_rotated",
+        },
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
+    renderCard(sandboxOf("awake", false, { phase: "ready" }));
+
+    expect(
+      screen
+        .getByTestId("sandbox-card-egress-events")
+        .closest("details:not([open])"),
+    ).toBeNull();
+    const closedEvents = screen
+      .getAllByTestId("sandbox-card-egress-event")
+      .filter((event) => event.getAttribute("data-tone") === "closed");
+    expect(closedEvents).toHaveLength(1);
+    expect(closedEvents[0].textContent).toContain("db.internal:5432 ·");
+  });
+});
+
+describe("Overview Costs and Secrets tabs", () => {
+  function renderCosts(sandbox: HostScopeSandbox): void {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <HostOverviewCostsTab sandbox={sandbox} />
+      </QueryClientProvider>,
+    );
+  }
+
+  function renderSecrets(sandbox: HostScopeSandbox): void {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <HostOverviewSecretsTab hostState="online" sandbox={sandbox} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("does not call a summary-only Automations pod free before ownership arrives", () => {
+    const summary = sandboxSummaryFixture({
+      kind: "automation",
+      state: "awake",
+      createdBy: null,
+      priceMcPerHour: AUTOMATION_PRICE,
+    });
+    const options = buildHostScopeOptions({
+      directory: [],
+      registry: [],
+      sandboxes: [summary],
+      leases: [],
+      authorityAttached: false,
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    const sandbox = options[0]?.sandbox;
+    if (sandbox === null) throw new Error("Missing sandbox");
+    mocks.costs = {
+      sandboxes: [COST],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCard(sandbox);
+    renderCosts(sandbox);
+    expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
+    expect(screen.queryByText("Free today", { exact: true })).toBeNull();
+    expect(screen.getByText("$0.12 an hour", { exact: true })).toBeTruthy();
+    expect(screen.getByText("$0.12 an hour while awake")).toBeTruthy();
+  });
+
+  it("splits the personal ledger into rate, today, charged, compute, storage, pending, and balance", () => {
+    mocks.costs = {
+      sandboxes: [{ ...COST, pendingMillicredits: 0 }],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("awake", false, {}));
+
+    expect(screen.getByText("$0.12 an hour while awake")).toBeTruthy();
+    expect(
+      screen.getByText("under $0.01 an hour while suspended or stopped"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-cost-today").textContent).toBe(
+      "under $0.01",
+    );
+    expect(
+      screen.getByTestId("sandbox-card-cost-charged").textContent,
+    ).toContain("$6.00 since");
+    expect(
+      screen.getByTestId("sandbox-card-cost-charged").textContent,
+    ).not.toContain("pending");
+    expect(screen.getByText("$5.00")).toBeTruthy();
+    expect(screen.getByText("$1.00")).toBeTruthy();
+    expect(screen.getByText("Pending")).toBeTruthy();
+    expect(screen.getAllByText("under $0.01").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("sandbox-card-balance").textContent).toBe(
+      "Loading…",
+    );
+  });
+
+  /** `sandboxFrozen`: the card's sandbox, apart from the cached cost row. */
+  function renderLedger(cost: SandboxCost, sandboxFrozen: boolean): void {
+    mocks.costs = {
+      sandboxes: [cost],
+      awakeBurnMillicreditsPerHour: 0,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("suspended", sandboxFrozen, {}));
+  }
+
+  function ledgerLabels(): string[] {
+    const ledger = screen.getByTestId("sandbox-card-balance").closest("dl");
+    if (ledger === null) throw new Error("expected the ledger");
+    return Array.from(
+      ledger.querySelectorAll("dt"),
+      (term) => term.textContent,
+    );
+  }
+
+  const LEDGER_LABELS = [
+    "Today",
+    "Charged",
+    "Compute",
+    "Storage",
+    "Pending",
+    "Balance",
+  ];
+
+  it.each([
+    [1_221, "$1.23"],
+    [12_341, "$12.35"],
+  ])(
+    "lists a frozen sandbox's kept files (%i mc) after Storage, rounded up to %s",
+    (keptFilesMillicredits, shown) => {
+      renderLedger({ ...COST, frozen: true, keptFilesMillicredits }, true);
+
+      expect(ledgerLabels()).toEqual([
+        "Today",
+        "Charged",
+        "Compute",
+        "Storage",
+        "Kept files",
+        "Pending",
+        "Balance",
+      ]);
+      expect(screen.getByTestId("sandbox-card-kept-files").textContent).toBe(
+        shown,
+      );
+    },
+  );
+
+  it.each([
+    ["a frozen sandbox with no amount", true, true, null],
+    ["a frozen sandbox with a zero amount", true, true, 0],
+    ["a sandbox that is not frozen", false, false, 1_221],
+    [
+      "a thawed sandbox whose cached cost row still says frozen",
+      false,
+      true,
+      1_221,
+    ],
+  ])(
+    "adds no kept-files row for %s",
+    (_label, sandboxFrozen, costFrozen, keptFilesMillicredits) => {
+      renderLedger(
+        { ...COST, frozen: costFrozen, keptFilesMillicredits },
+        sandboxFrozen,
+      );
+
+      expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    },
+  );
+
+  it("reads the kept files on the Storage row once a top-up has taken them", () => {
+    renderLedger(
+      {
+        ...COST,
+        frozen: false,
+        charged: {
+          ...COST.charged,
+          storageMillicredits: COST.charged.storageMillicredits + 1_221,
+        },
+      },
+      false,
+    );
+
+    expect(ledgerLabels()).toEqual(LEDGER_LABELS);
+    expect(
+      screen.getByText("Storage", { selector: "dt" }).nextElementSibling
+        ?.textContent,
+    ).toBe("$2.22");
+  });
+
+  it("guard: keeps a personal Automations row free with no storage rate", () => {
+    renderCosts(
+      sandboxOf("awake", false, { kind: "automation", priceMcPerHour: null }),
+    );
+    expect(screen.getByText("Free")).toBeTruthy();
+    expect(screen.queryByText("Storage rate")).toBeNull();
+    expect(screen.queryByText(/while suspended or stopped/)).toBeNull();
+  });
+
+  it("shows a priced personal Automations row's awake and storage rates", () => {
+    renderCosts(
+      sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+    );
+
+    const cost = screen.getByTestId("sandbox-card-cost").textContent;
+    expect(cost).not.toContain("Free");
+    expect(cost).toContain("$0.12 an hour while awake");
+    expect(cost).toContain("$0.04 an hour while suspended or stopped");
+  });
+
+  it("shows a team Automations row's awake and storage rates", () => {
+    const sandbox = {
+      ...sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: AUTOMATION_PRICE,
+      }),
+      teamOwned: true,
+    };
+
+    renderCosts(sandbox);
+
+    const cost = screen.getByTestId("sandbox-card-cost").textContent;
+    expect(cost).not.toContain("Free");
+    expect(cost).toContain("$0.12 an hour while awake");
+    expect(cost).toContain("$0.04 an hour while suspended or stopped");
+  });
+
+  it("guard: leaves unpriced team Automations rates unknown", () => {
+    const sandbox = {
+      ...sandboxOf("awake", false, {
+        kind: "automation",
+        priceMcPerHour: null,
+      }),
+      teamOwned: true,
+    };
+
+    renderCosts(sandbox);
+
+    const cost = screen.getByTestId("sandbox-card-cost");
+    expect(cost.textContent).not.toContain("Free");
+    expect(within(cost).queryByText("Rate")).toBeNull();
+    expect(within(cost).queryByText("Storage rate")).toBeNull();
+  });
+
+  it("draws no rate rows when the price is unknown", () => {
+    mocks.costs = {
+      sandboxes: [COST],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts(sandboxOf("awake", false, { priceMcPerHour: null }));
+    expect(screen.queryByText("Rate")).toBeNull();
+    expect(screen.queryByText("Storage rate")).toBeNull();
+    expect(screen.getByTestId("sandbox-card-cost-charged")).toBeTruthy();
+  });
+
+  it("keeps rate lines and drops the personal ledger for a team sandbox", () => {
+    mocks.costs = {
+      sandboxes: [COST],
+      awakeBurnMillicreditsPerHour: 120,
+      todayYoursMillicredits: 0,
+      todayByEnvironment: [],
+    };
+    renderCosts({ ...sandboxOf("awake", false, {}), teamOwned: true });
+    expect(screen.getByText("$0.12 an hour while awake")).toBeTruthy();
+    expect(
+      screen.getByText("under $0.01 an hour while suspended or stopped"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-cost-charged")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-balance")).toBeNull();
+  });
+
+  it("shows grants, readiness, the stand-in, and network events without a top border", () => {
+    mocks.grantsData = {
+      version: 3,
+      grants: [
+        {
+          secretName: "PROD_DB",
+          kind: "password",
+          protocol: "postgres",
+          source: "approved",
+          connectorName: "private-connector",
+          rotation: null,
+          routes: [
+            {
+              route: "route-1",
+              destination: "db.internal",
+              port: 5432,
+              unready: null,
+            },
+          ],
+        },
+      ],
+      github: null,
+    };
+    mocks.egressEvents = {
+      events: [
+        {
+          kind: "egress.refused",
+          id: "ev-refused",
+          at: new Date(2026, 9, 1, 12).getTime(),
+          emitter: "reporter",
+          untrusted: true,
+          code: "grant_missing",
+          route: null,
+          host: "db.internal",
+          protocol: "postgres",
+          secret: "PROD_DB",
+          howToRequest: null,
+        },
+      ],
+      applied: null,
+    };
+    const sandbox = sandboxOf("awake", false, {
+      phase: "ready",
+      routes: [{ route: "route-1", state: "ready", code: null }],
+    });
+    renderSecrets(sandbox);
+
+    const secrets = screen.getByTestId("sandbox-card-secrets");
+    expect(secrets.className).not.toContain("border-t");
+    expect(screen.getByTestId("sandbox-card-grants")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-secrets-readiness")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-stand-in")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-card-egress-events")).toBeTruthy();
+  });
+});

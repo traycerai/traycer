@@ -1,0 +1,169 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+/**
+ * Whether the open task's cloud list holds a chat with no label, from the
+ * real hook over the real list query: the host answers `epic.listCloudChats`.
+ */
+
+const EPIC_ID = "epic-unlabelled-hook";
+const HOST_ID = mockLocalHostEntry.hostId;
+const OWNER = "teammate-user";
+const LABELLED = "labelled-chat";
+const UNLABELLED = "unlabelled-chat";
+
+function row(chatId: string, extra: Partial<CloudChatSummaryV13>) {
+  const summary: CloudChatSummaryV13 = {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: OWNER },
+    ownerHostId: "their-host",
+    createdAt: 1,
+    visibility: "task",
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 2,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...extra,
+  };
+  return summary;
+}
+
+let queryClient: QueryClient;
+let client: HostClient<HostRpcRegistry>;
+let listRequests = 0;
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext value={handle}>
+        <EpicSessionHostClientContext value={client}>
+          {props.children}
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </QueryClientProvider>
+  );
+}
+
+function unlabelledAnswer(chatId: string, ownerUserId: string | null) {
+  return renderHook(
+    () =>
+      useUnlabelledCloudChat({
+        epicId: EPIC_ID,
+        ownerUserId,
+        chatId,
+      }),
+    { wrapper: Providers },
+  );
+}
+
+beforeEach(() => {
+  listRequests = 0;
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "viewer-1", username: "viewer-1" },
+  });
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "unlabelled-hook",
+    handlers: {
+      "epic.listCloudChats": () => {
+        listRequests += 1;
+        return {
+          chats: [row(LABELLED, { chatKind: "bot" }), row(UNLABELLED, {})],
+        };
+      },
+    },
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  client = spine.createRequester(mockLocalHostEntry);
+  warmEpic(EPIC_ID, [chatProjection("local-chat", {})]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST_ID);
+});
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  queryClient.clear();
+});
+
+describe("useUnlabelledCloudChat", () => {
+  it("is true for a teammate's chat with no label, and false for a labelled one", async () => {
+    const unlabelled = unlabelledAnswer(UNLABELLED, OWNER);
+    const labelled = unlabelledAnswer(LABELLED, OWNER);
+
+    await waitFor(() => {
+      expect(unlabelled.result.current).toBe(true);
+    });
+    expect(labelled.result.current).toBe(false);
+  });
+
+  it("is false for a chat the list does not hold", async () => {
+    const unlabelled = unlabelledAnswer(UNLABELLED, OWNER);
+    const missing = unlabelledAnswer("not-in-the-list", OWNER);
+
+    await waitFor(() => {
+      expect(unlabelled.result.current).toBe(true);
+    });
+    expect(missing.result.current).toBe(false);
+  });
+
+  it("is false without asking when the chat has no owner", () => {
+    const unowned = unlabelledAnswer(UNLABELLED, null);
+    const listQueries = queryClient.getQueryCache().findAll({
+      predicate: (query) =>
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "epic.listCloudChats",
+        ),
+    });
+
+    expect(unowned.result.current).toBe(false);
+    expect(listQueries.map((query) => query.state.fetchStatus)).toEqual([
+      "idle",
+    ]);
+    expect(listRequests).toBe(0);
+  });
+});

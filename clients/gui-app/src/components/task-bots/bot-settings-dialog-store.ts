@@ -1,0 +1,235 @@
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import { create } from "zustand";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+
+export interface BotSettingsAnchorLease {
+  readonly present: () => () => void;
+  readonly close: () => void;
+}
+
+function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
+  let pending = 0;
+  let closed = false;
+  let released = false;
+  const releaseIfDone = (): void => {
+    if (!closed || pending > 0 || released) return;
+    released = true;
+    release?.();
+  };
+  return {
+    present: () => {
+      pending += 1;
+      let completed = false;
+      return () => {
+        if (completed) return;
+        completed = true;
+        pending -= 1;
+        releaseIfDone();
+      };
+    },
+    close: () => {
+      closed = true;
+      releaseIfDone();
+    },
+  };
+}
+
+/**
+ * What the task surface draws for the bot: its settings, or one of the
+ * confirms its settings open, opened alone from the bot's row menu.
+ */
+export type BotSettingsView = "settings" | "archive" | "delete";
+
+/** The bot whose settings are open, and the task it is in. */
+export interface BotSettingsTarget {
+  readonly taskId: string;
+  readonly botChatId: string;
+  readonly view: BotSettingsView;
+  readonly initialTab?: "channels" | "triggers";
+  readonly botOwnerKey?: string;
+  readonly usageTabId?: string;
+  /** The control that opened the settings, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
+  readonly anchor: BotSettingsAnchorLease;
+  readonly opening: number;
+}
+
+export interface PendingUsage {
+  readonly bot: ConnectorUsageBot;
+  readonly initialTab: "channels" | "triggers";
+  readonly opener: HTMLElement;
+}
+
+interface BotSettingsDialogState {
+  readonly pendingUsage: PendingUsage | null;
+  readonly target: BotSettingsTarget | null;
+}
+
+/**
+ * Which bot's settings dialog is open. One per window: the task surface
+ * showing `taskId` draws it.
+ */
+export const useBotSettingsDialogStore = create<BotSettingsDialogState>()(
+  () => ({ target: null, pendingUsage: null }),
+);
+
+let nextSettingsOpening = 0;
+
+export function openBotSettings(
+  taskId: string,
+  botChatId: string,
+  opener: HTMLElement | null,
+  releaseAnchor: (() => void) | null,
+): void {
+  openBotView({ taskId, botChatId, view: "settings", opener, releaseAnchor });
+}
+
+/** The task may still be opening. Its surface consumes this exact address. */
+export function openUsageBotSettings(
+  bot: ConnectorUsageBot,
+  initialTab: "channels" | "triggers",
+  opener: HTMLElement,
+): boolean {
+  if (useBotSettingsDialogStore.getState().target !== null) return false;
+  useBotSettingsDialogStore.setState({
+    pendingUsage: { bot, initialTab, opener },
+  });
+  return true;
+}
+
+// Closing a tab leaves its canvas in tabsById for a future reopen. A
+// background tab still belongs to openTabOrder and keeps its editor draft.
+function usageTabOpen(
+  canvas: EpicCanvasStore,
+  taskId: string,
+  tabId: string,
+): boolean {
+  return (
+    canvas.tabsById[tabId]?.epicId === taskId &&
+    canvas.openTabOrder.includes(tabId)
+  );
+}
+
+function watchUsageTab(
+  taskId: string,
+  tabId: string,
+  opening: number,
+): () => void {
+  return useEpicCanvasStore.subscribe((current, previous) => {
+    if (
+      current.openTabOrder === previous.openTabOrder &&
+      current.tabsById === previous.tabsById
+    )
+      return;
+    if (
+      !usageTabOpen(current, taskId, tabId) &&
+      useBotSettingsDialogStore.getState().target?.opening === opening
+    )
+      closeBotSettings();
+  });
+}
+
+/** Only the active destination can turn a request into an editor. Late
+ * failures and superseded navigations cannot dismiss a newer opening. */
+export function settleUsageBotSettings(
+  request: PendingUsage,
+  tabId: string | null,
+): void {
+  const state = useBotSettingsDialogStore.getState();
+  if (state.pendingUsage !== request) return;
+  if (
+    tabId === null ||
+    state.target !== null ||
+    !usageTabOpen(useEpicCanvasStore.getState(), request.bot.taskId, tabId)
+  ) {
+    useBotSettingsDialogStore.setState({ pendingUsage: null });
+    return;
+  }
+  const { bot, initialTab, opener } = request;
+  openBotView({
+    taskId: bot.taskId,
+    botChatId: bot.botChatId,
+    botOwnerKey: bot.botOwnerKey,
+    usageTabId: tabId,
+    initialTab,
+    opener,
+    view: "settings",
+    releaseAnchor: null,
+  });
+}
+
+export function openBotTriggers(
+  taskId: string,
+  botChatId: string,
+  opener: HTMLElement,
+): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "triggers",
+    opener,
+    releaseAnchor: null,
+  });
+}
+
+/** An opening of the bot's settings, or of one of their confirms alone. */
+interface BotViewRequest {
+  readonly taskId: string;
+  readonly botChatId: string;
+  readonly view: BotSettingsView;
+  readonly initialTab?: "channels" | "triggers";
+  readonly botOwnerKey?: string;
+  readonly usageTabId?: string;
+  /** The control that opened it, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
+  /** Called once the opening has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
+}
+
+/** Archive bot's or Delete bot's confirm, without the settings around it. */
+export function openBotConfirm(
+  request: BotViewRequest & { readonly view: "archive" | "delete" },
+): void {
+  openBotView(request);
+}
+
+function openBotView(request: BotViewRequest): void {
+  const { taskId, botChatId, view, opener, releaseAnchor } = request;
+  const previous = useBotSettingsDialogStore.getState().target;
+  previous?.anchor.close();
+  nextSettingsOpening += 1;
+  useBotSettingsDialogStore.setState({
+    pendingUsage: null,
+    target: {
+      taskId,
+      ...(request.usageTabId === undefined
+        ? {}
+        : { usageTabId: request.usageTabId }),
+      botChatId,
+      view,
+      ...(request.botOwnerKey === undefined
+        ? {}
+        : { botOwnerKey: request.botOwnerKey }),
+      ...(request.initialTab === undefined
+        ? {}
+        : { initialTab: request.initialTab }),
+      opener,
+      anchor: anchorLease(
+        request.usageTabId === undefined
+          ? releaseAnchor
+          : watchUsageTab(taskId, request.usageTabId, nextSettingsOpening),
+      ),
+      opening: nextSettingsOpening,
+    },
+  });
+}
+
+export function closeBotSettings(): void {
+  useBotSettingsDialogStore.getState().target?.anchor.close();
+  useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
+}

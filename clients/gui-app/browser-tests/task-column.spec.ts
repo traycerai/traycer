@@ -1,0 +1,1049 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// A task's desktop side column, the real `EpicSidebarColumn`: the rail's row of
+// icons over a header row and the open panel, and, collapsed, the same icons
+// as a vertical strip at the pane's edge. Which icon shows and where it sits
+// are the claims, so a real browser; the column's DOM order per side and its
+// header's wiring are pinned in `epic-sidebar-column.test.tsx`.
+
+declare global {
+  interface Window {
+    __taskColumnProbe?: {
+      readonly setCollapsed: (collapsed: boolean) => void;
+      readonly setSidebarWidthPx: (widthPx: number) => void;
+      readonly toggleSidebar: () => boolean;
+      readonly showSimulators: () => void;
+      readonly showAllPanelsIndividually: () => void;
+      readonly showOverflowWithTrailingStack: () => void;
+      readonly setActivePanel: (panelId: string) => void;
+      readonly setWarningStatus: (warning: boolean) => void;
+      readonly setPendingChange: (present: boolean) => void;
+      readonly setWorktrees: (count: number) => Promise<void>;
+      readonly setRejectedChange: (present: boolean) => void;
+      readonly setReparentFailure: (present: boolean) => void;
+      readonly setMusicControls: (enabled: boolean) => void;
+      readonly setMusicWaitingForLock: (waiting: boolean) => void;
+      readonly setTeamSlug: (slug: string | null) => void;
+      readonly openedTiles: () => ReadonlyArray<string>;
+    };
+  }
+}
+
+const SHOTS_DIR = process.env.SHOTS_DIR;
+
+test.use({ viewport: { width: 1280, height: 800 } });
+
+async function openColumn(page: Page): Promise<void> {
+  await page.goto(fixture("task-column"));
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+async function setCollapsed(page: Page, collapsed: boolean): Promise<void> {
+  await page.evaluate((value) => {
+    window.__taskColumnProbe?.setCollapsed(value);
+  }, collapsed);
+  await nextFrames(page, 2);
+}
+
+async function chooseMenuItemWithKeyboard(
+  page: Page,
+  testId: string,
+): Promise<void> {
+  const more = page.getByTestId("task-panel-more");
+  const menu = page.getByRole("menu");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+
+  const item = page.getByTestId(testId);
+  await expect(item).toBeVisible();
+  const focusedTestId = () =>
+    page.evaluate(
+      () => document.activeElement?.getAttribute("data-testid") ?? null,
+    );
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute("role") ?? null),
+    )
+    .toBe("menuitem");
+
+  let focused = await focusedTestId();
+  const availableItems = await page.getByRole("menuitem").count();
+  for (
+    let move = 0;
+    focused !== testId && move < availableItems + 1;
+    move += 1
+  ) {
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedTestId).not.toBe(focused);
+    focused = await focusedTestId();
+  }
+  await expect.poll(focusedTestId).toBe(testId);
+  await page.keyboard.press("Enter");
+}
+
+async function expectDialogSettled(page: Page): Promise<void> {
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const focusIsInsideDialog = () =>
+    page.evaluate(() =>
+      Boolean(
+        document.activeElement?.closest(
+          '[role="dialog"], [role="alertdialog"]',
+        ),
+      ),
+    );
+  await expect.poll(focusIsInsideDialog).toBe(true);
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running"),
+  );
+  await nextFrames(page, 2);
+  await expect.poll(focusIsInsideDialog).toBe(true);
+}
+
+async function closeDialogAndRestoreMore(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-more")).toBeFocused();
+}
+
+async function cancelSweepDialogAndRestoreMore(page: Page): Promise<void> {
+  const dialog = page.getByTestId("sweep-worktrees-dialog");
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-more")).toBeFocused();
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS_DIR === undefined) return;
+  await page.screenshot({ path: `${SHOTS_DIR}/task-column-${name}.png` });
+}
+
+function panel(page: Page) {
+  return page.getByTestId("epic-sidebar");
+}
+
+test("expanded: the task's name row heads the column over the rail, with its menu at the right end and no Close button", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const rail = page.getByTestId("epic-sidebar-rail");
+  await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+  // A stack shows as its top member's icon, named for all its members.
+  for (const name of [/^Bots/, /^Terminals/, /^Git Diff/]) {
+    await expect(rail.getByRole("button", { name })).toBeVisible();
+  }
+  // Workers and Threads have no rail icons of their own.
+  await expect(rail.getByRole("button", { name: /^Workers/ })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: /^Threads$/ })).toHaveCount(0);
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+  await expect(page.getByTestId("epic-sidebar-task-header")).toContainText(
+    "Task",
+  );
+
+  const more = page.getByTestId("task-panel-more");
+  await expect(more).toBeVisible();
+  await expect(page.getByTestId("task-column-header-icons")).toHaveCount(0);
+  await shot(page, "expanded");
+
+  await expect(page.getByTestId("epic-sidebar-close")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Close panel" })).toHaveCount(
+    0,
+  );
+  const [columnBox, headerBox, moreBox, railBox] = await Promise.all([
+    page.getByTestId("epic-sidebar-column").boundingBox(),
+    page.getByTestId("epic-sidebar-task-header").boundingBox(),
+    more.boundingBox(),
+    rail.boundingBox(),
+  ]);
+  if (
+    columnBox === null ||
+    headerBox === null ||
+    moreBox === null ||
+    railBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  // The name row is the column's first row, over the rail's icons.
+  expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(headerBox.y - columnBox.y).toBeLessThan(railBox.y - headerBox.y);
+  // The More button is level with the name and past its text, at the row's right end.
+  expect(moreBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
+  expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(moreBox.x).toBeGreaterThanOrEqual(headerBox.x);
+  expect(
+    columnBox.x + columnBox.width - (moreBox.x + moreBox.width),
+  ).toBeLessThan(16);
+});
+
+test("the lit rail icon collapses the column, and any strip icon reopens it with its name row", async ({
+  page,
+}) => {
+  await openColumn(page);
+  const column = page.getByTestId("epic-sidebar-column");
+  // Bots is the panel a task opens on, so its icon is the lit one.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+
+  await page.getByTestId("epic-rail-bots").click();
+  await expect(column).toBeHidden();
+  await expect(page.getByTestId("epic-sidebar-task-header")).toHaveCount(0);
+  await expect(page.getByTestId("epic-sidebar-rail")).toHaveAttribute(
+    "data-orientation",
+    "vertical",
+  );
+
+  await page.getByTestId("epic-rail-terminals").click();
+  await expect(column).toBeVisible();
+  await expect(page.getByTestId("epic-sidebar-task-header")).toBeVisible();
+});
+
+test.describe("collapsed", () => {
+  test.beforeEach(async ({ page }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+  });
+
+  test("draws a vertical strip of the rail's icons at the pane's edge, left of the main area", async ({
+    page,
+  }) => {
+    const strip = page.getByTestId("epic-sidebar-rail");
+    await expect(strip).toHaveAttribute("data-orientation", "vertical");
+    await expect(strip).toBeVisible();
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+    const stripBox = await strip.boundingBox();
+    const mainBox = await page.getByTestId("task-column-main").boundingBox();
+    if (stripBox === null || mainBox === null) throw new Error("no layout");
+    expect(stripBox.x).toBe(0);
+    expect(stripBox.width).toBeLessThan(80);
+    expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(mainBox.x);
+    await shot(page, "collapsed-strip");
+  });
+
+  test("heads the collapsed strip with the task menu above the icons, opens its entries, and returns it to the name row on reopen", async ({
+    page,
+  }) => {
+    const collapsedMenu = page.getByTestId("epic-sidebar-collapsed-menu");
+    const more = collapsedMenu.getByTestId("task-panel-more");
+    const rail = page.getByTestId("epic-sidebar-rail");
+    await expect(more).toBeVisible();
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+
+    const [moreBox, firstIconBox] = await Promise.all([
+      more.boundingBox(),
+      rail.getByRole("button").first().boundingBox(),
+    ]);
+    if (moreBox === null || firstIconBox === null) {
+      throw new Error("no layout for collapsed strip menu");
+    }
+    expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(firstIconBox.y);
+
+    await more.click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await expect(page.getByTestId("epic-sweep-menu-item")).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await setCollapsed(page, false);
+    await expect(page.getByTestId("epic-sidebar-collapsed-menu")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
+    const header = page.getByTestId("epic-sidebar-task-header");
+    await expect(header).toBeVisible();
+    const expandedMore = page.getByTestId("task-panel-more");
+    await expect(expandedMore).toBeVisible();
+    const [headerBox, expandedMoreBox] = await Promise.all([
+      header.boundingBox(),
+      expandedMore.boundingBox(),
+    ]);
+    if (headerBox === null || expandedMoreBox === null) {
+      throw new Error("no layout for expanded header menu");
+    }
+    const headerMid = headerBox.y + headerBox.height / 2;
+    expect(expandedMoreBox.y).toBeLessThan(headerMid);
+    expect(expandedMoreBox.y + expandedMoreBox.height).toBeGreaterThan(
+      headerMid,
+    );
+  });
+
+  for (const [testId, panelId] of [
+    ["epic-rail-bots", "bots"],
+    ["epic-rail-terminals", "terminals"],
+    ["epic-rail-git-diff", "git-diff"],
+  ] as const) {
+    test(`the ${panelId} icon expands the column to that panel`, async ({
+      page,
+    }) => {
+      await page.getByTestId(testId).click();
+
+      await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+      await expect(panel(page)).toHaveAttribute("data-left-panel-id", panelId);
+      await expect(page.getByTestId("epic-sidebar-rail")).toHaveAttribute(
+        "data-orientation",
+        "horizontal",
+      );
+    });
+  }
+});
+
+test("shows Terminals as its own icon, and Browsers with Simulators as one icon named for Browsers", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.showSimulators();
+    window.__taskColumnProbe?.setActivePanel("browsers");
+  });
+  await nextFrames(page, 2);
+
+  const strip = page.getByTestId("epic-sidebar-rail");
+  await expect(strip.getByRole("button", { name: /^Terminals/ })).toHaveCount(
+    1,
+  );
+  await expect(strip.getByRole("button", { name: /^Browsers/ })).toHaveCount(1);
+  await expect(
+    strip.getByRole("button", { name: /^Mobile simulators/ }),
+  ).toHaveCount(0);
+  const lit = strip.locator('[aria-current="true"]');
+  await expect(lit).toHaveCount(1);
+  await expect(lit).toHaveAttribute("data-testid", "epic-rail-browsers");
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "browsers");
+});
+
+test.describe("collapsed warning status (dark)", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+
+  test("shows the amber warning dot on the collapsed strip menu button", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await nextFrames(page, 2);
+  });
+
+  test("opens the collapsed strip warning menu showing the status line", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(page.getByTestId("task-panel-more-status")).toBeVisible();
+    await page.getByTestId("task-panel-more").click();
+    await expect(page.getByTestId("epic-connection-status")).toBeVisible();
+    await nextFrames(page, 2);
+  });
+});
+
+async function expectLitRailIconInView(
+  page: Page,
+  expectedTestId: string,
+): Promise<void> {
+  const rail = page.getByTestId("epic-sidebar-rail");
+  await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+  const lit = rail.locator('[aria-current="true"]');
+  await expect(lit).toHaveCount(1);
+  await expect(lit).toHaveAttribute("data-testid", expectedTestId);
+  await nextFrames(page, 2);
+  const metrics = await rail.evaluate((el) => {
+    const btn = el.querySelector<HTMLElement>('[aria-current="true"]');
+    if (btn === null) throw new Error("no lit rail button");
+    const railBox = el.getBoundingClientRect();
+    const btnBox = btn.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const start = railBox.left + (Number.parseFloat(style.paddingLeft) || 0);
+    const end = railBox.right - (Number.parseFloat(style.paddingRight) || 0);
+    return {
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      btnLeft: btnBox.left,
+      btnRight: btnBox.right,
+      start,
+      end,
+    };
+  });
+  expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+  expect(metrics.btnLeft).toBeGreaterThanOrEqual(metrics.start - 1);
+  expect(metrics.btnRight).toBeLessThanOrEqual(metrics.end + 1);
+}
+
+test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
+  test.use({ viewport: { width: 768, height: 800 }, colorScheme: "dark" });
+
+  test("clicking the last icon in the collapsed vertical strip brings the lit icon wholly into the horizontal rail", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+    await setCollapsed(page, true);
+
+    await page.getByTestId("epic-rail-comments").click();
+
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("collapsing and reopening via app.sidebar.toggle keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    const collapsed = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(collapsed).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+
+    const reopened = await page.evaluate(
+      () => window.__taskColumnProbe?.toggleSidebar() ?? false,
+    );
+    expect(reopened).toBe(true);
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("resizing from 1280 to 768 keeps the last lit icon in view", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+
+    await expectLitRailIconInView(page, "epic-rail-comments");
+  });
+
+  test("reveals a trailing stack icon when a stacked member is lit on reopen and on resize to 768", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showOverflowWithTrailingStack();
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await nextFrames(page, 2);
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+    await page.evaluate(() => window.__taskColumnProbe?.toggleSidebar());
+    await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+    await expectLitRailIconInView(page, "epic-rail-sharing");
+  });
+
+  test("revealing the lit icon on panel change and on resize leaves document.activeElement unchanged", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showAllPanelsIndividually();
+    });
+    await nextFrames(page, 2);
+
+    const headerButton = page.getByTestId("epic-sidebar-task-header-rename");
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setActivePanel("comments");
+    });
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(headerButton).toBeFocused();
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await nextFrames(page, 2);
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
+
+    await page.setViewportSize({ width: 768, height: 800 });
+    await nextFrames(page, 4);
+    await expectLitRailIconInView(page, "epic-rail-comments");
+    await expect(headerButton).toBeFocused();
+  });
+});
+
+test("the Browsers stack draws Browsers and Simulators as two sections with one resize handle", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.showSimulators();
+  });
+  await page.getByTestId("epic-rail-browsers").click();
+
+  await expect(
+    page.getByTestId("epic-left-panel-section-browsers"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("epic-left-panel-section-simulators"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("epic-left-panel-section-terminals"),
+  ).toHaveCount(0);
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(1);
+  await shot(page, "browsers-stack");
+});
+
+test("Browsers' Search browsers button opens the header search field", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-browsers").click();
+
+  await page.getByRole("button", { name: "Search browsers" }).click();
+
+  await expect(page.getByPlaceholder("Search browsers…")).toBeVisible();
+});
+
+test("the Bots and Artifacts stack draws the bot row over the artifact tree", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
+  await expect(bots.getByText("Release helper")).toBeVisible();
+  await expect(artifacts.getByText("Release plan")).toBeVisible();
+  const botsBox = await bots.boundingBox();
+  const artifactsBox = await artifacts.boundingBox();
+  if (botsBox === null || artifactsBox === null) throw new Error("no layout");
+  expect(botsBox.y).toBeLessThan(artifactsBox.y);
+});
+
+test("the Bots section has one heading: its count and add button sit on the title's row, over the search field and the first bot", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const title = bots.getByRole("button", { name: /^Bots/ });
+  const add = bots.getByRole("button", { name: "Add a bot" });
+  const search = bots.getByRole("textbox");
+  const firstBot = bots.getByText("Release helper");
+  await expect(add).toHaveCount(1);
+  // The count is the title's neighbour inside the header's title button.
+  await expect(title).toContainText("1");
+
+  const [titleBox, addBox, searchBox, botBox] = await Promise.all([
+    title.boundingBox(),
+    add.boundingBox(),
+    search.boundingBox(),
+    firstBot.boundingBox(),
+  ]);
+  if (
+    titleBox === null ||
+    addBox === null ||
+    searchBox === null ||
+    botBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  const titleMid = titleBox.y + titleBox.height / 2;
+  expect(addBox.y).toBeLessThan(titleMid);
+  expect(addBox.y + addBox.height).toBeGreaterThan(titleMid);
+  expect(searchBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  expect(botBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+  // Nothing between the search field and the first bot names the list again.
+  await expect(bots.getByText(/^Bots\b/i)).toHaveCount(1);
+
+  await title.focus();
+  await page.keyboard.press("Tab");
+  await expect(add).toBeFocused();
+});
+
+test("the Bots search bar leaves the first bot's top edge, and its focus ring, uncovered", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const bar = bots.getByTestId("task-panel-bots-search-bar");
+  const row = bots.getByTestId("task-panel-bot-row").first();
+  const [barBox, rowBox] = await Promise.all([
+    bar.boundingBox(),
+    row.boundingBox(),
+  ]);
+  if (barBox === null || rowBox === null) throw new Error("no layout");
+  // The keyboard focus ring is 3px, so the bar must end at least that far
+  // above the row.
+  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height + 3);
+
+  // Reach the row's name by keyboard, so its focus ring is the one showing.
+  await bots.getByRole("textbox").focus();
+  for (let step = 0; step < 6; step += 1) {
+    if (await row.locator(":focus-visible").count()) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(row.locator(":focus-visible")).toHaveCount(1);
+  // The ring's top band, 1-3px above the row, is not under the search bar.
+  const bandCoveredByBar = await row.evaluate((node) => {
+    const bar = node.ownerDocument.querySelector(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const box = node.getBoundingClientRect();
+    return [1, 2, 3].some((above) => {
+      const hit = node.ownerDocument.elementFromPoint(
+        box.left + box.width / 2,
+        box.top - above,
+      );
+      return bar !== null && hit !== null && bar.contains(hit);
+    });
+  });
+  expect(bandCoveredByBar).toBe(false);
+});
+
+test("Artifacts: a nested artifact sits one level below its parent", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const tree = page.getByRole("tree", { name: "Task artifacts tree" });
+  const plan = tree
+    .getByRole("treeitem")
+    .filter({ hasText: "Release plan" })
+    .first();
+  const child = tree
+    .getByRole("treeitem")
+    .filter({ hasText: "Rollback appendix" });
+  await expect(child).toBeVisible();
+  // Rows are siblings, so the nesting is the level each one states.
+  const planLevel = Number(await plan.getAttribute("aria-level"));
+  await expect(child).toHaveAttribute("aria-level", String(planLevel + 1));
+  const planBox = await plan.getByText("Release plan").boundingBox();
+  const childBox = await child.getByText("Rollback appendix").boundingBox();
+  if (planBox === null || childBox === null) throw new Error("no layout");
+  expect(childBox.x).toBeGreaterThan(planBox.x);
+});
+
+test("Bots: lists a bot with no worker under it, and its filter holds only Show archived", async ({
+  page,
+}) => {
+  await openColumn(page);
+  // Bots is the panel a task opens on, and its icon is the one that is lit:
+  // pressing a lit icon would collapse the column.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+  await expect(page.getByText("Release helper")).toBeVisible();
+  await expect(page.getByText("Release reviewer")).toHaveCount(0);
+
+  await page.getByTestId("task-panel-bots-filter").first().click();
+  await expect(page.getByRole("menuitemcheckbox")).toHaveCount(1);
+  await expect(
+    page.getByRole("menuitemcheckbox", { name: "Show archived" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByText("Release reviewer")).toHaveCount(0);
+});
+
+test("the Artifacts header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  await expectHeaderMenusBeside(page, [
+    "More artifact actions",
+    "Filter artifacts",
+    "Add artifact",
+  ]);
+});
+
+/** Each named header button opens a menu to the right of the button, as in a left column. */
+async function expectHeaderMenusBeside(
+  page: Page,
+  names: ReadonlyArray<string>,
+): Promise<void> {
+  for (const name of names) {
+    const button = page.getByRole("button", { name, exact: true });
+    const trigger = await button.boundingBox();
+    await button.click();
+    const menu = await page.getByRole("menu").boundingBox();
+    if (trigger === null || menu === null) throw new Error(`${name}: no box`);
+    expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+}
+
+test("a terminal row's actions wait for hover", async ({ page }) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-terminals").click();
+
+  const row = page.locator("[data-terminal-status='running']").first();
+  await expect(row).toBeVisible();
+  const actions = page
+    .locator('[data-testid^="epic-terminal-sidebar-more-"]')
+    .first()
+    // The wrapper around the button is what fades in.
+    .locator("xpath=..");
+  const opacityOf = (): Promise<number> =>
+    actions.evaluate((node) => Number(getComputedStyle(node).opacity));
+
+  expect(await opacityOf()).toBe(0);
+  await row.hover();
+  await expect.poll(opacityOf).toBe(1);
+});
+
+test.describe("column header menu and status dot", () => {
+  test("at default width shows only the task name and More, and reaches Usage, Worker office and Clean up worktrees through the menu", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    await expect(more).toBeVisible();
+    await expect(more).toHaveAccessibleName("More");
+    await expect(page.getByTestId("task-column-header-icons")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Usage", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Clean up worktrees", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("epic-sweep-icon-count")).toHaveCount(0);
+
+    // Usage opens after the menu has closed and returned focus to More.
+    await chooseMenuItemWithKeyboard(page, "epic-usage-menu-item");
+    await expectDialogSettled(page);
+    await closeDialogAndRestoreMore(page);
+
+    // Clean up worktrees is in the menu (disabled when the task has no worktrees).
+    await more.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    const sweepItem = page.getByTestId("epic-sweep-menu-item");
+    await expect(sweepItem).toBeVisible();
+    await expect(sweepItem).toHaveAttribute("aria-disabled", "true");
+    await expect(
+      sweepItem.locator('[data-slot="dropdown-menu-shortcut"]'),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(more).toBeFocused();
+
+    // Worker office opens its tile from the menu.
+    await more.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(
+      page.getByTestId("epic-sidebar-more-open-comm-graph"),
+    ).toBeVisible();
+    await page.getByTestId("epic-sidebar-more-open-comm-graph").click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            window.__taskColumnProbe
+              ?.openedTiles()
+              .some((tile) => tile.startsWith("comm-graph:")) ?? false,
+        ),
+      )
+      .toBe(true);
+  });
+
+  test("opens Pending changes from the menu by keyboard and restores focus on close", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    await chooseMenuItemWithKeyboard(page, "epic-write-commands-menu-item");
+    await expectDialogSettled(page);
+    await closeDialogAndRestoreMore(page);
+  });
+
+  test("shows the cleanup count and restores focus after its dialog closes", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(async () => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      await window.__taskColumnProbe?.setWorktrees(3);
+    });
+
+    await page.getByTestId("task-panel-more").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    const sweepItem = page.getByTestId("epic-sweep-menu-item");
+    const count = sweepItem.locator('[data-slot="dropdown-menu-shortcut"]');
+    await expect(sweepItem).toBeVisible();
+    await expect(sweepItem).not.toHaveAttribute("aria-disabled", "true");
+    await expect(count).toHaveText("3");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.getByTestId("task-panel-more")).toBeFocused();
+
+    await chooseMenuItemWithKeyboard(page, "epic-sweep-menu-item");
+    await expectDialogSettled(page);
+    await cancelSweepDialogAndRestoreMore(page);
+  });
+
+  test("shows the four dot states (none, amber, red, grey) with matching accessible names", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    const dot = page.getByTestId("task-panel-more-status");
+
+    // Calm: no dot, named "More".
+    await expect(dot).toHaveCount(0);
+    await expect(more).toHaveAccessibleName("More");
+
+    // Amber (warning).
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+    });
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveClass(/bg-warning/);
+    await expect(more).toHaveAccessibleName("More: Reconnecting…");
+
+    // Red (danger) via a rejected write command.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setRejectedChange(true);
+    });
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveClass(/bg-destructive/);
+    await expect(more).toHaveAccessibleName("More: Change not saved");
+
+    // Grey (activity) via a held failed move while calm.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setRejectedChange(false);
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setReparentFailure(true);
+    });
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveClass(/bg-muted-foreground/);
+    await expect(more).toHaveAccessibleName("More: 1 pending change");
+
+    // Back to calm.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setReparentFailure(false);
+    });
+    await expect(dot).toHaveCount(0);
+    await expect(more).toHaveAccessibleName("More");
+  });
+
+  test("opens by keyboard, moves between items with ArrowDown, and returns focus to More on Escape", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    await more.focus();
+    await expect(more).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+
+    const focusedMenuItem = () =>
+      page.evaluate(() => {
+        return document.activeElement?.getAttribute("data-testid") ?? null;
+      });
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => document.activeElement?.getAttribute("role") ?? null,
+        ),
+      )
+      .toBe("menuitem");
+    const firstHighlighted = await focusedMenuItem();
+    expect(firstHighlighted).not.toBeNull();
+
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedMenuItem).not.toBe(firstHighlighted);
+    const secondHighlighted = await focusedMenuItem();
+    expect(secondHighlighted).not.toBeNull();
+
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedMenuItem).not.toBe(secondHighlighted);
+
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(more).toBeFocused();
+  });
+
+  test("keeps More and its menu working at 260px and omits Files, Comments and Sharing", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(260);
+    });
+
+    const more = page.getByTestId("task-panel-more");
+    await expect(more).toBeVisible();
+
+    await more.click();
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    for (const name of ["Files", "Comments", "Sharing"]) {
+      await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+
+  test("shows the grey dot and pending-change name on the collapsed strip", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+    });
+    await setCollapsed(page, true);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setReparentFailure(true);
+    });
+
+    const collapsedMenu = page.getByTestId("epic-sidebar-collapsed-menu");
+    const more = collapsedMenu.getByTestId("task-panel-more");
+    const dot = more.getByTestId("task-panel-more-status");
+    await expect(more).toBeVisible();
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveClass(/bg-muted-foreground/);
+    await expect(more).toHaveAccessibleName("More: 1 pending change");
+  });
+});
+
+test.describe("right-edge column drag-to-collapse", () => {
+  async function openRightColumn(page: Page): Promise<void> {
+    await page.goto(`${fixture("task-column")}?side=right`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+    await nextFrames(page, 4);
+  }
+
+  test("dims at the floor while dragged past the collapse point, collapses on release, and reopens at the pre-drag width", async ({
+    page,
+  }) => {
+    await openRightColumn(page);
+
+    const column = page.getByTestId("epic-sidebar-column");
+    const handle = page.getByTestId("epic-sidebar-resize-handle");
+    const rail = page.getByTestId("epic-sidebar-rail");
+
+    const beforeBox = await column.boundingBox();
+    const handleBox = await handle.boundingBox();
+    const floorPx = Number(await handle.getAttribute("aria-valuemin"));
+    if (beforeBox === null || handleBox === null) {
+      throw new Error("no layout for right sidebar");
+    }
+    expect(floorPx).toBeGreaterThanOrEqual(200);
+
+    const startX = handleBox.x + handleBox.width / 2;
+    const startY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 480, startY, { steps: 10 });
+
+    await expect(column).toBeVisible();
+    await expect
+      .poll(() => column.evaluate((el) => Number(getComputedStyle(el).opacity)))
+      .toBe(0.5);
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+
+    await page.mouse.up();
+    await expect(column).toBeHidden();
+    await expect(rail).toHaveAttribute("data-orientation", "vertical");
+
+    await page.getByTestId("epic-rail-bots").click();
+    await expect(column).toBeVisible();
+    await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(Math.round(beforeBox.width));
+  });
+
+  test("stops at the floor without collapsing when released above the collapse point", async ({
+    page,
+  }) => {
+    await openRightColumn(page);
+
+    const column = page.getByTestId("epic-sidebar-column");
+    const handle = page.getByTestId("epic-sidebar-resize-handle");
+    const rail = page.getByTestId("epic-sidebar-rail");
+
+    const handleBox = await handle.boundingBox();
+    const floorPx = Number(await handle.getAttribute("aria-valuemin"));
+    if (handleBox === null) {
+      throw new Error("no layout for right sidebar handle");
+    }
+    expect(floorPx).toBeGreaterThanOrEqual(200);
+
+    const startX = handleBox.x + handleBox.width / 2;
+    const startY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    // 230px toward the right edge from 400px leaves 170px: below the floor
+    // and above the collapse point, the midpoint of the floor and the strip.
+    await page.mouse.move(startX + 230, startY, { steps: 10 });
+
+    await expect(column).toBeVisible();
+    await expect
+      .poll(() => column.evaluate((el) => Number(getComputedStyle(el).opacity)))
+      .toBe(1);
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+
+    await page.mouse.up();
+    await expect(column).toBeVisible();
+    await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+    await expect
+      .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
+      .toBe(floorPx);
+  });
+});

@@ -1,0 +1,1855 @@
+import {
+  isEpicCreateIntentChatCommitted,
+  type CreateEpicRequestV15,
+  type CreateEpicResponseV17,
+  type EpicCreateIntentStep,
+  type EpicCreateIntentSummary,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import type { ConfirmedLandingDraftSource } from "@traycer-clients/shared/landing-send-operations";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { create, type StateCreator, type StoreApi } from "zustand";
+import {
+  returnDesktopDraftTake,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
+import type { TaskSyncTarget } from "@/stores/layout/host-local-tasks-store";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  WorktreeBindingSelectorRowV12,
+  WorktreeIntent,
+} from "@traycer/protocol/host/worktree-schemas";
+import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
+import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+  requireUndeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+
+export type InitialChatHandoffStatus =
+  | "pending"
+  | "waitingProjection"
+  | "waitingChat"
+  | "sending"
+  | "failed";
+
+export interface InitialChatHandoffScope {
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly epicId: string;
+}
+
+export interface TaskOpening {
+  readonly draftId: string;
+  readonly request: CreateEpicRequestV15;
+  /** These hashes were inline on the wire. The handoff roots their bytes. */
+  readonly inlineHashes?: readonly string[];
+  readonly confirmedSource?: ConfirmedLandingDraftSource;
+  readonly source?: {
+    readonly generation: number;
+    readonly epoch: string | null;
+    readonly editId: string | null;
+    readonly intro: LandingDraftIntro | null;
+    readonly stagedRevision: number;
+    readonly stagedPick?: {
+      readonly draftId: string | null;
+      readonly revision: number;
+      readonly intent: WorktreeIntent;
+    };
+  };
+  readonly intent: {
+    readonly intentId: string;
+    readonly revision: number;
+    readonly kind: EpicCreateIntentStep["kind"];
+  } | null;
+  /** In send order, so a sibling can verify a shorter queue after a crash. */
+  readonly sentFollowUps?: readonly Pick<
+    TaskFollowUp,
+    "clientActionId" | "messageId"
+  >[];
+  /** The delivery claim covers exactly this queue, even after a restart. */
+  readonly withdrawn?: true;
+  readonly committed: boolean;
+}
+
+export type OpeningFollowUpDeliveryPolicy = "after_turn" | "after_safe_point";
+
+export interface TaskFollowUp {
+  readonly content?: JsonContent;
+  /** Older queues used the opening message's billing choice. */
+  readonly accountContext?: AccountContext;
+  /** Main holds this draft under the queued message and action ids. */
+  readonly desktopDraft?: true;
+  /**
+   * Delivery policy captured when queued (`"after_safe_point"` in Focused
+   * view so the follow-up steers into the opening turn; `"after_turn"` in
+   * Detailed view). Absent on older persisted records, which wait after the
+   * turn.
+   */
+  readonly deliveryPolicy?: OpeningFollowUpDeliveryPolicy;
+  readonly text: string;
+  readonly messageId: string;
+  readonly clientActionId: string;
+}
+
+export interface InitialChatHandoff {
+  readonly opening?: TaskOpening;
+  readonly followUps?: readonly TaskFollowUp[];
+  readonly key: string;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly epicId: string;
+  readonly chatId: string | null;
+  readonly status: InitialChatHandoffStatus;
+  readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
+  readonly settings: ChatRunSettings;
+  /**
+   * Resolved worktree intent captured at landing-composer Send time. The
+   * host orchestrator turns this into a local `WorktreeBinding` row when
+   * `epic.createChat` lands. `null` when no worktree intent was captured -
+   * the chat then opens in the unbound state and must be re-bound from the
+   * chat tile chip.
+   */
+  readonly worktreeIntent: WorktreeIntent | null;
+  /**
+   * The folders a new task's Send picked, as the rows its create seeds into
+   * the task's `worktree.listBindingsForEpic` listing; shown until that
+   * listing answers. Absent when the sender seeds none.
+   */
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /**
+   * Saved at the press of a Send whose create has not gone out: the record
+   * stays in this window and out of storage until the create goes, so a quit
+   * before then leaves nothing for a task that never existed. For an
+   * existing task it pauses projection expiry while its file converts.
+   * The submitted draft stays saved without this window's pause.
+   */
+  readonly unsent?: true | "file-converting";
+  /**
+   * Explicit placement for the eager-opened chat tile, or `null` to let the
+   * conversation tile-placement setting decide. Only the in-pane
+   * PaneOpener names a pane; the sidebar `+`, the landing composer and the
+   * palette pass `null`.
+   */
+  readonly placement: ExplicitTilePlacement | null;
+  /**
+   * Registered by a new task's draft, whose chat is the task's first: it
+   * opens as the task's bots pane. `false` for a chat added to a task.
+   */
+  readonly opensNewTask: boolean;
+  /** Resolved after the desktop stamps the draft, before dispatching create. */
+  readonly taskEnvironment?: TaskSyncTarget;
+  readonly clientActionId: string | null;
+  readonly messageId: string | null;
+  readonly failureReason: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  /** Imported from a build that had no main-process landing send stamp. */
+  readonly importedPending?: true;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+}
+
+export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
+  readonly opening?: TaskOpening;
+  /**
+   * Client-generated chat id. Lets the renderer pre-populate the canvas tab
+   * and dispatch chat-stream subscribes optimistically before the host's
+   * `epic.createChat` round-trip completes.
+   */
+  readonly chatId: string;
+  readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
+  readonly settings: ChatRunSettings;
+  readonly worktreeIntent: WorktreeIntent | null;
+  readonly workspaceBindings?: readonly WorktreeBindingSelectorRowV12[];
+  /** The record is the press's: see {@link InitialChatHandoff.unsent}. */
+  readonly unsent?: true;
+  readonly placement: ExplicitTilePlacement | null;
+  readonly opensNewTask: boolean;
+  readonly taskEnvironment?: TaskSyncTarget;
+  // Pre-minted at submit so the same ids ride on `epic.createChat`'s
+  // `initialMessage` (turn-overlap) and on any fallback `send`, letting the
+  // host's idempotency gate dedupe.
+  readonly messageId: string;
+  readonly clientActionId: string;
+  readonly createdAt: number;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
+}
+
+interface NewTaskOpening {
+  readonly handoffKey: string;
+  readonly clientActionId: string;
+}
+
+interface InitialChatHandoffStore {
+  /** Local to the window that sent the task. Only the delivery record is persisted. */
+  readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
+  /**
+   * Follow-up `clientActionId`s already dispatched or restored for an opening
+   * handoff while its persisted clear (`attachFollowUps([])` / `consume`) is
+   * still owed. Local to memory so a failed desktop write/readback retries the
+   * clear without resending or blocking newer submits behind already-sent items.
+   */
+  readonly settledFollowUpIds: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * Openings whose final `consume()` already ran in this window while desktop
+   * deletion failed or conflicted. Eligible only for cleanup, never re-send.
+   */
+  readonly pendingConsumeKeys: ReadonlySet<string>;
+  readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
+  register: (input: RegisterInitialChatHandoffInput) => void;
+  recordOpeningAnswer: (
+    scope: InitialChatHandoffScope,
+    clientActionId: string,
+    response: CreateEpicResponseV17,
+  ) => boolean;
+  attachFollowUps: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+    messageId: string,
+    followUps: readonly TaskFollowUp[],
+  ) => boolean;
+  markFollowUpsSettled: (
+    handoff: InitialChatHandoff,
+    clientActionIds: readonly string[],
+  ) => void;
+  markChatCreated: (scope: InitialChatHandoffScope, chatId: string) => boolean;
+  markWaitingChat: (scope: InitialChatHandoffScope) => boolean;
+  markSending: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+    clientActionId: string,
+    messageId: string,
+  ) => boolean;
+  /**
+   * Turn-overlap: the host already started the provider turn from the folded
+   * chat's `initialMessage`, so jump straight to `sending` using the pre-minted
+   * ids (no driver `send`). The existing `sending` policy then consumes the
+   * handoff once the user message lands in the chat snapshot.
+   */
+  markInitialTurnStarted: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+  ) => boolean;
+  markFailed: (scope: InitialChatHandoffScope, reason: string) => boolean;
+  markFailedByAction: (
+    scope: InitialChatHandoffScope,
+    chatId: string,
+    clientActionId: string,
+    reason: string,
+  ) => boolean;
+  consume: (scope: InitialChatHandoffScope) => boolean;
+  finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
+  resetForTests: () => void;
+}
+
+const KEY_SEPARATOR = "\x1f";
+
+interface InitialChatHandoffPersistedState {
+  readonly handoffs: Readonly<Record<string, InitialChatHandoff>>;
+}
+
+// Everything the v1 -> v2 migration below touches is declared BEFORE the
+// `create()` call, not after it beside the other selectors. `persist` runs
+// `hydrate()` during store creation and `toThenable` keeps that synchronous
+// for a sync storage, so `migrate` executes at MODULE EVALUATION - a `const`
+// declared further down the file would still be in its temporal dead zone.
+//
+// The failure that causes is quiet, which is what makes it worth pinning:
+// zustand catches whatever `migrate` throws, so there is no crash and no
+// import error. Hydration just yields nothing, and the handoff is dropped on
+// exactly the installs holding a v1 blob - the only ones this migration
+// exists for. Measured, not assumed: moving this declaration below `create()`
+// turns the rehydration test into `expected null not to be null`, never a
+// ReferenceError.
+const HANDOFF_STATUSES: ReadonlySet<string> = new Set<InitialChatHandoffStatus>(
+  ["pending", "waitingProjection", "waitingChat", "sending", "failed"],
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isStringOrNull(value: unknown): boolean {
+  return value === null || typeof value === "string";
+}
+
+/**
+ * A persisted handoff, identified by the fields this store's own logic
+ * BRANCHES on - the scope triple, `chatId`, and the status union.
+ *
+ * `content`, `settings` and `worktreeIntent` are deliberately not
+ * re-validated: every version wrote them from this same interface at these
+ * same types. `placement` is the exception and is re-read by
+ * {@link readPersistedPlacement}. Checking the discriminators is what keeps a
+ * truncated or hand-edited blob from rehydrating into a record whose `status`
+ * no transition matches, which would strand it as unconsumable.
+ */
+function isPersistedHandoff(value: unknown): value is InitialChatHandoff {
+  if (!isRecord(value)) return false;
+  if (typeof value.epicId !== "string") return false;
+  if (!isStringOrNull(value.userId)) return false;
+  if (!isStringOrNull(value.hostId)) return false;
+  if (!isStringOrNull(value.chatId)) return false;
+  return typeof value.status === "string" && HANDOFF_STATUSES.has(value.status);
+}
+
+/**
+ * v2 -> v3: the tile-opening refactor replaced the persisted
+ * `ConversationTilePlacement` (`{ kind: "active-tile" | "target-group" |
+ * "split" }`, no pane id) with {@link ExplicitTilePlacement}. A blob written
+ * by the previous release would otherwise rehydrate into a field the resolver
+ * reads as an explicit placement and cannot honour, so an unrecognized shape
+ * falls back to `null` - the conversation placement setting then decides,
+ * which is what every caller but the PaneOpener passes anyway.
+ */
+function readPersistedPlacement(value: unknown): ExplicitTilePlacement | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.paneId !== "string") return null;
+  if (value.kind === "tab") {
+    return {
+      kind: "tab",
+      paneId: value.paneId,
+      index: typeof value.index === "number" ? value.index : null,
+    };
+  }
+  if (value.kind === "split" && isEdgeDropPosition(value.edge)) {
+    return { kind: "split", paneId: value.paneId, edge: value.edge };
+  }
+  if (value.kind === "beside" && value.category === "side-chat") {
+    return { kind: "beside", paneId: value.paneId, category: "side-chat" };
+  }
+  return null;
+}
+
+/** v4 -> v5: a handoff written before `opensNewTask` opens as it did then. */
+function readPersistedOpensNewTask(value: unknown): boolean {
+  return value === true;
+}
+
+// A total record rather than a literal list: adding an `EdgeDropPosition`
+// fails the build here instead of silently reading a persisted placement
+// carrying it back as `null`.
+const PERSISTED_EDGES: Record<EdgeDropPosition, true> = {
+  left: true,
+  right: true,
+  top: true,
+  bottom: true,
+};
+
+function isEdgeDropPosition(value: unknown): value is EdgeDropPosition {
+  return typeof value === "string" && Object.hasOwn(PERSISTED_EDGES, value);
+}
+
+/**
+ * v1 -> v2: `initialChatHandoffKey` dropped its `hostId` segment, so every
+ * persisted key names a bucket the new lookup can no longer address.
+ *
+ * RE-KEYED rather than dropped - contrast `worktree-intent-staging-store`,
+ * whose v1 keys carried no host at all and so could not be attributed. Here
+ * each record carries its own `userId`/`epicId`, so the v2 key is recoverable
+ * exactly, and it is worth recovering: a handoff is a message the user already
+ * SENT and whose chat the host already created, so dropping one strands a
+ * seeded chat with nothing left to open it or clear its pending mark.
+ *
+ * Two v1 records for the same (user, epic) on different hosts would collapse
+ * to one, last-writer-wins. That pair cannot arise from this store's own
+ * writes - one epic is created on one host - and if it somehow did, the epic
+ * only has one canvas to hand off to.
+ */
+export function migrateInitialChatHandoffState(
+  persisted: unknown,
+): InitialChatHandoffPersistedState {
+  if (!isRecord(persisted) || !isRecord(persisted.handoffs)) {
+    return { handoffs: {} };
+  }
+  const handoffs: Record<string, InitialChatHandoff> = {};
+  for (const value of Object.values(persisted.handoffs)) {
+    if (!isPersistedHandoff(value)) continue;
+    const key = initialChatHandoffKey(value);
+    handoffs[key] = {
+      ...value,
+      key,
+      placement: readPersistedPlacement(value.placement),
+      opensNewTask: readPersistedOpensNewTask(value.opensNewTask),
+    };
+  }
+  return { handoffs };
+}
+
+function samePendingCreate(
+  row: InitialChatHandoff,
+  held: InitialChatHandoff,
+): boolean {
+  return (
+    row.status === "pending" &&
+    row.importedPending !== true &&
+    row.hostId === held.hostId &&
+    row.chatId === held.chatId &&
+    row.messageId === held.messageId &&
+    row.clientActionId === held.clientActionId
+  );
+}
+
+/** A sibling's save may refresh a paused action, replace it, or remove it. */
+function withUnsentHandoffs(
+  stored: Readonly<Record<string, InitialChatHandoff>>,
+  held: Readonly<Record<string, InitialChatHandoff>>,
+): Readonly<Record<string, InitialChatHandoff>> {
+  const kept: Record<string, InitialChatHandoff> = {};
+  for (const [key, handoff] of Object.entries(held)) {
+    if (!Object.hasOwn(stored, key)) {
+      if (handoff.unsent === true) kept[key] = handoff;
+    } else if (
+      handoff.unsent === "file-converting" &&
+      samePendingCreate(stored[key], handoff)
+    ) {
+      kept[key] = { ...stored[key], unsent: "file-converting" };
+    }
+  }
+  return { ...stored, ...kept };
+}
+
+function settledFollowUpKey(
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+): string | null {
+  if (handoff.chatId === null || handoff.messageId === null) return null;
+  return JSON.stringify([handoff.key, handoff.chatId, handoff.messageId]);
+}
+
+function withoutSettledEntry(
+  settled: ReadonlyMap<string, ReadonlySet<string>>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId"> | null,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  if (key === null || !settled.has(key)) return settled;
+  const next = new Map(settled);
+  next.delete(key);
+  return next;
+}
+
+// Persist the identities of a dispatched prefix in the very write that
+// removes it. Local settlement is otherwise forgotten on a window change.
+function queuedHandoff(
+  state: InitialChatHandoffStore,
+  previous: InitialChatHandoff,
+  followUps: readonly TaskFollowUp[],
+): InitialChatHandoff | null {
+  const { opening } = previous;
+  if (!opening || desktopUndeliveredSends()) return { ...previous, followUps };
+  const settled = selectSettledFollowUpIds(state, previous);
+  const queue = previous.followUps ?? [];
+  let count = 0;
+  for (const item of queue) {
+    if (!settled?.has(item.clientActionId)) break;
+    count++;
+  }
+  if (
+    !queue
+      .slice(count)
+      .every((item, index) => jsonValuesEqual(item, followUps[index]))
+  )
+    return null;
+  if (count === 0) return { ...previous, followUps };
+  const sentFollowUps = [
+    ...(opening.sentFollowUps ?? []),
+    ...queue
+      .slice(0, count)
+      .map(({ clientActionId, messageId }) => ({ clientActionId, messageId })),
+  ];
+  return { ...previous, followUps, opening: { ...opening, sentFollowUps } };
+}
+
+function pruneSettledEntry(
+  settled: ReadonlyMap<string, ReadonlySet<string>>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+  remaining: readonly TaskFollowUp[],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const key = settledFollowUpKey(handoff);
+  const existing = key === null ? undefined : settled.get(key);
+  if (key === null || existing === undefined) return settled;
+  const kept = remaining.filter((item) => existing.has(item.clientActionId));
+  const next = new Map(settled);
+  if (kept.length === 0) next.delete(key);
+  else next.set(key, new Set(kept.map((item) => item.clientActionId)));
+  return next;
+}
+
+function withoutPendingConsumeKey(
+  pending: ReadonlySet<string>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId"> | null,
+): ReadonlySet<string> {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  if (key === null || !pending.has(key)) return pending;
+  const next = new Set(pending);
+  next.delete(key);
+  return next;
+}
+
+function withPendingConsumeKey(
+  pending: ReadonlySet<string>,
+  handoff: Pick<InitialChatHandoff, "key" | "chatId" | "messageId">,
+): ReadonlySet<string> {
+  const key = settledFollowUpKey(handoff);
+  if (key === null || pending.has(key)) return pending;
+  const next = new Set(pending);
+  next.add(key);
+  return next;
+}
+
+let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
+
+const handoffState: StateCreator<
+  InitialChatHandoffStore,
+  [],
+  [["zustand/persist", InitialChatHandoffPersistedState]]
+> = (set, get, api) => {
+  setHandoffMemory = set;
+  return persist<
+    InitialChatHandoffStore,
+    [],
+    [],
+    InitialChatHandoffPersistedState
+  >(
+    (set) => ({
+      handoffs: {},
+      newTaskOpenings: new Map(),
+      settledFollowUpIds: new Map(),
+      pendingConsumeKeys: new Set(),
+      register: (input) => {
+        const key = initialChatHandoffKey(input);
+        set((state) => {
+          const existing = Object.hasOwn(state.handoffs, key)
+            ? state.handoffs[key]
+            : null;
+          const replaced =
+            existing !== null &&
+            (existing.chatId !== input.chatId ||
+              existing.messageId !== input.messageId);
+          const settledFollowUpIds = replaced
+            ? withoutSettledEntry(state.settledFollowUpIds, existing)
+            : state.settledFollowUpIds;
+          const pendingConsumeKeys = replaced
+            ? withoutPendingConsumeKey(state.pendingConsumeKeys, existing)
+            : state.pendingConsumeKeys;
+          return {
+            settledFollowUpIds,
+            pendingConsumeKeys,
+            handoffs: {
+              ...state.handoffs,
+              [key]: {
+                key,
+                hostId: input.hostId,
+                userId: input.userId,
+                epicId: input.epicId,
+                chatId: input.chatId,
+                status: "pending",
+                content: input.content,
+                ...(input.opening === undefined
+                  ? {}
+                  : { opening: input.opening }),
+                ...(input.browserAnnotations === undefined
+                  ? {}
+                  : { browserAnnotations: input.browserAnnotations }),
+                ...(input.accountContext === undefined
+                  ? {}
+                  : { accountContext: input.accountContext }),
+                settings: input.settings,
+                worktreeIntent: input.worktreeIntent,
+                ...(input.workspaceBindings === undefined
+                  ? {}
+                  : { workspaceBindings: input.workspaceBindings }),
+                // A record already kept in storage stays kept: leaving it out
+                // would delete it there.
+                ...(input.unsent === true &&
+                (!Object.hasOwn(state.handoffs, key) ||
+                  state.handoffs[key].unsent === true)
+                  ? { unsent: true }
+                  : {}),
+                placement: input.placement,
+                opensNewTask: input.opensNewTask,
+                ...(input.taskEnvironment === undefined
+                  ? {}
+                  : { taskEnvironment: input.taskEnvironment }),
+                clientActionId: input.clientActionId,
+                messageId: input.messageId,
+                failureReason: null,
+                createdAt: input.createdAt,
+                updatedAt: input.createdAt,
+                // The same message registered again (a new task's record is
+                // saved at its press and again at its create) keeps the
+                // follow-ups queued behind it meanwhile, and its first date.
+                ...sameMessageCarryOver(existing, input),
+                ...(input.draftDeliveries === undefined
+                  ? {}
+                  : { draftDeliveries: input.draftDeliveries }),
+              },
+            },
+          };
+        });
+      },
+      recordOpeningAnswer: (scope, actionId, response) => {
+        const row = selectInitialChatHandoff(get(), scope);
+        if (row === null) return false;
+        const next = openingAnswer(row, scope, actionId, response);
+        if (next === null) return false;
+        try {
+          if (
+            !updateHandoff(set, scope, (current) =>
+              current === row ? next : null,
+            )
+          )
+            return false;
+
+          const stored = readStoredHandoff(scope);
+          if (
+            stored?.hostId === scope.hostId &&
+            stored.clientActionId === actionId &&
+            jsonValuesEqual(stored.followUps, next.followUps) &&
+            stored.opening?.committed === next.opening?.committed &&
+            JSON.stringify(stored.opening?.intent) ===
+              JSON.stringify(next.opening?.intent)
+          )
+            return true;
+        } catch {
+          // A rejected write must not authorize the queue from memory alone.
+        }
+        updateHandoff(setHandoffMemory, scope, (current) =>
+          current === next ? row : null,
+        );
+        return false;
+      },
+      attachFollowUps: (scope, chatId, messageId, followUps) => {
+        const previous = selectInitialChatHandoff(get(), scope);
+        if (
+          previous === null ||
+          previous.hostId !== scope.hostId ||
+          previous.chatId !== chatId ||
+          previous.messageId !== messageId ||
+          previous.opening?.withdrawn ||
+          (previous.status === "failed" && followUps.length > 0)
+        )
+          return false;
+        const next = queuedHandoff(get(), previous, followUps);
+        if (!next) return false;
+        const persistCommitted = (): boolean => {
+          updateHandoff(set, scope, (row) => (row === previous ? next : null));
+          if (previous.unsent === true) return true;
+          const stored = readStoredHandoff(scope);
+          return (
+            stored?.chatId === chatId &&
+            stored.messageId === messageId &&
+            jsonValuesEqual(
+              stored.opening?.sentFollowUps,
+              next.opening?.sentFollowUps,
+            ) &&
+            JSON.stringify(stored.followUps) === JSON.stringify(followUps)
+          );
+        };
+        try {
+          if (persistCommitted()) {
+            setHandoffMemory((state) => {
+              const settledFollowUpIds = pruneSettledEntry(
+                state.settledFollowUpIds,
+                previous,
+                followUps,
+              );
+              return settledFollowUpIds === state.settledFollowUpIds
+                ? state
+                : { settledFollowUpIds };
+            });
+            return true;
+          }
+        } catch {
+          // Persist updates memory first. Only the draft may own a rejected queue.
+        }
+        updateHandoff(setHandoffMemory, scope, (row) =>
+          row.followUps === followUps ? previous : null,
+        );
+        return false;
+      },
+      markFollowUpsSettled: (handoff, clientActionIds) => {
+        const key = settledFollowUpKey(handoff);
+        if (key === null || clientActionIds.length === 0) return;
+        setHandoffMemory((state) => {
+          const existing = state.settledFollowUpIds.get(key);
+          if (
+            existing !== undefined &&
+            clientActionIds.every((id) => existing.has(id))
+          )
+            return state;
+          const nextIds = new Set(existing);
+          for (const id of clientActionIds) nextIds.add(id);
+          const next = new Map(state.settledFollowUpIds);
+          next.set(key, nextIds);
+          return { settledFollowUpIds: next };
+        });
+      },
+      markChatCreated: (scope, chatId) =>
+        updateHandoff(set, scope, (handoff) => {
+          if (
+            handoff.status === "failed" ||
+            handoff.status === "sending" ||
+            handoff.importedPending === true
+          )
+            return null;
+          if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
+          return {
+            ...handoff,
+            chatId,
+            status: "waitingProjection",
+            failureReason: null,
+            updatedAt: Date.now(),
+          };
+        }),
+      markWaitingChat: (scope) =>
+        updateHandoff(set, scope, (handoff) => {
+          if (handoff.status !== "waitingProjection") return null;
+          return {
+            ...handoff,
+            status: "waitingChat",
+            updatedAt: Date.now(),
+          };
+        }),
+      markSending: (scope, chatId, clientActionId, messageId) =>
+        updateHandoff(set, scope, (handoff) => {
+          if (handoff.status !== "waitingChat") return null;
+          if (handoff.chatId !== chatId) return null;
+          return {
+            ...handoff,
+            status: "sending",
+            clientActionId,
+            messageId,
+            failureReason: null,
+            updatedAt: Date.now(),
+          };
+        }),
+      markInitialTurnStarted: (scope, chatId) =>
+        updateHandoff(set, scope, (handoff) => {
+          // Allow from any pre-send, non-terminal status: `epic.create` resolves
+          // (and calls this) while the handoff may still be `pending`, or the
+          // projection-driven adoption may have already advanced it.
+          if (handoff.status === "sending" || handoff.status === "failed") {
+            return null;
+          }
+          if (handoff.chatId !== chatId) return null;
+          if (handoff.clientActionId === null || handoff.messageId === null) {
+            return null;
+          }
+          return {
+            ...handoff,
+            status: "sending",
+            failureReason: null,
+            updatedAt: Date.now(),
+          };
+        }),
+      markFailed: (scope, reason) =>
+        updateHandoff(set, scope, (handoff) =>
+          handoff.importedPending === true
+            ? null
+            : {
+                ...handoff,
+                status: "failed",
+                failureReason: reason,
+                updatedAt: Date.now(),
+              },
+        ),
+      markFailedByAction: (scope, chatId, clientActionId, reason) =>
+        updateHandoff(set, scope, (handoff) => {
+          if (handoff.chatId !== chatId) return null;
+          if (handoff.clientActionId !== clientActionId) return null;
+          return {
+            ...handoff,
+            status: "failed",
+            failureReason: reason,
+            updatedAt: Date.now(),
+          };
+        }),
+      consume: (scope) => {
+        const key = initialChatHandoffKey(scope);
+        const state = get();
+        if (!Object.hasOwn(state.handoffs, key)) return true;
+        const previous = state.handoffs[key];
+        const deleteCommitted = (): boolean => {
+          set((current) => {
+            if (!Object.hasOwn(current.handoffs, key)) return current;
+            const next = { ...current.handoffs };
+            delete next[key];
+            return { handoffs: next };
+          });
+          if (!desktopUndeliveredSends() || previous.unsent === true)
+            return true;
+          const raw = readUndeliveredSend(
+            recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), key),
+          );
+          if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE) return true;
+          const parsed: unknown = JSON.parse(raw);
+          const stored = isPersistedHandoff(parsed) ? parsed : null;
+          return (
+            stored === null ||
+            stored.chatId !== previous.chatId ||
+            stored.messageId !== previous.messageId
+          );
+        };
+        try {
+          if (deleteCommitted()) {
+            setHandoffMemory((current) => {
+              const settledFollowUpIds = withoutSettledEntry(
+                current.settledFollowUpIds,
+                previous,
+              );
+              const pendingConsumeKeys = withoutPendingConsumeKey(
+                current.pendingConsumeKeys,
+                previous,
+              );
+              return settledFollowUpIds === current.settledFollowUpIds &&
+                pendingConsumeKeys === current.pendingConsumeKeys
+                ? current
+                : { settledFollowUpIds, pendingConsumeKeys };
+            });
+            return true;
+          }
+        } catch {
+          // Persist updates memory first; keep the record and settled IDs until
+          // desktop storage confirms the same opening is gone.
+        }
+        setHandoffMemory((current) => {
+          const pendingConsumeKeys = withPendingConsumeKey(
+            current.pendingConsumeKeys,
+            previous,
+          );
+          if (Object.hasOwn(current.handoffs, key)) {
+            return pendingConsumeKeys === current.pendingConsumeKeys
+              ? current
+              : { pendingConsumeKeys };
+          }
+          return {
+            handoffs: { ...current.handoffs, [key]: previous },
+            pendingConsumeKeys,
+          };
+        });
+        return false;
+      },
+      finishImportedPending: (handoff, landed) => {
+        set((state) => {
+          const current = selectInitialChatHandoff(state, handoff);
+          if (!sameImportedPending(current, handoff)) return state;
+          const next = { ...state.handoffs };
+          if (landed) {
+            const { importedPending: _imported, ...confirmed } = current;
+            // Observe the original message's confirmation through the chat
+            // lifecycle. A positive deadline lookup must never resend it.
+            next[handoff.key] = {
+              ...confirmed,
+              status: "sending",
+              updatedAt: Date.now(),
+            };
+          } else delete next[handoff.key];
+          return {
+            handoffs: next,
+            settledFollowUpIds: landed
+              ? state.settledFollowUpIds
+              : withoutSettledEntry(state.settledFollowUpIds, current),
+            pendingConsumeKeys: landed
+              ? state.pendingConsumeKeys
+              : withoutPendingConsumeKey(state.pendingConsumeKeys, current),
+          };
+        });
+      },
+      resetForTests: () => {
+        set({
+          handoffs: {},
+          newTaskOpenings: new Map(),
+          settledFollowUpIds: new Map(),
+          pendingConsumeKeys: new Set(),
+        });
+        if (!desktopUndeliveredSends())
+          useInitialChatHandoffStore.persist.clearStorage();
+      },
+    }),
+    {
+      ...basePersistOptions(persistKey(STORE_KEYS.initialChatHandoff)),
+      // v2 dropped the `hostId` segment from every persisted map key (see
+      // `initialChatHandoffKey` for why); v3 re-reads `placement`, whose shape
+      // the tile-opening refactor changed; v4 is the base64 strip below; v5
+      // adds `opensNewTask`. `migrateInitialChatHandoffState` handles all
+      // four, and is idempotent for a blob already at any of them.
+      version: 5,
+      // A window changing another task must never overwrite this task's queue.
+      storage: createJSONStorage(() =>
+        desktopUndeliveredSends()
+          ? createDesktopRecordMapStorage(
+              "handoffs",
+              () => [],
+              () => true,
+            )
+          : createRecordMapStorage("handoffs", () => true),
+      ),
+      migrate: (persisted) => migrateInitialChatHandoffState(persisted),
+      // A rehydrate (another window wrote a record) brings what storage
+      // holds. This window's unsent records were never in storage and
+      // stay; what is not persisted (the openings) stays with them.
+      merge: (persisted, current) => ({
+        ...current,
+        handoffs: withUnsentHandoffs(
+          migrateInitialChatHandoffState(persisted).handoffs,
+          current.handoffs,
+        ),
+      }),
+      // Serialization boundary: a persisted handoff NEVER carries base64. A
+      // handoff registered by this build is hash-only already — the composers
+      // register the hash-only document and the resend resolves bytes through
+      // `prepareDraftImageInlining` — so this strip normally changes nothing.
+      //
+      // What it is FOR is the v3 blob: every handoff written before this change
+      // carried the fully-inlined message, which is what put a multi-megabyte
+      // image in `localStorage` under this key. Such an entry keeps its base64
+      // IN MEMORY across the migration and still re-sends (the resend passes a
+      // b64 node through untouched); only its next persisted copy loses the
+      // image, and by then the entry has almost always been consumed. That
+      // one-relaunch window is the accepted cost of not running an async byte
+      // conversion inside a synchronous localStorage hydration.
+      partialize: (state) => ({
+        handoffs: Object.fromEntries(
+          Object.entries(state.handoffs).flatMap(
+            ([key, { unsent, ...handoff }]) =>
+              unsent === true
+                ? []
+                : [
+                    [
+                      key,
+                      {
+                        ...handoff,
+                        content: stripBase64ImageNodes(handoff.content),
+                      },
+                    ],
+                  ],
+          ),
+        ),
+      }),
+    },
+  )(set, get, api);
+};
+
+export const useInitialChatHandoffStore =
+  create<InitialChatHandoffStore>()(handoffState);
+
+/**
+ * The handoff's IDENTITY: the user and the epic it seeds - deliberately NOT
+ * the host.
+ *
+ * `hostId` stays on the record as data (which host created this), but keying
+ * on it made the handoff unfindable the moment the two sides disagreed, and
+ * per-surface pins made them disagree routinely: `useLandingComposerActions`
+ * registers under the composer's PLACEMENT host (the pin - "the composer is
+ * placement"), while the canvas that consumes it reads
+ * the app-wide pointer. Pin the landing composer to host B while host A is
+ * effective and the seeded chat was never eager-opened, its pending mark never
+ * cleared, and its projection lifecycle never advanced.
+ *
+ * Sound because `epicId` is a host-minted UUID: one epic is one epic, and no
+ * two hosts can mint the same id, so the user pair is already unique. The
+ * epic's own id is what says which host it belongs to - repeating that in the
+ * key only created a way for the two to disagree.
+ */
+export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
+  return [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
+}
+
+function browserSlotRetired(scope: InitialChatHandoffScope): boolean {
+  return (
+    !desktopUndeliveredSends() &&
+    localStorage.getItem(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(scope),
+      ),
+    ) === "null"
+  );
+}
+
+/** A different chat cannot take a protected queue. A sibling may already
+ * have consumed it; only a new press can reuse that retired slot. */
+function previousForRegistration(
+  input: RegisterInitialChatHandoffInput,
+): InitialChatHandoff | null | undefined {
+  const row = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  if (
+    row?.clientActionId !== input.clientActionId &&
+    browserSlotRetired(input)
+  ) {
+    const { persist } = useInitialChatHandoffStore;
+    void persist.rehydrate();
+    if (
+      !persist.hasHydrated() ||
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), input)
+    )
+      return undefined;
+    return null;
+  }
+  if (!row?.opening || row.status === "failed") return row;
+  return !row.opening.withdrawn && row.clientActionId === input.clientActionId
+    ? row
+    : undefined;
+}
+
+export function selectSettledFollowUpIds(
+  state: Pick<InitialChatHandoffStore, "settledFollowUpIds">,
+  handoff: InitialChatHandoff | null,
+): ReadonlySet<string> | undefined {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  return key === null ? undefined : state.settledFollowUpIds.get(key);
+}
+
+export function selectUnsettledFollowUps(
+  state: Pick<InitialChatHandoffStore, "settledFollowUpIds">,
+  handoff: InitialChatHandoff | null,
+): readonly TaskFollowUp[] {
+  const followUps = handoff?.followUps;
+  if (followUps === undefined || followUps.length === 0) return [];
+  const settled = selectSettledFollowUpIds(state, handoff);
+  if (settled === undefined || settled.size === 0) return followUps;
+  return followUps.filter((item) => !settled.has(item.clientActionId));
+}
+
+export function isOpeningPendingConsume(
+  state: Pick<InitialChatHandoffStore, "pendingConsumeKeys">,
+  handoff: InitialChatHandoff | null,
+): boolean {
+  const key = handoff === null ? null : settledFollowUpKey(handoff);
+  return key !== null && state.pendingConsumeKeys.has(key);
+}
+
+/**
+ * Registers a handoff and answers whether it was saved; a caller sends no
+ * create for one that was not, and keeps its draft. On the desktop main may
+ * refuse the write (another window changed that record) without an error,
+ * so the record is read back. The web and the phone keep Local Storage's
+ * behaviour: a failed write throws, as it always has.
+ */
+export function registerInitialChatHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  const previous = previousForRegistration(input);
+  if (previous === undefined) return false;
+  const beforeState = useInitialChatHandoffStore.getState();
+  const previousSettlement: PreviousOpeningSettlement = {
+    key: previous === null ? null : settledFollowUpKey(previous),
+    followUpIds: selectSettledFollowUpIds(beforeState, previous),
+    pendingConsume: isOpeningPendingConsume(beforeState, previous),
+  };
+  const previousUnsettledFollowUps = selectUnsettledFollowUps(
+    beforeState,
+    previous,
+  );
+  const desktop = desktopUndeliveredSends();
+  try {
+    useInitialChatHandoffStore.getState().register(input);
+  } catch (error) {
+    forgetUnsavedHandoff(input, previous, previousSettlement);
+    if (!desktop) throw error;
+    return false;
+  }
+  const saved = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    input,
+  );
+  if (saved?.unsent !== true) {
+    const stored = readStoredHandoff(input);
+    if (
+      stored?.chatId !== input.chatId ||
+      stored.clientActionId !== input.clientActionId ||
+      !savedOpeningMatches(stored, input)
+    ) {
+      forgetUnsavedHandoff(input, stored ?? previous, previousSettlement);
+      return false;
+    }
+  }
+  markNewTaskOpening(input, previous);
+  // A task has one opening slot. When a second chat takes it, the old
+  // queue belongs in its original chat, ahead of any newer typing.
+  if (
+    previous !== null &&
+    previousUnsettledFollowUps.length > 0 &&
+    previous.chatId !== null &&
+    previous.clientActionId !== input.clientActionId
+  ) {
+    restoreTaskFollowUps(
+      { epicId: previous.epicId, chatId: previous.chatId },
+      previousUnsettledFollowUps,
+      null,
+    );
+    releaseRestoredFollowUps(previous, previousUnsettledFollowUps);
+  }
+  return true;
+}
+
+function savedOpeningMatches(
+  stored: InitialChatHandoff,
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  return (
+    input.opening === undefined ||
+    (stored.hostId === input.hostId &&
+      stored.messageId === input.messageId &&
+      JSON.stringify(stored.opening) === JSON.stringify(input.opening))
+  );
+}
+
+/** The merged draft now holds these words. Main can release the takes
+ * without writing a second copy into the composer's slot. */
+export function releaseRestoredFollowUps(
+  handoff: InitialChatHandoff | null,
+  items: readonly TaskFollowUp[],
+): void {
+  if (handoff === null) return;
+  const { hostId, userId, epicId, chatId } = handoff;
+  if (hostId === null || userId === null || chatId === null) return;
+  for (const item of items) {
+    if (item.desktopDraft !== true) continue;
+    returnDesktopDraftTake(
+      { accountId: userId, hostId, epicId, chatId },
+      item.messageId,
+      { clientActionId: item.clientActionId, savedHandBack: true },
+    );
+  }
+}
+
+export function taskFollowUpBlocks(
+  items: readonly TaskFollowUp[],
+): JsonContent[] {
+  return items.flatMap(
+    (item) => item.content?.content ?? plainTextParagraphs(item.text),
+  );
+}
+
+export function restoreTaskFollowUps(
+  address: ChatDraftAddress,
+  items: readonly TaskFollowUp[],
+  opening: JsonContent | null,
+): void {
+  const prior = readComposerDraftSnapshot(address).content;
+  const paragraphs = taskFollowUpBlocks(items);
+  const restored =
+    opening === null
+      ? { type: "doc", content: paragraphs }
+      : appendBlocks(opening, paragraphs);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(
+      address,
+      contentIsSubmittable(prior)
+        ? appendBlocks(restored, prior.content ?? [])
+        : restored,
+      null,
+    );
+}
+
+function validSentFollowUps(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  return value.every(
+    (item: unknown) =>
+      isRecord(item) &&
+      typeof item.clientActionId === "string" &&
+      typeof item.messageId === "string",
+  );
+}
+
+function queueContinues(
+  held: InitialChatHandoff,
+  saved: InitialChatHandoff,
+): boolean {
+  const before = held.opening?.sentFollowUps ?? [];
+  const sent = saved.opening?.sentFollowUps ?? [];
+  if (
+    !validSentFollowUps(sent) ||
+    !before.every((item, index) => jsonValuesEqual(item, sent[index]))
+  )
+    return false;
+  const removed = sent.length - before.length;
+  const remaining = saved.followUps ?? [];
+  const sentActions = new Set(sent.map((item) => item.clientActionId));
+  const sentMessages = new Set(sent.map((item) => item.messageId));
+  if (
+    sentActions.size !== sent.length ||
+    sentMessages.size !== sent.length ||
+    remaining.some(
+      (item) =>
+        sentActions.has(item.clientActionId) ||
+        sentMessages.has(item.messageId),
+    )
+  )
+    return false;
+  return (held.followUps ?? []).every((item, index) => {
+    if (index >= removed)
+      return jsonValuesEqual(item, remaining[index - removed]);
+    const proof = sent[before.length + index];
+    return (
+      proof.clientActionId === item.clientActionId &&
+      proof.messageId === item.messageId
+    );
+  });
+}
+
+function canRefreshOpening(
+  held: InitialChatHandoff,
+  saved: InitialChatHandoff | null,
+  acceptRetirement: boolean,
+): boolean {
+  if (!saved) return acceptRetirement && browserSlotRetired(held);
+  return (
+    saved.clientActionId === held.clientActionId &&
+    saved.hostId === held.hostId &&
+    saved.chatId === held.chatId &&
+    saved.messageId === held.messageId &&
+    (!held.opening?.withdrawn || saved.opening?.withdrawn === true) &&
+    saved.userId === held.userId &&
+    saved.epicId === held.epicId &&
+    saved.opening !== undefined &&
+    queueContinues(held, saved)
+  );
+}
+
+/** A tab may adopt an append or a confirmed delivery. Refuse any other
+ * queue change before hydration so retries still see the conflict. */
+export function refreshInitialHandoff(
+  scope: InitialChatHandoffScope,
+  acceptRetirement: boolean,
+): InitialChatHandoff | null | undefined {
+  const held = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  const saved = readStoredHandoff(scope);
+  if (saved === undefined) return undefined;
+  if (held?.opening && !canRefreshOpening(held, saved, acceptRetirement))
+    return undefined;
+  if (jsonValuesEqual(held, saved)) return held;
+  const { persist } = useInitialChatHandoffStore;
+  void persist.rehydrate();
+  if (!persist.hasHydrated()) return undefined;
+  const current = selectInitialChatHandoff(
+    useInitialChatHandoffStore.getState(),
+    scope,
+  );
+  return jsonValuesEqual(current, saved) ? current : undefined;
+}
+
+/** The browser holds the composer lock shared with enqueue. Desktop main
+ * compares the update with the record this window just read. */
+export function freezeWithdrawnOpening(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  messageId: string,
+): InitialChatHandoff | null | undefined {
+  const row = refreshInitialHandoff(scope, false);
+  if (row === undefined) return undefined;
+  if (!row?.opening || row.chatId !== chatId || row.messageId !== messageId)
+    return null;
+  if (
+    row.hostId !== scope.hostId ||
+    !row.opening.committed ||
+    row.status !== "sending"
+  )
+    return undefined;
+  if (row.opening.withdrawn) return row;
+  const frozen = {
+    ...row,
+    opening: { ...row.opening, withdrawn: true as const },
+  };
+  try {
+    if (
+      !updateHandoff(
+        (update) => useInitialChatHandoffStore.setState(update),
+        scope,
+        (live) => (live === row ? frozen : null),
+      )
+    )
+      return undefined;
+    if (sameWithdrawnOpening(readStoredHandoff(scope), frozen)) return frozen;
+  } catch {
+    // Roll back the in-memory projection of a refused write.
+  }
+  updateHandoff(setHandoffMemory, scope, (live) =>
+    live === frozen ? row : null,
+  );
+  return undefined;
+}
+
+/** The composer claim already holds the complete draft. A failed cleanup
+ * keeps the handoff for the next pass, which finds the claim before merging. */
+export function consumeWithdrawnOpening(row: InitialChatHandoff): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  if (selectInitialChatHandoff(store, row) !== row) return false;
+  releaseRestoredFollowUps(row, row.followUps ?? []);
+  try {
+    store.consume(row);
+    if (readStoredHandoff(row) === null) return true;
+  } catch {
+    // The memory removal precedes the storage write.
+  }
+  void useInitialChatHandoffStore.persist.rehydrate();
+  return false;
+}
+
+export function sameWithdrawnOpening(
+  row: InitialChatHandoff | null | undefined,
+  frozen: InitialChatHandoff,
+): boolean {
+  return (
+    row?.opening?.withdrawn === true &&
+    row.hostId === frozen.hostId &&
+    row.chatId === frozen.chatId &&
+    row.messageId === frozen.messageId &&
+    row.clientActionId === frozen.clientActionId &&
+    jsonValuesEqual(row.followUps, frozen.followUps)
+  );
+}
+
+function readStoredHandoff(
+  scope: InitialChatHandoffScope,
+): InitialChatHandoff | null | undefined {
+  try {
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.initialChatHandoff),
+      initialChatHandoffKey(scope),
+    );
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
+    if (raw === null || raw === "null") return null;
+    const stored: unknown = JSON.parse(raw);
+    return isPersistedHandoff(stored) ? stored : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface PreviousOpeningSettlement {
+  readonly key: string | null;
+  readonly followUpIds: ReadonlySet<string> | undefined;
+  readonly pendingConsume: boolean;
+}
+
+/** Roll back only the optimistic registration. Writing the rollback to
+ * desktop could delete the previous queue or replace a newer window's row. */
+function forgetUnsavedHandoff(
+  input: RegisterInitialChatHandoffInput,
+  previous: InitialChatHandoff | null,
+  previousSettlement: PreviousOpeningSettlement,
+): void {
+  const key = initialChatHandoffKey(input);
+  try {
+    const rollback = (
+      state: InitialChatHandoffStore,
+    ): Partial<InitialChatHandoffStore> => {
+      const current = Object.hasOwn(state.handoffs, key)
+        ? state.handoffs[key]
+        : null;
+      if (current?.clientActionId !== input.clientActionId) return state;
+      const next = { ...state.handoffs };
+      if (previous === null) delete next[key];
+      else next[key] = previous;
+      const settledKey =
+        previous === null ? null : settledFollowUpKey(previous);
+      if (settledKey === null || settledKey !== previousSettlement.key) {
+        return { handoffs: next };
+      }
+      const nextSettled =
+        previousSettlement.followUpIds === undefined
+          ? state.settledFollowUpIds
+          : new Map(state.settledFollowUpIds).set(
+              settledKey,
+              previousSettlement.followUpIds,
+            );
+      const nextPendingConsume = previousSettlement.pendingConsume
+        ? new Set(state.pendingConsumeKeys).add(settledKey)
+        : state.pendingConsumeKeys;
+      return {
+        handoffs: next,
+        settledFollowUpIds: nextSettled,
+        pendingConsumeKeys: nextPendingConsume,
+      };
+    };
+    setHandoffMemory(rollback);
+  } catch {
+    // The in-memory update precedes persistence and listener notification.
+  }
+}
+
+export function selectDraftOpening(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  draftId: string,
+  userId: string | null,
+): InitialChatHandoff | null {
+  if (userId === null) return null;
+  return (
+    Object.values(state.handoffs).find(
+      (row) =>
+        row.userId === userId &&
+        row.opening?.draftId === draftId &&
+        !row.opening.committed &&
+        row.status !== "failed",
+    ) ?? null
+  );
+}
+
+export function selectInitialChatHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  scope: InitialChatHandoffScope,
+): InitialChatHandoff | null {
+  const key = initialChatHandoffKey(scope);
+  return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
+}
+
+/** Dispatch can save the same send twice. It must not reopen a closed tab's preview. */
+function markNewTaskOpening(
+  input: RegisterInitialChatHandoffInput,
+  previous: InitialChatHandoff | null,
+): void {
+  if (!input.opensNewTask || input.userId === null) return;
+  if (
+    previous?.clientActionId === input.clientActionId &&
+    previous.status !== "failed"
+  )
+    return;
+  const state = useInitialChatHandoffStore.getState();
+  const saved = selectInitialChatHandoff(state, input);
+  if (
+    saved?.status !== "pending" ||
+    saved.clientActionId !== input.clientActionId
+  )
+    return;
+  setHandoffMemory({
+    newTaskOpenings: new Map(state.newTaskOpenings).set(input.epicId, {
+      handoffKey: saved.key,
+      clientActionId: input.clientActionId,
+    }),
+  });
+}
+
+/** A first-message record may outlive the tab or come from another window. */
+export function selectNewTaskHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  epicId: string | null,
+  userId: string | null,
+): InitialChatHandoff | null {
+  if (epicId === null || userId === null) return null;
+  const opening = state.newTaskOpenings.get(epicId);
+  if (
+    opening === undefined ||
+    !Object.hasOwn(state.handoffs, opening.handoffKey)
+  )
+    return null;
+  const handoff = state.handoffs[opening.handoffKey];
+  return handoff.userId === userId &&
+    handoff.chatId !== null &&
+    handoff.opensNewTask &&
+    handoff.status !== "failed" &&
+    handoff.clientActionId === opening.clientActionId
+    ? handoff
+    : null;
+}
+
+/** An added chat keeps its live tab while loading; a new-task preview is window-local. */
+export function selectShowsInitialChatHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  epicId: string,
+  userId: string | null,
+): boolean {
+  if (userId === null) return false;
+  const handoff = selectInitialChatHandoff(state, {
+    epicId,
+    userId,
+    hostId: null,
+  });
+  if (handoff === null || handoff.status === "failed") return false;
+  return (
+    !handoff.opensNewTask ||
+    selectNewTaskHandoff(state, epicId, userId) !== null
+  );
+}
+
+/** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
+export function clearNewTaskOpenings(): void {
+  if (useInitialChatHandoffStore.getState().newTaskOpenings.size > 0)
+    setHandoffMemory({ newTaskOpenings: new Map() });
+}
+
+export function retireNewTaskOpening(epicId: string): void {
+  const state = useInitialChatHandoffStore.getState();
+  if (!state.newTaskOpenings.has(epicId)) return;
+  const openings = new Map(state.newTaskOpenings);
+  openings.delete(epicId);
+  setHandoffMemory({ newTaskOpenings: openings });
+}
+
+// Refusal, withdrawal, consumption and a desktop rehydrate can all replace the
+// durable row. A local opening belongs only to its own surviving delivery.
+useInitialChatHandoffStore.subscribe((state, previous) => {
+  if (state.handoffs === previous.handoffs) return;
+  for (const [epicId, opening] of state.newTaskOpenings) {
+    const row = state.handoffs[opening.handoffKey];
+    if (
+      !Object.hasOwn(state.handoffs, opening.handoffKey) ||
+      row.clientActionId !== opening.clientActionId ||
+      row.status === "failed"
+    )
+      retireNewTaskOpening(epicId);
+  }
+});
+
+export function sameImportedPending(
+  current: InitialChatHandoff | null,
+  original: InitialChatHandoff,
+): current is InitialChatHandoff {
+  return (
+    current?.importedPending === true &&
+    current.status === "pending" &&
+    current.createdAt === original.createdAt &&
+    current.clientActionId === original.clientActionId
+  );
+}
+
+export function importedPendingStillSaved(
+  handoff: InitialChatHandoff,
+): boolean {
+  const raw = readUndeliveredSend(
+    recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), handoff.key),
+  );
+  if (raw === null) return false;
+  const current: unknown = JSON.parse(raw);
+  return isPersistedHandoff(current) && sameImportedPending(current, handoff);
+}
+
+/**
+ * True while a freshly-created epic still has a live (non-terminal) initial-chat
+ * handoff. The canvas uses this to render the eager-opened chat optimistically
+ * during the epic-snapshot load instead of the skeleton, so the user's first
+ * message appears immediately. Only the current account's handoff counts.
+ */
+export function selectHasActiveInitialChatHandoffForEpic(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  epicId: string,
+  userId: string | null,
+): boolean {
+  return Object.values(state.handoffs).some(
+    (handoff) =>
+      userId !== null &&
+      handoff.userId === userId &&
+      handoff.epicId === epicId &&
+      handoff.status !== "failed",
+  );
+}
+
+/**
+ * A new task's first message, still on its way to its chat: the new task
+ * this window sent (`selectNewTaskHandoff`), for this chat on this host. Its
+ * chat draws it as a running turn until the chat's own records arrive.
+ * Presentation only: nothing reads it as the host's confirmation.
+ */
+export function selectOpeningHandoff(
+  state: Pick<InitialChatHandoffStore, "handoffs" | "newTaskOpenings">,
+  chat: {
+    readonly userId: string | null;
+    readonly hostId: string;
+    readonly epicId: string;
+    readonly chatId: string;
+  },
+): InitialChatHandoff | null {
+  const saved = selectInitialChatHandoff(state, chat);
+  const handoff =
+    saved?.opening?.committed && saved.status === "sending"
+      ? saved
+      : selectNewTaskHandoff(state, chat.epicId, chat.userId);
+  if (
+    handoff === null ||
+    handoff.hostId !== chat.hostId ||
+    handoff.chatId !== chat.chatId ||
+    handoff.messageId === null
+  )
+    return null;
+  return handoff;
+}
+
+/** A create refused while its task's chat file converts, paused until it is sent again or fails. */
+export interface PausedChatCreate {
+  /** The original request goes out again: its projection window starts now. */
+  readonly resume: () => boolean;
+  /** It will not go out again: the record is back as it was, for the caller's failure. */
+  readonly release: () => void;
+}
+
+/** A blocked create owes no projection until its original request goes out again. */
+export function pauseChatCreateProjection(
+  handoff: InitialChatHandoff,
+): PausedChatCreate {
+  const paused = updateHandoff(setHandoffMemory, handoff, (row) =>
+    samePendingCreate(row, handoff) && row.unsent === undefined
+      ? { ...row, unsent: "file-converting" }
+      : null,
+  );
+  const unpause = (
+    set: StoreApi<InitialChatHandoffStore>["setState"],
+    sentAt: number | null,
+  ): boolean =>
+    paused &&
+    updateHandoff(set, handoff, (row) => {
+      if (!samePendingCreate(row, handoff) || row.unsent !== "file-converting")
+        return null;
+      const { unsent: _unsent, ...unpaused } = row;
+      return sentAt === null ? unpaused : { ...unpaused, updatedAt: sentAt };
+    });
+  return {
+    resume: () =>
+      unpause(
+        (update) => useInitialChatHandoffStore.setState(update),
+        Date.now(),
+      ),
+    release: () => {
+      unpause(setHandoffMemory, null);
+    },
+  };
+}
+
+function matchesOpeningIntent(
+  row: InitialChatHandoff,
+  prior: TaskOpening["intent"],
+  intent: EpicCreateIntentSummary,
+): boolean {
+  return (
+    intent.epicId === row.epicId &&
+    intent.chatId === row.chatId &&
+    intent.messageId === row.messageId &&
+    (!("task" in intent.step) ||
+      intent.step.task.epic?.light?.id === row.epicId) &&
+    (prior === null ||
+      (prior.intentId === intent.intentId && prior.revision < intent.revision))
+  );
+}
+
+function openingAnswer(
+  row: InitialChatHandoff,
+  scope: InitialChatHandoffScope,
+  actionId: string,
+  response: CreateEpicResponseV17,
+): InitialChatHandoff | null {
+  const opening = row.opening;
+  if (
+    !opening ||
+    row.status === "failed" ||
+    row.hostId !== scope.hostId ||
+    row.clientActionId !== actionId
+  )
+    return null;
+  const { intent, task } = response;
+  if (intent === undefined) {
+    if (task?.epic?.light?.id !== row.epicId || opening.committed) return null;
+    return {
+      ...row,
+      status: "sending",
+      opening: { ...opening, intent: null, committed: true },
+    };
+  }
+  if (!matchesOpeningIntent(row, opening.intent, intent)) return null;
+  const { intentId, revision, step } = intent;
+  const committed = isEpicCreateIntentChatCommitted(step);
+  if (opening.committed && !committed) return null;
+  return {
+    ...row,
+    status: committed ? "sending" : row.status,
+    opening: {
+      ...opening,
+      committed,
+      intent: { intentId, revision, kind: step.kind },
+    },
+  };
+}
+
+function updateHandoff(
+  set: StoreApi<InitialChatHandoffStore>["setState"],
+  scope: InitialChatHandoffScope,
+  updater: (handoff: InitialChatHandoff) => InitialChatHandoff | null,
+): boolean {
+  let updated = false;
+  set((state) => {
+    const key = initialChatHandoffKey(scope);
+    const handoff = Object.hasOwn(state.handoffs, key)
+      ? state.handoffs[key]
+      : null;
+    if (handoff === null) return state;
+    const next = updater(handoff);
+    if (next === null) return state;
+    updated = true;
+    return {
+      handoffs: {
+        ...state.handoffs,
+        [key]: next,
+      },
+    };
+  });
+  return updated;
+}
+
+function sameMessageCarryOver(
+  previous: InitialChatHandoff | null,
+  input: RegisterInitialChatHandoffInput,
+): {
+  readonly followUps?: readonly TaskFollowUp[];
+  readonly opening?: TaskOpening;
+  readonly createdAt?: number;
+} {
+  if (
+    previous === null ||
+    previous.status === "failed" ||
+    previous.chatId !== input.chatId ||
+    previous.messageId !== input.messageId ||
+    previous.clientActionId !== input.clientActionId
+  )
+    return {};
+  return {
+    createdAt: previous.createdAt,
+    ...(previous.followUps === undefined
+      ? {}
+      : { followUps: previous.followUps }),
+    ...(previous.opening === undefined ? {} : { opening: previous.opening }),
+  };
+}
+
+/**
+ * Deletes the record of a first message whose task does not exist (its create
+ * never went out, or the host refused it): there is nothing for it to open,
+ * and its text is back in the draft. Only this window's exact record is
+ * deleted, an imported one never.
+ */
+export function withdrawInitialChatHandoff(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+): void {
+  useInitialChatHandoffStore.setState((state) => {
+    const handoff = selectInitialChatHandoff(state, scope);
+    if (
+      handoff === null ||
+      handoff.hostId !== scope.hostId ||
+      (handoff.status !== "pending" && handoff.status !== "failed") ||
+      handoff.importedPending === true ||
+      handoff.chatId !== chatId ||
+      handoff.clientActionId !== clientActionId
+    )
+      return state;
+    const next = { ...state.handoffs };
+    delete next[handoff.key];
+    return { handoffs: next };
+  });
+}
+
+/** Fail only the still-pending handoff for a create that was never sent. */
+export function failPendingInitialChatHandoffByAction(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  clientActionId: string,
+  reason: string,
+): boolean {
+  return updateHandoff(
+    (update) => useInitialChatHandoffStore.setState(update),
+    scope,
+    (handoff) => {
+      if (
+        handoff.hostId !== scope.hostId ||
+        handoff.status !== "pending" ||
+        handoff.importedPending === true ||
+        handoff.chatId !== chatId ||
+        handoff.clientActionId !== clientActionId
+      )
+        return null;
+      return {
+        ...handoff,
+        status: "failed",
+        failureReason: reason,
+        updatedAt: Date.now(),
+      };
+    },
+  );
+}
+
+/**
+ * A registered handoff's prompt is a GC root for its images.
+ *
+ * The new-chat create hands its document to this store and clears the composer
+ * draft SYNCHRONOUSLY, well before `epic.createChat` answers. Between those two
+ * moments the prompt exists only here, so a `landing-image-gc` reconcile in
+ * that window would reap the bytes of an image the initial message is still
+ * carrying - and the retry/fallback `send` the driver may run afterwards reads
+ * the same document. The root stands until the handoff is consumed or fails,
+ * which is strictly longer than "until `epic.createChat` returns" and is the
+ * span that actually matters.
+ *
+ * Registered here rather than in the draft mirror's root source so the walk
+ * lives beside the state it walks, mirroring `composer-draft-store.ts`.
+ *
+ * A `failed` handoff is NOT a root, and the exclusion is load-bearing rather
+ * than tidy. `markFailed` keeps the record - nothing deletes it, and this store
+ * is PERSISTED - while `useInitialChatHandoff` never consumes a terminal one.
+ * So walking every record unconditionally pinned an image-bearing failed
+ * handoff's bytes for the life of the install, across reloads, and repeated
+ * failures would accumulate until the shared landing-image budget refused the
+ * next attachment. "Until the handoff is consumed or fails" is what the
+ * paragraph above promises; this is the half that makes "or fails" true.
+ */
+installDesktopUndeliveredSendsFollow(
+  useInitialChatHandoffStore,
+  persistKey(STORE_KEYS.initialChatHandoff),
+);
+
+registerExtraImageRootSource({
+  hashes: () => {
+    // Unknown until this window has read the handoffs from main.
+    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
+    const hashes: string[] = [];
+    for (const handoff of Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    )) {
+      if (handoff.status === "failed") continue;
+      hashes.push(...blobHashesFromContent(handoff.content));
+      for (const item of handoff.followUps ?? []) {
+        if (item.content !== undefined)
+          hashes.push(...blobHashesFromContent(item.content));
+      }
+      if (handoff.browserAnnotations !== undefined)
+        hashes.push(
+          ...collectAnnotationImageHashes(handoff.browserAnnotations),
+        );
+    }
+    return hashes;
+  },
+});

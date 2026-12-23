@@ -1,0 +1,223 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type {
+  ListTaskLight,
+  ListTasksResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
+import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { tabItemId, type StripItem } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
+import type { TabRef } from "@/stores/tabs/types";
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+export const PHONE_HISTORY_TASK_COUNT = 175;
+
+const WORDS = [
+  "Fix login redirect",
+  "Release checklist",
+  "Onboarding copy",
+  "Delta migration",
+  "Billing page copy",
+  "Cookie sync perf",
+  "Launch notes",
+  "Layout persist schema",
+  "Retire the legacy relay path",
+  "Host watcher drops events",
+  "GUI sidebar redesign",
+  "React UI performance",
+];
+
+export function phoneHistoryTaskId(index: number): string {
+  return `fixture-history-${String(index)}`;
+}
+
+export function phoneHistoryTaskTitle(index: number): string {
+  if (index < 3) return `Pinned · ${WORDS[index] ?? ""}`;
+  if (index < 12) return `Recent ${String(index - 2)} · ${WORDS[index] ?? ""}`;
+  return `Older ${String(index - 11)} · ${WORDS[index % WORDS.length] ?? ""}`;
+}
+
+/**
+ * Last use: two pinned and the 9 recent within a day and a half; the third
+ * pinned is two weeks old so "pins first" is tested against recency; the rest
+ * are days back.
+ */
+function recentAt(index: number, nowMs: number): number {
+  if (index === 2) return nowMs - 14 * DAY_MS;
+  if (index < 12) return nowMs - (index + 1) * 2 * HOUR_MS;
+  return nowMs - (index - 9) * DAY_MS;
+}
+
+const ENVIRONMENTS = ["env-personal", "env-acme"] as const;
+
+/** Tasks History lists as kept on this computer only; every other is cloud. */
+const localHomeTasks = new Set<string>();
+
+/** Lists `ids` as local-only tasks in every History page seeded after. */
+export function seedLocalHomeTasks(ids: ReadonlyArray<string>): void {
+  for (const id of ids) localHomeTasks.add(id);
+}
+
+function listed(index: number, nowMs: number): ListTaskLight {
+  const id = phoneHistoryTaskId(index);
+  const at = recentAt(index, nowMs);
+  return {
+    epic: {
+      light: {
+        id,
+        title: phoneHistoryTaskTitle(index),
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: at,
+        updatedAt: at,
+        createdBy: "fixture-user",
+        version: "1.0.0",
+      },
+      permission: {
+        role: "editor",
+        accessType: "direct",
+        userId: "fixture-user",
+        grantedBy: "fixture-user",
+        grantedAt: 0,
+      },
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: index < 3,
+    home: localHomeTasks.has(id) ? "local" : "cloud",
+    ownerEnvironmentId: ENVIRONMENTS[index % 2] ?? "env-personal",
+    kind: "task",
+    recentAt: at,
+  };
+}
+
+/**
+ * A page of the long-used phone's History: `pageSize` rows in History's order
+ * (pinned first, then by last use), the cursor naming the next row.
+ */
+function phoneHistoryPage(
+  cursor: string | undefined,
+  pageSize: number,
+): ListTasksResponse {
+  const nowMs = Date.now();
+  const start = cursor === undefined ? 0 : Number(cursor);
+  const end = Math.min(start + pageSize, PHONE_HISTORY_TASK_COUNT);
+  const hasMore = end < PHONE_HISTORY_TASK_COUNT;
+  return {
+    tasks: Array.from({ length: end - start }, (_, offset) =>
+      listed(start + offset, nowMs),
+    ),
+    hasMore,
+    ...(hasMore ? { nextCursor: String(end) } : {}),
+  };
+}
+
+/**
+ * A long-used phone: 175 tasks in History (3 pinned, 9 used since yesterday,
+ * the rest older, across Personal and the team "acme"), every one of them
+ * still an open tab on the phone, plus one open draft. "Recent 3" is in
+ * front and "Recent 2" has an agent working.
+ * History's first page of `pageSize` rows is the replica's copy: the fixture's
+ * host does not answer History, so no further page loads.
+ */
+export async function seedPhoneDrawerHistory(input: {
+  readonly queryClient: QueryClient;
+  readonly accountId: string;
+  readonly hostIds: readonly string[];
+  readonly pageSize: number;
+}): Promise<void> {
+  const nowMs = Date.now();
+  const refs: TabRef[] = Array.from(
+    { length: PHONE_HISTORY_TASK_COUNT },
+    (_, index) => {
+      const id = phoneHistoryTaskId(index);
+      useEpicCanvasStore
+        .getState()
+        .seedEpic(id, { tabId: id, name: phoneHistoryTaskTitle(index) }, []);
+      return { kind: "epic", id };
+    },
+  );
+  const draftId = useLandingDraftStore
+    .getState()
+    .createDraftWithId("fixture-history-draft", null);
+  refs.push({ kind: "draft", id: draftId });
+  const items: StripItem[] = refs.map((ref) => ({
+    kind: "tab",
+    id: tabItemId(ref),
+    ref,
+  }));
+  useTabsStore.setState({
+    version: 2,
+    items,
+    activeItemId: tabItemId({ kind: "epic", id: phoneHistoryTaskId(5) }),
+    stripOrder: refs,
+    systemTabs: { history: null, settings: null },
+  });
+  __setAgentActivityStateForTests(
+    {
+      [phoneHistoryTaskId(4)]: { working: ["agent-a"], turn: ["agent-a"] },
+    },
+    "local",
+    "connected",
+  );
+  input.queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+        {},
+      ),
+      input.accountId,
+      [],
+    ],
+    {
+      environments: [
+        {
+          environmentId: "env-personal",
+          ownerKind: "user",
+          ownerId: "fixture-user",
+          roomId: "room-personal",
+          label: "Personal",
+          effectiveRole: "owner",
+          kind: "personal",
+          hostCount: 1,
+          providerHandle: null,
+        },
+        {
+          environmentId: "env-acme",
+          ownerKind: "organization",
+          ownerId: "org-acme",
+          roomId: "room-acme",
+          label: "acme",
+          effectiveRole: "editor",
+          kind: "team",
+          hostCount: 2,
+          providerHandle: "acme",
+        },
+      ],
+    },
+  );
+  const page = phoneHistoryPage(undefined, input.pageSize);
+  await viewReplicaStore.warm(input.accountId);
+  for (const hostId of input.hostIds) {
+    rememberHistoryFirstPage({
+      accountId: input.accountId,
+      hostId,
+      request: LIST_CLOUD_TASKS_REQUEST,
+      page,
+      observedAt: nowMs,
+    });
+  }
+}

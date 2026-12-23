@@ -1,0 +1,775 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderUi,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  OrganizationAction,
+  OrganizationView,
+} from "@traycer/protocol/host/organization/contracts";
+import type {
+  LabelDefinition,
+  TaskLabel,
+} from "@traycer/protocol/host/organization/schemas";
+import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
+import { OrganizationDialogHost } from "@/components/organization/organization-dialogs";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { toast } from "sonner";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { captureOrganizationDialogOpener } from "@/components/organization/organization-dialog-focus";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+
+const state = vi.hoisted(() => {
+  const currentView: OrganizationView = {
+    catalog: [],
+    groups: { version: "0", groups: [], memberships: [] },
+    appearances: [{ taskId: "task-1", version: "0", color: null, icon: null }],
+    taskLabels: {},
+    ready: true,
+    authenticationRequired: false,
+    pending: [],
+    failures: [],
+  };
+  const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
+    Promise.resolve(),
+  );
+  const openDialog = vi.fn<(dialog: OrganizationDialog) => void>();
+  const organization = {
+    supported: true,
+    userId: "user-1",
+    readView: () => currentView,
+    subscribeView: () => () => undefined,
+    register: vi.fn((_key: string, _taskIds: readonly string[]) => () => {
+      return undefined;
+    }),
+    openDialog,
+    command,
+    refresh: () => Promise.resolve(),
+  };
+  const collaboratorRows: Array<{
+    readonly userId: string;
+    readonly displayName: string;
+  }> = [];
+  return {
+    command,
+    collaboratorRows,
+    organization,
+    view: currentView,
+  };
+});
+
+const bound = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => bound.binding,
+}));
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+function withQueryClient(ui: ReactNode): ReactNode {
+  return <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>;
+}
+
+function render(ui: ReactNode) {
+  return renderUi(withQueryClient(ui));
+}
+
+vi.mock("@/hooks/organization/organization-context", async (load) => {
+  const actual =
+    await load<typeof import("@/hooks/organization/organization-context")>();
+  const { organizationViewHookOverrides } =
+    await import("@/__tests__/organization-view-source");
+  const overrides = organizationViewHookOverrides(
+    () => state.organization.readView(),
+    actual.taskOrganization,
+  );
+  return {
+    ...actual,
+    useOrganization: () => state.organization,
+    useOrganizationTasks: () => state.organization,
+    ...overrides,
+  };
+});
+
+vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
+  TabColorPicker: (props: {
+    readonly color: string | null;
+    readonly onChange: (color: string | null) => void;
+  }) => (
+    <button
+      type="button"
+      aria-label="Choose color"
+      data-color={props.color ?? "default"}
+      onClick={() => props.onChange("#445566")}
+    >
+      Choose color
+    </button>
+  ),
+}));
+
+vi.mock("@/lib/host", () => ({
+  useHostClient: () => ({}),
+}));
+
+vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
+  useEpicCollaboratorsQuery: () => ({
+    data: { flatRows: state.collaboratorRows },
+  }),
+}));
+
+/** Traycer cloud serves while the only registered computer is offline. */
+function serveFromCloudWithOfflineComputer(): void {
+  mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "computer-offline",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay-refused",
+      },
+    ],
+  });
+}
+
+function resetOrganization(): void {
+  state.command.mockReset();
+  state.command.mockImplementation(() => Promise.resolve());
+  state.organization.openDialog.mockReset();
+  state.view.catalog = [];
+  state.view.groups = {
+    version: "0",
+    groups: [],
+    memberships: [],
+  };
+  state.view.appearances = [
+    { taskId: "task-1", version: "0", color: null, icon: null },
+  ];
+  state.view.taskLabels = {};
+  state.collaboratorRows.length = 0;
+}
+
+function renderDialog(dialog: OrganizationDialog) {
+  return render(<OrganizationDialogHost dialog={dialog} onClose={vi.fn()} />);
+}
+
+function FocusHarness(props: { readonly initialDialog: OrganizationDialog }) {
+  const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
+  const [showOpener, setShowOpener] = useState(true);
+  state.organization.openDialog.mockImplementation((next) => setDialog(next));
+
+  return (
+    <>
+      {showOpener ? (
+        <button type="button" onClick={() => setDialog(props.initialDialog)}>
+          Open organization
+        </button>
+      ) : null}
+      <button type="button" onClick={() => setShowOpener(false)}>
+        Remove opener
+      </button>
+      <OrganizationDialogHost dialog={dialog} onClose={() => setDialog(null)} />
+    </>
+  );
+}
+
+function DropdownFocusHarness() {
+  const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
+  const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button">Open menu</button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem
+          onSelect={() => {
+            setReturnFocusTo(captureOrganizationDialogOpener());
+            setDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+          }}
+        >
+          Open organization
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+      <OrganizationDialogHost
+        dialog={dialog}
+        returnFocusTo={returnFocusTo}
+        onClose={() => setDialog(null)}
+      />
+    </DropdownMenu>
+  );
+}
+
+function ContextFocusHarness() {
+  const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
+  const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div data-testid="context-row">
+          <button type="button">Row control</button>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem
+          onSelect={() => {
+            setReturnFocusTo(captureOrganizationDialogOpener());
+            setDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+          }}
+        >
+          Labels
+        </ContextMenuItem>
+      </ContextMenuContent>
+      <OrganizationDialogHost
+        dialog={dialog}
+        returnFocusTo={returnFocusTo}
+        onClose={() => setDialog(null)}
+      />
+    </ContextMenu>
+  );
+}
+
+function label(input: {
+  readonly ownerId: string;
+  readonly labelId: string;
+  readonly name: string;
+  readonly kind?: "custom" | "system";
+}): LabelDefinition {
+  return {
+    ownerId: input.ownerId,
+    labelId: input.labelId,
+    kind: input.kind ?? "custom",
+    systemKey: input.kind === "system" ? "imported" : null,
+    name: input.name,
+    color: "#112233",
+    version: "0",
+  };
+}
+
+function appliedLabel(definition: LabelDefinition): TaskLabel {
+  return { ...definition, assignmentId: `${definition.labelId}-assignment` };
+}
+
+afterEach(() => {
+  cleanup();
+  bound.binding = null;
+  useAuthStore.getState().setSignedOut();
+  vi.unstubAllGlobals();
+  queryClient.clear();
+  resetOrganization();
+});
+
+describe("organization dialogs", () => {
+  it("keeps a non-tab labels dialog read-only while the pool serves", () => {
+    state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+    serveFromCloudWithOfflineComputer();
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+    expect(
+      screen.getByText("You can inspect labels and copy them to your catalog."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("restores focus to a persistent dropdown trigger after its item opens a dialog", async () => {
+    const user = userEvent.setup();
+    render(<DropdownFocusHarness />);
+    const trigger = screen.getByRole("button", { name: "Open menu" });
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Open organization" }),
+    );
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("restores focus to a row control after a context-menu item opens a dialog", async () => {
+    render(<ContextFocusHarness />);
+    const row = screen.getByTestId("context-row");
+    const rowControl = screen.getByRole("button", { name: "Row control" });
+    rowControl.focus();
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(document.activeElement).toBe(rowControl));
+  });
+
+  it("returns focus to an external opener after Escape", async () => {
+    render(
+      <FocusHarness
+        initialDialog={{ kind: "labels", taskId: "task-1", canEdit: false }}
+      />,
+    );
+    const opener = screen.getByRole("button", { name: "Open organization" });
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("preserves the opener through label management and its editor", async () => {
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    render(<FocusHarness initialDialog={{ kind: "manage-labels" }} />);
+    const opener = screen.getByRole("button", { name: "Open organization" });
+    opener.focus();
+    fireEvent.click(opener);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Manage Labels" }),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create label" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Create label" }),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Manage Labels" }),
+      ).toBeTruthy(),
+    );
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("does not restore focus to an opener removed while the dialog is open", async () => {
+    render(
+      <FocusHarness
+        initialDialog={{ kind: "labels", taskId: "task-1", canEdit: false }}
+      />,
+    );
+    const opener = screen.getByRole("button", { name: "Open organization" });
+    const removeOpener = screen.getByRole("button", { name: "Remove opener" });
+    opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(removeOpener);
+    expect(opener.isConnected).toBe(false);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+    await waitFor(() => expect(document.activeElement).toBe(document.body));
+  });
+
+  it("lets a viewer inspect and copy a foreign label without editing assignments", async () => {
+    const user = userEvent.setup();
+    const foreign = label({
+      ownerId: "owner-2",
+      labelId: "label-2",
+      name: "Shared",
+    });
+    state.view.taskLabels = {
+      "task-1": { labels: [appliedLabel(foreign)], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+
+    expect(screen.queryByLabelText("Remove Shared from task")).toBeNull();
+    expect(screen.getByPlaceholderText("Search labels…")).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Copy Shared to my labels" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Copy label" }));
+
+    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+    expect(state.command.mock.calls[0]?.[0]).toMatchObject({
+      kind: "catalog",
+      command: {
+        operation: "copy",
+        taskId: "task-1",
+        sourceOwnerId: "owner-2",
+        sourceLabelId: "label-2",
+        choice: { kind: "create", name: "Shared" },
+      },
+    });
+  });
+
+  it("requires an explicit reuse choice when copying collides with an owned label", async () => {
+    const user = userEvent.setup();
+    const foreign = label({
+      ownerId: "owner-2",
+      labelId: "label-2",
+      name: "Shared",
+    });
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "label-1", name: "Shared" }),
+    ];
+    state.view.taskLabels = {
+      "task-1": { labels: [appliedLabel(foreign)], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+
+    await user.click(
+      screen.getByRole("button", { name: "Copy Shared to my labels" }),
+    );
+    const copyButton = screen.getByRole("button", { name: "Copy label" });
+    expect(copyButton.hasAttribute("disabled")).toBe(true);
+    expect(state.command).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole("button", { name: "Use existing label" }),
+    );
+    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+    expect(state.command.mock.calls[0]?.[0]).toMatchObject({
+      kind: "catalog",
+      command: {
+        operation: "copy",
+        choice: { kind: "reuse", labelId: "label-1" },
+      },
+    });
+  });
+
+  it("does not treat an optimistic create-and-apply catalog entry as a duplicate", async () => {
+    const user = userEvent.setup();
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    let resolveAttach: (() => void) | undefined;
+    state.command.mockImplementation((action) => {
+      if (action.kind === "catalog" && action.command.operation === "create") {
+        state.view.catalog = [
+          ...state.view.catalog,
+          label({
+            ownerId: "user-1",
+            labelId: action.command.labelId,
+            name: action.command.name,
+          }),
+        ];
+        return Promise.resolve();
+      }
+      if (action.kind === "labels") {
+        return new Promise<void>((resolve) => {
+          resolveAttach = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    const onClose = vi.fn();
+    const dialog = { kind: "labels" as const, taskId: "task-1", canEdit: true };
+    const rendered = render(
+      <OrganizationDialogHost dialog={dialog} onClose={onClose} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Create label" }));
+    await user.type(screen.getByLabelText("Name"), "Fresh label");
+    await user.click(screen.getByRole("button", { name: "Create and apply" }));
+    await waitFor(() => expect(resolveAttach).toBeDefined());
+    const createAndApply = screen.getByRole("button", {
+      name: "Create and apply",
+    });
+    if (!(createAndApply instanceof HTMLButtonElement))
+      throw new Error("Expected Create and apply to be a native button");
+    expect(createAndApply.disabled).toBe(true);
+    await user.click(createAndApply);
+    expect(state.command).toHaveBeenCalledTimes(2);
+
+    rendered.rerender(
+      withQueryClient(
+        <OrganizationDialogHost dialog={dialog} onClose={onClose} />,
+      ),
+    );
+    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+
+    const resolve = resolveAttach;
+    if (resolve === undefined) {
+      throw new Error("Expected the attach command to remain pending");
+    }
+    await act(async () => {
+      resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
+    expect(screen.getByRole("button", { name: "Create label" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("sends no attach once the sign-in ended while the label's catalog command was held", async () => {
+    const signIn = await createRealSignInBinding();
+    try {
+      bound.binding = signIn.binding;
+      const user = userEvent.setup();
+      state.view.taskLabels = {
+        "task-1": { labels: [], removed: [] },
+      };
+      const heldCreate = Promise.withResolvers<void>();
+      state.command.mockImplementation((action) =>
+        action.kind === "catalog" ? heldCreate.promise : Promise.resolve(),
+      );
+      const onClose = vi.fn();
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={onClose}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(state.command).toHaveBeenCalledTimes(1));
+
+      await signIn.switchTo("user-b");
+      heldCreate.resolve();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+    }
+  });
+
+  it("reports the refused label attachment to the same account", async () => {
+    const signIn = await createRealSignInBinding();
+    const failure = vi.spyOn(toast, "error");
+    try {
+      bound.binding = signIn.binding;
+      const user = userEvent.setup();
+      state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
+      const heldCreate = Promise.withResolvers<void>();
+      state.command.mockReturnValueOnce(heldCreate.promise);
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(state.command).toHaveBeenCalledTimes(1));
+      await signIn.reenter();
+      heldCreate.resolve();
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(failure).toHaveBeenCalledWith(
+        "Couldn't save organization changes.",
+      );
+    } finally {
+      failure.mockRestore();
+      signIn.dispose();
+    }
+  });
+
+  it("does not report an ended label command already handled by its provider", async () => {
+    const failure = vi.spyOn(toast, "error");
+    try {
+      const error = new SettingsSaveSignInEndedError(
+        "organization.command",
+        { shows: () => true, hold: () => undefined },
+        null,
+        null,
+      );
+      state.command.mockRejectedValueOnce(error);
+      const user = userEvent.setup();
+      render(
+        <OrganizationDialogHost
+          dialog={{ kind: "labels", taskId: "task-1", canEdit: true }}
+          onClose={vi.fn()}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh label");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.command).toHaveBeenCalledTimes(1);
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("blocks a case-insensitive duplicate when creating a label", async () => {
+    const user = userEvent.setup();
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "existing", name: "Existing" }),
+    ];
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+
+    await user.click(screen.getByRole("button", { name: "Create label" }));
+    await user.type(screen.getByLabelText("Name"), " existing ");
+
+    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Create and apply" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(state.command).not.toHaveBeenCalled();
+  });
+
+  it("tells names that differ only by an emoji apart when creating a label, and still blocks one that differs by case and accents", async () => {
+    const user = userEvent.setup();
+    state.view.catalog = [
+      label({ ownerId: "user-1", labelId: "existing", name: "Café 🦋" }),
+    ];
+    state.view.taskLabels = {
+      "task-1": { labels: [], removed: [] },
+    };
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+    await user.click(screen.getByRole("button", { name: "Create label" }));
+    const name = screen.getByLabelText("Name");
+    const createButton = screen.getByRole("button", {
+      name: "Create and apply",
+    });
+
+    await user.type(name, "CAFE 🐼");
+
+    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+    expect(createButton.hasAttribute("disabled")).toBe(false);
+
+    await user.clear(name);
+    await user.type(name, "CAFE 🦋");
+
+    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(createButton.hasAttribute("disabled")).toBe(true);
+  });
+
+  describe("a label named like a system label", () => {
+    async function openLabelEditor(name: string): Promise<UserEvent> {
+      const user = userEvent.setup();
+      renderDialog({ kind: "manage-labels" });
+      await user.click(
+        screen.getByRole("button", { name: `Options for ${name}` }),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Edit label" }));
+      return user;
+    }
+
+    it("allows a custom label named Factory", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "factory", name: "Factory" }),
+      ];
+      const user = await openLabelEditor("Factory");
+
+      await user.click(screen.getByRole("button", { name: "Choose color" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+      expect(state.command.mock.calls[0]?.[0]).toEqual({
+        kind: "catalog",
+        command: {
+          operation: "update",
+          labelId: "factory",
+          name: "Factory",
+          color: "#445566",
+        },
+      });
+    });
+
+    it("allows another label to be renamed to Factory", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "docs", name: "Docs" }),
+      ];
+      const user = await openLabelEditor("Docs");
+
+      await user.clear(screen.getByLabelText("Name"));
+      await user.type(screen.getByLabelText("Name"), "Factory");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+      expect(state.command.mock.calls[0]?.[0]).toMatchObject({
+        kind: "catalog",
+        command: { operation: "update", labelId: "docs", name: "Factory" },
+      });
+    });
+  });
+
+  it("shows complete read-only label ownership details to a viewer, and no group an older host still sends", () => {
+    const first = label({
+      ownerId: "owner-a",
+      labelId: "label-a",
+      name: "QA Beta 0923 — Long label for overflow verification",
+    });
+    const second = label({
+      ownerId: "owner-b",
+      labelId: "label-b",
+      name: "QA Beta 0923 — Long label for overflow verification",
+    });
+    state.view.groups = {
+      version: "0",
+      groups: [
+        {
+          groupId: "group-long",
+          name: "A group name that remains complete",
+          color: "#445566",
+          position: 0,
+        },
+      ],
+      memberships: [{ taskId: "task-1", groupId: "group-long", position: 0 }],
+    };
+    state.view.taskLabels = {
+      "task-1": {
+        labels: [appliedLabel(first), appliedLabel(second)],
+        removed: [],
+      },
+    };
+    state.collaboratorRows.push(
+      { userId: "owner-a", displayName: "Alice Long Collaborator Name" },
+      { userId: "owner-b", displayName: "Bob Long Collaborator Name" },
+    );
+
+    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
+
+    expect(
+      screen.getByRole("heading", { name: "Task organization" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Group")).toBeNull();
+    const labelsSection = screen.getByLabelText("Labels");
+    expect(labelsSection.textContent).toContain("Alice Long Collaborator Name");
+    expect(labelsSection.textContent).toContain("Bob Long Collaborator Name");
+    expect(
+      screen.getAllByText(
+        "QA Beta 0923 — Long label for overflow verification",
+      ),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", {
+        name: "Copy QA Beta 0923 — Long label for overflow verification to my labels",
+      }),
+    ).toHaveLength(2);
+    expect(screen.getByPlaceholderText("Search labels…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Create label" })).toBeNull();
+    expect(screen.queryByLabelText(/Remove/)).toBeNull();
+    expect(state.command).not.toHaveBeenCalled();
+  });
+});

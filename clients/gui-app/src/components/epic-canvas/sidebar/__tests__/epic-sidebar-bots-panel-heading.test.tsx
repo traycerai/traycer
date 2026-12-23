@@ -1,0 +1,510 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
+import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
+import { stackRailPanels } from "@/lib/layout/layout-arrangement";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
+
+// Starting a bot goes through the app's task list and opens a draft tab; its
+// own suites (`start-thread.test.ts`) hold that. Here the add button's claim is
+// that it asks for a bot in this task.
+const startNewBot = vi.hoisted(() => vi.fn<(taskId: string) => void>());
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (original) => ({
+    ...(await original<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewBot,
+  }),
+);
+
+// The Simulators panel's availability reads the computer's status, which the
+// column's other panels do not need for these lists.
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-simulator-panel-availability",
+  () => ({
+    useSimulatorPanelAvailability: () => ({
+      localHostRunsSimulators: false,
+      hasSimulatorRecords: false,
+    }),
+  }),
+);
+
+// The column asks the task's cloud list for teammates' bots; the case that
+// needs one hands them over here, and every other case has none.
+const teammateRows = vi.hoisted(() => ({
+  value: [] as ReadonlyArray<CloudChatSummaryV13>,
+}));
+vi.mock(
+  "@/components/task-bots/task-panel/use-teammate-task-bots",
+  async (original) => {
+    const actual =
+      await original<
+        typeof import("@/components/task-bots/task-panel/use-teammate-task-bots")
+      >();
+    return {
+      ...actual,
+      useTeammateTaskBots: () =>
+        teammateTaskBots(teammateRows.value, { artifactIds: [] }, new Set()),
+    };
+  },
+);
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Dana",
+}));
+
+const EPIC_ID = "bots-heading-epic";
+const HOST_ID = "bots-heading-host";
+const OWNER_ID = "bots-heading-owner";
+
+const TEAMMATE_BOT: CloudChatSummaryV13 = {
+  identity: {
+    taskId: EPIC_ID,
+    chatId: "their-bot",
+    ownerUserId: "dana-user",
+  },
+  ownerHostId: "dana-host",
+  createdAt: 100,
+  visibility: "task",
+  title: "Dana's helper",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 200,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
+
+let queryClient: QueryClient;
+let tabId = "";
+let handle: OpenEpicStoreHandle;
+
+function bot(id: string, title: string) {
+  return chatProjection(id, {
+    title,
+    userId: OWNER_ID,
+    hostId: HOST_ID,
+    chatKind: "bot",
+  });
+}
+
+function putBots(bots: ReadonlyArray<ChatProjection>): void {
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: bots.map((chat) => chat.id),
+        byId: Object.fromEntries(bots.map((chat) => [chat.id, chat])),
+      },
+    });
+  });
+}
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicViewTabContext.Provider value={tabId}>
+            <TabHostContext.Provider value={HOST_ID}>
+              {props.children}
+            </TabHostContext.Provider>
+          </EpicViewTabContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function mountColumn(panelId: "bots"): void {
+  useLayoutStore.getState().setRegionValues("railArtifacts", {
+    shown: "hidden",
+  });
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: { [tabId]: panelId },
+    mainCollapsedByTabId: { [tabId]: false },
+  });
+  render(
+    <SidebarProvider>
+      <TaskRailScope epicId={EPIC_ID} tabId={tabId}>
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
+      </TaskRailScope>
+    </SidebarProvider>,
+    { wrapper: Providers },
+  );
+}
+
+/** The desktop column's open panel, with the others of its stack off. */
+function renderColumnPanel(panelId: "bots"): HTMLElement {
+  mountColumn(panelId);
+  return screen.getByTestId(`epic-left-panel-section-${panelId}`);
+}
+
+/** Bots and Sharing as one stack, so the Bots section can fold. */
+function renderBotsSharingStack(): void {
+  act(() => {
+    applyRail(
+      stackRailPanels(currentLayoutArrangement(), "sharing", "bots", "stack")
+        .rail,
+    );
+  });
+  mountColumn("bots");
+}
+
+/** The section's title with whatever the header draws right after it. */
+function headerTitleRow(section: HTMLElement, title: string): string {
+  return (
+    within(section).getByText(title, { exact: true }).parentElement
+      ?.textContent ?? ""
+  );
+}
+
+beforeEach(() => {
+  taskPanelLayout.reset();
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  warmEpic(EPIC_ID, [bot("bot-1", "Release helper")]);
+  const warm = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (warm === null) throw new Error(`${EPIC_ID} is not warm`);
+  handle = warm;
+  handleHostIds.set(handle, HOST_ID);
+  handle.store.setState({ snapshotLoaded: true });
+  tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  startNewBot.mockReset();
+  teammateRows.value = [];
+});
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  queryClient.clear();
+  window.localStorage.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+});
+
+describe("the task column's Bots panel", () => {
+  it("names the list once: the header holds the count and the add button, and the body draws no heading", () => {
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+    expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
+      1,
+    );
+    expect(section.querySelector('[data-row-key="heading:bots"]')).toBeNull();
+    expect(
+      within(section).getAllByRole("button", { name: "Add a bot" }),
+    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("keeps the column count and one heading while a large Bots list virtualizes its rows", () => {
+    const bots = Array.from({ length: 180 }, (_, index) =>
+      bot(`bot-${String(index).padStart(3, "0")}`, `Helper ${String(index)}`),
+    );
+    putBots(bots);
+    taskPanelLayout.setViewport(240);
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots180");
+    expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
+      1,
+    );
+    expect(section.querySelector('[data-row-key="heading:bots"]')).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+    expect(
+      within(section).getAllByTestId("task-panel-bot-row").length,
+    ).toBeLessThan(bots.length);
+  });
+
+  it("counts a teammate's bot with the task's own, and lists its row in the section", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).getAllByText("Bots", { exact: true })).toHaveLength(
+      1,
+    );
+    const theirs = within(section).getByTestId("task-panel-teammate-bot-row");
+    expect(within(theirs).getByText("Dana's helper")).toBeTruthy();
+    expect(
+      within(section)
+        .getByText("Bots", { exact: true })
+        .compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("draws no count and no add button while search results stand in for the list, and both return when the search is cleared", async () => {
+    const user = userEvent.setup();
+    putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
+    const section = renderColumnPanel("bots");
+    const field = screen.getByPlaceholderText("Search bots and messages…");
+
+    await user.type(field, "Release");
+    expect(await within(section).findByText("Results")).toBeTruthy();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+
+    await user.clear(field);
+    await user.type(field, "zzz-no-such-bot");
+    expect(
+      await within(section).findByTestId("task-panel-bots-search-empty"),
+    ).toBeTruthy();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+
+    await user.clear(field);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+  });
+
+  it("follows the task's bots", () => {
+    const section = renderColumnPanel("bots");
+
+    putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+
+  it("asks for a bot in this task when the header's add button is pressed", () => {
+    renderColumnPanel("bots");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
+  });
+
+  it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    putBots([]);
+    handle.store.setState({ snapshotLoaded: false });
+    const section = renderColumnPanel("bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+
+    putBots([bot("bot-1", "Release helper")]);
+    act(() => {
+      handle.store.setState({ snapshotLoaded: true });
+    });
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+});
+
+describe("a folded section in the task column", () => {
+  // Folding reparents the section, so each check reads the live page.
+  it("keeps its count and drops its add button from the tab order until it is expanded", () => {
+    renderBotsSharingStack();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
+    expect(
+      screen.getByRole("button", { name: "Bots 1", expanded: false }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe("upgrading a saved tab from the retired Threads panel", () => {
+  const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
+  const LEFT_PANEL_KEY = persistKey(STORE_KEYS.leftPanel);
+
+  function renderLiveSidebar(): void {
+    render(
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <SidebarProvider>
+          <TaskRailScope epicId={EPIC_ID} tabId={tabId}>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
+          </TaskRailScope>
+        </SidebarProvider>
+      </SnapshotLoadingProvider>,
+      { wrapper: Providers },
+    );
+  }
+
+  async function seedAndRehydrate(activePanel: string): Promise<void> {
+    window.localStorage.setItem(
+      LAYOUT_KEY,
+      JSON.stringify({
+        state: DEFAULT_LAYOUT_SNAPSHOT,
+        version: 11,
+      }),
+    );
+    window.localStorage.setItem(
+      LEFT_PANEL_KEY,
+      JSON.stringify({
+        state: {
+          activePanelIdByTabId: { [tabId]: activePanel },
+          mainCollapsedByTabId: { "other-tab": true },
+          panelSectionCollapsedByPanelId: { bots: true, sharing: true },
+          panelSectionWeightsByPanelId: { bots: 40, artifacts: 60 },
+        },
+        version: 4,
+      }),
+    );
+    await useLayoutStore.persist.rehydrate();
+    await useLeftPanelStore.persist.rehydrate();
+  }
+
+  it("unfolds Bots and renders its bot rows when a saved tab had Threads open, keeping other folds, weights and column collapse", async () => {
+    await seedAndRehydrate("threads");
+
+    const state = useLeftPanelStore.getState();
+    expect(state.activePanelIdByTabId[tabId]).toBe("bots");
+    expect(state.panelSectionCollapsedByPanelId.bots).not.toBe(true);
+    expect(state.panelSectionCollapsedByPanelId.sharing).toBe(true);
+    expect(state.panelSectionWeightsByPanelId).toEqual({
+      bots: 40,
+      artifacts: 60,
+    });
+    expect(state.mainCollapsedByTabId["other-tab"]).toBe(true);
+
+    renderLiveSidebar();
+
+    const botsSection = screen.getByTestId("epic-left-panel-section-bots");
+    expect(
+      within(botsSection).getByRole("button", { name: "Collapse Bots" }),
+    ).toBeTruthy();
+    expect(
+      within(botsSection).getAllByTestId("task-panel-bot-row"),
+    ).toHaveLength(1);
+    expect(within(botsSection).getByText("Release helper")).toBeTruthy();
+    const artifactsSection = screen.getByTestId(
+      "epic-left-panel-section-artifacts",
+    );
+    expect(
+      within(artifactsSection).getByRole("button", {
+        name: "Collapse Artifacts",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps Bots folded when the saved tab had Artifacts open", async () => {
+    await seedAndRehydrate("artifacts");
+
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).toBe(true);
+
+    renderLiveSidebar();
+
+    const botsSection = screen.getByTestId("epic-left-panel-section-bots");
+    expect(
+      within(botsSection).getByRole("button", { name: "Expand Bots" }),
+    ).toBeTruthy();
+    expect(within(botsSection).queryAllByTestId("task-panel-bot-row")).toEqual(
+      [],
+    );
+  });
+});
+
+describe("the phone drawer's lists", () => {
+  function Lists(props: { readonly closeDrawer: () => void }): ReactNode {
+    const bots = useOpenTaskBots(EPIC_ID);
+    return (
+      <TaskPanelDrawerContext.Provider value={props.closeDrawer}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={tabId}
+          sessionHostId={HOST_ID}
+          bots={bots}
+          frontBotId={null}
+        />
+      </TaskPanelDrawerContext.Provider>
+    );
+  }
+
+  it("keeps the list's own heading, with its count and add button", () => {
+    taskPanelLayout.setViewport(240);
+    render(<Lists closeDrawer={() => undefined} />, { wrapper: Providers });
+
+    const botsHeading = screen.getByText("Bots", { exact: true });
+    expect(botsHeading.parentElement?.textContent).toContain("1");
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
+  });
+
+  it("closes the phone drawer after Add, whatever bots the virtualized list already holds", () => {
+    const bots = Array.from({ length: 180 }, (_, index) =>
+      bot(`bot-${index}`, `Bot ${index}`),
+    );
+    putBots(bots);
+    taskPanelLayout.setViewport(240);
+    const closeDrawer = vi.fn();
+    render(<Lists closeDrawer={closeDrawer} />, { wrapper: Providers });
+
+    expect(screen.getAllByTestId("task-panel-bot-row").length).toBeLessThan(
+      bots.length,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
+    expect(closeDrawer).toHaveBeenCalledOnce();
+  });
+});

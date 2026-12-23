@@ -1,0 +1,146 @@
+import { useMemo, type ReactNode } from "react";
+import { Monitor } from "lucide-react";
+import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
+import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
+import {
+  onboardingHostReadiness,
+  type OnboardingHostPicker,
+} from "@/components/onboarding/onboarding-host-picker-model";
+import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import { cn } from "@/lib/utils";
+import "./onboarding-host-picker.css";
+
+/** A device picker for live panels; a single device needs only its name. */
+export function OnboardingHostPickerBar(props: {
+  readonly picker: OnboardingHostPicker;
+  readonly className: string;
+}): ReactNode {
+  const { scope } = props.picker;
+  const { hosts } = scope;
+  // Every host the tour cannot reach, with the word its row would carry if
+  // the status column were silent. The row's own status word ("offline",
+  // "stopped") speaks first when it has one; this only makes the row inert.
+  const refusalByHostId = useMemo(
+    (): ReadonlyMap<string, string> =>
+      new Map(
+        hosts
+          .filter((host) => !host.connectable)
+          .map((host) => [host.hostId, "unreachable"]),
+      ),
+    [hosts],
+  );
+  // The host rows are served by a NON-polling observer; the Settings sidebar
+  // is normally what opts a window into the liveness poll. During the tour
+  // this bar is the only host-list surface on screen, so it carries the same
+  // opt-in for as long as it is up.
+  useRegisteredHostsPollLiveness();
+  return (
+    <header
+      data-testid="onboarding-host-picker-bar"
+      className={cn(
+        "onboarding-host-control flex min-w-0 shrink-0 items-center text-foreground",
+        props.className,
+      )}
+    >
+      <Monitor
+        aria-hidden="true"
+        className="pointer-events-none absolute left-2.5 size-3.5 shrink-0 text-muted-foreground"
+      />
+      {!scope.listsFailed &&
+      hosts.length === 1 &&
+      hosts[0]?.hostId === scope.hostId ? (
+        <span
+          data-testid="onboarding-host-name"
+          className="min-w-0 break-words py-1.5 pl-8 pr-2.5 text-[0.8125rem]"
+        >
+          {scope.hostLabel}
+        </span>
+      ) : (
+        <div className="flex min-w-0 flex-1">
+          <HostSwitcher
+            hosts={hosts}
+            selected={
+              hosts.find((host) => host.hostId === scope.hostId) ?? null
+            }
+            readHostAtDispatch={scope.readHostAtDispatch}
+            onSelect={props.picker.onSelectHost}
+            recentIds={props.picker.recentIds}
+            // Setup configures providers and imports sessions on the chosen host.
+            refusalByHostId={refusalByHostId}
+            inertExceptHostId={null}
+            // No trailing "Manage hosts" row: the tour renders outside the
+            // app shell, so the Settings overlay that row would open has no
+            // surface to appear on until the tour is over. Managing hosts is
+            // Settings' job; the tour only picks among the ones that exist.
+            action={null}
+            surface="inline"
+            intent="view"
+            consequence={null}
+            disabled={false}
+            isLoading={scope.isLoading}
+            listsFailed={scope.listsFailed}
+            accountHasHost={false}
+            onRetryLists={scope.retryLists}
+            updateViewForHost={null}
+            composer={null}
+            environmentLabelForHost={null}
+          />
+        </div>
+      )}
+    </header>
+  );
+}
+
+/** Keep another device's data hidden while the selected one connects. */
+export function OnboardingHostUnavailableNotice(props: {
+  readonly picker: OnboardingHostPicker;
+  /**
+   * A refusal only the STAGE can state - the session-import step's "this host
+   * is too old to scan" - or `null` for the scope's own three states. A caller
+   * sets it only once the host is otherwise usable, since a host with no
+   * client has negotiated nothing to refuse with.
+   */
+  readonly refusal: string | null;
+}): ReactNode {
+  const { scope } = props.picker;
+  return (
+    <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+      {onboardingHostReadiness(props.picker) === "connecting" ? (
+        <HostScopeConnecting hostName={scope.hostLabel} />
+      ) : (
+        <div
+          role="status"
+          data-testid="onboarding-host-unavailable"
+          className="flex max-w-[40ch] flex-col items-center gap-2 text-center"
+        >
+          <p className="text-ui-sm font-medium text-foreground">
+            {onboardingNoticeHeadline(props.picker, props.refusal)}
+          </p>
+          <p className="text-ui-sm text-muted-foreground">
+            {onboardingNoticeNextStep(props.picker, props.refusal)}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function onboardingNoticeHeadline(
+  picker: OnboardingHostPicker,
+  refusal: string | null,
+): string {
+  const { scope } = picker;
+  if (refusal !== null) return refusal;
+  return scope.status === "vanished"
+    ? `${scope.hostLabel} is no longer connected`
+    : `Can't reach ${scope.hostLabel}`;
+}
+
+function onboardingNoticeNextStep(
+  picker: OnboardingHostPicker,
+  refusal: string | null,
+): string {
+  return refusal === null
+    ? "Reconnect this device to continue."
+    : `Update Traycer on ${picker.scope.hostLabel}.`;
+}

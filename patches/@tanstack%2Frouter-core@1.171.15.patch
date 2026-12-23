@@ -1,0 +1,271 @@
+diff --git a/dist/cjs/Matches.d.cts b/dist/cjs/Matches.d.cts
+index 33ed3547353f2145f8ece7616ee44c82e353c43c..2a8100168546c8c2a38a266d0a38ccb4b6aa5e5f 100644
+--- a/dist/cjs/Matches.d.cts
++++ b/dist/cjs/Matches.d.cts
+@@ -54,6 +54,7 @@ export interface RouteMatch<out TRouteId, out TFullPath, out TAllParams, out TFu
+     updatedAt: number;
+     _nonReactive: {
+         loadPromise?: ControlledPromise<void>;
++        pendingRenderPromise?: ControlledPromise<void>;
+         displayPendingPromise?: Promise<void>;
+         minPendingPromise?: ControlledPromise<void>;
+         dehydrated?: boolean;
+diff --git a/dist/cjs/load-matches.cjs b/dist/cjs/load-matches.cjs
+index c09976a80c2c112b7dac6f941e643c81eeaf8d52..109fb143f21014e7ca0fcfa4f98630555a134729 100644
+--- a/dist/cjs/load-matches.cjs
++++ b/dist/cjs/load-matches.cjs
+@@ -442,7 +442,6 @@ const loadRouteMatch = async (inner, matchPromises, index) => {
+ 					match._nonReactive.loaderPromise?.resolve();
+ 					match._nonReactive.loadPromise?.resolve();
+ 					match._nonReactive.loaderPromise = void 0;
+-					match._nonReactive.loadPromise = void 0;
+ 				} catch (err) {
+ 					if (require_redirect.isRedirect(err)) await inner.router.navigate(err.options);
+ 				}
+@@ -487,7 +486,6 @@ const loadRouteMatch = async (inner, matchPromises, index) => {
+ 	if (!loaderIsRunningAsync) {
+ 		match._nonReactive.loaderPromise?.resolve();
+ 		match._nonReactive.loadPromise?.resolve();
+-		match._nonReactive.loadPromise = void 0;
+ 	}
+ 	clearTimeout(match._nonReactive.pendingTimeout);
+ 	match._nonReactive.pendingTimeout = void 0;
+diff --git a/dist/cjs/router.cjs b/dist/cjs/router.cjs
+index 69080aaf31f1bc2ad8a42bab33ba11f8cdbe08ce..a1d174ff6fd46ed30d20605503d4ddc8093e94e2 100644
+--- a/dist/cjs/router.cjs
++++ b/dist/cjs/router.cjs
+@@ -13,6 +13,12 @@ const require_stores = require("./stores.cjs");
+ let _tanstack_history = require("@tanstack/history");
+ let _tanstack_router_core_isServer = require("@tanstack/router-core/isServer");
+ //#region src/router.ts
++const clearPendingRenderPromise = (match) => {
++	if (match) {
++		match._nonReactive.pendingRenderPromise?.resolve();
++		match._nonReactive.pendingRenderPromise = void 0;
++	}
++};
+ /**
+ * Convert an unknown error into a minimal, serializable object.
+ * Includes name and message (and stack in development).
+@@ -586,6 +592,10 @@ var RouterCore = class {
+ 											* or reloads re-run their loaders instead of reusing the failed/not-found data.
+ 											*/
+ 											if (mountPending) {
++												const pendingMatchesById = new Map(pendingMatches.map((match) => [match.id, match]));
++												currentMatches.forEach((currentMatch) => {
++													if (pendingMatchesById.get(currentMatch.id)?.status !== "pending") clearPendingRenderPromise(currentMatch);
++												});
+ 												this.stores.setMatches(pendingMatches);
+ 												this.stores.setPending([]);
+ 												this.stores.setCached([...this.stores.cachedMatches.get(), ...exitingMatches.filter((d) => d.status !== "error" && d.status !== "notFound" && d.status !== "redirected")]);
+@@ -665,7 +675,9 @@ var RouterCore = class {
+ 				}
+ 				const activeMatch = this.stores.matchStores.get(id);
+ 				if (activeMatch) {
+-					activeMatch.set(updater);
++					const next = updater(activeMatch.get());
++					if (next.status !== "pending") clearPendingRenderPromise(activeMatch.get());
++					activeMatch.set(() => next);
+ 					return;
+ 				}
+ 				const cachedMatch = this.stores.cachedMatchStores.get(id);
+@@ -693,7 +705,12 @@ var RouterCore = class {
+ 				return d;
+ 			};
+ 			this.batch(() => {
+-				this.stores.setMatches(this.stores.matches.get().map(invalidate));
++				const activeMatches = this.stores.matches.get();
++				const nextActiveMatches = activeMatches.map(invalidate);
++				activeMatches.forEach((activeMatch, index) => {
++					if (nextActiveMatches[index]?.status !== "pending") clearPendingRenderPromise(activeMatch);
++				});
++				this.stores.setMatches(nextActiveMatches);
+ 				this.stores.setCached(this.stores.cachedMatches.get().map(invalidate));
+ 				this.stores.setPending(this.stores.pendingMatches.get().map(invalidate));
+ 			});
+diff --git a/dist/esm/Matches.d.ts b/dist/esm/Matches.d.ts
+index 5e796f2f2fe4a9ad641b8ee9581f2a65918f1fe2..9a9c076757e1be0598002bf2e4c9936680205c69 100644
+--- a/dist/esm/Matches.d.ts
++++ b/dist/esm/Matches.d.ts
+@@ -54,6 +54,7 @@ export interface RouteMatch<out TRouteId, out TFullPath, out TAllParams, out TFu
+     updatedAt: number;
+     _nonReactive: {
+         loadPromise?: ControlledPromise<void>;
++        pendingRenderPromise?: ControlledPromise<void>;
+         displayPendingPromise?: Promise<void>;
+         minPendingPromise?: ControlledPromise<void>;
+         dehydrated?: boolean;
+diff --git a/dist/esm/load-matches.js b/dist/esm/load-matches.js
+index bcea2e0d88d037a01b93bf36dd6e643f98028e83..966e6cbb5188b2273aefd39f9b617f9d92fe6d80 100644
+--- a/dist/esm/load-matches.js
++++ b/dist/esm/load-matches.js
+@@ -442,7 +442,6 @@ const loadRouteMatch = async (inner, matchPromises, index) => {
+ 					match._nonReactive.loaderPromise?.resolve();
+ 					match._nonReactive.loadPromise?.resolve();
+ 					match._nonReactive.loaderPromise = void 0;
+-					match._nonReactive.loadPromise = void 0;
+ 				} catch (err) {
+ 					if (isRedirect(err)) await inner.router.navigate(err.options);
+ 				}
+@@ -487,7 +486,6 @@ const loadRouteMatch = async (inner, matchPromises, index) => {
+ 	if (!loaderIsRunningAsync) {
+ 		match._nonReactive.loaderPromise?.resolve();
+ 		match._nonReactive.loadPromise?.resolve();
+-		match._nonReactive.loadPromise = void 0;
+ 	}
+ 	clearTimeout(match._nonReactive.pendingTimeout);
+ 	match._nonReactive.pendingTimeout = void 0;
+diff --git a/dist/esm/router.js b/dist/esm/router.js
+index 7cd17f817b6dbebcf5a5ee44bf83e5beed82e82a..281286a4cff1da1c8b9e630d334c60645173394e 100644
+--- a/dist/esm/router.js
++++ b/dist/esm/router.js
+@@ -13,6 +13,12 @@ import { createRouterStores } from "./stores.js";
+ import { createBrowserHistory, parseHref } from "@tanstack/history";
+ import { isServer } from "@tanstack/router-core/isServer";
+ //#region src/router.ts
++const clearPendingRenderPromise = (match) => {
++	if (match) {
++		match._nonReactive.pendingRenderPromise?.resolve();
++		match._nonReactive.pendingRenderPromise = void 0;
++	}
++};
+ /**
+ * Convert an unknown error into a minimal, serializable object.
+ * Includes name and message (and stack in development).
+@@ -586,6 +592,10 @@ var RouterCore = class {
+ 											* or reloads re-run their loaders instead of reusing the failed/not-found data.
+ 											*/
+ 											if (mountPending) {
++												const pendingMatchesById = new Map(pendingMatches.map((match) => [match.id, match]));
++												currentMatches.forEach((currentMatch) => {
++													if (pendingMatchesById.get(currentMatch.id)?.status !== "pending") clearPendingRenderPromise(currentMatch);
++												});
+ 												this.stores.setMatches(pendingMatches);
+ 												this.stores.setPending([]);
+ 												this.stores.setCached([...this.stores.cachedMatches.get(), ...exitingMatches.filter((d) => d.status !== "error" && d.status !== "notFound" && d.status !== "redirected")]);
+@@ -665,7 +675,9 @@ var RouterCore = class {
+ 				}
+ 				const activeMatch = this.stores.matchStores.get(id);
+ 				if (activeMatch) {
+-					activeMatch.set(updater);
++					const next = updater(activeMatch.get());
++					if (next.status !== "pending") clearPendingRenderPromise(activeMatch.get());
++					activeMatch.set(() => next);
+ 					return;
+ 				}
+ 				const cachedMatch = this.stores.cachedMatchStores.get(id);
+@@ -693,7 +705,12 @@ var RouterCore = class {
+ 				return d;
+ 			};
+ 			this.batch(() => {
+-				this.stores.setMatches(this.stores.matches.get().map(invalidate));
++				const activeMatches = this.stores.matches.get();
++				const nextActiveMatches = activeMatches.map(invalidate);
++				activeMatches.forEach((activeMatch, index) => {
++					if (nextActiveMatches[index]?.status !== "pending") clearPendingRenderPromise(activeMatch);
++				});
++				this.stores.setMatches(nextActiveMatches);
+ 				this.stores.setCached(this.stores.cachedMatches.get().map(invalidate));
+ 				this.stores.setPending(this.stores.pendingMatches.get().map(invalidate));
+ 			});
+diff --git a/src/Matches.ts b/src/Matches.ts
+index 852d186b67defde89a76f77e9a301e0adaff9a98..0ba56004d23d325bfd59ce79cd4a0884aedc0e1d 100644
+--- a/src/Matches.ts
++++ b/src/Matches.ts
+@@ -145,6 +145,7 @@ export interface RouteMatch<
+     /** @internal */
+     pendingTimeout?: ReturnType<typeof setTimeout>
+     loadPromise?: ControlledPromise<void>
++    pendingRenderPromise?: ControlledPromise<void>
+     displayPendingPromise?: Promise<void>
+     minPendingPromise?: ControlledPromise<void>
+     dehydrated?: boolean
+diff --git a/src/load-matches.ts b/src/load-matches.ts
+index f901a0c97ddf0618dd83229ac260277b46e2676d..92f0a88993b0297efd957c144daf3c2e8a23930f 100644
+--- a/src/load-matches.ts
++++ b/src/load-matches.ts
+@@ -839,7 +839,6 @@ const loadRouteMatch = async (
+           match._nonReactive.loaderPromise?.resolve()
+           match._nonReactive.loadPromise?.resolve()
+           match._nonReactive.loaderPromise = undefined
+-          match._nonReactive.loadPromise = undefined
+         } catch (err) {
+           if (isRedirect(err)) {
+             await inner.router.navigate(err.options)
+@@ -937,7 +936,6 @@ const loadRouteMatch = async (
+   if (!loaderIsRunningAsync) {
+     match._nonReactive.loaderPromise?.resolve()
+     match._nonReactive.loadPromise?.resolve()
+-    match._nonReactive.loadPromise = undefined
+   }
+ 
+   clearTimeout(match._nonReactive.pendingTimeout)
+diff --git a/src/router.ts b/src/router.ts
+index df9251a739df315e4d448e481d6c73af9ebf88fa..462037d6d2652f15798458a9eac9982b4f990c13 100644
+--- a/src/router.ts
++++ b/src/router.ts
+@@ -120,6 +120,13 @@ export type ControllablePromise<T = any> = Promise<T> & {
+ 
+ export type InjectedHtmlEntry = Promise<string>
+ 
++const clearPendingRenderPromise = (match: AnyRouteMatch | undefined) => {
++  if (match) {
++    match._nonReactive.pendingRenderPromise?.resolve()
++    match._nonReactive.pendingRenderPromise = undefined
++  }
++}
++
+ export interface Register {
+   // Lots of things on here like...
+   // router
+@@ -2566,6 +2573,19 @@ export class RouterCore<
+                      * or reloads re-run their loaders instead of reusing the failed/not-found data.
+                      */
+                     if (mountPending) {
++                      const pendingMatchesById = new Map(
++                        pendingMatches.map((match) => [match.id, match]),
++                      )
++
++                      currentMatches.forEach((currentMatch) => {
++                        if (
++                          pendingMatchesById.get(currentMatch.id)?.status !==
++                          'pending'
++                        ) {
++                          clearPendingRenderPromise(currentMatch)
++                        }
++                      })
++
+                       this.stores.setMatches(pendingMatches)
+                       this.stores.setPending([])
+                       this.stores.setCached([
+@@ -2721,7 +2741,11 @@ export class RouterCore<
+ 
+       const activeMatch = this.stores.matchStores.get(id)
+       if (activeMatch) {
+-        activeMatch.set(updater)
++        const next = updater(activeMatch.get())
++        if (next.status !== 'pending') {
++          clearPendingRenderPromise(activeMatch.get())
++        }
++        activeMatch.set(() => next)
+         return
+       }
+ 
+@@ -2783,7 +2807,16 @@ export class RouterCore<
+     }
+ 
+     this.batch(() => {
+-      this.stores.setMatches(this.stores.matches.get().map(invalidate))
++      const activeMatches = this.stores.matches.get()
++      const nextActiveMatches = activeMatches.map(invalidate)
++
++      activeMatches.forEach((activeMatch, index) => {
++        if (nextActiveMatches[index]?.status !== 'pending') {
++          clearPendingRenderPromise(activeMatch)
++        }
++      })
++
++      this.stores.setMatches(nextActiveMatches)
+       this.stores.setCached(this.stores.cachedMatches.get().map(invalidate))
+       this.stores.setPending(this.stores.pendingMatches.get().map(invalidate))
+     })

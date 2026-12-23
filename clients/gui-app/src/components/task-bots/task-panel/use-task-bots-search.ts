@@ -1,0 +1,201 @@
+import { use, useMemo } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  ChatSearchMessageMatch,
+  ChatSearchRoleFilter,
+  ChatSearchTier,
+} from "@traycer/protocol/host/chat-search/schemas";
+import { useChatSearchServesPersonView } from "@/hooks/chats/use-chat-search-host";
+import {
+  useChatSearchMessageHitsIn,
+  type ChatSearchMessageHitsStatus,
+  type ChatSearchSurfaceScope,
+} from "@/hooks/chats/use-chat-search-message-hits";
+import type {
+  ChatSearchBaseRequest,
+  ChatSearchPageError,
+} from "@/hooks/chats/use-chat-search-query";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { taskArtifactIds } from "@/lib/bots-in-tasks";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { TaskBotSummary } from "./task-bots-model";
+import {
+  taskSearchIndex,
+  taskSearchResults,
+  type TaskSearchMessageSource,
+  type TaskSearchResults,
+} from "./task-bots-search-model";
+import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
+
+/** The message half of the search: the one answer the panel asks for. */
+export type TaskBotsMessageSearch =
+  | { readonly kind: "absent" }
+  | { readonly kind: "computer-needed" }
+  | { readonly kind: "loading"; readonly failing: boolean }
+  | { readonly kind: "error"; readonly message: string }
+  | {
+      readonly kind: "ready";
+      /** Loads the answer's next page; `null` when it has none. */
+      readonly showMore: (() => void) | null;
+      readonly loadingMore: boolean;
+      readonly loadMoreError: ChatSearchPageError | null;
+    };
+
+export interface TaskBotsSearch {
+  readonly results: TaskSearchResults;
+  readonly messages: TaskBotsMessageSearch;
+  /** The request each answer was ranked under, for expanding one of its hits. */
+  readonly expansionBases: Readonly<
+    Record<TaskSearchMessageSource, ChatSearchBaseRequest | null>
+  >;
+  /** The task's host cannot search messages: not offered, or refused. */
+  readonly messagesUnsupported: boolean;
+  readonly client: HostClient<HostRpcRegistry> | null;
+}
+
+const NO_MESSAGES: ReadonlyArray<ChatSearchMessageMatch> = [];
+
+interface ConversationSearch {
+  readonly tiers: ReadonlyArray<ChatSearchTier>;
+  readonly roleFilter: ChatSearchRoleFilter;
+}
+
+/**
+ * A bot's and a thread's chat as the bots view draws it: what the person
+ * wrote and what the bot sent them. Never the bot's own prose, tool output,
+ * or what other agents sent it.
+ */
+const PERSON_VIEW: ConversationSearch = {
+  tiers: ["user", "reply"],
+  roleFilter: "person",
+};
+
+/**
+ * The same chats on a host that cannot search the bot's replies: the text
+ * the person wrote, as before that host learned to.
+ */
+const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
+
+/**
+ * The open task's chats matching `query`: titles here, from one character,
+ * and message text on the task's own session host, from two. Messages are
+ * asked once, in the conversation the person reads, which is all a bot's or a
+ * thread's chat is searched in. The panel lists nothing else, so no other
+ * text is asked for: its answers would all be left out, while their paging
+ * and failures stood in for the panel's.
+ */
+export function useTaskBotsSearch(input: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly query: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly showArchived: boolean;
+}): TaskBotsSearch {
+  const { epicId, sessionHostId, query, bots, showArchived } = input;
+  const client = useEpicSessionHostClient();
+  const scope = useMemo<ChatSearchSurfaceScope>(
+    () => ({ kind: "current-task", epicId }),
+    [epicId],
+  );
+  const conversation = useChatSearchServesPersonView(sessionHostId)
+    ? PERSON_VIEW
+    : OWN_WORDS;
+  const ownWords = useChatSearchMessageHitsIn({
+    client,
+    hostId: sessionHostId,
+    query,
+    scope,
+    tiers: conversation.tiers,
+    roleFilter: conversation.roleFilter,
+    // Titles are matched here, over what the panel lists.
+    lists: "messages",
+  });
+  const chats = useOpenTaskChatRows();
+  const { artifacts, deletedArtifacts, uncheckedChatIds } =
+    useOpenTaskHoldings();
+  const teammates = use(TeammateTaskBotsContext);
+  const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
+  const ownMatches = readyMatches(ownWords.status);
+  // What the task holds, read once for every keystroke over it.
+  const index = useMemo(
+    () =>
+      taskSearchIndex({
+        chats,
+        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+        uncheckedChatIds,
+        bots,
+        teammates,
+        threadsOfOwnBots,
+        showArchived,
+      }),
+    [
+      artifacts,
+      bots,
+      chats,
+      deletedArtifacts,
+      showArchived,
+      teammates,
+      threadsOfOwnBots,
+      uncheckedChatIds,
+    ],
+  );
+  const results = useMemo(
+    () =>
+      taskSearchResults(index, {
+        query,
+        ownWords: ownMatches,
+      }),
+    [index, ownMatches, query],
+  );
+  const messages = useMemo(
+    () => messageSearchOf(ownWords.status),
+    [ownWords.status],
+  );
+  return {
+    results,
+    messages,
+    expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
+    messagesUnsupported: ownWords.unsupported,
+    client,
+  };
+}
+
+function readyMatches(
+  status: ChatSearchMessageHitsStatus,
+): ReadonlyArray<ChatSearchMessageMatch> {
+  return status.kind === "ready" ? status.results.messageMatches : NO_MESSAGES;
+}
+
+function expansionBaseOf(
+  status: ChatSearchMessageHitsStatus,
+): ChatSearchBaseRequest | null {
+  return status.kind === "ready" ? status.expansionBase : null;
+}
+
+/** The answer as the panel reads it: its own paging, loading and failures. */
+function messageSearchOf(
+  status: ChatSearchMessageHitsStatus,
+): TaskBotsMessageSearch {
+  switch (status.kind) {
+    case "computer-needed":
+    case "error":
+    case "loading":
+    case "absent":
+      return status;
+    case "ready": {
+      const { loadMoreError, results, showMoreMessages } = status;
+      const cursor = results.messageNextCursor;
+      return {
+        kind: "ready",
+        showMore: cursor === null ? null : () => showMoreMessages(cursor),
+        loadingMore: status.loadingMore,
+        loadMoreError:
+          loadMoreError?.section === "messages" ? loadMoreError : null,
+      };
+    }
+  }
+}

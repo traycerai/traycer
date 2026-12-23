@@ -1,0 +1,336 @@
+import type { z } from "zod";
+import { errorBodyCode } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
+import {
+  SupersededAuthEraError,
+  type AuthService,
+} from "@/lib/auth/auth-service";
+import {
+  skillRepositoryImportAnswerSchema,
+  skillRepositoryRefusalSchema,
+  skillRepositoryScanAnswerSchema,
+  skillSeenSchema,
+  newSkillsSettingSchema,
+  skillStaleSchema,
+  skillWrittenSchema,
+  type NewSkillsMode,
+  type SkillMode,
+  traycerSkillSettingSchema,
+  type SkillRepositoryImportAnswer,
+  type SkillRepositoryScanAnswer,
+  type SkillWritten,
+} from "./skill-store-answers";
+import {
+  skillPlacesAnswerSchema,
+  type SkillPlacesAnswer,
+  type SkillPlacesSearch,
+} from "./skills-pick";
+
+export type SkillStoreAuth = Pick<AuthService, "skillsRequest">;
+
+/** Who calls the store and where: the person the query or action is for, in the environment whose settings are open. */
+export interface SkillStoreCaller {
+  readonly auth: SkillStoreAuth;
+  readonly environmentId: string;
+  readonly userId: string;
+}
+
+/**
+ * The call never reached Traycer. A write may still have been delivered, so
+ * the page reads again; a transport failure of that read leaves what was
+ * already shown.
+ */
+export class SkillStoreUnreachableError extends Error {
+  constructor() {
+    super("Couldn't reach Traycer. Try again in a moment.");
+    this.name = "SkillStoreUnreachableError";
+  }
+}
+
+/**
+ * The store refused a read because the person is no longer admitted to the
+ * environment it names: they left the team or were removed. The bell drops
+ * that configuration's requests rather than keep its last answer.
+ */
+export class SkillStoreNotAdmittedError extends Error {
+  constructor() {
+    super();
+    this.name = "SkillStoreNotAdmittedError";
+  }
+}
+
+/** The server could not read a repository, and `message` says why. */
+export class SkillRepositoryUnreadableError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "SkillRepositoryUnreadableError";
+  }
+}
+
+/** The environment's own refusal codes, which the store answers a person who may not read it. */
+const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
+  "environment_not_found",
+  "environment_action_forbidden",
+]);
+
+/** The refusals the app can explain, each with the line its notice shows under the first. */
+const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
+  ["skill_reviewer_only", "Only an admin can do this."],
+  ["skill_personal_reviewer_only", "Only an admin can do this."],
+  [
+    "skill_name_bots_and_tasks_only",
+    "Under this name it can apply only to bots and tasks.",
+  ],
+]);
+
+interface SkillStoreAnswer {
+  readonly status: number;
+  /** The answer's JSON; undefined when it had none. */
+  readonly body: unknown;
+}
+
+/**
+ * One call to the skill store. A failure the app can explain throws with the
+ * line its notice shows under the first; every other answer, a refusal
+ * included, is returned for the caller to read.
+ */
+async function callSkillStore(
+  auth: SkillStoreAuth,
+  userId: string,
+  route: SkillsRoute,
+  request: object,
+): Promise<SkillStoreAnswer> {
+  const result = await sentThroughShell(auth, userId, route, request);
+  if (result.kind === "no_response") throw new SkillStoreUnreachableError();
+  if (result.kind === "unauthorized" || result.status === 401)
+    throw new Error("Sign in again.");
+  const body = jsonOf(result.text);
+  const code = errorBodyCode(body);
+  const explained = code === null ? undefined : EXPLAINED_REFUSALS.get(code);
+  if (explained !== undefined) throw new Error(explained);
+  return { status: result.status, body };
+}
+
+/**
+ * The shell answers every request it sent. A call that fails on the way to it
+ * reached no server either, so it is said as no answer, never in the shell's
+ * own words.
+ */
+async function sentThroughShell(
+  auth: SkillStoreAuth,
+  userId: string,
+  route: SkillsRoute,
+  body: object,
+): Promise<SkillsRequestResult> {
+  try {
+    return await auth.skillsRequest(route, body, userId);
+  } catch (error) {
+    // Another account is not a missed delivery. The caller keeps the error
+    // so the answer is not stored, or toasted, as this person's.
+    if (error instanceof SupersededAuthEraError) throw error;
+    return { kind: "no_response" };
+  }
+}
+
+function jsonOf(text: string | null): unknown {
+  if (text === null) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A request that acts in the caller's environment, as the person signed in. */
+function requestInEnvironment(
+  caller: SkillStoreCaller,
+  fields: object,
+): object {
+  return {
+    caller: { as: "person", environmentId: caller.environmentId },
+    ...fields,
+  };
+}
+
+function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
+  const parsed = answer.status === 200 ? schema.safeParse(answer.body) : null;
+  if (parsed === null || !parsed.success) throw new Error();
+  return parsed.data;
+}
+
+/** A scan's or an import's answer. */
+function repositoryAnswerAs<T>(
+  answer: SkillStoreAnswer,
+  schema: z.ZodType<T>,
+): T {
+  const refusal = skillRepositoryRefusalSchema.safeParse(answer.body);
+  if (refusal.success)
+    throw new SkillRepositoryUnreadableError(refusal.data.error);
+  return answerAs(answer, schema);
+}
+
+/** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
+export async function readSkillStore<T>(
+  caller: SkillStoreCaller,
+  route: Exclude<
+    SkillsRoute,
+    | "write"
+    | "traycer-skill"
+    | "places"
+    | "seen"
+    | "repository/scan"
+    | "repository/import"
+    | "repository/check"
+  >,
+  fields: object,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    route,
+    requestInEnvironment(caller, fields),
+  );
+  if (
+    answer.status !== 200 &&
+    NOT_ADMITTED_CODES.has(errorBodyCode(answer.body) ?? "")
+  )
+    throw new SkillStoreNotAdmittedError();
+  return answerAs(answer, schema);
+}
+
+/**
+ * One page of the search for the places skills apply to. It searches the
+ * person's environments rather than acting in one, so it names none as its
+ * caller. `cursor` is null for the first page, else the previous page's
+ * `nextCursor`.
+ */
+export async function readSkillPlaces(
+  auth: SkillStoreAuth,
+  userId: string,
+  search: SkillPlacesSearch,
+  cursor: string | null,
+): Promise<SkillPlacesAnswer> {
+  const answer = await callSkillStore(auth, userId, "places", {
+    ...search,
+    cursor,
+  });
+  return answerAs(answer, skillPlacesAnswerSchema);
+}
+
+/**
+ * Moves the person's seen moment in the caller's environment to `upTo`, an
+ * activity answer's `readAt`. The store never moves it back, so a late or
+ * repeated call changes nothing.
+ */
+export async function writeSkillsSeen(
+  caller: SkillStoreCaller,
+  upTo: number,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "seen",
+    requestInEnvironment(caller, { upTo }),
+  );
+  answerAs(answer, skillSeenSchema);
+}
+
+/** Sets the mode new skills start on in the caller's environment, and answers the one now held. Only the environment's reviewer is let. */
+export async function writeNewSkillsSetting(
+  caller: SkillStoreCaller,
+  mode: NewSkillsMode,
+): Promise<NewSkillsMode> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "new-skills",
+    requestInEnvironment(caller, { mode }),
+  );
+  return answerAs(answer, newSkillsSettingSchema).mode;
+}
+
+/** Removes one of Traycer's skills from the caller's environment, or brings it back, for anyone in it. */
+export async function writeTraycerSkillSetting(
+  caller: SkillStoreCaller,
+  name: string,
+  enabled: boolean,
+): Promise<void> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "traycer-skill",
+    requestInEnvironment(caller, { name, enabled }),
+  );
+  answerAs(answer, traycerSkillSettingSchema);
+}
+
+export type SkillStoreWriteAnswer =
+  | { readonly kind: "written"; readonly answer: SkillWritten }
+  | { readonly kind: "stale" };
+
+/**
+ * A write's answer: what was written, or `stale` when it came too late (409)
+ * and nothing was written. Any other answer, an unreadable one included,
+ * fails with no reason the app can give.
+ */
+export async function writeSkillStore(
+  caller: SkillStoreCaller,
+  operation: object,
+): Promise<SkillStoreWriteAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "write",
+    requestInEnvironment(caller, { operation }),
+  );
+  if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
+    return { kind: "stale" };
+  const written =
+    answer.status === 200 ? skillWrittenSchema.safeParse(answer.body) : null;
+  if (written === null || !written.success) throw new Error();
+  return { kind: "written", answer: written.data };
+}
+
+/** Scans a GitHub repository reference for valid skills in `caller.environmentId`. */
+export async function scanSkillRepository(
+  caller: SkillStoreCaller,
+  input: string,
+): Promise<SkillRepositoryScanAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/scan",
+    requestInEnvironment(caller, { input }),
+  );
+  return repositoryAnswerAs(answer, skillRepositoryScanAnswerSchema);
+}
+
+/** Imports selected skills from a scanned GitHub repository commit. */
+export async function importSkillRepository(
+  caller: SkillStoreCaller,
+  body: {
+    readonly source: {
+      readonly owner: string;
+      readonly repo: string;
+      readonly refKind: "branch" | "pinned";
+      readonly ref: string;
+      readonly commitSha: string;
+      readonly subpath: string;
+    };
+    readonly skillNames: readonly string[];
+    readonly appliesTo: object;
+    readonly mode: SkillMode;
+  },
+): Promise<SkillRepositoryImportAnswer> {
+  const answer = await callSkillStore(
+    caller.auth,
+    caller.userId,
+    "repository/import",
+    requestInEnvironment(caller, body),
+  );
+  return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
+}

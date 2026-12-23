@@ -1,0 +1,282 @@
+import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/environment/configuration-item-os";
+import type {
+  AuthnSecretsCreateResponse,
+  AuthnSecretsReplaceValueResponse,
+} from "@traycer-clients/shared/environment/configuration-secrets";
+import {
+  EnvironmentCloudError,
+  GithubToolsRefusal,
+  SETTINGS_REFUSED_MESSAGE,
+  type EnvironmentCloud,
+  type EnvironmentErrorKind,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  deleteConfigurationItem,
+  deleteConfigurationMcpServer,
+  listConfigurationMcpServers,
+  listConfigurationPlans,
+  putA2aScreeningPolicy,
+  putConfigurationItem,
+  type ConfigurationItemPutRefusal,
+  putConfigurationPolicy,
+  readConfigurationItems,
+  readConfigurationRevision,
+  setConfigurationMcpServerEnabled,
+  unlinkConfigurationPlan,
+} from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  inviteConfigurationMember,
+  readConfigurationSeats,
+  recordConfigurationNoticeSeen,
+  removeConfigurationMember,
+  setConfigurationMemberRole,
+} from "@traycer-clients/shared/environment/configuration-members";
+import {
+  consentToSecret,
+  createSecret,
+  destroySecretVersion,
+  listSecrets,
+  readSecretRotation,
+  readSecretVersions,
+  replaceSecretValue,
+  undoSecretVersion,
+  verifySecret,
+} from "@traycer-clients/shared/environment/configuration-secrets";
+import {
+  HostRpcError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { RpcErrorCode } from "@traycer/protocol/framework/index";
+import type { HostRpcRegistry } from "@/lib/host";
+
+/** Reads: each answers what authn holds and changes nothing. */
+type EnvironmentCloudReadMethod =
+  | "environment.configuration.revision"
+  | "environment.configuration.items"
+  | "environment.configuration.mcpServers.list"
+  | "environment.members.seats"
+  | "environment.plans.list"
+  | "environment.secrets.list"
+  | "environment.secrets.versions"
+  | "environment.secrets.rotation";
+
+/** Every other call is a write, handed to this computer's hosts once authn answers it. */
+type EnvironmentCloudWriteMethod =
+  | "environment.configuration.items.put"
+  | "environment.configuration.items.delete"
+  | "environment.configuration.mcpServers.delete"
+  | "environment.configuration.mcpServers.setEnabled"
+  | "environment.configuration.policy.put"
+  | "environment.configuration.a2aScreeningPolicy.put"
+  | "environment.members.invite"
+  | "environment.members.setRole"
+  | "environment.members.remove"
+  | "environment.members.noticeSeen"
+  | "environment.plans.unlink"
+  | "environment.secrets.create"
+  | "environment.secrets.verify"
+  | "environment.secrets.replaceValue"
+  | "environment.secrets.undo"
+  | "environment.secrets.destroy"
+  | "environment.secrets.consent";
+
+/** Each answers the protocol's response for that method, so a screen keeps its data contract. */
+export type EnvironmentCloudMethod =
+  | EnvironmentCloudReadMethod
+  | EnvironmentCloudWriteMethod;
+
+/**
+ * Authn's value writes answer no host-side pending-upload arm. A put's
+ * refusal also says which row it named, which a rename needs.
+ */
+export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
+  ResponseOfMethod<HostRpcRegistry, Method> &
+    (Method extends "environment.secrets.create"
+      ? AuthnSecretsCreateResponse
+      : unknown) &
+    (Method extends "environment.secrets.replaceValue"
+      ? AuthnSecretsReplaceValueResponse
+      : unknown) &
+    (Method extends "environment.configuration.items.put"
+      ? ConfigurationItemPutRefusal
+      : unknown);
+
+type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
+  cloud: EnvironmentCloud,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+/** A null environment is refused here, unsent, as a host with no environment refused it. */
+function namedEnvironment(environmentId: string | null): string {
+  if (environmentId === null) {
+    throw new EnvironmentCloudError("invalid", SETTINGS_REFUSED_MESSAGE);
+  }
+  return environmentId;
+}
+
+const READ_CALLS: {
+  readonly [Method in EnvironmentCloudReadMethod]: EnvironmentCloudCall<Method>;
+} = {
+  "environment.configuration.revision": (cloud, request) =>
+    readConfigurationRevision(cloud, request.environmentId),
+  // Settings resolves a folded profile to the item its account record reads, as authn does.
+  // A kind with no per-OS rows answers os null; readers match that as the all-OS row.
+  "environment.configuration.items": async (cloud, request) =>
+    normaliseConfigurationItemsResponse(
+      await readConfigurationItems(cloud, request.environmentId, [
+        MANAGED_PROFILE_IDENTITY_CAPABILITY,
+      ]),
+    ),
+  "environment.configuration.mcpServers.list": (cloud, request) =>
+    listConfigurationMcpServers(cloud, request.environmentId),
+  "environment.members.seats": (cloud, request) =>
+    readConfigurationSeats(cloud, request.environmentId),
+  "environment.plans.list": (cloud, request) =>
+    listConfigurationPlans(cloud, request.environmentId),
+  "environment.secrets.list": (cloud, request) =>
+    listSecrets(cloud, namedEnvironment(request.environmentId)),
+  "environment.secrets.versions": (cloud, request) =>
+    readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
+  "environment.secrets.rotation": (cloud, request) =>
+    readSecretRotation(cloud, namedEnvironment(request.environmentId), request),
+};
+
+const WRITE_CALLS: {
+  readonly [
+    Method in EnvironmentCloudWriteMethod
+  ]: EnvironmentCloudCall<Method>;
+} = {
+  "environment.configuration.items.put": putConfigurationItem,
+  "environment.configuration.items.delete": deleteConfigurationItem,
+  "environment.configuration.mcpServers.delete": (cloud, request) =>
+    deleteConfigurationMcpServer(cloud, request, null),
+  "environment.configuration.mcpServers.setEnabled": (cloud, request) =>
+    setConfigurationMcpServerEnabled(cloud, request, null),
+  "environment.configuration.policy.put": putConfigurationPolicy,
+  "environment.configuration.a2aScreeningPolicy.put": putA2aScreeningPolicy,
+  "environment.members.invite": inviteConfigurationMember,
+  "environment.members.setRole": setConfigurationMemberRole,
+  "environment.members.remove": removeConfigurationMember,
+  "environment.members.noticeSeen": (cloud, request) =>
+    recordConfigurationNoticeSeen(cloud, request.environmentId),
+  "environment.plans.unlink": (cloud, request) =>
+    unlinkConfigurationPlan(
+      cloud,
+      request.environmentId,
+      request.profileId,
+      request.expectedBindingVersion,
+    ),
+  "environment.secrets.create": (cloud, request) =>
+    createSecret(cloud, namedEnvironment(request.environmentId), request),
+  "environment.secrets.verify": (cloud, request) =>
+    verifySecret(cloud, namedEnvironment(request.environmentId), request),
+  "environment.secrets.replaceValue": async (cloud, request) => {
+    const answer = await replaceSecretValue(
+      cloud,
+      namedEnvironment(request.environmentId),
+      request,
+    );
+    // The host's contract has no arm for a removed key: it stays a refusal.
+    if (answer.outcome === "refused") {
+      throw new EnvironmentCloudError("invalid", answer.message);
+    }
+    return answer;
+  },
+  "environment.secrets.undo": (cloud, request) =>
+    undoSecretVersion(cloud, namedEnvironment(request.environmentId), request),
+  // The latest version may remove a secret's current version, as the host allows on @1.1.
+  "environment.secrets.destroy": (cloud, request) =>
+    destroySecretVersion(
+      cloud,
+      namedEnvironment(request.environmentId),
+      request,
+      true,
+    ),
+  "environment.secrets.consent": (cloud, request) =>
+    consentToSecret(cloud, namedEnvironment(request.environmentId), request),
+};
+
+/** The code a host gave the same failure, so a screen's existing handling reads it unchanged. */
+const HOST_CODE_OF: Readonly<Record<EnvironmentErrorKind, RpcErrorCode>> = {
+  unauthorized: "UNAUTHORIZED",
+  forbidden: "E_ROLE_FORBIDDEN",
+  invalid: "E_INVALID_ARGUMENT",
+  not_readable: "E_ENVIRONMENT_NOT_A_MEMBER",
+  refused: "RPC_ERROR",
+  unavailable: "RPC_ERROR",
+  no_response: "RPC_ERROR",
+};
+
+export function environmentCloudHostError(
+  method: string,
+  error: unknown,
+): unknown {
+  if (!(error instanceof EnvironmentCloudError)) return error;
+  const hostError = new HostRpcError({
+    code: HOST_CODE_OF[error.kind],
+    message: error.message,
+    requestId: "",
+    method,
+    fatalDetails: null,
+  });
+  if (error instanceof GithubToolsRefusal) hostError.cause = error;
+  return hostError;
+}
+
+/**
+ * Every request goes on the sign-in current when the operation began, so a
+ * multi-request operation never finishes on the next person's sign-in.
+ */
+export type EnvironmentCloudSend = <Method extends EnvironmentCloudMethod>(
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+) => Promise<EnvironmentCloudResponse<Method>>;
+
+/**
+ * A write authn answered in `environmentId`, handed to the computers a person
+ * launches on next, so a terminal or agent started there once the write
+ * settles has it. An answer that refuses the write is handed over too: it
+ * costs one read, and a refusal over someone else's change is worth one. It
+ * never fails: a host that cannot take it settles as today.
+ */
+export type EnvironmentHandOver = (environmentId: string) => Promise<void>;
+
+const CALLS: {
+  readonly [Method in EnvironmentCloudMethod]: EnvironmentCloudCall<Method>;
+} = { ...READ_CALLS, ...WRITE_CALLS };
+
+function isWriteMethod(
+  method: EnvironmentCloudMethod,
+): method is EnvironmentCloudWriteMethod {
+  return Object.hasOwn(WRITE_CALLS, method);
+}
+
+function environmentIdOf(request: object): string | null {
+  return "environmentId" in request && typeof request.environmentId === "string"
+    ? request.environmentId
+    : null;
+}
+
+/** A write is handed over (`handOver`) before it answers; a read never is. */
+export async function callEnvironmentCloud<
+  Method extends EnvironmentCloudMethod,
+>(
+  cloud: EnvironmentCloud,
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  handOver: EnvironmentHandOver,
+): Promise<EnvironmentCloudResponse<Method>> {
+  const call: EnvironmentCloudCall<Method> = CALLS[method];
+  let answer: EnvironmentCloudResponse<Method>;
+  try {
+    answer = await call(cloud, request);
+  } catch (error) {
+    throw environmentCloudHostError(method, error);
+  }
+  const environmentId = environmentIdOf(request);
+  if (isWriteMethod(method) && environmentId !== null)
+    await handOver(environmentId);
+  return answer;
+}

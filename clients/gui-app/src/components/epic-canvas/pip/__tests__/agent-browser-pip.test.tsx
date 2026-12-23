@@ -1,0 +1,123 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentBrowserPip } from "@/components/epic-canvas/pip/agent-browser-pip";
+import {
+  completePipConversion,
+  convertBrowserTabToPip,
+  getPipSnapshot,
+  pipStore,
+} from "@/lib/browser-view/pip/pip-store";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+
+const openTile = vi.hoisted(() => vi.fn());
+
+vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/providers/use-open-epic-handle")
+  >()),
+  useMaybeOpenEpicHandle: () => ({}),
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicChatRecords: () => [],
+}));
+
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => "host-canvas",
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => null,
+}));
+
+vi.mock(
+  "@/components/epic-canvas/renderers/browser-sessions-context",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/renderers/browser-sessions-context")
+    >()),
+    useBrowserSessionsContext: () => ({ items: [] }),
+  }),
+);
+
+vi.mock("@/lib/browser-view/pip/use-pip-epic-sessions", () => ({
+  useRemotePipSessions: () => [
+    sessionInfo({
+      sessionId: "session-remote",
+      hostId: "host-remote",
+      tabs: [
+        tabInfo({
+          tabId: "tab-remote",
+          url: "https://remote.test/page",
+          title: "Remote page",
+        }),
+      ],
+    }),
+  ],
+}));
+
+vi.mock("@/lib/browser-view/pip/pip-frame-capture", () => ({
+  usePipOwnedFrame: () => null,
+}));
+
+vi.mock("@/lib/browser-view/pip/pip-video-plane", () => ({
+  usePipSharedVideoStream: () => null,
+}));
+
+// The streamed page picture is not under test; only the window's own chrome is.
+vi.mock("@/components/epic-canvas/pip/pip-preview-surface", () => ({
+  PipPreviewSurface: () => null,
+}));
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile }),
+}));
+
+describe("<AgentBrowserPip /> for a tab on another host", () => {
+  afterEach(() => {
+    cleanup();
+    pipStore.setState({ snapshotByEpicId: {} });
+    openTile.mockReset();
+  });
+
+  it("draws a local icon, requests no site image, and still restores the tab", () => {
+    convertBrowserTabToPip({
+      epicId: "epic-1",
+      hostId: "host-remote",
+      sessionId: "session-remote",
+      tabId: "tab-remote",
+      origin: "manual",
+      onReady: () => undefined,
+      onError: () => undefined,
+    });
+    const pending = getPipSnapshot("epic-1").pendingTarget;
+    if (pending === null) throw new Error("expected a pending PiP target");
+    completePipConversion("epic-1", pending.selectionId);
+
+    render(
+      <AgentBrowserPip epicId="epic-1" viewTabId="view-tab-1" surfaceVisible />,
+    );
+
+    const pip = screen.getByTestId("agent-browser-pip");
+    expect(screen.getByText("Remote page")).toBeTruthy();
+    expect(pip.querySelector("img")).toBeNull();
+    expect(pip.querySelector(".lucide-earth")).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId("agent-browser-pip-open"));
+
+    const restoredNode: unknown = expect.objectContaining({
+      type: "browser-session",
+      hostId: "host-remote",
+      sessionId: "session-remote",
+      tabId: "tab-remote",
+    });
+    expect(openTile).toHaveBeenCalledWith(
+      expect.objectContaining({ node: restoredNode }),
+      "user",
+    );
+  });
+});

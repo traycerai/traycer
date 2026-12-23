@@ -1,0 +1,996 @@
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// An artifact card in a task chat is a row of a virtualized list, and its
+// comment surface can be raised over the task. What the reader has typed in a
+// comment draft lives only in that row, so the list must not unmount it and a
+// blocker that yields the raise must not take the draft with it. The pieces
+// are covered in jsdom; this drives the real card inside the real transcript
+// (`ChatMessages` over LegendList), where a row really unmounts when it
+// scrolls far away.
+//
+// Each page lives in a sandboxed frame; Playwright's frame locators read it.
+
+test.use({ viewport: { width: 900, height: 700 }, actionTimeout: 10_000 });
+
+const CARD_A = "Report A";
+const CARD_B = "Report B";
+const DISCARD_QUESTION = "Discard this comment draft?";
+
+interface ChatCardProbe {
+  readonly serve: (url: string) => Promise<{
+    readonly status: number;
+    readonly mediaType: string;
+    readonly base64: string;
+  }>;
+  readonly advanceHead: (artifactId: string) => void;
+  readonly holdBlocker: () => void;
+  readonly releaseBlocker: () => void;
+  readonly failNextCreate: () => void;
+}
+interface ProbeWindow extends Window {
+  __chatCardProbe?: ChatCardProbe;
+}
+
+interface FirstWheelWindow extends Window {
+  __firstWheel?: {
+    readonly hiddenAtWheel: boolean;
+    readonly tops: number[];
+    readonly shown: () => boolean;
+  };
+}
+
+/** The `window.confirm` questions the page asked; each is dismissed. */
+function recordConfirms(page: Page): string[] {
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  });
+  return asked;
+}
+
+async function serveArtifactFromPage(page: Page): Promise<void> {
+  await page.route(
+    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
+    async (route) => {
+      const served = await page.evaluate(
+        (url) => (window as ProbeWindow).__chatCardProbe?.serve(url),
+        route.request().url(),
+      );
+      if (served === undefined) {
+        await route.abort();
+        return;
+      }
+      await route.fulfill({
+        status: served.status,
+        contentType: served.mediaType,
+        body: Buffer.from(served.base64, "base64"),
+      });
+    },
+  );
+}
+
+async function callProbe(
+  page: Page,
+  call: "holdBlocker" | "releaseBlocker" | "failNextCreate",
+): Promise<void> {
+  await page.evaluate((name) => {
+    const probe = (window as ProbeWindow).__chatCardProbe;
+    if (probe === undefined) throw new Error("no chat-card probe");
+    probe[name]();
+  }, call);
+}
+
+async function advanceHead(page: Page, artifactId: string): Promise<void> {
+  await page.evaluate((id) => {
+    const probe = (window as ProbeWindow).__chatCardProbe;
+    if (probe === undefined) throw new Error("no chat-card probe");
+    probe.advanceHead(id);
+  }, artifactId);
+}
+
+function card(page: Page, title: string): Locator {
+  return page.getByRole("figure", { name: `Artifact: ${title}` });
+}
+
+function pageFrame(page: Page, title: string) {
+  return page.frameLocator(`iframe[title="${title}"]`);
+}
+
+function raisedCard(page: Page, title: string): Locator {
+  return page.getByRole("dialog", { name: title });
+}
+
+function draftBox(page: Page): Locator {
+  return page.locator('[data-slot="anchored-draft-popover"]');
+}
+
+function draftText(page: Page): Locator {
+  return draftBox(page).locator('[contenteditable="true"]');
+}
+
+function transcriptNode(): string {
+  return '[data-testid="chat-messages-scroll"]';
+}
+
+async function scrollTranscriptTo(page: Page, top: number): Promise<void> {
+  const scroller = page.locator(transcriptNode());
+  const rect = await scroller.boundingBox();
+  if (rect === null) throw new Error("no transcript scroller");
+  const offset = await scroller.evaluate((node) => node.scrollTop);
+  // Wheel over the gutter so the transcript sees reader intent and the
+  // artifact's sandboxed iframe does not receive the wheel.
+  await page.mouse.move(rect.x + 6, rect.y + rect.height / 2);
+  await page.mouse.wheel(0, top - offset);
+  await nextFrames(page, 4);
+}
+
+async function scrollTranscriptToEnd(page: Page): Promise<void> {
+  await page.evaluate((selector) => {
+    const node = document.querySelector(selector);
+    if (node === null) throw new Error("no transcript scroller");
+    node.scrollTop = node.scrollHeight;
+  }, transcriptNode());
+  await nextFrames(page, 4);
+}
+
+/** Scroll to the end in steps, as a reader does, so the list recycles rows. */
+async function scrollDownThrough(page: Page): Promise<void> {
+  for (let top = 600; top <= 20_000; top += 1_500) {
+    await scrollTranscriptTo(page, top);
+  }
+  await scrollTranscriptToEnd(page);
+}
+
+async function open(page: Page): Promise<void> {
+  await openAt(page, fixture("chat-artifact-card"));
+}
+
+async function openAt(page: Page, url: string): Promise<void> {
+  await serveArtifactFromPage(page);
+  await page.goto(url);
+  await expect(page.locator(transcriptNode())).toBeVisible();
+}
+
+/** Scroll the transcript up to the card, as a reader scrolling back would. */
+async function bringIntoView(page: Page, title: string): Promise<void> {
+  const row = card(page, title);
+  for (let top = 0; top <= 3000; top += 300) {
+    await scrollTranscriptTo(page, top);
+    if ((await row.count()) > 0) break;
+  }
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeVisible();
+  await expect(pageFrame(page, title).locator("#known")).toBeVisible();
+}
+
+/**
+ * Raise the card with its inline Expand button, which comes up on focus, and
+ * turn Comments on inside the raised card. An inline card has no Comments.
+ */
+async function raiseCard(page: Page, title: string): Promise<void> {
+  await expandCard(page, title);
+  const toggle = raisedCard(page, title).getByRole("button", {
+    name: "Comments",
+  });
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+}
+
+async function expandCard(page: Page, title: string): Promise<void> {
+  await card(page, title).getByRole("button", { name: "Expand" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(raisedCard(page, title)).toBeVisible();
+}
+
+async function elementCenter(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<{ x: number; y: number }> {
+  const frameBox = await page.locator(`iframe[title="${title}"]`).boundingBox();
+  if (frameBox === null) throw new Error("no layout box for the frame");
+  const inner = await pageFrame(page, title)
+    .locator(selector)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    });
+  return {
+    x: Math.round(frameBox.x + inner.x + inner.width / 2),
+    y: Math.round(frameBox.y + inner.y + inner.height / 2),
+  };
+}
+
+/** Pick an element of the raised card's page, which opens its comment draft. */
+async function pickElement(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<void> {
+  const center = await elementCenter(page, title, selector);
+  await page.mouse.move(center.x, center.y);
+  await expect(
+    page.locator("[data-canvas-selection-outline]:not(.ring-1)").first(),
+  ).toBeVisible();
+  await page.mouse.click(center.x, center.y);
+}
+
+/** Pick an element of the raised card's page and type into its draft. */
+async function openDraft(
+  page: Page,
+  title: string,
+  selector: string,
+  words: string,
+): Promise<void> {
+  await pickElement(page, title, selector);
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  await draftText(page).fill(words);
+  await expect(draftText(page)).toHaveText(words);
+}
+
+/** The raised card's draft box. */
+function draftIn(page: Page, title: string): Locator {
+  return raisedCard(page, title).locator(
+    '[data-slot="anchored-draft-popover"]',
+  );
+}
+
+async function closeCard(page: Page, title: string): Promise<void> {
+  const close = raisedCard(page, title).getByRole("button", {
+    name: "Close",
+    exact: true,
+  });
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(raisedCard(page, title)).toHaveCount(0);
+}
+
+/** `window.confirm` questions, answered as `accept` says at the time. */
+function answerConfirms(page: Page): { asked: string[]; accept: boolean } {
+  const state = { asked: [] as string[], accept: false };
+  page.on("dialog", (dialog) => {
+    state.asked.push(dialog.message());
+    void (state.accept ? dialog.accept() : dialog.dismiss());
+  });
+  return state;
+}
+
+/**
+ * Card A's draft is parked: a blocker lowered A while the draft held `words`
+ * (none when empty), and then went away.
+ */
+async function parkDraftInA(page: Page, words: string): Promise<void> {
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  if (words === "") {
+    await pickElement(page, CARD_A, "#known");
+    await expect(
+      page.getByRole("dialog", { name: "New comment" }),
+    ).toBeVisible();
+  } else {
+    await openDraft(page, CARD_A, "#known", words);
+  }
+  await callProbe(page, "holdBlocker");
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
+  await callProbe(page, "releaseBlocker");
+}
+
+/** The toggle's place when the card shows an older version: disabled, with why. */
+async function expectLatestVersionNotice(
+  page: Page,
+  title: string,
+): Promise<void> {
+  const toggle = raisedCard(page, title).getByRole("button", {
+    name: "Comments",
+  });
+  await expect(toggle).toBeDisabled();
+  await toggle.hover({ force: true });
+  await expect(page.getByRole("tooltip")).toContainText(
+    "Comments are on the latest version",
+  );
+}
+
+function marked(page: Page, mark: string): Locator {
+  return page.locator(`[data-fixture-mark="${mark}"]`);
+}
+
+async function mark(locator: Locator, name: string): Promise<void> {
+  await locator.evaluate((element, value) => {
+    element.setAttribute("data-fixture-mark", value);
+  }, name);
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("no layout box");
+  return { top: box.y, bottom: box.y + box.height, height: box.height };
+}
+
+/** Scroll the transcript until `edge` of the locator sits `offset` under its top. */
+async function scrollEdgeTo(
+  page: Page,
+  locator: Locator,
+  edge: "top" | "bottom",
+  offset: number,
+): Promise<void> {
+  const scroller = page.locator(transcriptNode());
+  const delta =
+    (await boxOf(locator))[edge] - (await boxOf(scroller)).top - offset;
+  await scroller.evaluate((node, by) => {
+    node.scrollTop += by;
+  }, delta);
+  await nextFrames(page, 4);
+}
+
+/** Card A's preview, its frame, and its controls with the row that sticks. */
+function previewA(page: Page) {
+  const preview = card(page, CARD_A);
+  const toolbar = preview.getByRole("toolbar", {
+    name: "HTML artifact controls",
+  });
+  return {
+    preview,
+    toolbar,
+    row: toolbar.locator("xpath=.."),
+    frame: page.locator(`iframe[title="${CARD_A}"]`),
+  };
+}
+
+async function expectTallFrame(page: Page, above: number): Promise<void> {
+  await expect
+    .poll(async () => (await boxOf(previewA(page).frame)).height)
+    .toBeGreaterThan(above);
+}
+
+async function openTallCard(page: Page): Promise<void> {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  await expectTallFrame(page, 1_700);
+}
+
+test("a reader's first wheel to the top while the chat opens keeps the transcript at the top", async ({
+  page,
+}) => {
+  // The wheel goes in a frame into the list's opening scroll: after the list
+  // has handled that scroll and while it still hides its rows. The frame
+  // callback is queued from a capture listener, so it runs ahead of any frame
+  // callback the list queues while it handles the scroll.
+  await page.addInitScript((selector) => {
+    if (window.top !== window) return;
+    const hidden = (node: Element): boolean => {
+      for (
+        let element = node.querySelector("[data-message-id]");
+        element instanceof HTMLElement && element !== node;
+        element = element.parentElement
+      ) {
+        if (element.style.opacity === "0") return true;
+      }
+      return false;
+    };
+    const onScroll = (event: Event): void => {
+      const node = event.target;
+      if (!(node instanceof HTMLElement) || !node.matches(selector)) return;
+      if (node.scrollTop <= 0 || !hidden(node)) return;
+      document.removeEventListener("scroll", onScroll, true);
+      requestAnimationFrame(() => wheel(node));
+    };
+    const wheel = (node: HTMLElement): void => {
+      const hiddenAtWheel = hidden(node);
+      // Chrome applies a passive wheel's scroll before it dispatches the
+      // event, and reports the scroll afterwards.
+      node.scrollTop = 0;
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -node.scrollHeight, bubbles: true }),
+      );
+      /** The transcript's offset: at the wheel, then once a frame. */
+      const tops: number[] = [];
+      const sample = (): void => {
+        tops.push(node.scrollTop);
+        requestAnimationFrame(sample);
+      };
+      sample();
+      (window as FirstWheelWindow).__firstWheel = {
+        hiddenAtWheel,
+        tops,
+        shown: () => !hidden(node),
+      };
+    };
+    document.addEventListener("scroll", onScroll, true);
+  }, transcriptNode());
+  await open(page);
+
+  await page.waitForFunction(
+    () => (window as FirstWheelWindow).__firstWheel !== undefined,
+    undefined,
+    { polling: "raf" },
+  );
+  expect(
+    await page.evaluate(
+      () => (window as FirstWheelWindow).__firstWheel?.hiddenAtWheel,
+    ),
+    "the wheel went in before the first paint finished",
+  ).toBe(true);
+  // The wheel finishes that paint where the reader is.
+  await page.waitForFunction(
+    () => (window as FirstWheelWindow).__firstWheel?.shown() === true,
+    undefined,
+    { polling: "raf" },
+  );
+  await expect(card(page, CARD_A)).toBeVisible();
+  await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+
+  const tops = await page.evaluate(
+    () => (window as FirstWheelWindow).__firstWheel?.tops ?? [],
+  );
+  expect(Math.max(...tops)).toBeLessThanOrEqual(1);
+});
+
+test("the blank part of the stuck row keeps the pointer off the page under it", async ({
+  page,
+}) => {
+  await openTallCard(page);
+  const { preview, toolbar, row } = previewA(page);
+  await scrollEdgeTo(page, preview, "top", -700);
+  const rowBox = await row.boundingBox();
+  const toolbarBox = await toolbar.boundingBox();
+  if (rowBox === null || toolbarBox === null) throw new Error("no layout box");
+  const x = rowBox.x + 8;
+  // The premise: this point of the row is beside the controls.
+  expect(toolbarBox.x).toBeGreaterThan(x);
+
+  const hitsRow = await row.evaluate(
+    (element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)),
+    { x, y: rowBox.y + rowBox.height / 2 },
+  );
+
+  expect(hitsRow).toBe(true);
+});
+
+async function collapsedInnerDisclosure(page: Page) {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall&nested`);
+  const triggerOf = (name: string) =>
+    page.getByRole("button").filter({ hasText: name }).first();
+  const outer = triggerOf("Nester");
+  for (let top = 0; top <= 3000; top += 300) {
+    await scrollTranscriptTo(page, top);
+    if ((await outer.count()) > 0) break;
+  }
+  // A mounted virtual row can still be settling after the wheel. Bring the
+  // header into view first, then wait for its actual click point to hold.
+  await outer.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      outer.evaluate(async (element) => {
+        const clickPoint = () => {
+          const rect = element.getBoundingClientRect();
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        };
+        const before = clickPoint();
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        const after = clickPoint();
+        return (
+          Math.abs(after.x - before.x) < 0.5 &&
+          Math.abs(after.y - before.y) < 0.5 &&
+          element.contains(document.elementFromPoint(after.x, after.y))
+        );
+      }),
+    )
+    .toBe(true);
+  await outer.click();
+  return { outer, inner: triggerOf("Inner") };
+}
+
+/**
+ * Card A two subagent cards deep, both opened: the outer card's header, the
+ * inner one's, and the preview under them.
+ */
+async function openNestedCard(page: Page) {
+  const { outer, inner } = await collapsedInnerDisclosure(page);
+  await inner.click();
+  await previewA(page).preview.scrollIntoViewIfNeeded();
+  await expectTallFrame(page, 1_700);
+  return {
+    outerHeader: outer.locator("xpath=.."),
+    innerHeader: inner.locator("xpath=.."),
+  };
+}
+
+test("a preview two subagent cards deep keeps its controls under both stuck headers", async ({
+  page,
+}) => {
+  const { outerHeader, innerHeader } = await openNestedCard(page);
+  const { preview, toolbar, row } = previewA(page);
+
+  await scrollEdgeTo(page, preview, "top", -700);
+
+  const scrollportTop = (await boxOf(page.locator(transcriptNode()))).top;
+  expect(Math.abs((await boxOf(outerHeader)).top - scrollportTop)).toBeLessThan(
+    1,
+  );
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await boxOf(innerHeader)).top - (await boxOf(outerHeader)).bottom,
+      ),
+    )
+    .toBeLessThan(1.5);
+  await expect
+    .poll(async () =>
+      Math.abs((await boxOf(row)).top - (await boxOf(innerHeader)).bottom),
+    )
+    .toBeLessThan(1.5);
+  await toolbar.getByRole("button", { name: "Expand" }).click({ trial: true });
+});
+
+test("opening the inner subagent keeps its clicked header in place", async ({
+  page,
+}) => {
+  const { inner } = await collapsedInnerDisclosure(page);
+  await inner.evaluate((element) => {
+    element.addEventListener(
+      "pointerdown",
+      () => {
+        element.setAttribute(
+          "data-pressed-at",
+          String(element.getBoundingClientRect().top),
+        );
+      },
+      { once: true },
+    );
+  });
+
+  await inner.click();
+  await expectTallFrame(page, 1_700);
+  await nextFrames(page, 8);
+
+  const pressedAt = await inner.getAttribute("data-pressed-at");
+  expect(pressedAt).not.toBeNull();
+  expect(
+    Math.abs((await boxOf(inner)).top - Number(pressedAt)),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("a resize after an unannounced scrollIntoView keeps the revealed header", async ({
+  page,
+}) => {
+  const { inner } = await collapsedInnerDisclosure(page);
+  const scroller = page.locator(transcriptNode());
+  // Opening Nester can leave the transcript partway to Inner. Start at the
+  // top so the browser has room to make a distinct, unannounced move.
+  await expect
+    .poll(async () => {
+      await scrollTranscriptTo(page, 0);
+      return scroller.evaluate((node) => node.scrollTop);
+    })
+    .toBe(0);
+  const revealed = await inner.evaluate((element, selector) => {
+    const node = element.closest(selector);
+    if (node === null) throw new Error("no transcript scroller");
+    element.scrollIntoView({ block: "center", behavior: "instant" });
+    return {
+      scrollTop: node.scrollTop,
+      headerTop: element.getBoundingClientRect().top,
+    };
+  }, transcriptNode());
+  expect(revealed.scrollTop).toBeGreaterThan(100);
+  await nextFrames(page, 4);
+
+  const heightBefore = await scroller.evaluate((node) => node.scrollHeight);
+  await inner.evaluate((element) => {
+    if (!element.parentElement) throw new Error("no disclosure header");
+    element.parentElement.style.paddingBottom = "180px";
+  });
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollHeight))
+    .toBeGreaterThan(heightBefore);
+  await nextFrames(page, 8);
+
+  expect(
+    Math.abs((await boxOf(inner)).top - revealed.headerTop),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("an unannounced offset stays put after the reader detaches", async ({
+  page,
+}) => {
+  await openNestedCard(page);
+  const { preview } = previewA(page);
+  await scrollEdgeTo(page, preview, "top", -700);
+  await nextFrames(page, 8);
+  const scroller = page.locator(transcriptNode());
+  await expect(scroller).toHaveAttribute("data-scroll-mode", "free-scrolling");
+  const target = await scroller.evaluate((node) => {
+    const next = node.scrollTop + 120;
+    node.scrollTop = next;
+    return next;
+  });
+  await nextFrames(page, 12);
+
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBe(target);
+  await expect(scroller).toHaveAttribute("data-scroll-mode", "free-scrolling");
+});
+
+for (const level of ["inner", "outer"] as const) {
+  test(`controls leaving a nested preview pass under the ${level} subagent header`, async ({
+    page,
+  }) => {
+    const headers = await openNestedCard(page);
+    const header =
+      level === "inner" ? headers.innerHeader : headers.outerHeader;
+    const { preview, toolbar, row } = previewA(page);
+    await scrollEdgeTo(page, preview, "top", -700);
+    const scrollportTop = (await boxOf(page.locator(transcriptNode()))).top;
+    const stuckBottom = (await boxOf(header)).bottom;
+
+    // The preview ends just under the header, so its row is partly behind it.
+    await scrollEdgeTo(
+      page,
+      preview,
+      "bottom",
+      stuckBottom - scrollportTop + 10,
+    );
+
+    const controls = await toolbar.boundingBox();
+    if (controls === null) throw new Error("no layout box");
+    const point = {
+      x: controls.x + controls.width / 2,
+      y: stuckBottom - 6,
+    };
+    // The premise: the header is still stuck, and the controls reach under it.
+    expect(Math.abs((await boxOf(header)).bottom - stuckBottom)).toBeLessThan(
+      1,
+    );
+    expect((await boxOf(row)).top).toBeLessThan(point.y);
+    expect((await boxOf(row)).bottom).toBeGreaterThan(point.y);
+
+    const hitsHeader = await header.evaluate(
+      (element, at) => element.contains(document.elementFromPoint(at.x, at.y)),
+      point,
+    );
+
+    expect(hitsHeader).toBe(true);
+  });
+}
+
+test("a page that grows as its preview leaves the transcript's top moves no scroll", async ({
+  page,
+}) => {
+  await openTallCard(page);
+  const { preview } = previewA(page);
+  const scroller = page.locator(transcriptNode());
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  const before = await scroller.evaluate((node) => node.scrollTop);
+
+  await pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate((body) => {
+      body.style.minHeight = "2400px";
+    });
+  await expectTallFrame(page, 2_300);
+  await nextFrames(page, 4);
+
+  const after = await scroller.evaluate((node) => node.scrollTop);
+  expect(Math.abs(after - before)).toBeLessThan(1);
+});
+
+// The phone layout has no Expand: it cannot raise a surface over the task.
+for (const viewport of [
+  { width: 900, height: 700, expandButtons: 1 },
+  { width: 390, height: 700, expandButtons: 0 },
+]) {
+  test(`an inline preview's controls stay at the transcript's top until the preview ends, ${String(viewport.width)}px wide`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+    await bringIntoView(page, CARD_A);
+    const preview = card(page, CARD_A);
+    const frame = page.locator(`iframe[title="${CARD_A}"]`);
+    const toolbar = preview.getByRole("toolbar", {
+      name: "HTML artifact controls",
+    });
+    // The toolbar's row, which is what sticks.
+    const row = toolbar.locator("xpath=..");
+    const scroller = page.locator(transcriptNode());
+    await expect
+      .poll(async () => (await boxOf(frame)).height)
+      .toBeGreaterThan(viewport.height * 2);
+
+    // Before any scrolling inside it, the row has its own room above the page
+    // and is on show with no pointer over the card.
+    await scrollEdgeTo(page, preview, "top", 40);
+    await expect(toolbar).toHaveCSS("opacity", "1");
+    await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(
+      viewport.expandButtons,
+    );
+    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+      (await boxOf(frame)).top,
+    );
+
+    // Far down the page the row holds the transcript's top, over the frame,
+    // and its control takes the pointer there. Open in panel is on the row at
+    // every width.
+    await scrollEdgeTo(page, preview, "top", -viewport.height);
+    const scrollportTop = (await boxOf(scroller)).top;
+    expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+    expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
+    await toolbar.getByRole("button", { name: "Open in panel" }).click({
+      trial: true,
+    });
+
+    // It leaves with the preview's end rather than staying over what follows.
+    await scrollEdgeTo(page, preview, "bottom", 10);
+    expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
+    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+      (await boxOf(preview)).bottom + 1,
+    );
+  });
+}
+
+test("a blocker that lowers a raised card keeps its draft, its row and the approval", async ({
+  page,
+}) => {
+  const confirms = recordConfirms(page);
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await expect(
+    card(page, CARD_A).getByRole("button", { name: "Comments" }),
+  ).toHaveCount(0);
+  await raiseCard(page, CARD_A);
+  await openDraft(page, CARD_A, "#known", "unsent words");
+  await mark(draftBox(page), "draft-a");
+  await mark(card(page, CARD_A), "row-a");
+
+  await callProbe(page, "holdBlocker");
+
+  // The raise yields; the draft waits where it was written, with its text.
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
+  await expect(marked(page, "draft-a")).toHaveCount(1);
+  await expect(
+    marked(page, "draft-a").locator('[contenteditable="true"]'),
+  ).toHaveText("unsent words");
+
+  // The approval is the reader's next press: it takes it, and no question
+  // about discarding the draft stands in its way.
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-approves", "1");
+  await nextFrames(page, 4);
+  expect(confirms).toEqual([]);
+
+  // Far from the card the list unmounts rows; this one it must keep.
+  await scrollDownThrough(page);
+  await expect(card(page, CARD_B)).toHaveCount(0);
+  await expect(marked(page, "row-a")).toHaveCount(1);
+  await expect(marked(page, "draft-a")).toHaveCount(1);
+  await scrollTranscriptTo(page, 0);
+  await expect(marked(page, "row-a")).toBeVisible();
+  await expect(marked(page, "draft-a")).toHaveCount(1);
+  await expect(
+    marked(page, "draft-a").locator('[contenteditable="true"]'),
+  ).toHaveText("unsent words");
+
+  await callProbe(page, "releaseBlocker");
+  await expandCard(page, CARD_A);
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  await expect(marked(page, "draft-a")).toHaveCount(1);
+  await expect(draftText(page)).toHaveText("unsent words");
+});
+
+test("a head that moves past the capture keeps the raised card and the draft", async ({
+  page,
+}) => {
+  recordConfirms(page);
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  await openDraft(page, CARD_A, "#known", "words in flight");
+  await mark(raisedCard(page, CARD_A), "raised-a");
+  await mark(draftBox(page), "draft-a");
+
+  await advanceHead(page, "report-a");
+
+  // The card now shows an older version of the artifact, and comments are on
+  // the latest one: the toggle gives way, the surface and the draft stay.
+  await expectLatestVersionNotice(page, CARD_A);
+  await expect(
+    raisedCard(page, CARD_A).and(marked(page, "raised-a")),
+  ).toBeVisible();
+  await expect(marked(page, "draft-a")).toHaveCount(1);
+  await expect(draftText(page)).toHaveText("words in flight");
+});
+
+test("Escape in the second card's draft asks about discarding it, and keeping it keeps its text", async ({
+  page,
+}) => {
+  const confirms = recordConfirms(page);
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await openDraft(page, CARD_B, "#known", "typed words");
+  // The first card is still mounted behind: two comment surfaces share the key.
+  await expect(card(page, CARD_A)).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => confirms.length).toBe(1);
+  expect(confirms[0]).toContain(DISCARD_QUESTION);
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  await expect(draftText(page)).toHaveText("typed words");
+});
+
+test("Escape in a draft opened while the Comments label is still fading out asks about discarding it", async ({
+  page,
+}) => {
+  const confirms = recordConfirms(page);
+  await open(page);
+  // Holds the pressed toggle's closed tooltip in its fade, so Escape is typed
+  // while it is still mounted.
+  await page.addStyleTag({
+    content:
+      '[data-slot="tooltip-content"][data-state="closed"] { animation-duration: 600s !important; }',
+  });
+  await bringIntoView(page, CARD_A);
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await openDraft(page, CARD_B, "#known", "typed words");
+  await expect(
+    page.locator('[data-slot="tooltip-content"][data-state="closed"]'),
+  ).toHaveCount(1);
+  await expect(draftText(page)).toBeFocused();
+
+  await page.keyboard.press("Escape");
+
+  await expect.poll(() => confirms.length).toBe(1);
+  expect(confirms[0]).toContain(DISCARD_QUESTION);
+  await expect(page.getByRole("dialog", { name: "New comment" })).toBeVisible();
+  await expect(draftText(page)).toHaveText("typed words");
+});
+
+// Its Comment presses are the spec's only pointer presses on a control laid
+// over the cross-origin page frame (every other control is driven by focus
+// and Enter), and a press that never reaches the button leaves nothing in a
+// screenshot to say where it went. A trace keeps the pointer events, their
+// targets and the draft box's position at each action. CI's runner records
+// none, and a describe cannot turn the `trace` option on (it would need a
+// worker of its own), so where the runner records none this case records one
+// itself and keeps it only when it fails.
+test.describe(() => {
+  // A context takes one recording at a time, and where the runner traces (a
+  // local run, or `--trace`) its own trace already covers the case.
+  const runnerTraces = (testInfo: TestInfo): boolean => {
+    const { trace } = testInfo.project.use;
+    const mode = typeof trace === "object" ? trace.mode : trace;
+    return mode !== undefined && mode !== "off";
+  };
+
+  test.beforeEach(async ({ context }, testInfo) => {
+    if (runnerTraces(testInfo)) return;
+    await context.tracing.start({ screenshots: true, snapshots: true });
+  });
+
+  test.afterEach(async ({ context }, testInfo) => {
+    if (runnerTraces(testInfo)) return;
+    const failed = testInfo.status !== testInfo.expectedStatus;
+    const path = testInfo.outputPath("trace.zip");
+    try {
+      await context.tracing.stop(failed ? { path } : {});
+    } catch (error) {
+      // Tracing that never started, or a context already closed: the case's
+      // own result stands, and the note says why no trace came with it.
+      testInfo.annotations.push({
+        type: "trace not kept",
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (failed) {
+      await testInfo.attach("trace", { path, contentType: "application/zip" });
+    }
+  });
+
+  test("a create that fails after the comment id was written keeps the draft, and posting again succeeds", async ({
+    page,
+  }) => {
+    recordConfirms(page);
+    await open(page);
+    await bringIntoView(page, CARD_A);
+    await raiseCard(page, CARD_A);
+    await openDraft(page, CARD_A, "#plain", "first try");
+    await callProbe(page, "failNextCreate");
+
+    const draft = page.getByRole("dialog", { name: "New comment" });
+    await draft.getByRole("button", { name: "Comment", exact: true }).click();
+
+    await expect(page.locator("body")).toHaveAttribute("data-edits", "1");
+    // The id insert moved the head past the card's capture: the card shows an
+    // older version, and the toggle gives way to the disabled notice.
+    await expectLatestVersionNotice(page, CARD_A);
+    await expect(draft.getByRole("alert")).toBeVisible();
+    await expect(page.locator("body")).toHaveAttribute("data-creates", "0");
+    await expect(draftText(page)).toHaveText("first try");
+
+    await draft.getByRole("button", { name: "Comment", exact: true }).click();
+
+    await expect(page.locator("body")).toHaveAttribute("data-creates", "1");
+    await expect(draft).toHaveCount(0);
+  });
+});
+
+test("starting a comment in another card asks before it replaces a parked draft, and declining keeps it", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await open(page);
+  await parkDraftInA(page, "unsent words");
+
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await pickElement(page, CARD_B, "#known");
+
+  await expect.poll(() => answers.asked.length).toBe(1);
+  expect(answers.asked[0]).toContain(DISCARD_QUESTION);
+  await expect(draftIn(page, CARD_B)).toHaveCount(0);
+  await closeCard(page, CARD_B);
+  await expandCard(page, CARD_A);
+  await expect(draftIn(page, CARD_A)).toHaveCount(1);
+  await expect(draftText(page)).toHaveText("unsent words");
+});
+
+test("accepting the question replaces the parked draft with the new one", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  answers.accept = true;
+  await open(page);
+  await parkDraftInA(page, "unsent words");
+
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await pickElement(page, CARD_B, "#known");
+
+  await expect.poll(() => answers.asked.length).toBe(1);
+  expect(answers.asked[0]).toContain(DISCARD_QUESTION);
+  await expect(draftIn(page, CARD_B)).toHaveCount(1);
+  // The draft takes focus when its editor mounts; Close's Enter must not race it.
+  await expect(draftText(page)).toBeFocused();
+  await closeCard(page, CARD_B);
+  await expandCard(page, CARD_A);
+  await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});
+
+test("an empty parked draft is replaced without a question", async ({
+  page,
+}) => {
+  const answers = answerConfirms(page);
+  await open(page);
+  await parkDraftInA(page, "");
+
+  await bringIntoView(page, CARD_B);
+  await raiseCard(page, CARD_B);
+  await pickElement(page, CARD_B, "#known");
+
+  await expect(draftIn(page, CARD_B)).toHaveCount(1);
+  // The draft takes focus when its editor mounts; Close's Enter must not race it.
+  await expect(draftText(page)).toBeFocused();
+  expect(answers.asked).toEqual([]);
+  await closeCard(page, CARD_B);
+  await expandCard(page, CARD_A);
+  await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});

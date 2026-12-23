@@ -1,0 +1,303 @@
+import { useEffect, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { LazyMotion, domAnimation } from "motion/react";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
+import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { SettingsSurface } from "@/components/settings/settings-surface";
+import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import {
+  SETTINGS_SECTIONS,
+  type SettingsSectionId,
+} from "@/lib/settings-sections";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type {
+  SystemModalActive,
+  SystemTabModalApi,
+} from "@/stores/tabs/use-system-tab-modal";
+import {
+  computerWorktreeEntryAt16,
+  computerWorktreePageAt17,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { listingQueryKeyFor } from "@/components/settings/panels/worktrees-listing-query";
+import "@/lib/theme-applier";
+import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
+
+/**
+ * Settings and History as the modal draws them, with the real
+ * `SystemTabModalSurface` and the real body over a mock host, and the phone's
+ * Settings page, the real `SettingsSurface` in a memory router.
+ *
+ * Query parameters: `kind=settings|history` (default settings),
+ * `section=<SettingsSectionId>`, `theme=dark|light` (default dark), and
+ * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
+ * appears once the surface has mounted.
+ */
+declare global {
+  interface Window {
+    __settingsModalOnly?: { readonly ready: true };
+  }
+}
+
+interface Variant {
+  readonly phone: boolean;
+  readonly path: string;
+  readonly active: SystemModalActive;
+  readonly theme: "dark" | "light";
+}
+
+function readSection(value: string | null): SettingsSectionId | null {
+  return (
+    SETTINGS_SECTIONS.find((candidate) => candidate.id === value)?.id ?? null
+  );
+}
+
+function readVariant(): Variant {
+  const params = new URLSearchParams(window.location.search);
+  return {
+    phone: params.get("phone") === "1",
+    path: params.get("path") ?? "/settings",
+    active: {
+      kind: params.get("kind") === "history" ? "history" : "settings",
+      section: readSection(params.get("section")),
+    },
+    theme: params.get("theme") === "light" ? "light" : "dark",
+  };
+}
+
+const VARIANT = readVariant();
+useSettingsStore.setState({ theme: VARIANT.theme });
+
+const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
+  hostId: "fixture-host-studio",
+  websocketUrl: "ws://127.0.0.1:9/studio",
+  version: "2.0.0",
+  pid: 1,
+  systemHostName: "mac-studio.local",
+  displayName: "Mac Studio",
+  availability: "available",
+};
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: FIXTURE_LOCAL_HOST,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
+const queryClient = createPageQueryClient();
+
+queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
+  pages: [
+    computerWorktreePageAt17([computerWorktreeEntryAt16("studio", "feature")]),
+  ],
+  pageParams: [null],
+});
+
+const cursor = providerState("cursor", ["global"]);
+const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
+  providers:
+    VARIANT.active.section === "providers"
+      ? [
+          {
+            ...cursor,
+            apiKey: { supported: true, configured: true, source: "stored" },
+            nativeCapabilities: {
+              ...cursor.nativeCapabilities,
+              supportedTabs: [
+                "usage",
+                "general",
+                "env",
+                "mcp",
+                "plugins",
+                "skills",
+              ],
+            },
+          },
+        ]
+      : [],
+  native: null,
+});
+
+// The fixture has no live handshake. Supply the computer's catalog so the
+// Providers panel can read the same answer before the host reports ready.
+if (VARIANT.active.section === "providers") {
+  recordNegotiatedHostManifest(
+    FIXTURE_LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
+      native: null,
+    }),
+    FIXTURE_PROVIDERS,
+  );
+}
+
+let requestCounter = 0;
+
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `settings-modal-only-${String(++requestCounter)}`,
+    handlers: {
+      "host.status": () => ({
+        ready: true,
+        hostVersion: "2.0.0",
+        protocolVersion: { major: 1, minor: 2 },
+        busy: false,
+        busySessionCount: 0,
+        updateProgress: null,
+        busyBreakdown: null,
+        updateOperation: null,
+        updateTransaction: null,
+        storeFormats: null,
+        install: null,
+        processMemory: null,
+        crossHostMessaging: null,
+        sessions: null,
+        updatesExternallyManaged: null,
+        previousExit: null,
+        recordsHub: false,
+      }),
+      "host.notifications.indicatorState": () => ({
+        epics: {},
+        chats: {},
+        complete: true,
+        copyDelta: null,
+      }),
+      "epic.getTaskContexts": () => ({ tasks: {} }),
+      "providers.list": () => FIXTURE_PROVIDERS,
+    },
+  });
+
+/**
+ * The bridge the modal body reaches through for a section change; the fixture
+ * shows one section for its life, so nothing moves.
+ */
+const MODAL_API: SystemTabModalApi = {
+  active: VARIANT.active,
+  openSettings: () => undefined,
+  openHistory: () => undefined,
+  close: () => undefined,
+  setSection: () => undefined,
+  isOverlayActive: (kind) => kind === VARIANT.active.kind,
+};
+setSystemTabModalApi(MODAL_API);
+
+export function Providers(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={<div data-fixture-runtime-fallback />}
+        >
+          <LazyMotion features={domAnimation}>
+            <TooltipProvider>{props.children}</TooltipProvider>
+          </LazyMotion>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  );
+}
+
+export function Ready(props: { readonly children: ReactNode }): ReactNode {
+  useEffect(() => {
+    window.__settingsModalOnly = { ready: true };
+    return () => {
+      window.__settingsModalOnly = undefined;
+    };
+  }, []);
+  return props.children;
+}
+
+export function Fixture(): ReactNode {
+  const promote = useSystemModalPromotion(VARIANT.active);
+  if (VARIANT.phone) {
+    return (
+      <div className="flex h-safe-dvh bg-background text-foreground">
+        <Ready>
+          <SettingsSurface lastPath={null} />
+        </Ready>
+      </div>
+    );
+  }
+  return (
+    <DialogPrimitive.Root open>
+      <Ready>
+        <SystemTabModalSurface
+          active={VARIANT.active}
+          editingTheme={false}
+          onPromote={promote}
+          onClose={() => undefined}
+        />
+      </Ready>
+    </DialogPrimitive.Root>
+  );
+}
+
+function buildRouter() {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <Providers>
+        <Fixture />
+      </Providers>
+    ),
+  });
+  const anyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "$",
+    component: () => null,
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, anyRoute]),
+    history: createMemoryHistory({
+      initialEntries: [VARIANT.phone ? VARIANT.path : "/"],
+    }),
+  });
+}
+
+const container = document.getElementById("root");
+if (container === null) throw new Error("no root element");
+createRoot(container).render(<RouterProvider router={buildRouter()} />);

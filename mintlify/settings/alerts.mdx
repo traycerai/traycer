@@ -1,0 +1,54 @@
+---
+title: "Alerts"
+description: "Choose which kinds of notification interrupt you on this computer or phone, pick a chime for each, and open your OS notification settings."
+---
+
+**Alerts** decides what interrupts you on this computer or phone. It sits in the **Application** group of [Settings](/settings), so it applies to notifications from every host, and each computer and phone keeps its own choices.
+
+Every notification still appears in the notification center, unread until you read it, whatever you choose here. A kind that is switched off adds no dot or count to the bell on this computer or phone, except from a host on an older version of Traycer. For what notifications are and where they appear, see [Notifications](/concepts/notifications).
+
+## Notifications
+
+One row for each kind of notification:
+
+| Kind | Covers |
+| --- | --- |
+| **Needs action** | Approvals, interviews, and task invitations. |
+| **Failure** | Errored turns, stalls, crashes, and rate limits. |
+| **Done** | Completed or intentionally stopped turns. |
+| **Info** | Comment mentions and replies. Other updates, such as role and access changes, only appear in the notification center. |
+
+### Notify
+
+On a computer, the **Notify** switch chooses whether that kind interrupts you there: a message inside the app while a Traycer window has focus, and a system notification while none does. **Needs action**, **Failure** and **Done** are on to begin with; **Info** is off.
+
+Turning a kind off affects this computer only. Your phone and other computers keep their own switches.
+
+### Push
+
+In the mobile app the switch is **Push**: whether that kind reaches this phone as a push notification. Turning one off also stops its message inside the app while the app is open. All four are on to begin with. Turning one off affects this phone only; other phones and the desktop app are unaffected.
+
+The switches move only while push notifications are on; see [System](#system).
+
+### Chime
+
+**Chime** picks the sound for that kind. Choosing a sound plays it, so you can try each one. A kind plays its chime while a Traycer window has focus, and only while its **Notify** or **Push** switch is on.
+
+| Kind | Default sound |
+| --- | --- |
+| **Needs action** | Orbit |
+| **Failure** | Rift |
+| **Done** | Prism |
+| **Info** | Ember |
+
+The sounds are Classic, Prism, Ripple, Ember, Orbit, Rift, Coin, Bloop, Cuckoo, Ta-da and Beacon. Choose **None** to keep that kind silent.
+
+## System
+
+**OS notifications** (desktop app): banners and badges are set in your operating system. Click **Open Settings** to open your OS notification settings for Traycer.
+
+**Push notifications** (mobile app) shows whether this phone can receive notifications:
+
+- If you haven't been asked yet, tap **Enable**.
+- If they are turned off for Traycer, tap **Open Settings** to turn them back on in the phone's Settings app. The phone only asks once, so this is the way back after you declined.
+- When they are on, the row reads **On**.

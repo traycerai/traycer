@@ -1,0 +1,537 @@
+/**
+ * Projected slices owned by `OpenEpicStore` and produced by
+ * `epic-projector.ts` from the per-Epic Y.Doc.
+ *
+ * Identity contract:
+ *   - Every entry under a `byId` table only changes its `===` reference
+ *     when one of its projected fields changes. Rewriting an unrelated
+ *     entry leaves siblings untouched, so `useEpicStore(s => s.x.byId[id])`
+ *     skips the render when nothing changed for that id.
+ *   - `allIds` / `idsByChatId` / `childrenByParent[parent]` arrays only
+ *     change reference when set membership or order changes. Title /
+ *     status / content edits that don't move a node leave the array
+ *     reference identical.
+ *
+ * The projector is the only writer into these slices. Components MUST
+ * NOT reach into the Y.Doc directly except through
+ * `OpenEpicState.getArtifactFragment(id)` - the editor escape hatch.
+ */
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  ChatRunSettings,
+  GuiHarnessId,
+} from "@traycer/protocol/persistence/epic/schemas";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  ChatKind,
+  ChatOldHistory,
+  ChatRecordRemovalReason,
+  ChatRecordSummary,
+  ChatRecordSummaryV112,
+  ChatRecordWatermark,
+  ExternalThreadOrigin,
+} from "@traycer/protocol/host/epic/chat-records";
+
+import type {
+  ArtifactHead,
+  ArtifactObjectRef,
+} from "@traycer/protocol/persistence/epic/artifacts";
+
+export type EpicTreeNodeType = "chat" | EpicArtifactKind;
+
+export interface ArtifactProjection {
+  readonly layout?: "folder" | "file";
+  readonly relativePath?: string;
+  readonly head?: ArtifactHead;
+  readonly object?: ArtifactObjectRef;
+  readonly id: string;
+  readonly kind: EpicArtifactKind;
+  readonly title: string;
+  /**
+   * On-disk folder name for this artifact's `index.md` (its own directory
+   * under `epics/<epicId>/artifacts/...`, distinct from `title`, which the
+   * user can rename freely afterward). Empty string for a legacy/malformed
+   * entry that predates the field. Root-to-leaf folder names walked via
+   * `parentId` reconstruct an artifact-shaped path for a relative markdown
+   * link authored inside this artifact - see `artifact-folder-chain.ts`.
+   */
+  readonly folderName: string;
+  readonly parentId: string | null;
+  readonly artifactRoomId: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  /** Status numeric code (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
+  readonly status: number | null;
+  /**
+   * True for artifacts the user created by hand (host `epic.createArtifact`
+   * RPC or a file authored directly on disk), false for agent-created ones.
+   * Gates hand-authoring affordances like the doc-title → artifact-title
+   * follow in the collab editor.
+   */
+  readonly createdManually: boolean;
+}
+
+export interface ArtifactsSlice {
+  readonly byId: Readonly<Record<string, ArtifactProjection>>;
+  readonly allIds: readonly string[];
+}
+
+/**
+ * A deleted-artifact tombstone, projected from `epic.deletedArtifacts`. The
+ * host writes one of these when an artifact is removed; it retains the kind,
+ * title, and (for ticket/story) last status so the chat's `artifact_operation`
+ * delete card can render a strikethrough label + deletion info after the live
+ * artifact entry is gone. `deletedAt` is the ISO timestamp the host stamped.
+ */
+export interface DeletedArtifactProjection {
+  readonly id: string;
+  readonly kind: EpicArtifactKind;
+  readonly title: string;
+  readonly deletedAt: string;
+  readonly createdAt?: number;
+  readonly parentId?: string | null;
+  /** Last known status (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
+  readonly status: number | null;
+}
+
+export interface DeletedArtifactsSlice {
+  readonly byId: Readonly<Record<string, DeletedArtifactProjection>>;
+  readonly allIds: readonly string[];
+}
+
+export interface ChatProjection {
+  readonly id: string;
+  readonly title: string;
+  /**
+   * The operational parent: a thread's bot, every other chat's stored parent
+   * (see `chatProjectionFromRecord`).
+   */
+  readonly parentId: string | null;
+  /**
+   * The current parent thread in the Bots list. Absent or null directly under a bot.
+   */
+  readonly originThreadId?: string | null | undefined;
+  /**
+   * Bot facts the chat-record summary carries. Absent on a row whose plane
+   * predates them, which reads as "not a thread, no chosen look, no stated
+   * kind".
+   */
+  readonly appearance?: ChatAppearance | undefined;
+  readonly threadOf?: string | undefined;
+  readonly external?: ExternalThreadOrigin | null | undefined;
+  readonly anchorMessageId?: string | undefined;
+  readonly anchorAt?: number | undefined;
+  readonly chatKind?: ChatKind | undefined;
+  /**
+   * Where a conversation from before bots in tasks ends, as the chat's host
+   * recorded it (`chatOldHistorySchema`). Absent when the host stated nothing.
+   */
+  readonly oldHistory?: ChatOldHistory | undefined;
+  /**
+   * What the bot is for, as its host stores it (trimmed). Absent when it has
+   * none, and on a row from a host that predates descriptions.
+   */
+  readonly description?: string | undefined;
+  /**
+   * When the chat's host first accepted a message into it; `null` when it
+   * never has. Absent when no time is stated, which reads as written.
+   */
+  readonly firstMessageAt?: number | null | undefined;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly userId: string | null;
+  /**
+   * Whether this is the signed-in viewer's own chat, as decided ONCE by
+   * `isChatVisibleToUser` when the projection was built. Client-only: no plane
+   * ships it.
+   *
+   * Not `userId === viewer`. A team host keys its task chats by its
+   * environment id, so an admitted member's own chat carries a `userId` that is
+   * not theirs; the serving host says so with `origin: "own"` on the record
+   * row, and this field is where that fact survives into the slice. Every site
+   * that asks "is this the viewer's chat" reads this, never `userId`. A doc
+   * entry has no `origin` and answers by owner equality; a pending stand-in is
+   * the viewer's by construction.
+   */
+  readonly ownedByViewer: boolean;
+  /**
+   * Host hosting this chat. `null` for legacy chats that predate the
+   * field and for the optimistic overlay (where the active host is the
+   * implied host). Real projections carry the persisted `Chat.hostId`.
+   */
+  readonly hostId: string | null;
+  readonly isTitleEditedByUser: boolean;
+  /**
+   * Whether the epic doc is this chat's authoritative HOME, and the gate every
+   * registry-plane mutation consults.
+   *
+   * `null` is "the plane that delivered this row did not say", and it is
+   * REACHABLE rather than defensive: `host.chatRecords.subscribe` carries the
+   * BASE row, which has no `docResident`, and the host deliberately announces
+   * doc-homed chats on it - `ChatRegistryService.acquire` calls
+   * `hydrateLegacyDocSecondary(legacyDocChats, true)` so a chat-list stream
+   * that won the first acquire with no Y.Doc learns its baseline grew. So a
+   * delta-delivered row genuinely can be either.
+   *
+   * `true` and `null` are both NOT-registry-addressable for write routing.
+   * `renameChat` / `reparentChat` / `setChatArchived` / `deleteChat` reach a
+   * writer that cannot address a record the store does not hold, so a guess in
+   * the `false` direction fails host-side on the WRITE - long after the row
+   * rendered fine. The `@1.1` poll states the home for every row and settles it
+   * within one refresh, and a create invalidates that query immediately, so the
+   * unknown window is one round trip rather than a poll interval.
+   */
+  readonly docResident: boolean | null;
+  /** Persisted run settings (harness/model/permission). `null` until set. */
+  readonly settings: ChatRunSettings | null;
+  /**
+   * The harness the chat's host lists it on: the record row's
+   * `runSettingsSummary`, or a document entry's settings harness. Not
+   * `settings.harnessId`, which only a document entry carries.
+   *
+   * As fresh as the row that carried it. A foreign row repeats what the
+   * owning host last published, so it stays stale while that host is offline;
+   * a document entry is frozen. Absent when the row names no harness or one
+   * this build does not know, and on a pending creation.
+   */
+  readonly listedHarnessId?: GuiHarnessId | undefined;
+  /**
+   * The raw harness id from the record row, or the harness expected on a
+   * pending creation. A thread can inherit its bot's harness even when this
+   * build does not recognize the id. Document-only chats have no summary.
+   */
+  readonly runSettingsSummary?: string | undefined;
+  /**
+   * Host-backed archive flag (`epic.setChatArchived`). `null` = active. The
+   * sidebar applies the selected archive visibility to this timestamp. Records
+   * written before the field existed project as `null`, so pre-archive chats
+   * read as active.
+   */
+  readonly archivedAt: number | null;
+  /**
+   * Whether the host serving this row is still converting it from a terminal
+   * agent into a chat. A pending chat renders under its title and cannot be
+   * opened, and nothing starts a session on it; the host's next row for the
+   * same id says `false`, and the chat becomes openable in place.
+   *
+   * Only the host record plane can say `true`. A doc entry, a cloud row and a
+   * pending creation stand-in are never pending.
+   */
+  readonly pendingMove: boolean;
+}
+
+export interface ChatsSlice {
+  readonly byId: Readonly<Record<string, ChatProjection>>;
+  readonly allIds: readonly string[];
+}
+
+/** Retained evidence of a write whose acceptance time could not be stated. */
+export const FIRST_MESSAGE_WITHOUT_TIME = -2;
+
+/**
+ * One chat record as the CLIENT holds it: the wire row plus the home the plane
+ * that delivered it stated.
+ *
+ * A client type rather than a wire one, because the two delivery planes state
+ * different amounts. `epic.listChatRecords` answers with
+ * `ChatRecordSummaryV17`, whose `docResident` is authoritative for every row it
+ * carries. `host.chatRecords.subscribe` answers with the BASE row and says
+ * nothing about the home. Widening the field here is what lets one held row
+ * type serve both without either plane having to fabricate the other's fact -
+ * see {@link ChatProjection.docResident}.
+ */
+export interface HeldChatRecordRow
+  extends
+    ChatRecordSummary,
+    Pick<
+      ChatRecordSummaryV112,
+      | "appearance"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "chatKind"
+      | "oldHistory"
+      | "external"
+      | "description"
+    > {
+  /** The latest archive confirmation on the owner's revision clock. */
+  readonly remoteArchive?:
+    | {
+        readonly revision: number;
+        readonly archived: boolean;
+        readonly pending: boolean;
+      }
+    | undefined;
+  /** Acceptance time, untimed writing, confirmed empty (null), or unknown. */
+  readonly firstMessageAt?: number | null | undefined;
+  readonly docResident: boolean | null;
+  /** See {@link ChatProjection.pendingMove}. */
+  readonly pendingMove: boolean;
+  /**
+   * The transfer watermark of the copy this row describes. A row is never
+   * held without one: a list answer that states none is recorded nothing.
+   */
+  readonly ownerEpoch: ChatRecordWatermark;
+}
+
+/**
+ * The chats the record plane retracted while a session was open, by chat id,
+ * then by the host that served it, and then by owner, and why. A tab binds a
+ * chat on one host and matches its owner when known, so another owner's
+ * same-ID retraction on that host cannot reach it, while a chat removed from
+ * one host can live on on another.
+ */
+export type ChatRetractions = Readonly<
+  Record<
+    string,
+    Readonly<Record<string, Readonly<Record<string, ChatRecordRemovalReason>>>>
+  >
+>;
+
+/**
+ * Comment threads as the records lane serves them, grouped by artifact.
+ *
+ * The element type is `CommentThreadWire` - the SAME shape
+ * `epic.listCommentThreads` returns - and that is a contract, not a
+ * convenience: `epicCommentThreadRecordSchema` extends
+ * `commentThreadWireSchema` verbatim precisely so the cold read and the push
+ * cannot disagree about what a thread is. Consumers therefore need no second
+ * shape, and the list RPC stays usable as the cold-read path beside this.
+ *
+ * `artifactId` and `revision` ride the WIRE row and are deliberately absent
+ * here: the artifact id is the grouping key, and a revision is sync bookkeeping
+ * that nothing rendering may read.
+ *
+ * ## Absence is not emptiness
+ *
+ * An artifact with no entry has had nothing SAID about it on this lane, which
+ * is different from an artifact the lane has told us has zero threads. A
+ * consumer that renders "no comments" off a missing key asserts something no
+ * frame said - the same rule the freshness model applies one level up - so the
+ * empty array is written explicitly whenever the lane reports a thread set, and
+ * a surface that needs the distinction must read the plane's freshness rather
+ * than the shape of this map.
+ */
+export interface CommentThreadsSlice {
+  readonly byArtifactId: Readonly<Record<string, readonly CommentThreadWire[]>>;
+}
+
+export interface TreeNode {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly title: string;
+  readonly type: EpicTreeNodeType;
+  readonly status: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface TreeSlice {
+  readonly rootIds: readonly string[];
+  readonly childrenByParent: Readonly<Record<string, readonly string[]>>;
+  readonly nodeById: Readonly<Record<string, TreeNode>>;
+}
+
+export interface EpicHeader {
+  readonly title: string;
+  readonly updatedAt: number;
+}
+
+/**
+ * Whether an artifact's BODY is being served. Mirrored from the host's
+ * artifact-room manager on `epic.subscribe@1.0`, and from `artifact.subscribe`'s
+ * ready/unavailable pair on the lane arm. An artifact not present in this record
+ * is implicitly `unavailable`.
+ */
+export type EpicArtifactRoomAvailability = "ready" | "unavailable" | "retrying";
+
+/**
+ * Availability keyed by ARTIFACT id, on both arms.
+ *
+ * It used to be keyed by artifact-ROOM id, which is the `@1` wire's own
+ * addressing and nothing else's: a room hosts MANY artifact bodies (one
+ * `artifactBodyFragmentName(artifactId)` fragment each), and `artifact.subscribe`
+ * has no rooms at all - it addresses a body by artifact id under an authority
+ * epoch. Publishing the wire's key forced every consumer to hold the
+ * artifact→room mapping just to ask whether a body was renderable, and gave the
+ * lane arm nothing to publish.
+ *
+ * The fan-out happens at PUBLISH, not at decode, and that placement is
+ * load-bearing: a `@1` room reports `ready` INDEPENDENTLY of any snapshot (the
+ * state `LeaseGrant`'s `"awaiting-seed"` arm exists for), so a room frame can
+ * legitimately arrive before the snapshot that says which artifacts live in it.
+ * Translating at the adapter would find no artifacts and drop the frame, and
+ * nothing re-delivers it - the host emits availability on transition, not on
+ * demand. Keeping the room-keyed value internally and deriving this map on every
+ * publish means such a frame is simply retained until the mapping exists.
+ */
+export interface ArtifactRoomsSlice {
+  readonly readOnlyByArtifactId?: Readonly<Record<string, true>>;
+  readonly stateByArtifactId: Readonly<
+    Record<string, EpicArtifactRoomAvailability>
+  >;
+  /**
+   * Artifacts whose `ready` body the host is still reconciling with the cloud
+   * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). A pool can state it
+   * before the first body; otherwise it belongs to a `ready` body. The entry
+   * is dropped when the body leaves `ready`.
+   * Other hosts drop it on a seed; the pool retains it until the sync state
+   * following that seed, so an older replacement cannot clear a pending gate.
+   *
+   * Beside availability, never a fourth member of it, and the difference is
+   * the whole feature: a syncing body is served and editable, so the tile
+   * keeps its editor mounted and shows a non-blocking affordance over it. An
+   * absent key means "nothing to show" - synced, or a host or arm that does
+   * not report it - and must never be read as a claim that the body is synced.
+   */
+  readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
+  /** Identity of the body last established by an artifact lane. */
+  readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** A terminal subscription that a mounted handoff can reopen once. */
+  readonly heldRetryByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** The body's last lane refused, and no new attachment is pending. */
+  readonly terminalRefusalByArtifactId?: Readonly<
+    Partial<Record<string, true>>
+  >;
+  /** Worker attachment that supplied the current named body. */
+  readonly attachmentByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** Identifies the seed installed on a named body lane within this handle. */
+  readonly bodyGenerationByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
+  /** Reopen count for body streams that have reconnected. */
+  readonly reconnectsByArtifactId?: Readonly<Record<string, number>>;
+  /**
+   * The chain position the current named body's seed derives from, raised by
+   * a refresh on the same document, attachment and seed generation. Absent
+   * when the server stated none.
+   */
+  readonly bodyPublishedSeqByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
+  /** The document stream's minor when it served the current named body's seed. */
+  readonly bodyServedMinorByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
+  /**
+   * Artifacts this session has seen on the revision chain: a server stated a
+   * position or a receipt for the body, or moved it off its room. A body never
+   * goes back, so an entry outlives the seed, the attachment and any reset.
+   */
+  readonly onChainByArtifactId?: Readonly<Record<string, true>>;
+  /** Demanded artifact bodies whose attachment has not proved live. */
+  readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
+}
+
+export function hasUnprovenArtifactBody(
+  rooms: ArtifactRoomsSlice,
+  isReconnecting: (artifactId: string) => boolean,
+): boolean {
+  return (
+    Object.keys(rooms.reconnectingByArtifactId ?? {}).length > 0 ||
+    Object.keys(rooms.docGuidByArtifactId ?? {}).some(isReconnecting)
+  );
+}
+
+/** One atomic projection of the task's records. */
+export interface EpicProjectedSlices {
+  readonly epic: EpicHeader;
+  readonly artifacts: ArtifactsSlice;
+  readonly deletedArtifacts: DeletedArtifactsSlice;
+  readonly chats: ChatsSlice;
+  readonly tree: TreeSlice;
+}
+
+export const EMPTY_ARRAY: readonly string[] = Object.freeze([]);
+
+export const EMPTY_ARTIFACT_ROOMS_SLICE: ArtifactRoomsSlice = Object.freeze({
+  stateByArtifactId: Object.freeze(
+    {} as Record<string, EpicArtifactRoomAvailability>,
+  ),
+  bodySyncingByArtifactId: Object.freeze({} as Record<string, true>),
+});
+
+/**
+ * Starting value for the per-artifact-room host-dirty mirror. Empty means
+ * "nothing known to be dirty", which is also the correct RESET value on every
+ * re-subscribe: the host tracks what it has emitted per subscription, so a
+ * fresh subscription re-emits `artifactRoomDirty` for whatever is still dirty
+ * and never re-states what is clean.
+ */
+export const EMPTY_ARTIFACT_ROOM_DIRTY: Readonly<Record<string, boolean>> =
+  Object.freeze({} as Record<string, boolean>);
+
+/**
+ * The empty chat table, shared by the doc slice, the record slice and the union
+ * so "nothing here" is one reference everywhere - a fresh empty object per
+ * source would make every downstream `Object.is` check see a change.
+ */
+export const EMPTY_CHATS_SLICE: ChatsSlice = Object.freeze({
+  byId: Object.freeze({} as Record<string, ChatProjection>),
+  allIds: EMPTY_ARRAY,
+});
+
+/**
+ * The rows the record slices show that are not records: what a swap must not
+ * carry as a record and what no write may act on. See
+ * `runtime/provisional-record-rows.ts`.
+ */
+export interface RecordStandIns {
+  /** Chats shown from a creation this session holds open. */
+  readonly pendingChatIds: readonly string[];
+  /** Chats shown provisionally, each with the host the replaced session showed it on. */
+  readonly provisionalChatSourceHosts: Readonly<Record<string, string | null>>;
+}
+
+const NO_PROVISIONAL_CHAT_SOURCE_HOSTS: Readonly<
+  Record<string, string | null>
+> = Object.freeze({});
+
+export const EMPTY_RECORD_STAND_INS: RecordStandIns = Object.freeze({
+  pendingChatIds: EMPTY_ARRAY,
+  provisionalChatSourceHosts: NO_PROVISIONAL_CHAT_SOURCE_HOSTS,
+});
+
+/**
+ * "Nothing said about any artifact's threads" - the pre-lane state, and the
+ * state of every legacy connection, whose comment threads still come from the
+ * poll. One shared reference so a session that never opens a comment surface
+ * hands the same value to every subscriber.
+ */
+export const EMPTY_COMMENT_THREADS_SLICE: CommentThreadsSlice = Object.freeze({
+  byArtifactId: Object.freeze(
+    {} as Record<string, readonly CommentThreadWire[]>,
+  ),
+});
+
+/**
+ * The empty tree, shared by the union below and by the provider-optional tree
+ * read in `lib/epic-selectors.ts`, for the same identity reason as
+ * {@link EMPTY_CHATS_SLICE} and one more that is specific to it: the
+ * provider-optional read hands this straight back from a `useSyncExternalStore`
+ * snapshot, and a freshly allocated empty tree there would read as a new
+ * snapshot on every render.
+ */
+export const EMPTY_TREE_SLICE: TreeSlice = Object.freeze({
+  rootIds: EMPTY_ARRAY,
+  childrenByParent: Object.freeze({} as Record<string, readonly string[]>),
+  nodeById: Object.freeze({} as Record<string, TreeNode>),
+});
+
+export const EMPTY_PROJECTED_SLICES: EpicProjectedSlices = Object.freeze({
+  epic: Object.freeze({
+    title: "",
+    updatedAt: 0,
+  }),
+  artifacts: Object.freeze({
+    byId: Object.freeze({} as Record<string, ArtifactProjection>),
+    allIds: EMPTY_ARRAY,
+  }),
+  deletedArtifacts: Object.freeze({
+    byId: Object.freeze({} as Record<string, DeletedArtifactProjection>),
+    allIds: EMPTY_ARRAY,
+  }),
+  chats: EMPTY_CHATS_SLICE,
+  tree: EMPTY_TREE_SLICE,
+});

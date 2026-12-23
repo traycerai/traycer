@@ -1,0 +1,2249 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  commandKey,
+  createHarness,
+} from "./browser-debug-session-test-support";
+import type {
+  BrowserDebugSessionHarness,
+  FakeDebugger,
+} from "./browser-debug-session-test-support";
+
+vi.mock("../../app/logger", () => ({
+  log: {
+    info: vi.fn(),
+    warn: vi.fn(),
+  },
+  describeLogError: (err: unknown) => String(err),
+}));
+
+const ROOT_TARGET = { kind: "root" } as const;
+const ROOT_FRAME_ID = "root-frame";
+const DEVICE_METRICS = {
+  kind: "cdpSetDeviceMetricsOverride",
+  width: 390,
+  height: 844,
+  deviceScaleFactor: 2,
+  mobile: true,
+} as const;
+
+async function recordRootFrame(
+  harness: BrowserDebugSessionHarness,
+  rootFrameId: string,
+): Promise<void> {
+  harness.webContents.debugger.responses.set("Page.getFrameTree", {
+    frameTree: {
+      frame: { id: rootFrameId, url: "https://example.com" },
+      childFrames: [
+        {
+          frame: {
+            id: "frame-1",
+            parentId: rootFrameId,
+            url: "https://example.com/frame",
+          },
+        },
+      ],
+    },
+  });
+  await expect(
+    harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+  ).resolves.toEqual({
+    kind: "cdpGetFrameTree",
+    ok: true,
+    frames: [
+      {
+        frameId: rootFrameId,
+        parentFrameId: null,
+        url: "https://example.com",
+      },
+      {
+        frameId: "frame-1",
+        parentFrameId: rootFrameId,
+        url: "https://example.com/frame",
+      },
+    ],
+  });
+}
+
+function frameTarget(frameId: string, parentFrameId: string) {
+  return { kind: "frame" as const, frameId, parentFrameId };
+}
+
+async function establishOopif(
+  harness: BrowserDebugSessionHarness,
+): Promise<void> {
+  const browserDebugger = harness.webContents.debugger;
+  browserDebugger.responses.set("Target.getTargets", {
+    targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+  });
+  browserDebugger.responses.set("Target.attachToTarget", {
+    sessionId: "child-1",
+  });
+  await harness.session.acquire().ready();
+  await recordRootFrame(harness, ROOT_FRAME_ID);
+  await expect(
+    harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "prime-oopif",
+    }),
+  ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+}
+
+async function recordNestedOopifFrame(
+  harness: BrowserDebugSessionHarness,
+): Promise<void> {
+  const browserDebugger = harness.webContents.debugger;
+  browserDebugger.responses.set(commandKey("Page.getFrameTree", "child-1"), {
+    frameTree: {
+      frame: {
+        id: "frame-1",
+        parentId: ROOT_FRAME_ID,
+        url: "https://example.com/frame",
+      },
+      childFrames: [
+        {
+          frame: {
+            id: "frame-2",
+            parentId: "frame-1",
+            url: "https://example.com/frame/nested",
+          },
+        },
+      ],
+    },
+  });
+  await expect(
+    harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpGetFrameTree",
+    }),
+  ).resolves.toEqual({
+    kind: "cdpGetFrameTree",
+    ok: true,
+    frames: [
+      {
+        frameId: "frame-1",
+        parentFrameId: ROOT_FRAME_ID,
+        url: "https://example.com/frame",
+      },
+      {
+        frameId: "frame-2",
+        parentFrameId: "frame-1",
+        url: "https://example.com/frame/nested",
+      },
+    ],
+  });
+}
+
+/** Resolves once a device-metrics set reaches the debugger. */
+function metricsSetSent(browserDebugger: FakeDebugger): Promise<void> {
+  return new Promise((resolve) => {
+    browserDebugger.onSendCommand = (command) => {
+      if (command.method !== "Emulation.setDeviceMetricsOverride") return;
+      browserDebugger.onSendCommand = null;
+      resolve();
+    };
+  });
+}
+
+describe("BrowserDebugSession curated CDP dispatch", () => {
+  it("dispatches curated touch input through the leased debugger session", async () => {
+    const harness = createHarness();
+    const lease = harness.session.acquire();
+    await lease.ready();
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchStart",
+        touchPoints: [{ x: 12, y: 24, id: 7 }],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      }),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(harness.webContents.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchTouchEvent",
+        params: {
+          type: "touchStart",
+          touchPoints: [{ x: 12, y: 24, id: 7 }],
+        },
+      }),
+    );
+
+    lease.release();
+  });
+
+  it("settles domain enable when the root debugger detaches", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.deferResponse("Page.enable", undefined);
+
+    const enabling = harness.session.acquire().ready();
+    await vi.waitFor(() => {
+      expect(browserDebugger.commands).toContainEqual({
+        method: "Page.enable",
+        params: {},
+        sessionId: undefined,
+      });
+    });
+    browserDebugger.emitDetach("target closed");
+
+    await expect(enabling).rejects.toThrow(
+      "Browser debugger detached while enabling",
+    );
+    browserDebugger.resolveResponse("Page.enable", undefined, {});
+  });
+
+  it("lets a remote capture's own session end without failing an agent's frame-tree read", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    const frameTree = browserDebugger.responses.get("Page.getFrameTree");
+    browserDebugger.deferResponse("Page.getFrameTree", undefined);
+    const read = harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpGetFrameTree",
+    });
+    await vi.waitFor(() =>
+      expect(
+        browserDebugger.commands.filter(
+          (command) => command.method === "Page.getFrameTree",
+        ),
+      ).toHaveLength(2),
+    );
+
+    harness.session.claimSession("capture-1");
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      { frame: { id: ROOT_FRAME_ID, url: "https://example.com/next" } },
+      "capture-1",
+    );
+    browserDebugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: "capture-1" },
+      undefined,
+    );
+    browserDebugger.resolveResponse("Page.getFrameTree", undefined, frameTree);
+
+    await expect(read).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: true,
+    });
+  });
+
+  it("fails a command whose route changed while around waited, without sending it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      { kind: "cdpInsertText", text: "stale" },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send(1);
+      },
+      () => null,
+    );
+    await enteredGate;
+    browserDebugger.emitDetach("target closed");
+    await harness.session.acquire().ready();
+    release();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Browser target route changed before command dispatch.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a command its sender refuses by the time around sends it, and sends nothing", async () => {
+    const harness = createHarness();
+    await harness.session.acquire().ready();
+    const browserDebugger = harness.webContents.debugger;
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refusal: string | null = null;
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      {
+        kind: "cdpDispatchPointerEvent",
+        type: "mousePressed",
+        x: 1,
+        y: 2,
+        button: "left",
+        buttons: 1,
+        modifiers: 0,
+        clickCount: 1,
+        deltaX: null,
+        deltaY: null,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 2,
+          viewGeneration: null,
+        },
+      },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send(1);
+      },
+      () => refusal,
+    );
+    await enteredGate;
+
+    refusal = "the page changed";
+    release();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses input reset during around before sending the command", async () => {
+    const harness = createHarness();
+    vi.spyOn(harness.session, "isReady").mockReturnValue(true);
+    const browserDebugger = harness.webContents.debugger;
+    let entered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const pending = harness.session.dispatchAround(
+      ROOT_TARGET,
+      { kind: "cdpInsertText", text: "stale-input" },
+      harness.session.inputResetCount(),
+      async (send) => {
+        entered();
+        await gate;
+        return send(1);
+      },
+      () => null,
+    );
+    await enteredGate;
+
+    harness.session.renewAttachment();
+    release();
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "not_attached",
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        (command) => command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+  });
+
+  it("replays a root device metrics override after attachment renewal", async () => {
+    const harness = createHarness();
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS),
+    ).resolves.toEqual({ kind: "cdpSetDeviceMetricsOverride", ok: true });
+    const renewalStart = harness.webContents.debugger.commands.length;
+
+    harness.session.renewAttachment();
+    await lease.ready();
+
+    expect(
+      harness.webContents.debugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  it("does not replay a set answered after a clear", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
+    const sent = metricsSetSent(browserDebugger);
+    const setting = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    await sent;
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      true,
+    );
+    browserDebugger.resolveResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(setting).resolves.toEqual({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: true,
+    });
+
+    const renewalStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await lease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(false);
+    lease.release();
+  });
+
+  it("replays the newest device metrics set when answers arrive out of order", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
+    const sentA = metricsSetSent(browserDebugger);
+    const settingA = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    await sentA;
+    const metricsB = { ...DEVICE_METRICS, width: 412 };
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, metricsB),
+    ).resolves.toEqual({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: true,
+    });
+    browserDebugger.resolveResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await settingA;
+
+    const renewalStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await lease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: { width: 412, height: 844, deviceScaleFactor: 2, mobile: true },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  it("replays an older set that succeeds after a newer set fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
+    const sentA = metricsSetSent(browserDebugger);
+    const settingA = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    await sentA;
+
+    const metricsB = { ...DEVICE_METRICS, width: 412 };
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("newer metrics set failed"),
+    );
+    const sentB = metricsSetSent(browserDebugger);
+    const settingB = harness.session.dispatch(ROOT_TARGET, metricsB);
+    await sentB;
+    browserDebugger.failures.delete("Emulation.setDeviceMetricsOverride");
+    await expect(settingB).resolves.toMatchObject({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: false,
+    });
+
+    browserDebugger.resolveResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(settingA).resolves.toEqual({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: true,
+    });
+
+    const renewalStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await lease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: {
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 2,
+          mobile: true,
+        },
+        sessionId: undefined,
+      },
+    ]);
+    lease.release();
+  });
+
+  it("does not replay a metrics set answered after the last lease is released", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    // Keeps the attachment, so the set is answered on it after the release.
+    const bareLease = harness.session.acquireBare();
+    const lease = harness.session.acquire();
+    await lease.ready();
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
+    const sent = metricsSetSent(browserDebugger);
+    const setting = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    await sent;
+    lease.release();
+    browserDebugger.resolveResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(setting).resolves.toEqual({
+      kind: "cdpSetDeviceMetricsOverride",
+      ok: true,
+    });
+
+    const nextLease = harness.session.acquire();
+    await nextLease.ready();
+    const replayStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await nextLease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(replayStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(false);
+    nextLease.release();
+    bareLease.release();
+  });
+
+  it("replays an answered metrics set when no later write supersedes it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+
+    const renewalStart = browserDebugger.commands.length;
+    harness.session.renewAttachment();
+    await lease.ready();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toHaveLength(1);
+    lease.release();
+  });
+
+  it("does not replay an override cleared while detached", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const afterOverride = browserDebugger.commands.length;
+    browserDebugger.emitDetach("target closed");
+
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      false,
+    );
+    harness.session.renewAttachment();
+    await lease.ready();
+
+    expect(
+      browserDebugger.commands
+        .slice(afterOverride)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(false);
+    lease.release();
+  });
+
+  it("sends and awaits a clear after replay while enable is pending", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const renewalStart = browserDebugger.commands.length;
+    browserDebugger.deferResponse("Page.enable", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+    );
+
+    harness.session.renewAttachment();
+    let enableSettled = false;
+    const enabling = lease.ready().then(() => {
+      enableSettled = true;
+    });
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some((command) => command.method === "Page.enable"),
+    ).toBe(true);
+
+    let clearSettled = false;
+    const clearing = harness.session
+      .clearDeviceMetricsOverride()
+      .then((sent) => {
+        clearSettled = true;
+        return sent;
+      });
+    const renewedCommands = browserDebugger.commands.slice(renewalStart);
+    const replayIndex = renewedCommands.findIndex(
+      (command) => command.method === "Emulation.setDeviceMetricsOverride",
+    );
+    const clearIndex = renewedCommands.findIndex(
+      (command) => command.method === "Emulation.clearDeviceMetricsOverride",
+    );
+    expect(replayIndex).toBeGreaterThanOrEqual(0);
+    expect(clearIndex).toBeGreaterThan(replayIndex);
+    expect(clearSettled).toBe(false);
+    expect(enableSettled).toBe(false);
+
+    browserDebugger.resolveResponse(
+      "Emulation.clearDeviceMetricsOverride",
+      undefined,
+      {},
+    );
+    await expect(clearing).resolves.toBe(true);
+    expect(clearSettled).toBe(true);
+    expect(enableSettled).toBe(false);
+    browserDebugger.resolveResponse("Page.enable", undefined, {});
+    await enabling;
+    expect(enableSettled).toBe(true);
+    lease.release();
+  });
+
+  it("clears metrics on a bare attachment after a sibling enable command fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    const bareLease = harness.session.acquireBare();
+    await bareLease.ready();
+    browserDebugger.failures.set(
+      "Runtime.enable",
+      new Error("Runtime enable failed"),
+    );
+    const renewalStart = browserDebugger.commands.length;
+
+    harness.session.renewAttachment();
+
+    await expect(lease.ready()).rejects.toThrow("Runtime enable failed");
+    expect(browserDebugger.isAttached()).toBe(true);
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      true,
+    );
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) =>
+            command.method === "Emulation.clearDeviceMetricsOverride",
+        ),
+    ).toBe(true);
+    lease.release();
+    bareLease.release();
+  });
+
+  it("keeps a lease ready when replaying device metrics fails", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
+    browserDebugger.failures.set(
+      "Emulation.setDeviceMetricsOverride",
+      new Error("Metrics replay failed"),
+    );
+    const renewalStart = browserDebugger.commands.length;
+
+    harness.session.renewAttachment();
+
+    await expect(lease.ready()).resolves.toBeUndefined();
+    expect(
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
+    ).toBe(true);
+    lease.release();
+  });
+
+  it("inherits a same-process frame route without attaching a child target", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [],
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    expect(
+      browserDebugger.commands
+        .filter(
+          ({ method, sessionId }) =>
+            sessionId === undefined && method.endsWith(".enable"),
+        )
+        .map(({ method }) => method),
+    ).toEqual([
+      "Page.enable",
+      "Runtime.enable",
+      "Network.enable",
+      "DOM.enable",
+    ]);
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.setAutoAttach",
+      ),
+    ).toBe(false);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "same-process",
+      }),
+    ).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "same-process" },
+      sessionId: undefined,
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toBe(false);
+  });
+
+  it("records a frame attached after the last frame-tree snapshot", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    browserDebugger.emitMessage(
+      "Page.frameAttached",
+      { frameId: "late-frame", parentFrameId: ROOT_FRAME_ID },
+      undefined,
+    );
+
+    await expect(
+      harness.session.dispatch(frameTarget("late-frame", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "late-frame",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "late-frame" },
+      sessionId: undefined,
+    });
+  });
+
+  it("routes nested same-process frames from an OOPIF tree through its child session", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    await recordNestedOopifFrame(harness);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-2", "frame-1"), {
+        kind: "cdpInsertText",
+        text: "nested-oopif",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "nested-oopif" },
+      sessionId: "child-1",
+    });
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("attaches and enables an OOPIF before dispatching into it", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "oopif",
+      }),
+    ).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+    expect(
+      browserDebugger.commands
+        .filter(({ sessionId }) => sessionId === "child-1")
+        .map(({ method }) => method),
+    ).toEqual([
+      "Page.enable",
+      "Runtime.enable",
+      "Network.enable",
+      "DOM.enable",
+      "Input.insertText",
+    ]);
+
+    browserDebugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: "child-1" },
+      undefined,
+    );
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "after-detach",
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "after-detach" },
+      sessionId: undefined,
+    });
+  });
+
+  it("keeps a child attachment when Page.enable emits its initial navigation", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method, sessionId }) => {
+      if (method !== "Page.enable" || sessionId !== "child-1") return;
+      browserDebugger.emitMessage(
+        "Page.frameNavigated",
+        {
+          frame: {
+            id: "frame-1",
+            parentId: ROOT_FRAME_ID,
+            url: "https://example.com/frame-ready",
+          },
+        },
+        "child-1",
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "during-enable",
+      }),
+    ).resolves.toMatchObject({ kind: "cdpInsertText", ok: false });
+
+    browserDebugger.onSendCommand = null;
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "after-enable",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "after-enable" },
+      sessionId: "child-1",
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.detachFromTarget",
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects an OOPIF whose claimed parent is not recorded", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", "unknown-parent"), {
+        kind: "cdpInsertText",
+        text: "invalid",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: expected parent root-frame, received unknown-parent.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not resurrect a frame detached while target discovery is pending", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Target.getTargets") return;
+      browserDebugger.emitMessage(
+        "Page.frameDetached",
+        { frameId: "frame-1" },
+        undefined,
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toBe(false);
+  });
+
+  it("shares one explicit attach request across concurrent commands for an OOPIF", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    const results = await Promise.all([
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "first",
+      }),
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "second",
+      }),
+    ]);
+
+    expect(results).toEqual([
+      { kind: "cdpInsertText", ok: true },
+      { kind: "cdpInsertText", ok: true },
+    ]);
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(1);
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.getTargets",
+      ),
+    ).toHaveLength(1);
+    expect(
+      browserDebugger.commands
+        .filter(
+          ({ method, sessionId }) =>
+            method === "Input.insertText" && sessionId === "child-1",
+        )
+        .map(({ params }) => params.text),
+    ).toEqual(["first", "second"]);
+  });
+
+  it("retires an OOPIF attachment invalidated by root navigation", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "stale-child",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Target.attachToTarget") return;
+      browserDebugger.emitMessage(
+        "Page.frameNavigated",
+        { frame: { id: "next-root", url: "https://example.com/next" } },
+        undefined,
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "stale-child" },
+      sessionId: undefined,
+    });
+  });
+
+  it("does not retain a child detached before its attach response resolves", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "detached-child",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Target.attachToTarget") return;
+      browserDebugger.emitMessage(
+        "Target.detachedFromTarget",
+        { sessionId: "detached-child" },
+        undefined,
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Child debugger session ended while enabling",
+      },
+    });
+
+    browserDebugger.onSendCommand = null;
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "replacement-child",
+    });
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "fresh",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "fresh" },
+      sessionId: "replacement-child",
+    });
+  });
+
+  it("settles a pending child attach when the root debugger detaches", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.deferResponse("Target.attachToTarget", undefined);
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    const pending = harness.session.dispatch(
+      frameTarget("frame-1", ROOT_FRAME_ID),
+      {
+        kind: "cdpInsertText",
+        text: "stale",
+      },
+    );
+    await vi.waitFor(() => {
+      expect(browserDebugger.commands).toContainEqual({
+        method: "Target.attachToTarget",
+        params: { targetId: "frame-1", flatten: true },
+        sessionId: undefined,
+      });
+    });
+    browserDebugger.emitDetach("target closed");
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "not_attached",
+        message: "Browser debugger detached while enabling",
+      },
+    });
+    await harness.session.acquire().ready();
+    browserDebugger.resolveResponse("Target.attachToTarget", undefined, {
+      sessionId: "late-child",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(browserDebugger.commands).not.toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "late-child" },
+      sessionId: undefined,
+    });
+  });
+
+  it("waits for child detach completion before replacing an OOPIF attachment", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    browserDebugger.deferResponse("Target.detachFromTarget", undefined);
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: {
+          id: "next-root",
+          url: "https://example.com/replaced",
+        },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: "next-root",
+              url: "https://example.com/frame-replaced",
+            },
+          },
+        ],
+      },
+    });
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "replacement-child",
+    });
+
+    const replacement = harness.session.dispatch(
+      frameTarget("frame-1", "next-root"),
+      {
+        kind: "cdpInsertText",
+        text: "replacement",
+      },
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(1);
+
+    browserDebugger.resolveResponse("Target.detachFromTarget", undefined, {});
+    await expect(replacement).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.attachToTarget",
+      params: { targetId: "frame-1", flatten: true },
+      sessionId: undefined,
+    });
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(2);
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "replacement" },
+      sessionId: "replacement-child",
+    });
+    const detachIndex = browserDebugger.commands.findIndex(
+      ({ method }) => method === "Target.detachFromTarget",
+    );
+    const attachIndices = browserDebugger.commands.flatMap(
+      ({ method }, index) =>
+        method === "Target.attachToTarget" ? [index] : [],
+    );
+    expect(detachIndex).toBeLessThan(attachIndices[1]);
+  });
+
+  it("settles child retirement when the root debugger detaches", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    browserDebugger.deferResponse("Target.detachFromTarget", undefined);
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: { id: "next-root", url: "https://example.com/replaced" },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: "next-root",
+              url: "https://example.com/frame-replaced",
+            },
+          },
+        ],
+      },
+    });
+    await harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" });
+
+    const pending = harness.session.dispatch(
+      frameTarget("frame-1", "next-root"),
+      {
+        kind: "cdpInsertText",
+        text: "replacement",
+      },
+    );
+    await vi.waitFor(() => {
+      expect(browserDebugger.commands).toContainEqual({
+        method: "Target.detachFromTarget",
+        params: { sessionId: "child-1" },
+        sessionId: undefined,
+      });
+    });
+    browserDebugger.emitDetach("target closed");
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: { kind: "not_attached" },
+    });
+    browserDebugger.resolveResponse("Target.detachFromTarget", undefined, {});
+  });
+
+  it("does not route inherited descendants through a detached OOPIF session", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    await recordNestedOopifFrame(harness);
+
+    browserDebugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: "child-1" },
+      undefined,
+    );
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-2", "frame-1"), {
+        kind: "cdpInsertText",
+        text: "after-detach",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "after-detach" },
+      sessionId: undefined,
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method, params, sessionId }) =>
+          method === "Input.insertText" &&
+          sessionId === "child-1" &&
+          params.text === "after-detach",
+      ),
+    ).toBe(false);
+  });
+
+  it("retires a late child attachment after disposal", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "late-child",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method === "Target.attachToTarget") harness.session.dispose();
+    };
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: { kind: "not_attached" },
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "late-child" },
+      sessionId: undefined,
+    });
+  });
+
+  it("releases an established child session on root navigation", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "before-navigation",
+    });
+
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      { frame: { id: "next-root", url: "https://example.com/next" } },
+      undefined,
+    );
+
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "child-1" },
+      sessionId: undefined,
+    });
+  });
+
+  it("preserves an established OOPIF session across navigation and drops only descendants", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    await recordNestedOopifFrame(harness);
+
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      {
+        frame: {
+          id: "frame-1",
+          parentId: ROOT_FRAME_ID,
+          url: "https://example.com/frame-next",
+        },
+      },
+      "child-1",
+    );
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "after-navigation",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "after-navigation" },
+      sessionId: "child-1",
+    });
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) =>
+          method === "Target.attachToTarget" ||
+          method === "Target.detachFromTarget",
+      ),
+    ).toHaveLength(1);
+    await expect(
+      harness.session.dispatch(frameTarget("frame-2", "frame-1"), {
+        kind: "cdpInsertText",
+        text: "stale-descendant",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-2: frame is not present in the recorded tree.",
+      },
+    });
+  });
+
+  it("ignores a Page.frameNavigated event from an unrelated child session", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      {
+        frame: {
+          id: "frame-1",
+          parentId: ROOT_FRAME_ID,
+          url: "https://example.com/forged",
+        },
+      },
+      "unrelated-child",
+    );
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "authorized-route",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "authorized-route" },
+      sessionId: "child-1",
+    });
+    expect(
+      browserDebugger.commands.some(
+        ({ method }) => method === "Target.detachFromTarget",
+      ),
+    ).toBe(false);
+  });
+
+  it("ignores a Page.frameDetached event from an unrelated child session", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+
+    browserDebugger.emitMessage(
+      "Page.frameDetached",
+      { frameId: "frame-1" },
+      "unrelated-child",
+    );
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "authorized-route",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "authorized-route" },
+      sessionId: "child-1",
+    });
+  });
+
+  it("releases an established child while preserving an external root debugger", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.attached = true;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "before-dispose",
+    });
+
+    harness.session.dispose();
+
+    expect(browserDebugger.attached).toBe(true);
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "child-1" },
+      sessionId: undefined,
+    });
+  });
+
+  it("retires a child that fails domain setup and can resolve it again", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-1",
+    });
+    browserDebugger.failures.set(
+      commandKey("DOM.enable", "child-1"),
+      new Error("DOM unavailable"),
+    );
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "first",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: { kind: "cdp_error", message: "DOM unavailable" },
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Target.detachFromTarget",
+      params: { sessionId: "child-1" },
+      sessionId: undefined,
+    });
+
+    browserDebugger.failures.clear();
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-2",
+    });
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "second",
+      }),
+    ).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "second" },
+      sessionId: "child-2",
+    });
+  });
+
+  it("rejects a stale frame route whose parent identity changed", async () => {
+    const harness = createHarness();
+    harness.webContents.debugger.responses.set("Target.getTargets", {
+      targetInfos: [],
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "initial",
+    });
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", "other-parent"), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: expected parent root-frame, received other-parent.",
+      },
+    });
+  });
+
+  it("invalidates logical frame routes when the root frame navigates", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "before-navigation",
+    });
+
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      { frame: { id: "next-root", url: "https://example.com/next" } },
+      "",
+    );
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale-parent",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    await recordRootFrame(harness, "next-root");
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", "next-root"), {
+        kind: "cdpInsertText",
+        text: "fresh-parent",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+  });
+
+  it("does not commit a frame tree invalidated while Page.getFrameTree is in flight", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    browserDebugger.onSendCommand = ({ method }) => {
+      if (method !== "Page.getFrameTree") return;
+      browserDebugger.emitMessage(
+        "Page.frameNavigated",
+        { frame: { id: "next-root", url: "https://example.com/next" } },
+        undefined,
+      );
+    };
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: "Browser target route changed before command dispatch.",
+      },
+    });
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+  });
+
+  it("rejects a cyclic frame parent graph at the Page.getFrameTree boundary", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: { id: ROOT_FRAME_ID, url: "https://example.com" },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: "frame-2",
+              url: "https://example.com/frame-1",
+            },
+            childFrames: [
+              {
+                frame: {
+                  id: "frame-2",
+                  parentId: "frame-1",
+                  url: "https://example.com/frame-2",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await harness.session.acquire().ready();
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: expect.stringMatching(/cyclic|cycle/i),
+      },
+    });
+  });
+
+  it("does not dispatch through a cached route invalidated before send", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "prime-route",
+    });
+    const insertCount = browserDebugger.commands.filter(
+      ({ method }) => method === "Input.insertText",
+    ).length;
+
+    const pending = harness.session.dispatch(
+      frameTarget("frame-1", ROOT_FRAME_ID),
+      {
+        kind: "cdpInsertText",
+        text: "stale",
+      },
+    );
+    browserDebugger.emitMessage(
+      "Page.frameDetached",
+      { frameId: "frame-1" },
+      undefined,
+    );
+
+    await expect(pending).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message:
+          "Cannot resolve frame frame-1: frame is not present in the recorded tree.",
+      },
+    });
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Input.insertText",
+      ),
+    ).toHaveLength(insertCount);
+  });
+
+  it("classifies a command rejection from actual post-failure attach state", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    browserDebugger.failures.set(
+      "Page.captureScreenshot",
+      new Error("transport rejected"),
+    );
+    browserDebugger.detachBeforeFailure = true;
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, {
+        kind: "cdpCaptureScreenshot",
+        format: "png",
+        quality: null,
+      }),
+    ).resolves.toEqual({
+      kind: "cdpCaptureScreenshot",
+      ok: false,
+      error: {
+        kind: "not_attached",
+        message: "transport rejected",
+        code: null,
+      },
+    });
+  });
+
+  it("serializes replacement behind a pending attach and its detach", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.deferResponse("Target.attachToTarget", undefined);
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    const stale = harness.session.dispatch(
+      frameTarget("frame-1", ROOT_FRAME_ID),
+      {
+        kind: "cdpInsertText",
+        text: "stale-attach",
+      },
+    );
+    await vi.waitFor(() => {
+      expect(
+        browserDebugger.commands.filter(
+          ({ method }) => method === "Target.attachToTarget",
+        ),
+      ).toHaveLength(1);
+    });
+
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: { id: "replacement-root", url: "https://example.com/replaced" },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: "replacement-root",
+              url: "https://example.com/frame-replaced",
+            },
+          },
+        ],
+      },
+    });
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "current-child",
+    });
+    const current = harness.session.dispatch(
+      frameTarget("frame-1", "replacement-root"),
+      {
+        kind: "cdpInsertText",
+        text: "current-attach",
+      },
+    );
+    let currentSettled = false;
+    void current.then(() => {
+      currentSettled = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(currentSettled).toBe(false);
+
+    browserDebugger.deferResponse("Target.detachFromTarget", undefined);
+    browserDebugger.resolveResponse("Target.attachToTarget", undefined, {
+      sessionId: "stale-child",
+    });
+    await vi.waitFor(() => {
+      expect(
+        browserDebugger.commands.some(
+          ({ method }) => method === "Target.detachFromTarget",
+        ),
+      ).toBe(true);
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(currentSettled).toBe(false);
+
+    browserDebugger.resolveResponse("Target.detachFromTarget", undefined, {});
+    await expect(current).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "current-attach" },
+      sessionId: "current-child",
+    });
+    await expect(stale).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+    });
+  });
+
+  it("rebuilds attachment-scoped routes after a silent native detach", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    browserDebugger.attached = false;
+
+    await expect(
+      harness.session.sendCommand("Runtime.evaluate", {}, undefined),
+    ).rejects.toThrow("Browser debugger is not ready.");
+    expect(browserDebugger.attached).toBe(false);
+
+    await harness.session.acquire().ready();
+
+    expect(browserDebugger.attached).toBe(true);
+    expect(
+      browserDebugger.commands.filter(
+        ({ method, sessionId }) =>
+          method === "Page.enable" && sessionId === undefined,
+      ),
+    ).toHaveLength(2);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "stale-route",
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+    });
+
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "child-2",
+    });
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpInsertText",
+        text: "fresh-route",
+      }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    expect(browserDebugger.commands).toContainEqual({
+      method: "Input.insertText",
+      params: { text: "fresh-route" },
+      sessionId: "child-2",
+    });
+  });
+
+  it("preserves JavaScript undefined separately from JSON null", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    browserDebugger.responses.set("Runtime.evaluate", {
+      result: { value: undefined },
+    });
+    const command = {
+      kind: "cdpEvaluate" as const,
+      expression: "undefined",
+      awaitPromise: true,
+      returnByValue: true,
+      contextId: null,
+    };
+
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, command),
+    ).resolves.toEqual({
+      kind: "cdpEvaluate",
+      ok: true,
+      value: { kind: "undefined" },
+      objectId: null,
+      exceptionDescription: null,
+    });
+
+    browserDebugger.responses.set("Runtime.evaluate", {
+      result: { value: null },
+    });
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, command),
+    ).resolves.toEqual({
+      kind: "cdpEvaluate",
+      ok: true,
+      value: { kind: "json", value: null },
+      objectId: null,
+      exceptionDescription: null,
+    });
+  });
+
+  it("does not replace a child session whose explicit detach failed", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await establishOopif(harness);
+    browserDebugger.failures.set(
+      "Target.detachFromTarget",
+      new Error("detach transport failed"),
+    );
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: { id: "next-root", url: "https://example.com/next" },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: "next-root",
+              url: "https://example.com/frame-next",
+            },
+          },
+        ],
+      },
+    });
+    await harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" });
+    browserDebugger.responses.set("Target.getTargets", {
+      targetInfos: [{ targetId: "frame-1", type: "iframe" }],
+    });
+    browserDebugger.responses.set("Target.attachToTarget", {
+      sessionId: "replacement-child",
+    });
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", "next-root"), {
+        kind: "cdpInsertText",
+        text: "replacement",
+      }),
+    ).resolves.toMatchObject({ kind: "cdpInsertText", ok: false });
+    expect(
+      browserDebugger.commands.filter(
+        ({ method }) => method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("reads a frame tree through a same-process frame route", async () => {
+    const harness = createHarness();
+    harness.webContents.debugger.responses.set("Target.getTargets", {
+      targetInfos: [],
+    });
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+
+    await expect(
+      harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+        kind: "cdpGetFrameTree",
+      }),
+    ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
+  });
+
+  it("keeps an in-flight frame command valid when an unrelated sibling navigates", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    browserDebugger.responses.set("Target.getTargets", { targetInfos: [] });
+    browserDebugger.responses.set("Page.getFrameTree", {
+      frameTree: {
+        frame: { id: ROOT_FRAME_ID, url: "https://example.com" },
+        childFrames: [
+          {
+            frame: {
+              id: "frame-1",
+              parentId: ROOT_FRAME_ID,
+              url: "https://example.com/one",
+            },
+          },
+          {
+            frame: {
+              id: "frame-2",
+              parentId: ROOT_FRAME_ID,
+              url: "https://example.com/two",
+            },
+          },
+        ],
+      },
+    });
+    await harness.session.acquire().ready();
+    await harness.session.dispatch(ROOT_TARGET, { kind: "cdpGetFrameTree" });
+    await harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+      kind: "cdpInsertText",
+      text: "prime-route",
+    });
+
+    const pending = harness.session.dispatch(
+      frameTarget("frame-1", ROOT_FRAME_ID),
+      {
+        kind: "cdpInsertText",
+        text: "still-current",
+      },
+    );
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      {
+        frame: {
+          id: "frame-2",
+          parentId: ROOT_FRAME_ID,
+          url: "https://example.com/two-next",
+        },
+      },
+      undefined,
+    );
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpInsertText",
+      ok: true,
+    });
+  });
+
+  describe("cdpReload", () => {
+    function pageReloads(harness: BrowserDebugSessionHarness): number {
+      return harness.webContents.debugger.commands.filter(
+        (command) => command.method === "Page.reload",
+      ).length;
+    }
+
+    it("reloads the guest through its own contents, never as Page.reload", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpReload",
+          ignoreCache: false,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reload"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("bypasses the cache through the guest's own contents when asked", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpReload",
+          ignoreCache: true,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reloadIgnoringCache"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("reloads the guest itself when the command targets an out-of-process frame", async () => {
+      const harness = createHarness();
+      await establishOopif(harness);
+
+      await expect(
+        harness.session.dispatch(frameTarget("frame-1", ROOT_FRAME_ID), {
+          kind: "cdpReload",
+          ignoreCache: false,
+        }),
+      ).resolves.toEqual({ kind: "cdpReload", ok: true });
+
+      expect(harness.webContents.reloads).toEqual(["reload"]);
+      expect(pageReloads(harness)).toBe(0);
+    });
+
+    it("reloads nothing when its sender refuses it by the time around sends it", async () => {
+      const harness = createHarness();
+      await harness.session.acquire().ready();
+      let entered!: () => void;
+      const enteredGate = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let refusal: string | null = null;
+      const pending = harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpReload", ignoreCache: false },
+        harness.session.inputResetCount(),
+        async (send) => {
+          entered();
+          await gate;
+          return send(1);
+        },
+        () => refusal,
+      );
+      await enteredGate;
+
+      refusal = "the page changed";
+      release();
+
+      await expect(pending).resolves.toEqual({
+        kind: "cdpReload",
+        ok: false,
+        error: { kind: "cdp_error", message: "the page changed", code: null },
+      });
+      expect(harness.webContents.reloads).toEqual([]);
+    });
+
+    it("reloads nothing when the tab's input was reset before it was sent", async () => {
+      const harness = createHarness();
+      vi.spyOn(harness.session, "isReady").mockReturnValue(true);
+      let entered!: () => void;
+      const enteredGate = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pending = harness.session.dispatchAround(
+        ROOT_TARGET,
+        { kind: "cdpReload", ignoreCache: true },
+        harness.session.inputResetCount(),
+        async (send) => {
+          entered();
+          await gate;
+          return send(1);
+        },
+        () => null,
+      );
+      await enteredGate;
+
+      harness.session.renewAttachment();
+      release();
+
+      await expect(pending).resolves.toMatchObject({
+        kind: "cdpReload",
+        ok: false,
+        error: { kind: "not_attached" },
+      });
+      expect(harness.webContents.reloads).toEqual([]);
+    });
+  });
+});

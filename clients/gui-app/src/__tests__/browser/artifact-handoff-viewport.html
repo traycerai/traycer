@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Artifact handoff viewport</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      #root {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 480px));
+        gap: 10px;
+      }
+      .scroller {
+        box-sizing: border-box;
+        height: 240px;
+        overflow-y: auto;
+        padding: 32px 24px;
+      }
+      .surface {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        gap: 16px;
+      }
+      .ProseMirror p {
+        margin-block: 12px;
+        min-height: 28px;
+      }
+      .ProseMirror .tc-node-mermaid {
+        height: 220px;
+        display: block;
+      }
+      .ProseMirror table {
+        border-collapse: collapse;
+      }
+      .ProseMirror td {
+        border: 1px solid black;
+        min-width: 45px;
+      }
+      .index {
+        min-height: 450px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./artifact-handoff-viewport.tsx"></script>
+  </body>
+</html>

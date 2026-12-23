@@ -1,0 +1,1211 @@
+{
+  "lookup": {
+    "tasks": {
+      "t": "Task",
+      "t_": "Extra"
+    },
+    "chats": {
+      "t": {
+        "b": "Ada",
+        "c": "Kai",
+        "d_": "Delta",
+        "e-": "Echo",
+        "f.": "Dot",
+        "g": "Short",
+        "g_": "Long",
+        "rtl": "مريم",
+        "emo": "🚀🧑🏽‍💻",
+        "meta": "ping @chat:t/b",
+        "decorated": "_x_ **deploy** ~ok~ 🗺️"
+      }
+    },
+    "artifacts": {
+      "t": {
+        "a": "Plan",
+        "a_": "Other"
+      }
+    }
+  },
+  "cases": [
+    {
+      "input": "@chat:t/b",
+      "kept": "@Ada",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "@chat:t/b ready",
+      "kept": "@Ada ready",
+      "dropped": "@Ada ready"
+    },
+    {
+      "input": "now @chat:t/b",
+      "kept": "now @Ada",
+      "dropped": "now @Ada"
+    },
+    {
+      "input": "@chat:t/b @chat:t/c",
+      "kept": "@Ada @Kai",
+      "dropped": "@Ada @Kai"
+    },
+    {
+      "input": "@chat:t/b\t@chat:t/c",
+      "kept": "@Ada\t@Kai",
+      "dropped": "@Ada\t@Kai"
+    },
+    {
+      "input": "@chat:t/b\n@chat:t/c",
+      "kept": "@Ada\n@Kai",
+      "dropped": "@Ada\n@Kai"
+    },
+    {
+      "input": "@chat:t/b@chat:t/c",
+      "kept": "@Ada@Kai",
+      "dropped": "@Ada@Kai"
+    },
+    {
+      "input": "@chat:t/b,@chat:t/c",
+      "kept": "@Ada,@Kai",
+      "dropped": "@Ada,@Kai"
+    },
+    {
+      "input": "@chat:t/b;@epic:t",
+      "kept": "@Ada;@Task",
+      "dropped": "@Ada;@Task"
+    },
+    {
+      "input": "(@chat:t/b)(@chat:t/c)",
+      "kept": "(@Ada)(@Kai)",
+      "dropped": "(@Ada)(@Kai)"
+    },
+    {
+      "input": "@chat:t/b/@chat:t/c",
+      "kept": "@Ada/@Kai",
+      "dropped": "@Ada/@Kai"
+    },
+    {
+      "input": "**@chat:t/b**_@chat:t/c_",
+      "kept": "**@Ada**_@Kai_",
+      "dropped": "@Ada@Kai"
+    },
+    {
+      "input": "@chat:t/b, @chat:t/c.",
+      "kept": "@Ada, @Kai.",
+      "dropped": "@Ada, @Kai."
+    },
+    {
+      "input": "@chat:t/b,thanks",
+      "kept": "@Ada,thanks",
+      "dropped": "@Ada,thanks"
+    },
+    {
+      "input": "@chat:t/b:please",
+      "kept": "@Ada:please",
+      "dropped": "@Ada:please"
+    },
+    {
+      "input": "@chat:t/b—check",
+      "kept": "@Ada—check",
+      "dropped": "@Ada—check"
+    },
+    {
+      "input": "@chat:t/b!🚀",
+      "kept": "@Ada!🚀",
+      "dropped": "@Ada!🚀"
+    },
+    {
+      "input": "@chat:t/b。下次",
+      "kept": "@Ada。下次",
+      "dropped": "@Ada。下次"
+    },
+    {
+      "input": "@chat:t/b’s?",
+      "kept": "@Ada’s?",
+      "dropped": "@Ada’s?"
+    },
+    {
+      "input": "@chat:t/b's",
+      "kept": "@Ada's",
+      "dropped": "@Ada's"
+    },
+    {
+      "input": "@chat:t/b's,",
+      "kept": "@Ada's,",
+      "dropped": "@Ada's,"
+    },
+    {
+      "input": "@chat:t/b’ll",
+      "kept": "@Ada’ll",
+      "dropped": "@Ada’ll"
+    },
+    {
+      "input": "@chat:t/b's-plan",
+      "kept": "@Ada's-plan",
+      "dropped": "@Ada's-plan"
+    },
+    {
+      "input": "@chat:t/b…",
+      "kept": "@Ada…",
+      "dropped": "@Ada…"
+    },
+    {
+      "input": "@chat:t/b...?",
+      "kept": "@Ada...?",
+      "dropped": "@Ada...?"
+    },
+    {
+      "input": "ask (@chat:t/b).",
+      "kept": "ask (@Ada).",
+      "dropped": "ask (@Ada)."
+    },
+    {
+      "input": "['@chat:t/b']",
+      "kept": "['@Ada']",
+      "dropped": "['@Ada']"
+    },
+    {
+      "input": "“@chat:t/b”",
+      "kept": "“@Ada”",
+      "dropped": "“@Ada”"
+    },
+    {
+      "input": "‘@chat:t/b’",
+      "kept": "‘@Ada’",
+      "dropped": "‘@Ada’"
+    },
+    {
+      "input": "«@chat:t/b»",
+      "kept": "«@Ada»",
+      "dropped": "«@Ada»"
+    },
+    {
+      "input": "「@chat:t/b」",
+      "kept": "「@Ada」",
+      "dropped": "「@Ada」"
+    },
+    {
+      "input": "<@chat:t/b>",
+      "kept": "<@Ada>",
+      "dropped": "<@Ada>"
+    },
+    {
+      "input": "🏷️@chat:t/b",
+      "kept": "🏷️@Ada",
+      "dropped": "🏷️@Ada"
+    },
+    {
+      "input": "ask:@chat:t/b",
+      "kept": "ask:@Ada",
+      "dropped": "ask:@Ada"
+    },
+    {
+      "input": "(@chat:t/b),next",
+      "kept": "(@Ada),next",
+      "dropped": "(@Ada),next"
+    },
+    {
+      "input": "**@chat:t/b**",
+      "kept": "**@Ada**",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "**_~~@chat:t/b~~_**",
+      "kept": "**_~~@Ada~~_**",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "_(@chat:t/b)_",
+      "kept": "_(@Ada)_",
+      "dropped": "(@Ada)"
+    },
+    {
+      "input": "__@chat:t/b__’s",
+      "kept": "__@Ada__’s",
+      "dropped": "@Ada’s"
+    },
+    {
+      "input": "~~**[@chat:t/b]**~~",
+      "kept": "~~**[@Ada]**~~",
+      "dropped": "[@Ada]"
+    },
+    {
+      "input": "[ask @chat:t/b](https://docs.org/a_b)",
+      "kept": "[ask @Ada](https://docs.org/a_b)",
+      "dropped": "[ask @Ada](https://docs.org/a_b)"
+    },
+    {
+      "input": "[@chat:t/b](url)",
+      "kept": "[@Ada](url)",
+      "dropped": "[@Ada](url)"
+    },
+    {
+      "input": "`@chat:t/b`",
+      "kept": "`@Ada`",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "``@chat:t/b``",
+      "kept": "``@Ada``",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "```\n@chat:t/b\n```",
+      "kept": "```\n@Ada\n```",
+      "dropped": "\n@Ada\n"
+    },
+    {
+      "input": "```ts\nconst x = '@chat:t/b';\n```",
+      "kept": "```ts\nconst x = '@Ada';\n```",
+      "dropped": "ts\nconst x = '@Ada';\n"
+    },
+    {
+      "input": "**@chat:t/b**:go",
+      "kept": "**@Ada**:go",
+      "dropped": "@Ada:go"
+    },
+    {
+      "input": "**@chat:t/b**’s note",
+      "kept": "**@Ada**’s note",
+      "dropped": "@Ada’s note"
+    },
+    {
+      "input": "@chat:t/b**more**",
+      "kept": "@Ada**more**",
+      "dropped": "@Adamore"
+    },
+    {
+      "input": "@chat:t/missing",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@terminal-agent:t/b's!",
+      "kept": "@Ada's!",
+      "dropped": "@Ada's!"
+    },
+    {
+      "input": "@epic:t",
+      "kept": "@Task",
+      "dropped": "@Task"
+    },
+    {
+      "input": "@epic:t_,",
+      "kept": "@Extra,",
+      "dropped": "@Extra,"
+    },
+    {
+      "input": "@chat:t/d_",
+      "kept": "@Delta",
+      "dropped": "@Delta"
+    },
+    {
+      "input": "@chat:t/d_,",
+      "kept": "@Delta,",
+      "dropped": "@Delta,"
+    },
+    {
+      "input": "_@chat:t/d__",
+      "kept": "_@Delta_",
+      "dropped": "@Delta"
+    },
+    {
+      "input": "(@chat:t/d_)",
+      "kept": "(@Delta)",
+      "dropped": "(@Delta)"
+    },
+    {
+      "input": "@chat:t/e-,",
+      "kept": "@Echo,",
+      "dropped": "@Echo,"
+    },
+    {
+      "input": "@chat:t/f.",
+      "kept": "@Dot",
+      "dropped": "@Dot"
+    },
+    {
+      "input": "@chat:t/f.,",
+      "kept": "@Dot,",
+      "dropped": "@Dot,"
+    },
+    {
+      "input": "@chat:t/g_,",
+      "kept": "@Long,",
+      "dropped": "@Long,"
+    },
+    {
+      "input": "@chat:t/g_",
+      "kept": "@Long",
+      "dropped": "@Long"
+    },
+    {
+      "input": "@chat:t/no_",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/no-",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/rtl",
+      "kept": "@مريم",
+      "dropped": "@مريم"
+    },
+    {
+      "input": "שלום @chat:t/rtl!",
+      "kept": "שלום @مريم!",
+      "dropped": "שלום @مريم!"
+    },
+    {
+      "input": "@chat:t/emo",
+      "kept": "@🚀🧑🏽‍💻",
+      "dropped": "@🚀🧑🏽‍💻"
+    },
+    {
+      "input": "@chat:t/meta",
+      "kept": "@ping @chat:t/b",
+      "dropped": "@ping @chat:t/b"
+    },
+    {
+      "input": "@chat:t/decorated",
+      "kept": "@_x_ **deploy** ~ok~ 🗺️",
+      "dropped": "@_x_ **deploy** ~ok~ 🗺️"
+    },
+    {
+      "input": "@chat:t/rtl،",
+      "kept": "@مريم،",
+      "dropped": "@مريم،"
+    },
+    {
+      "input": "@chat:other/nonexistent’s.",
+      "kept": "@agent’s.",
+      "dropped": "@agent’s."
+    },
+    {
+      "input": "@chat:t/abc…",
+      "kept": "@agent…",
+      "dropped": "@agent…"
+    },
+    {
+      "input": "@cha",
+      "kept": "@cha",
+      "dropped": "@cha"
+    },
+    {
+      "input": "@epic:open...",
+      "kept": "@task...",
+      "dropped": "@task..."
+    },
+    {
+      "input": "@spec:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@ticket:t/a,",
+      "kept": "@Plan,",
+      "dropped": "@Plan,"
+    },
+    {
+      "input": "@story:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@review:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@html:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@canvas:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@file-artifact:t/a",
+      "kept": "@Plan",
+      "dropped": "@Plan"
+    },
+    {
+      "input": "@spec:t/a_,",
+      "kept": "@Other,",
+      "dropped": "@Other,"
+    },
+    {
+      "input": "@spec:t/missing!",
+      "kept": "@artifact!",
+      "dropped": "@artifact!"
+    },
+    {
+      "input": "@browser-tab:12-34",
+      "kept": "@tab",
+      "dropped": "@tab"
+    },
+    {
+      "input": "@terminal:t/4",
+      "kept": "@terminal",
+      "dropped": "@terminal"
+    },
+    {
+      "input": "@bot:t",
+      "kept": "@bot",
+      "dropped": "@bot"
+    },
+    {
+      "input": "@github-pr:org/my_repo#12.",
+      "kept": "@my_repo#12.",
+      "dropped": "@my_repo#12."
+    },
+    {
+      "input": "(@github-issue:enterprise.example/org/my_repo#97)",
+      "kept": "(@my_repo#97)",
+      "dropped": "(@my_repo#97)"
+    },
+    {
+      "input": "@github-issue:org/r#99’s",
+      "kept": "@r#99’s",
+      "dropped": "@r#99’s"
+    },
+    {
+      "input": "@git:working-tree",
+      "kept": "@uncommitted changes",
+      "dropped": "@uncommitted changes"
+    },
+    {
+      "input": "(@git:working-tree)",
+      "kept": "(@uncommitted changes)",
+      "dropped": "(@uncommitted changes)"
+    },
+    {
+      "input": "@git:working-tree’s",
+      "kept": "@uncommitted changes’s",
+      "dropped": "@uncommitted changes’s"
+    },
+    {
+      "input": "@git:commit:f0123456789.",
+      "kept": "@f012345.",
+      "dropped": "@f012345."
+    },
+    {
+      "input": "(@git:commit:f0123456789)",
+      "kept": "(@f012345)",
+      "dropped": "(@f012345)"
+    },
+    {
+      "input": "“@git:commit:f0123456789”",
+      "kept": "“@f012345”",
+      "dropped": "“@f012345”"
+    },
+    {
+      "input": "@git:commit:f0123456789's",
+      "kept": "@f012345's",
+      "dropped": "@f012345's"
+    },
+    {
+      "input": "@git:branch:fix/foo_bar",
+      "kept": "@fix/foo_bar",
+      "dropped": "@fix/foo_bar"
+    },
+    {
+      "input": "@git:branch:fix/foo_",
+      "kept": "@fix/foo_",
+      "dropped": "@fix/foo_"
+    },
+    {
+      "input": "(@git:branch:fix/foo_bar)",
+      "kept": "(@fix/foo_bar)",
+      "dropped": "(@fix/foo_bar)"
+    },
+    {
+      "input": "**@git:branch:feat/foo**'s",
+      "kept": "**@feat/foo**'s",
+      "dropped": "@feat/foo's"
+    },
+    {
+      "input": "@git:branch:users/x@y",
+      "kept": "@users/x@y",
+      "dropped": "@users/x@y"
+    },
+    {
+      "input": "@src/a_b.ts",
+      "kept": "@src/a_b.ts",
+      "dropped": "@src/a_b.ts"
+    },
+    {
+      "input": "**@my_org/pkg_name**",
+      "kept": "**@my_org/pkg_name**",
+      "dropped": "@my_org/pkg_name"
+    },
+    {
+      "input": "@types/node",
+      "kept": "@types/node",
+      "dropped": "@types/node"
+    },
+    {
+      "input": "@scope/my_pkg@1.0",
+      "kept": "@scope/my_pkg@1.0",
+      "dropped": "@scope/my_pkg@1.0"
+    },
+    {
+      "input": "@src/__init__",
+      "kept": "@src/__init__",
+      "dropped": "@src/__init__"
+    },
+    {
+      "input": "@build/out_",
+      "kept": "@build/out_",
+      "dropped": "@build/out_"
+    },
+    {
+      "input": "@dir/foo~",
+      "kept": "@dir/foo~",
+      "dropped": "@dir/foo~"
+    },
+    {
+      "input": "@src/x_y/",
+      "kept": "@src/x_y/",
+      "dropped": "@src/x_y/"
+    },
+    {
+      "input": "@a_b/c_d,",
+      "kept": "@a_b/c_d,",
+      "dropped": "@a_b/c_d,"
+    },
+    {
+      "input": "@C:\\work_dir\\a_b.ts",
+      "kept": "@C:\\work_dir\\a_b.ts",
+      "dropped": "@C:\\work_dir\\a_b.ts"
+    },
+    {
+      "input": "C:\\work_dir\\a_b.ts",
+      "kept": "C:\\work_dir\\a_b.ts",
+      "dropped": "C:\\work_dir\\a_b.ts"
+    },
+    {
+      "input": "@\\\\srv\\my_share\\a_b",
+      "kept": "@\\\\srv\\my_share\\a_b",
+      "dropped": "@\\\\srv\\my_share\\a_b"
+    },
+    {
+      "input": "joe@example.org",
+      "kept": "joe@example.org",
+      "dropped": "joe@example.org"
+    },
+    {
+      "input": "a_b@example.org",
+      "kept": "a_b@example.org",
+      "dropped": "a_b@example.org"
+    },
+    {
+      "input": "q@chat:t/b",
+      "kept": "q@chat:t/b",
+      "dropped": "q@chat:t/b"
+    },
+    {
+      "input": "https://example.org/@chat:t/b",
+      "kept": "https://example.org/@chat:t/b",
+      "dropped": "https://example.org/@chat:t/b"
+    },
+    {
+      "input": "https://example.org/@user/file_name",
+      "kept": "https://example.org/@user/file_name",
+      "dropped": "https://example.org/@user/file_name"
+    },
+    {
+      "input": "https://foo/@chat:t/b?q=@git:working-tree",
+      "kept": "https://foo/@chat:t/b?q=@git:working-tree",
+      "dropped": "https://foo/@chat:t/b?q=@git:working-tree"
+    },
+    {
+      "input": "https://example.org/(@chat:t/b)",
+      "kept": "https://example.org/(@chat:t/b)",
+      "dropped": "https://example.org/(@chat:t/b)"
+    },
+    {
+      "input": "https://host/?name='@chat:t/b'",
+      "kept": "https://host/?name='@chat:t/b'",
+      "dropped": "https://host/?name='@chat:t/b'"
+    },
+    {
+      "input": "@https://example.org/@foo_bar",
+      "kept": "@https://example.org/@foo_bar",
+      "dropped": "@https://example.org/@foo_bar"
+    },
+    {
+      "input": "[link](https://foo/@chat:t/b)",
+      "kept": "[link](https://foo/@chat:t/b)",
+      "dropped": "[link](https://foo/@chat:t/b)"
+    },
+    {
+      "input": "git@github.com:team/a_b.git",
+      "kept": "git@github.com:team/a_b.git",
+      "dropped": "git@github.com:team/a_b.git"
+    },
+    {
+      "input": "ask @types/node then @chat:t/b",
+      "kept": "ask @types/node then @Ada",
+      "dropped": "ask @types/node then @Ada"
+    },
+    {
+      "input": "@foo/bar(@chat:t/b)",
+      "kept": "@foo/bar(@chat:t/b)",
+      "dropped": "@foo/bar(@chat:t/b)"
+    },
+    {
+      "input": "@src/a_b/@chat:t/b",
+      "kept": "@src/a_b/@chat:t/b",
+      "dropped": "@src/a_b/@chat:t/b"
+    },
+    {
+      "input": "“@my_pkg/name”",
+      "kept": "“@my_pkg/name”",
+      "dropped": "“@my_pkg/name”"
+    },
+    {
+      "input": "**@src/release_name.ts**.",
+      "kept": "**@src/release_name.ts**.",
+      "dropped": "@src/release_name.ts."
+    },
+    {
+      "input": "@constructor:abc",
+      "kept": "@constructor:abc",
+      "dropped": "@constructor:abc"
+    },
+    {
+      "input": "@__proto__:a",
+      "kept": "@__proto__:a",
+      "dropped": "@__proto__:a"
+    },
+    {
+      "input": "@chat:t/constructor",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/__proto__",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "ask @chat:t/b for @github-pr:org/repo#7 then @epic:t",
+      "kept": "ask @Ada for @repo#7 then @Task",
+      "dropped": "ask @Ada for @repo#7 then @Task"
+    },
+    {
+      "input": "**hello** there",
+      "kept": "**hello** there",
+      "dropped": "hello there"
+    },
+    {
+      "input": "check @chat:t/b\t**now**",
+      "kept": "check @Ada\t**now**",
+      "dropped": "check @Ada\tnow"
+    },
+    {
+      "input": "(@chat:t/b)👍🏽",
+      "kept": "(@Ada)👍🏽",
+      "dropped": "(@Ada)👍🏽"
+    },
+    {
+      "input": "@chat:t/b✅done",
+      "kept": "@Ada✅done",
+      "dropped": "@Ada✅done"
+    },
+    {
+      "input": "@chat:t/b,请确认",
+      "kept": "@Ada,请确认",
+      "dropped": "@Ada,请确认"
+    },
+    {
+      "input": "@chat:t/b，好的",
+      "kept": "@Ada，好的",
+      "dropped": "@Ada，好的"
+    },
+    {
+      "input": "请问@chat:t/b可以吗",
+      "kept": "请问@Ada可以吗",
+      "dropped": "请问@Ada可以吗"
+    },
+    {
+      "input": "@chat:t/bの件",
+      "kept": "@Adaの件",
+      "dropped": "@Adaの件"
+    },
+    {
+      "input": "@chat:t/b،ثم",
+      "kept": "@Ada،ثم",
+      "dropped": "@Ada،ثم"
+    },
+    {
+      "input": "see @chat:t/b's details [here](x)",
+      "kept": "see @Ada's details [here](x)",
+      "dropped": "see @Ada's details [here](x)"
+    },
+    {
+      "input": "(@chat:t/b) [docs](https://example.org)",
+      "kept": "(@Ada) [docs](https://example.org)",
+      "dropped": "(@Ada) [docs](https://example.org)"
+    },
+    {
+      "input": "**@src/**/__init__.py**",
+      "kept": "**@src/**/__init__.py**",
+      "dropped": "@src/**/__init__.py"
+    },
+    {
+      "input": "A @chat:t/b | @chat:t/c",
+      "kept": "A @Ada | @Kai",
+      "dropped": "A @Ada | @Kai"
+    },
+    {
+      "input": "|@chat:t/b|@chat:t/c|",
+      "kept": "|@Ada|@Kai|",
+      "dropped": "|@Ada|@Kai|"
+    },
+    {
+      "input": "(@git:commit:0123456789).",
+      "kept": "(@0123456).",
+      "dropped": "(@0123456)."
+    },
+    {
+      "input": "（@chat:t/b）",
+      "kept": "（@Ada）",
+      "dropped": "（@Ada）"
+    },
+    {
+      "input": "@chat:t/b​@chat:t/c",
+      "kept": "@Ada​@Kai",
+      "dropped": "@Ada​@Kai"
+    },
+    {
+      "input": "hello @chat:t/b",
+      "kept": "hello @Ada",
+      "dropped": "hello @Ada"
+    },
+    {
+      "input": "@spec:t/a(v2)",
+      "kept": "@Plan(v2)",
+      "dropped": "@Plan(v2)"
+    },
+    {
+      "input": "@chat:t/b:-)",
+      "kept": "@Ada:-)",
+      "dropped": "@Ada:-)"
+    },
+    {
+      "input": "### @chat:t/b",
+      "kept": "### @Ada",
+      "dropped": "### @Ada"
+    },
+    {
+      "input": "@chat:t/b...and",
+      "kept": "@Ada...and",
+      "dropped": "@Ada...and"
+    },
+    {
+      "input": "@chat:t/b**.**",
+      "kept": "@Ada**.**",
+      "dropped": "@Ada."
+    },
+    {
+      "input": "ask @chat:t/b + @chat:t/b",
+      "kept": "ask @Ada + @Ada",
+      "dropped": "ask @Ada + @Ada"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @chat:t/emo",
+      "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻",
+      "dropped": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @chat:t/b",
+      "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @Ada",
+      "dropped": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @Ada"
+    },
+    {
+      "input": "@chat:t/你好",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/代理123消息",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@epic:未知",
+      "kept": "@task",
+      "dropped": "@task"
+    },
+    {
+      "input": "@chat:t/נדב",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/👩🏽‍🔧",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@spec:t/计划",
+      "kept": "@artifact",
+      "dropped": "@artifact"
+    },
+    {
+      "input": "@chat:t/missing_123_",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/b_",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/b's…",
+      "kept": "@Ada's…",
+      "dropped": "@Ada's…"
+    },
+    {
+      "input": "@chat:t/secret,thanks",
+      "kept": "@agent,thanks",
+      "dropped": "@agent,thanks"
+    },
+    {
+      "input": "@chat:t/b—no",
+      "kept": "@Ada—no",
+      "dropped": "@Ada—no"
+    },
+    {
+      "input": "@chat:t/b—no, thanks!",
+      "kept": "@Ada—no, thanks!",
+      "dropped": "@Ada—no, thanks!"
+    },
+    {
+      "input": "ask (@chat:t/b)/review",
+      "kept": "ask (@Ada)/review",
+      "dropped": "ask (@Ada)/review"
+    },
+    {
+      "input": "https://example.org/query?x=(@chat:t/b)&p=42",
+      "kept": "https://example.org/query?x=(@chat:t/b)&p=42",
+      "dropped": "https://example.org/query?x=(@chat:t/b)&p=42"
+    },
+    {
+      "input": "**@types/node**’s README",
+      "kept": "**@types/node**’s README",
+      "dropped": "@types/node’s README"
+    },
+    {
+      "input": "@src/foo_bar.ts#util_",
+      "kept": "@src/foo_bar.ts#util_",
+      "dropped": "@src/foo_bar.ts#util_"
+    },
+    {
+      "input": "@src/__init__.",
+      "kept": "@src/__init__.",
+      "dropped": "@src/__init__."
+    },
+    {
+      "input": "@git:branch:feature/team@v2",
+      "kept": "@feature/team@v2",
+      "dropped": "@feature/team@v2"
+    },
+    {
+      "input": "`@git:commit:0abc123456789`",
+      "kept": "`@0abc123`",
+      "dropped": "@0abc123"
+    },
+    {
+      "input": "**@git:commit:0abc123456789**'s",
+      "kept": "**@0abc123**'s",
+      "dropped": "@0abc123's"
+    },
+    {
+      "input": "~~(@git:working-tree)~~",
+      "kept": "~~(@uncommitted changes)~~",
+      "dropped": "(@uncommitted changes)"
+    },
+    {
+      "input": "@github-pr:org/repo#123](https://x.org)",
+      "kept": "@repo#123](https://x.org)",
+      "dropped": "@repo#123](https://x.org)"
+    },
+    {
+      "input": "![link @chat:t/b](url)",
+      "kept": "![link @Ada](url)",
+      "dropped": "![link @Ada](url)"
+    },
+    {
+      "input": "[@chat:t/b](https://example.org/@person)",
+      "kept": "[@Ada](https://example.org/@person)",
+      "dropped": "[@Ada](https://example.org/@person)"
+    },
+    {
+      "input": "@chat:t/b,**thanks**",
+      "kept": "@Ada,**thanks**",
+      "dropped": "@Ada,thanks"
+    },
+    {
+      "input": "**@chat:t/g_**",
+      "kept": "**@Long**",
+      "dropped": "@Long"
+    },
+    {
+      "input": "@chat:t/d_’s",
+      "kept": "@Delta’s",
+      "dropped": "@Delta’s"
+    },
+    {
+      "input": "`@chat:t/d_`",
+      "kept": "`@Delta`",
+      "dropped": "@Delta"
+    },
+    {
+      "input": "@epic:t_!",
+      "kept": "@Extra!",
+      "dropped": "@Extra!"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @chat:t/emo",
+      "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻",
+      "dropped": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @chat:t/emo",
+      "kept": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻",
+      "dropped": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx @🚀🧑🏽‍💻"
+    },
+    {
+      "input": "@chat:t/b\t@epic:t\t@chat:t/c",
+      "kept": "@Ada\t@Task\t@Kai",
+      "dropped": "@Ada\t@Task\t@Kai"
+    },
+    {
+      "input": "@chat:t/b-ops",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@git:commit:cafe123456789！",
+      "kept": "@cafe123！",
+      "dropped": "@cafe123！"
+    },
+    {
+      "input": "```@chat:t/b```",
+      "kept": "```@Ada```",
+      "dropped": "@Ada"
+    },
+    {
+      "input": ">@chat:t/b",
+      "kept": ">@Ada",
+      "dropped": ">@Ada"
+    },
+    {
+      "input": "@chat:t/b+1",
+      "kept": "@Ada+1",
+      "dropped": "@Ada+1"
+    },
+    {
+      "input": "ask @chat:t/b's **help**",
+      "kept": "ask @Ada's **help**",
+      "dropped": "ask @Ada's help"
+    },
+    {
+      "input": "https://user_name:pass@host/a_b",
+      "kept": "https://user_name:pass@host/a_b",
+      "dropped": "https://user_name:pass@host/a_b"
+    },
+    {
+      "input": "@src/foo.ts:12",
+      "kept": "@src/foo.ts:12",
+      "dropped": "@src/foo.ts:12"
+    },
+    {
+      "input": "ask @chat:t/b&@chat:t/c",
+      "kept": "ask @Ada&@Kai",
+      "dropped": "ask @Ada&@Kai"
+    },
+    {
+      "input": "@chat:t/b**and**@chat:t/c",
+      "kept": "@Ada**and**@Kai",
+      "dropped": "@Adaand@Kai"
+    },
+    {
+      "input": "@chat:t/b‍",
+      "kept": "@Ada‍",
+      "dropped": "@Ada‍"
+    },
+    {
+      "input": "(@git:branch:foo_bar)",
+      "kept": "(@foo_bar)",
+      "dropped": "(@foo_bar)"
+    },
+    {
+      "input": "(@git:commit:abc12345678),",
+      "kept": "(@abc1234),",
+      "dropped": "(@abc1234),"
+    },
+    {
+      "input": "@chat:t/b—ask @chat:t/c",
+      "kept": "@Ada—ask @Kai",
+      "dropped": "@Ada—ask @Kai"
+    },
+    {
+      "input": "_@chat:t/b_.",
+      "kept": "_@Ada_.",
+      "dropped": "@Ada."
+    },
+    {
+      "input": "_@epic:t_.",
+      "kept": "_@Task_.",
+      "dropped": "@Task."
+    },
+    {
+      "input": "_@epic:t__",
+      "kept": "_@Extra_",
+      "dropped": "@Extra"
+    },
+    {
+      "input": "@chat:任务/chat-123",
+      "kept": "@agent",
+      "dropped": "@agent"
+    },
+    {
+      "input": "@chat:t/你好,thanks",
+      "kept": "@agent,thanks",
+      "dropped": "@agent,thanks"
+    },
+    {
+      "input": "@chat:t/missing...and",
+      "kept": "@agent...and",
+      "dropped": "@agent...and"
+    },
+    {
+      "input": "@git:branch:main,@chat:t/b",
+      "kept": "@main,@Ada",
+      "dropped": "@main,@Ada"
+    },
+    {
+      "input": "@src/a.ts,@chat:t/b",
+      "kept": "@src/a.ts,@Ada",
+      "dropped": "@src/a.ts,@Ada"
+    },
+    {
+      "input": "@git:branch:users/x@y",
+      "kept": "@users/x@y",
+      "dropped": "@users/x@y"
+    },
+    {
+      "input": "[go](https://t.example/a(b)/@chat:t/b)",
+      "kept": "[go](https://t.example/a(b)/@chat:t/b)",
+      "dropped": "[go](https://t.example/a(b)/@chat:t/b)"
+    },
+    {
+      "input": "[go](a\\)b/@chat:t/b) then @chat:t/c",
+      "kept": "[go](a\\)b/@chat:t/b) then @Kai",
+      "dropped": "[go](a\\)b/@chat:t/b) then @Kai"
+    },
+    {
+      "input": "**_@types/node_**",
+      "kept": "**_@types/node_**",
+      "dropped": "@types/node"
+    },
+    {
+      "input": "Use `@chat:` to refer to a chat",
+      "kept": "Use `@chat:` to refer to a chat",
+      "dropped": "Use @chat: to refer to a chat"
+    },
+    {
+      "input": "`@chat:`—ask @chat:t/b",
+      "kept": "`@chat:`—ask @Ada",
+      "dropped": "@chat:—ask @Ada"
+    },
+    {
+      "input": "`@epic:` and `@chat:t/`",
+      "kept": "`@epic:` and `@chat:t/`",
+      "dropped": "@epic: and @chat:t/"
+    },
+    {
+      "input": "see @epic:, then",
+      "kept": "see @epic:, then",
+      "dropped": "see @epic:, then"
+    },
+    {
+      "input": "see @chat:t/. ok",
+      "kept": "see @chat:t/. ok",
+      "dropped": "see @chat:t/. ok"
+    },
+    {
+      "input": "@chat:/b",
+      "kept": "@chat:/b",
+      "dropped": "@chat:/b"
+    },
+    {
+      "input": "(@chat:)",
+      "kept": "(@chat:)",
+      "dropped": "(@chat:)"
+    },
+    {
+      "input": "**@chat:t/**",
+      "kept": "**@chat:t/**",
+      "dropped": "@chat:t/"
+    },
+    {
+      "input": "@chat:t",
+      "kept": "@chat:t",
+      "dropped": "@chat:t"
+    },
+    {
+      "input": "@spec:t/",
+      "kept": "@spec:t/",
+      "dropped": "@spec:t/"
+    },
+    {
+      "input": "@chat:任务/",
+      "kept": "@chat:任务/",
+      "dropped": "@chat:任务/"
+    },
+    {
+      "input": "`@chat:t/b`",
+      "kept": "`@Ada`",
+      "dropped": "@Ada"
+    },
+    {
+      "input": "[docs](<my folder/@chat:t/b>)",
+      "kept": "[docs](<my folder/@chat:t/b>)",
+      "dropped": "[docs](<my folder/@chat:t/b>)"
+    },
+    {
+      "input": "@git:working-treehouse",
+      "kept": "@git:working-treehouse",
+      "dropped": "@git:working-treehouse"
+    },
+    {
+      "input": "@git:working-tree.",
+      "kept": "@uncommitted changes.",
+      "dropped": "@uncommitted changes."
+    },
+    {
+      "input": "@git:commit:abcdef12zz",
+      "kept": "@git:commit:abcdef12zz",
+      "dropped": "@git:commit:abcdef12zz"
+    },
+    {
+      "input": "@chat:t/你好—thanks",
+      "kept": "@agent—thanks",
+      "dropped": "@agent—thanks"
+    },
+    {
+      "input": "@chat:t/你好…",
+      "kept": "@agent…",
+      "dropped": "@agent…"
+    }
+  ]
+}

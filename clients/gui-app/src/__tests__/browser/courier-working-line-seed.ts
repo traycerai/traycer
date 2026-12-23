@@ -1,0 +1,97 @@
+import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __setHostAgentActivityStateForTests,
+  noteAgentActivityConnectionStatus,
+} from "@/stores/agent-activity-store";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
+
+/**
+ * What the bot's "Working with N agents" fixture pages share: one task whose
+ * session holds a bot and the one agent it started, and the activity store
+ * reporting that agent working. Each page draws its own tree over it.
+ */
+export const EPIC_ID = "working-line-epic";
+export const HOST_ID = "working-line-host";
+export const BOT_ID = "working-line-bot";
+export const AGENT_ID = "working-line-agent";
+const OWNER_ID = "working-line-owner";
+
+export const queryClient = createPageQueryClient();
+export const runnerHost = createFixtureRunnerHost();
+export const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "courier-working-line",
+  extra: {},
+});
+
+function makeMeta(): EarlyMetaEpic {
+  return {
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+  };
+}
+
+export const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  context: makeMeta(),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+/** Seeds the bot and its agent and sends the host's activity frame. */
+export function seedWorkingLine(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: [BOT_ID, AGENT_ID],
+      byId: {
+        [BOT_ID]: chatProjection(BOT_ID, {
+          title: "Release helper",
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          chatKind: "bot",
+          oldHistory: { version: 1, state: "new" },
+          createdAt: Date.now() + 86_400_000,
+        }),
+        [AGENT_ID]: chatProjection(AGENT_ID, {
+          title: "Integration tests",
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          chatKind: "agent",
+          oldHistory: { version: 1, state: "new" },
+          parentId: BOT_ID,
+        }),
+      },
+    },
+  });
+  noteAgentActivityConnectionStatus(HOST_ID, "open", null, null);
+  __setHostAgentActivityStateForTests(
+    HOST_ID,
+    { [EPIC_ID]: { working: [AGENT_ID], turn: [] } },
+    "local",
+    null,
+  );
+}

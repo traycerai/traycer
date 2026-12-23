@@ -1,0 +1,336 @@
+/**
+ * The rig of the `start-thread*.test.ts` suites: a fresh module graph of the
+ * app with one task open on one host, a fresh fake IndexedDB for the chat
+ * drafts, and the helpers that read the draft tabs a press opens.
+ */
+import "fake-indexeddb/auto";
+import { mockChatDraftStoreCreate } from "./start-thread-stubs";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatRecordSummaryV110,
+  ChatRecordWatermark,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
+import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
+import type {
+  SideConversation,
+  ThreadFork,
+} from "@/lib/bots-in-tasks/start-thread";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+
+export const TASK_ID = "task-start-thread";
+export const BOT_ID = "bot-start-thread";
+export const THREAD_ID = "thread-start-thread";
+export const OWNER_ID = "viewer-start-thread";
+/** A computer other than the one the task's session is served by. */
+export const OTHER_HOST_ID = "other-host";
+
+export function chatRow(
+  chatId: string,
+  overrides: Partial<
+    ChatRecordSummaryV110 & { readonly ownerEpoch: ChatRecordWatermark }
+  >,
+  hostId: string,
+): ChatRecordSummaryV110 & { readonly ownerEpoch: ChatRecordWatermark } {
+  return {
+    chatId,
+    ownerUserId: OWNER_ID,
+    originHostId: hostId,
+    title: "",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: "claude",
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+    publicId: null,
+    chatKind: "bot",
+    ownerEpoch: 0,
+    ...overrides,
+  };
+}
+
+/** A draft tab as the canvas holds it, and the pane it sits in. */
+export interface DraftTab {
+  readonly ref: ChatDraftTileRef;
+  readonly pane: "bots" | "other";
+}
+
+export interface App {
+  readonly tabId: string;
+  /** The host's id for the task's own computer. */
+  readonly taskHostId: string;
+  /** The task's own computer shakes hands as a Traycer that labels no chats. */
+  readonly runOlderTraycerOnTaskHost: () => void;
+  /** `hostId` shakes hands as a Traycer that labels no chats. */
+  readonly runOlderTraycerOn: (hostId: string) => void;
+  /** `hostId` shakes hands with `epic.createChat` at `1.minor`. */
+  readonly negotiateCreateChat: (hostId: string, minor: number) => void;
+  /** The task's status lane names the bot as one that could not be checked. */
+  readonly nameBotUnchecked: () => void;
+  readonly createTaskBot: () => void;
+  readonly startFreshThread: () => void;
+  /** The person branches a thread from the bot's message with `text`. */
+  readonly startThreadFrom: (messageId: string, text: string) => void;
+  /** The person branches a thread from a message and quotes it into the draft. */
+  readonly startThreadWithDraft: (
+    anchor: { readonly messageId: string; readonly text: string } | null,
+    start: {
+      readonly draft: JsonContent | null;
+      readonly fork: ThreadFork | null;
+    },
+  ) => void;
+  /** The person forks the bot into a thread, as Cross Question does at a card. */
+  readonly startForkedThread: (
+    anchor: { readonly messageId: string; readonly text: string } | null,
+    fork: ThreadFork,
+  ) => void;
+  /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
+  readonly sideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  readonly putRows: (
+    rows: ReadonlyArray<
+      (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
+    >,
+  ) => void;
+  /** Every chat the task's store shows. */
+  readonly taskChatIds: () => string[];
+  /** Every draft tab in the task's canvas, in the order the panes hold them. */
+  readonly draftTabs: () => DraftTab[];
+  /** The instance id of the tab the task's focused pane shows. */
+  readonly focusedInstanceId: () => string | null;
+  /** Whether any tab of the task's canvas is a chat. */
+  readonly hasChatTab: () => boolean;
+  /** The stored draft a tab's id names, or `undefined` once it is gone. */
+  readonly storedDraft: (id: string) => Promise<ChatDraft | undefined>;
+  /** Waits until the task's canvas holds `count` draft tabs. */
+  readonly draftTabsOpen: (count: number) => Promise<DraftTab[]>;
+  readonly dispose: () => void;
+}
+
+async function bootApp(): Promise<App> {
+  vi.resetModules();
+  globalThis.indexedDB = new IDBFactory();
+  mockChatDraftStoreCreate();
+  const [
+    manifests,
+    startThread,
+    { useEpicCanvasStore },
+    { collectPanes, findPaneByRole },
+    epicRegistry,
+    { newEmptyEpicSession },
+    { useAuthStore },
+    { readChatDraft },
+  ] = await Promise.all([
+    import("@traycer-clients/shared/host-transport/negotiated-manifest-registry"),
+    import("@/lib/bots-in-tasks/start-thread"),
+    import("@/stores/epics/canvas/store"),
+    import("@/stores/epics/canvas/tile-tree"),
+    import("@/lib/registries/epic-session-registry"),
+    import("@/stores/epics/open-epic/test-support/empty-epic-session"),
+    import("@/stores/auth/auth-store"),
+    import("@/stores/task-bots/chat-draft-store"),
+  ]);
+
+  const hostId = "test-host";
+  for (const negotiatedHostId of [hostId, OTHER_HOST_ID]) {
+    manifests.recordNegotiatedHostManifest(negotiatedHostId, {
+      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
+      "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+    });
+  }
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: OWNER_ID, userName: OWNER_ID, email: `${OWNER_ID}@test.dev` },
+      { userId: OWNER_ID, username: OWNER_ID },
+      [],
+    );
+
+  const epic = newEmptyEpicSession(TASK_ID, hostId).handle;
+  const canvas = useEpicCanvasStore.getState();
+  const tabId =
+    canvas.resolveTabIdForEpic(TASK_ID) ?? canvas.openEpicTab(TASK_ID, "Task");
+
+  const older = (olderHostId: string): void => {
+    manifests.recordNegotiatedHostManifest(
+      olderHostId,
+      manifestOf(BASE_COMPUTER_METHODS, {
+        "epic.createChat": { major: 1, minor: 6 },
+      }),
+    );
+  };
+  const draftTabs = (): DraftTab[] => {
+    const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (tabCanvas === undefined) return [];
+    const botsPane = findPaneByRole(tabCanvas.root, "bots");
+    return collectPanes(tabCanvas.root).flatMap((pane) =>
+      pane.tabInstanceIds.flatMap((instanceId) => {
+        const ref = tabCanvas.tilesByInstanceId[instanceId];
+        return ref !== undefined && ref.type === "chat-draft"
+          ? [
+              {
+                ref,
+                pane:
+                  pane.id === botsPane?.id
+                    ? ("bots" as const)
+                    : ("other" as const),
+              },
+            ]
+          : [];
+      }),
+    );
+  };
+
+  return {
+    tabId,
+    taskHostId: hostId,
+    runOlderTraycerOnTaskHost: () => {
+      older(hostId);
+    },
+    runOlderTraycerOn: older,
+    negotiateCreateChat: (negotiatedHostId, minor) => {
+      manifests.recordNegotiatedHostManifest(
+        negotiatedHostId,
+        manifestOf(BRANCH_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor },
+        }),
+      );
+    },
+    nameBotUnchecked: () => {
+      epic.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds: [
+              { ownerUserId: OWNER_ID, chatId: BOT_ID, reason: "no-evidence" },
+            ],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      });
+    },
+    createTaskBot: () => {
+      startThread.createTaskBot(TASK_ID);
+    },
+    startFreshThread: () => {
+      startThread.startFreshThread(TASK_ID, BOT_ID);
+    },
+    startThreadFrom: (messageId, text) => {
+      startThread.createBotThread(
+        TASK_ID,
+        BOT_ID,
+        { messageId, at: 1_000, text },
+        null,
+      );
+    },
+    startThreadWithDraft: (anchor, start) => {
+      startThread.createBotThreadWithDraft(
+        TASK_ID,
+        BOT_ID,
+        anchor === null ? null : { ...anchor, at: 1_000 },
+        start,
+      );
+    },
+    startForkedThread: (anchor, fork) => {
+      startThread.createBotThread(
+        TASK_ID,
+        BOT_ID,
+        anchor === null ? null : { ...anchor, at: 1_000 },
+        fork,
+      );
+    },
+    sideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+    putRows: (rows) => {
+      const state = epic.store.getState();
+      state.applyChatRecords(
+        rows.map((row) => ({ ownerEpoch: 0, ...row(hostId) })),
+        state.peekChatIngestSeq(),
+      );
+    },
+    taskChatIds: () => epic.store.getState().chats.allIds.slice(),
+    draftTabs,
+    focusedInstanceId: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (tabCanvas === undefined || tabCanvas.root === null) return null;
+      const pane = collectPanes(tabCanvas.root).find(
+        (candidate) => candidate.id === tabCanvas.activePaneId,
+      );
+      return pane?.activeTabId ?? null;
+    },
+    hasChatTab: () => {
+      const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      return (
+        tabCanvas !== undefined &&
+        Object.values(tabCanvas.tilesByInstanceId).some(
+          (ref) => ref?.type === "chat",
+        )
+      );
+    },
+    storedDraft: (id) => readChatDraft(OWNER_ID, id),
+    draftTabsOpen: (count) => {
+      const current = draftTabs();
+      if (current.length === count) return Promise.resolve(current);
+      return new Promise<DraftTab[]>((resolve) => {
+        const unsubscribe = useEpicCanvasStore.subscribe(() => {
+          const updated = draftTabs();
+          if (updated.length !== count) return;
+          unsubscribe();
+          resolve(updated);
+        });
+      });
+    },
+    dispose: () => {
+      epicRegistry.__getOpenEpicRegistryForTests().disposeAll();
+      manifests.resetNegotiatedManifests();
+    },
+  };
+}
+
+const booted: App[] = [];
+
+export async function boot(): Promise<App> {
+  const app = await bootApp();
+  booted.push(app);
+  return app;
+}
+
+/** Each booted app taken down after its case. */
+export function installStartThreadLifecycle(): void {
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const app of booted.splice(0)) app.dispose();
+    localStorage.clear();
+  });
+}
