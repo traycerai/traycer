@@ -51,6 +51,7 @@ function setup(maxFrameBytes: number, captureParams: NativeCaptureParams) {
     configure: () => undefined,
     stop: () => undefined,
     settledNavigationGeneration: () => null,
+    documentGeneration: () => null,
     newestViewGeneration: () => null,
   };
   const producer = new NativeCaptureProducer({

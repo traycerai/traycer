@@ -330,6 +330,8 @@ export interface ReleaseRig {
   readonly send: () => Promise<void>;
   /** The other window's word, at the end of the line on the pool. */
   readonly otherWindowTypesOnPool: (word: string) => void;
+  /** Someone else's edit on the pool, which reaches the window. */
+  readonly poolEdits: (edit: BodyEdit) => Promise<void>;
   /** The pool takes what w2 sent and answers it. */
   readonly poolAnswers: (
     position: number | undefined,
@@ -370,6 +372,8 @@ export interface ReleaseRig {
   readonly sameComputerAnswers: () => Promise<void>;
   /** That computer's lane drops. */
   readonly sameComputerAway: () => void;
+  /** Its lane comes back and serves the same document, as it is there now. */
+  readonly sameServerComesBack: () => Promise<void>;
   /**
    * That computer comes back with `paragraphs`, which may lack words it had
    * confirmed, on a new document, in a new authority epoch or the same one.
@@ -491,6 +495,8 @@ export interface ReleaseRigOptions {
   /** Typed in the editor as soon as the pool's body is shown, before anything else runs. */
   /** What the servers say they took in, by the document it was made in. */
   readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
+  /** Gets the delivery of each answer about that, which is otherwise made at once. */
+  readonly deliverSessionRecords?: (deliver: () => void) => void;
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -526,6 +532,16 @@ export function prepareHeldBodyReleaseWorld(): () => void {
       contextMetadata: null,
     });
   };
+}
+
+function prepareSessionRecords(
+  spy: PoolTaskTransportSpy,
+  { sessionRecords, deliverSessionRecords }: ReleaseRigOptions,
+): void {
+  for (const [docGuid, record] of sessionRecords ?? [])
+    spy.sessionRecords.set(docGuid, record);
+  if (deliverSessionRecords !== undefined)
+    spy.deliverSessionRecords = deliverSessionRecords;
 }
 
 export async function openReleaseRig(
@@ -567,8 +583,7 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-  for (const [docGuid, record] of options.sessionRecords ?? [])
-    spy.sessionRecords.set(docGuid, record);
+  prepareSessionRecords(spy, options);
   const workerFatals =
     options.tapWorkerFatals === true ? tapRuntimeWorkerFatals() : [];
   const statusSnapshot = (epoch: string) => {
@@ -1277,6 +1292,20 @@ export async function openReleaseRig(
         Y.encodeStateAsUpdate(otherWindow, poolBeforeOtherWindow.vector),
       );
     },
+    poolEdits: async (edit) => {
+      const before = Y.encodeStateVector(poolDoc);
+      edit(bodyOf(poolDoc));
+      await act(async () => {
+        sendUpdate(
+          pool().lane,
+          pool().guid,
+          Y.encodeStateAsUpdate(poolDoc, before),
+          undefined,
+        );
+        await pool().worker.flush();
+      });
+      await flushAll();
+    },
     poolAnswers: async (position, take) => {
       await waitFor(() =>
         expect(pool().lane.updates.length).toBeGreaterThan(poolTaken),
@@ -1455,6 +1484,19 @@ export async function openReleaseRig(
           null,
         ),
       ),
+    sameServerComesBack: async () => {
+      act(() =>
+        source.lane.callbacks.onConnectionStatus("open", null, null, null),
+      );
+      await act(async () => {
+        sendDoc(source.lane, source.guid, sourceDoc, {
+          position: 71,
+          receipt: undefined,
+        });
+        await source.worker.flush();
+      });
+      await flushAll();
+    },
     sameComputerReturns: async (
       paragraphs,
       epoch,

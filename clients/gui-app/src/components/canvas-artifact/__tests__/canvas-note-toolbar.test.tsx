@@ -1,17 +1,24 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   CanvasNodeContext,
   type CanvasNodeActions,
 } from "../canvas-node-context";
-import { CanvasNoteProperties } from "../canvas-note-toolbar";
+import { CanvasNoteToolbar } from "../canvas-note-toolbar";
+
+// The toolbar floats over its node in the flow, which these tests do without.
+vi.mock("@xyflow/react", () => ({
+  NodeToolbar: (props: { readonly children: ReactNode }) => props.children,
+  Position: { Top: "top" },
+}));
 
 const NOTE_ID = "note-7";
 
 type UpdateNote = (id: string, patch: CanvasNote) => void;
 
-function mountProperties(note: CanvasNote): Mock<UpdateNote> {
+function mountToolbar(note: CanvasNote): Mock<UpdateNote> {
   const updateNote = vi.fn<UpdateNote>();
   const actions: CanvasNodeActions = {
     viewOnly: false,
@@ -38,7 +45,7 @@ function mountProperties(note: CanvasNote): Mock<UpdateNote> {
   };
   render(
     <CanvasNodeContext.Provider value={actions}>
-      <CanvasNoteProperties id={NOTE_ID} note={note} />
+      <CanvasNoteToolbar id={NOTE_ID} note={note} visible />
     </CanvasNodeContext.Provider>,
   );
   return updateNote;
@@ -53,12 +60,12 @@ const SIZE_BUTTONS = [
 
 afterEach(cleanup);
 
-describe("CanvasNoteProperties text size", () => {
+describe("CanvasNoteToolbar text size", () => {
   it.each([
     ["sticky", [14, 18, 24, 32]],
     ["title", [20, 30, 40, 56]],
   ] as const)("maps S, M, L and XL to the %s point sizes", (type, sizes) => {
-    const updateNote = mountProperties({ type, text: "Hi" });
+    const updateNote = mountToolbar({ type, text: "Hi" });
     SIZE_BUTTONS.forEach((name, index) => {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(updateNote).toHaveBeenLastCalledWith(NOTE_ID, {
@@ -69,27 +76,24 @@ describe("CanvasNoteProperties text size", () => {
   });
 
   it.each(["rect", "oval", "line", "arrow", "pen", "image"] as const)(
-    "offers no text size for a %s",
+    "shows no toolbar for a %s",
     (type) => {
-      mountProperties({ type });
-      for (const name of SIZE_BUTTONS)
-        expect(screen.queryByRole("button", { name })).toBeNull();
+      mountToolbar({ type });
+      expect(screen.queryByRole("toolbar")).toBeNull();
     },
   );
 });
 
-describe("CanvasNoteProperties colour", () => {
-  // The same swatch means a different thing per note: a sticky is filled, a
-  // title is text, a shape is stroked. Default resets to the surface's own
-  // colour, which is the card for a sticky and the foreground otherwise.
+describe("CanvasNoteToolbar colour", () => {
+  // The same swatch fills a sticky and colours a title's text. Default resets
+  // to the surface's own colour: the card for a sticky, else the foreground.
   it.each([
     ["sticky", "Note colour", "var(--card)"],
     ["title", "Text colour", "var(--foreground)"],
-    ["rect", "Stroke colour", "var(--foreground)"],
   ] as const)(
     "labels a %s's swatches %s and writes only the colour",
     (type, role, defaultColor) => {
-      const updateNote = mountProperties({ type });
+      const updateNote = mountToolbar({ type });
       fireEvent.click(screen.getByRole("button", { name: `${role}: Blue` }));
       fireEvent.click(screen.getByRole("button", { name: /Default$/ }));
       expect(updateNote).toHaveBeenCalledTimes(2);
@@ -100,9 +104,4 @@ describe("CanvasNoteProperties colour", () => {
       expect(reset).toEqual([NOTE_ID, { color: defaultColor }]);
     },
   );
-
-  it("offers no colour for an image", () => {
-    mountProperties({ type: "image" });
-    expect(screen.queryByRole("button", { name: /colour:/ })).toBeNull();
-  });
 });

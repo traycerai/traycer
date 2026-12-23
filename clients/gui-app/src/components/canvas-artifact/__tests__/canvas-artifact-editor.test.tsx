@@ -27,7 +27,6 @@ import { useCanvasSelectionStore } from "../canvas-selection-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import { canvasElement } from "./canvas-edit-test-support";
 import {
   ARTIFACT_ID,
   snapshotFromFixture,
@@ -139,17 +138,6 @@ const flow: FlowCapture = vi.hoisted(() => ({
   onMoveStart: null,
   onMoveEnd: null,
 }));
-
-// The inspector is parked behind a constant. This lets the one describe that
-// exercises it switch the constant on; every other test sees it off.
-const inspector = vi.hoisted(() => ({ enabled: false }));
-vi.mock("../canvas-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../canvas-model")>();
-  return Object.defineProperty({ ...actual }, "CANVAS_INSPECTOR_ENABLED", {
-    enumerable: true,
-    get: () => inspector.enabled,
-  });
-});
 
 vi.mock("@xyflow/react", async () => {
   const { createContext, useContext, useEffect } = await import("react");
@@ -1583,7 +1571,7 @@ describe("CanvasArtifactEditor placing items", () => {
     expect(pressed("Select (V)")).toBe("true");
     expect(pressed("Rectangle (R)")).toBe("false");
     expect(screen.queryByLabelText("Draw rect")).toBeNull();
-    // The new shape replaces any board that was selected for the inspector.
+    // The new shape replaces any board that was selected.
     expect(onBoardSelect).toHaveBeenCalledWith(null);
   });
 
@@ -1613,58 +1601,6 @@ describe("CanvasArtifactEditor placing items", () => {
     expect(screen.getByRole("textbox", { name: "Sticky note text" })).toBe(
       document.activeElement,
     );
-  });
-});
-
-describe("CanvasArtifactEditor inspector", () => {
-  function annotations(): HTMLElement | null {
-    return screen.queryByLabelText("Annotations");
-  }
-
-  function mountWithPanel(): void {
-    mountEditorWithEvents(
-      canvasFrameEvents({
-        renderPanel: (_store, { onClose }) => (
-          <aside aria-label="Annotations">
-            <button type="button" onClick={onClose}>
-              Close annotations
-            </button>
-          </aside>
-        ),
-      }),
-    );
-  }
-
-  function selectElement(tid: string): void {
-    act(() => {
-      useCanvasSelectionStore.getState().select({
-        artifactId: ARTIFACT_ID,
-        boardPath: HOME,
-        page: null,
-        servedSha256: "sha",
-        element: canvasElement({ tid }),
-        textRange: null,
-      });
-    });
-  }
-
-  afterEach(() => {
-    act(() => useCanvasSelectionStore.getState().clear());
-  });
-
-  it("stays parked behind its flag whatever is selected", () => {
-    mountWithPanel();
-
-    selectElement("first");
-    expect(annotations()).toBeNull();
-
-    streamChanges([{ type: "select", id: `board:${HOME}`, selected: true }]);
-    expect(annotations()).toBeNull();
-
-    streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
-    expect(
-      screen.queryByRole("complementary", { name: "Note inspector" }),
-    ).toBeNull();
   });
 });
 
@@ -2967,7 +2903,6 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
   }
 
   afterEach(() => {
-    inspector.enabled = false;
     act(() => useCanvasSelectionStore.getState().clear());
   });
 
@@ -3041,30 +2976,6 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
       });
 
       expect(lastView()?.commenting).toBe(true);
-    });
-
-    it("shows the inspector for the selected board inside the expanded canvas, and closes it", () => {
-      inspector.enabled = true;
-      mountExpandable({
-        frameEvents: canvasFrameEvents({
-          renderPanel: (_store, { onClose }) => (
-            <aside aria-label="Annotations">
-              <button type="button" onClick={onClose}>
-                Close annotations
-              </button>
-            </aside>
-          ),
-        }),
-      });
-      const dialog = expandCanvas();
-
-      streamChanges([{ type: "select", id: `board:${HOME}`, selected: true }]);
-      const panel = within(dialog).getByLabelText("Annotations");
-      fireEvent.click(
-        within(panel).getByRole("button", { name: "Close annotations" }),
-      );
-
-      expect(within(dialog).queryByLabelText("Annotations")).toBeNull();
     });
   });
 
@@ -3170,9 +3081,9 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
 
       streamChanges([{ type: "select", id: "note:note-1", selected: true }]);
 
-      expect(
-        screen.queryByRole("complementary", { name: "Note inspector" }),
-      ).toBeNull();
+      expect(flow.nodes.find(({ id }) => id === "note:note-1")?.selected).toBe(
+        false,
+      );
     });
   });
 });

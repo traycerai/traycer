@@ -38,10 +38,7 @@ describe("CanvasFrameRegistry retype request", () => {
 
   it("is kept through updates that say nothing new about the frame's identity", () => {
     const { registry } = registryWithRequest();
-    registry.update(BOARD_PATH, {
-      page: "page-1",
-      size: { width: 10, height: 20 },
-    });
+    registry.update(BOARD_PATH, { page: "page-1" });
     registry.update(BOARD_PATH, { sha256: SHA });
     expect(registry.get(BOARD_PATH).retype?.id).toBe("request-1");
   });

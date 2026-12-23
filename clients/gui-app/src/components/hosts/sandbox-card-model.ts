@@ -469,7 +469,9 @@ export function sandboxLowDiskLine(summary: SandboxSummary): string | null {
   const freeMb = summary.lowDiskFreeMb ?? null;
   if (freeMb === null || summary.guestConfigFailureReason === "disk-full")
     return null;
-  return `This sandbox's disk is almost full: ${formatMemory(freeMb)} left.`;
+  // The host reports in steps of 100 MB, so 0 is any smaller rest.
+  const left = freeMb < 100 ? "less than 100 MB" : formatMemory(freeMb);
+  return `This sandbox's disk is almost full: ${left} left.`;
 }
 
 /**

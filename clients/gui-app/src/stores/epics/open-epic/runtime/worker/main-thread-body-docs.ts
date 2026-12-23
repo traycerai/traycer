@@ -190,7 +190,7 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    * the replace rule - the unrecoverable one - on the hot path of every
    * keystroke a collaborator makes.
    */
-  applyRemote(docKey: string, update: Uint8Array): void;
+  applyRemote(docKey: string, update: Uint8Array): boolean;
   settleCutBasis(docKey: string, allCovered: boolean): void;
   /** A remote presence frame from the worker: `body/awareness-in`. */
   applyRemoteAwareness(docKey: string, frame: Uint8Array): void;
@@ -504,13 +504,20 @@ export function createMainThreadBodyDocStore(
       sinks.onResidencyChange(input.docKey);
     },
 
-    applyRemote(docKey, update): void {
+    applyRemote(docKey, update): boolean {
       const held = bodies.get(docKey);
       // Not resident: drop. A body/doc-in for a key this side never
       // materialized, or already demoted, has nowhere to land - and the worker
       // still holds the authoritative copy, so nothing is lost by ignoring it.
-      if (held === undefined) return;
+      if (held === undefined) return false;
+      let changed = false;
+      const note = () => {
+        changed = true;
+      };
+      held.doc.on("update", note);
       Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
+      held.doc.off("update", note);
+      return changed;
     },
 
     settleCutBasis(docKey, allCovered): void {

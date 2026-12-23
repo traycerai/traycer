@@ -787,6 +787,13 @@ export class SkillStoreShell {
     }
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
+    if (
+      route === "repository/list" ||
+      route === "repository/follow" ||
+      route === "repository/change" ||
+      route === "repository/stop"
+    )
+      throw new Error(`No screen sends ${route}.`);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
     if (route === "new-skills") {

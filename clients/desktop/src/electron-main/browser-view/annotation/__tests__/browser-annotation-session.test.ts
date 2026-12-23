@@ -259,7 +259,7 @@ class FakeCapturedImage implements BrowserViewCapturedImage {
   }
 }
 
-class FakeWebContents {
+class FakeWebContents extends EventEmitter {
   readonly id = 9;
   readonly debugger: FakeDebugger;
   captureCount = 0;
@@ -267,6 +267,7 @@ class FakeWebContents {
   failCapture = false;
   expressionsAtCapture: string[] = [];
   constructor(attached: boolean) {
+    super();
     this.debugger = new FakeDebugger(attached);
   }
 
@@ -370,6 +371,7 @@ function createDebugSession(webContents: FakeWebContents): BrowserDebugSession {
     webContents,
     onDetached: () => undefined,
     interceptFileChooser: () => false,
+    isPageChanging: () => false,
   });
 }
 

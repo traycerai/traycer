@@ -1496,9 +1496,10 @@ export function useRenderedMessages(
     return ids;
   }, [userMessagesById, input.pendingUserMessages, withdrawnMessageId]);
 
-  const activeTurnSteeredIdsKey = liveMergesIntoPersisted
-    ? activeTurnSteeredIdsContentKey(partition.activeTurn, liveAssistant)
-    : "";
+  const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
+    partition.activeTurn,
+    liveAssistant,
+  );
   const activeTurnSteeredMessageIds = useMemo(
     (): ReadonlySet<string> =>
       new Set(
@@ -2716,9 +2717,9 @@ function sweepAssistantTurnCache(
 
 /**
  * Stable content key for the steered user ids nested inside the active turn
- * (its records plus the live blocks). Those user rows render inside the
- * turn's tail partition, so the settled walk must skip them exactly as if
- * the nesting turn were local. String-keyed so a plain text delta leaves the
+ * (its records, if any are held yet, plus the live blocks). Those user rows
+ * render inside the turn's own rows, so the settled walk must skip them exactly
+ * as if the nesting turn were local. String-keyed so a plain text delta leaves the
  * derived set referentially stable; only a newly landed steer (a rare,
  * discrete event) invalidates the settled head.
  */

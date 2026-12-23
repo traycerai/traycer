@@ -26,6 +26,7 @@ import type {
   BrowserViewPrimaryJarGate,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
+import { isViewerWheel } from "../browser-view/debug/viewer-wheel";
 import { remainingInputTime } from "../browser-view/manager/browser-input-turn";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
 import type {
@@ -1002,7 +1003,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       const changed =
         coordinator === null
           ? "document"
-          : coordinator.changedSince(binding.tabId, command.frameDocument);
+          : coordinator.changedSince(
+              binding.tabId,
+              command.frameDocument,
+              command.kind === "cdpDispatchTouchEvent" ||
+                isViewerWheel(command),
+            );
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
       if (
