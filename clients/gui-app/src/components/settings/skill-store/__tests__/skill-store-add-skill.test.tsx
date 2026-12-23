@@ -9,10 +9,8 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ACME_PLACE,
@@ -23,10 +21,8 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
-  botRow,
   chooseMode,
   dropFiles,
-  environmentRow,
   findListRow,
   findNotice,
   labeledModeSelectOf,
@@ -133,54 +129,6 @@ describe("Add skill dialog", () => {
     expect(
       within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
     ).toBeTruthy();
-  });
-
-  it("starts Applies to on all of the environment with a bot picked too, and sends create for it", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = [
-      environmentRow(ACME_PLACE),
-      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
-    ];
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
-    });
-    useSkillsPickStore.setState({
-      pick: {
-        kind: "bot",
-        taskId: "task-release",
-        chatId: "chat-release",
-        name: "Release bot",
-        appearance: null,
-        taskName: null,
-        environment: ACME_PLACE,
-      },
-    });
-    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-bot-1" });
-    mountSkillsPageInApp(shell, "admin");
-    const user = userEvent.setup();
-
-    const dialog = await openAddDialog(user);
-    const md = skillMarkdown("release-check", "Verify release artifacts.");
-    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
-
-    expect(
-      await within(dialog).findByRole("button", {
-        name: "Applies to All of Acme",
-      }),
-    ).toBeTruthy();
-
-    await user.click(within(dialog).getByRole("button", { name: "Add" }));
-
-    expect(await findNotice("Added")).toBeTruthy();
-    expect(shell.writes()).toEqual([
-      {
-        kind: "create",
-        places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
-        files: [{ path: "SKILL.md", content: btoa(md) }],
-        reason: "Added",
-        mode: "self_evolving",
-      },
-    ]);
   });
 
   it("blocks adding a name the environment already uses", async () => {
@@ -464,13 +412,6 @@ describe("Add skill dialog", () => {
         ],
       }),
     });
-    // The shell stored a pick for the environment that has left the list. The
-    // page keeps a stored pick only inside the sidebar's environment, so the
-    // test clears it, as choosing another environment does.
-    act(() => {
-      useSkillsPickStore.setState({ pick: null });
-    });
-
     const addButton = await screen.findByRole("button", { name: "Add skill" });
     expect(addButton.hasAttribute("disabled")).toBe(true);
     unmountSkillsPage();
@@ -479,7 +420,6 @@ describe("Add skill dialog", () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "team", environmentId: ENVIRONMENT_ID },
     });
-    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
     mountSkillsPageInApp(shell, "admin");
     const user = userEvent.setup();
 

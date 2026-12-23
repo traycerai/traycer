@@ -16,6 +16,10 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
   mountTeamPage,
@@ -92,6 +96,10 @@ export type Place =
       readonly kind: "factory";
       readonly taskId: string;
       readonly name: string | null;
+      /** Whether the task is a factory; a server from before it was sent leaves it out, read as a task. */
+      readonly taskKind?: TaskKind;
+      /** A factory's saved look, which its badge is drawn in; a server from before it was sent leaves it out. */
+      readonly appearance?: TaskAppearance | null;
     }
   | {
       readonly kind: "bot";
@@ -101,6 +109,10 @@ export type Place =
       readonly name: string | null;
       /** The bot's saved look, null for none; a server from before it was sent leaves it out. */
       readonly appearance?: ChatAppearance | null;
+      /** The bot's task by name, whether it is a factory, and its saved look; a server from before them leaves them out. */
+      readonly taskName?: string | null;
+      readonly taskKind?: TaskKind;
+      readonly taskAppearance?: TaskAppearance | null;
     };
 
 export type WaitingChange = {
@@ -139,6 +151,7 @@ export type SkillSourceRef = {
   readonly commitSha: string;
   readonly subpath: string;
   readonly settled: string;
+  readonly home?: "git" | "traycer";
 };
 
 export type SkillSource =
@@ -146,6 +159,8 @@ export type SkillSource =
       readonly kind: "repo";
       readonly label: string;
       readonly customized?: boolean;
+      /** "git" for a followed repository, "traycer" for an imported one; a server from before it was sent leaves it out. */
+      readonly home?: "git" | "traycer";
     }
   | SkillSourceRef;
 
@@ -1285,6 +1300,14 @@ export async function findListRow(name: string): Promise<HTMLElement> {
   );
   if (row === undefined) throw new Error(`no row for ${name}`);
   return row;
+}
+
+/**
+ * `text` as a row draws it, not as it says it to a screen reader, where the
+ * two would otherwise both match.
+ */
+export function drawnIn(row: HTMLElement, text: string): HTMLElement {
+  return within(row).getByText(text, { selector: "[aria-hidden] *" });
 }
 
 /**
