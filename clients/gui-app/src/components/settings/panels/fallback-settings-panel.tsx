@@ -15,9 +15,9 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import {
   RoutingPage,
-  RoutingPageSkeleton,
   type RoutingUnreadable,
 } from "@/components/settings/model-routing/routing-page";
+import { RoutingShell } from "@/components/settings/model-routing/routing-shell";
 import {
   useComputerRoutingPolicy,
   useEnvironmentRoutingPolicy,
@@ -26,7 +26,7 @@ import {
   useEnvironmentRoutingComputer,
   useScopedRoutingComputer,
 } from "@/components/settings/model-routing/use-routing-computer";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -66,9 +66,9 @@ export function FallbackSettingsPanel(): ReactNode {
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
   return source.kind === "pool" ? (
-    <SettingsPanelShell title="Model routing">
+    <RoutingShell description={undefined}>
       <EnvironmentRoutingPage key={configurationKey} />
-    </SettingsPanelShell>
+    </RoutingShell>
   ) : (
     <ComputerRoutingPanel />
   );
@@ -119,16 +119,14 @@ function ComputerRoutingPanel(): ReactNode {
   // Keyed by host, so one computer's draft is never saved to another's policy.
   const body = <ComputerRoutingPage key={scope.hostId} scope={scope} />;
   return (
-    <SettingsPanelShell
-      title="Model routing"
+    <RoutingShell
       description={
         pick.kind === "personal"
           ? "Applies to your agents on every computer and sandbox running Personal."
           : computerDescription(scope)
       }
-      bodyClassName="overflow-visible"
     >
-      <HostScopeGate scope={scope} skeleton={<RoutingPageSkeleton />}>
+      <HostScopeGate scope={scope} skeleton={<SettingsPageLoading />}>
         {scopedBinding === null ? (
           body
         ) : (
@@ -137,7 +135,7 @@ function ComputerRoutingPanel(): ReactNode {
           </HostRuntimeContext.Provider>
         )}
       </HostScopeGate>
-    </SettingsPanelShell>
+    </RoutingShell>
   );
 }
 

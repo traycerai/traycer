@@ -42,7 +42,7 @@ function settledAssistant(id: string, createdAt: number): ChatMessage {
 }
 
 describe("createCourierOmittedRowMemory", () => {
-  it("remembers a settled self-empty fresh row after eviction and forgets it on digest, epoch, fence, or peer changes", () => {
+  it("remembers a settled self-empty fresh row after eviction and forgets it on digest or fence changes", () => {
     const memory = createCourierOmittedRowMemory();
     const visible = settledAssistant("row-0", 10);
     const hidden = settledAssistant("row-1", 20);
@@ -117,32 +117,56 @@ describe("createCourierOmittedRowMemory", () => {
         exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toBe(false);
+  });
 
-    // Epoch bump or invalidation -> must reload.
-    expect(
-      memory.isOmitted({
-        entry: entry1,
-        transcript: { ...evictedWindow, epoch: 2 },
-        exchangePeers: NO_EXCHANGE_PEERS,
-      }),
-    ).toBe(false);
-    expect(
-      memory.isOmitted({
-        entry: entry1,
-        transcript: { ...evictedWindow, invalidated: true },
-        exchangePeers: NO_EXCHANGE_PEERS,
-      }),
-    ).toBe(false);
+  it("reloads only the rows exchanged with a chat that joined the peers", () => {
+    const memory = createCourierOmittedRowMemory();
+    const receivedFrom = (id: string, agentId: string): ChatMessage => ({
+      ...model(id),
+      role: "user",
+      agentSenderInfo: {
+        agentId,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    });
+    const messages = [
+      settledAssistant("row-0", 10),
+      receivedFrom("row-1", "worker-1"),
+      receivedFrom("row-2", "thread-1"),
+    ];
+    const skeleton = messages.map((row) =>
+      assistantSkeleton(row.id, `d-${row.id}`, row.createdAt),
+    );
+    const transcript = windowOf({
+      rowCount: skeleton.length,
+      spans: [
+        span(
+          0,
+          skeleton.map((entry) => entry.rowId),
+        ),
+      ],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    memory.observe({
+      transcript,
+      messages,
+      keptBeforeJoin: [],
+      exchangePeers: NO_EXCHANGE_PEERS,
+      cut: null,
+    });
 
-    // A changed bot/thread peer map invalidates cached omissions immediately.
-    const nextPeers: CourierExchangePeers = new Map([["bot-2", "Peer"]]);
+    const exchangePeers: CourierExchangePeers = new Map([
+      ["thread-1", "thread-1"],
+    ]);
     expect(
-      memory.isOmitted({
-        entry: entry1,
-        transcript: evictedWindow,
-        exchangePeers: nextPeers,
-      }),
-    ).toBe(false);
+      skeleton.map((entry) =>
+        memory.isOmitted({ entry, transcript, exchangePeers }),
+      ),
+    ).toEqual([true, true, false]);
   });
 
   it("does not remember running turns, rows with undecided approvals, or greeting-turn rows", () => {

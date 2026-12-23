@@ -1,3 +1,4 @@
+import { use, useEffect, useRef } from "react";
 import {
   queryOptions,
   useQuery,
@@ -15,6 +16,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 
 /** How often the read is sent again while a pressed Telegram Connect waits. */
 const TELEGRAM_CLAIM_POLL_MS = 3_000;
@@ -43,15 +45,17 @@ function botChannelsQueryOptions(
         .channels,
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    // Telegram's Connect is confirmed in Telegram, outside this window: the
-    // read is sent again when the window comes back and, after a Connect
-    // pressed here, every few seconds until Telegram reads connected.
+    staleTime: (query) => (awaitsTelegram(query.state.data) ? 0 : 60 * 1_000),
+    // Telegram's Connect is confirmed in Telegram, outside this window: keep
+    // polling while the person is in Telegram or on their phone, and read
+    // again when the window or mobile shell comes back.
     refetchOnWindowFocus: (query) =>
       awaitsTelegram(query.state.data) ? "always" : false,
     refetchInterval: (query) =>
       telegramPressed && awaitsTelegram(query.state.data)
         ? TELEGRAM_CLAIM_POLL_MS
         : false,
+    refetchIntervalInBackground: true,
   });
 }
 
@@ -65,7 +69,51 @@ export function useBotChannelsQuery(
   /** A Telegram Connect was pressed in this window for this bot. */
   telegramPressed: boolean,
 ): UseQueryResult<ReadonlyArray<BotChannel>> {
-  return useQuery(
-    botChannelsQueryOptions(useBotConnectorViewer(), bot, telegramPressed),
+  const viewer = useBotConnectorViewer();
+  const runner = use(RunnerHostContext);
+  const result = useQuery(
+    botChannelsQueryOptions(viewer, bot, telegramPressed),
   );
+  const waiting = viewer.ready && awaitsTelegram(result.data);
+  const { refetch } = result;
+
+  useEffect(() => {
+    if (!waiting) return;
+    const refresh = (): void => {
+      void refetch();
+    };
+    window.addEventListener("focus", refresh);
+    const resumed = runner?.onSystemResumed((event) => {
+      if (!event.screenLocked) refresh();
+    });
+    return () => {
+      resumed?.dispose();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [waiting, runner, refetch]);
+
+  const identity = `${viewer.userId ?? ""}:${bot.taskId}:${bot.botOwnerKey}:${bot.botChatId}`;
+  const activeClaim = useRef<{
+    readonly client: BotConnectorViewer["client"];
+    readonly identity: string;
+  } | null>(null);
+  useEffect(() => {
+    if (telegramPressed && waiting) {
+      activeClaim.current = { client: viewer.client, identity };
+      return;
+    }
+    const prior = activeClaim.current;
+    activeClaim.current = null;
+    if (
+      !telegramPressed &&
+      waiting &&
+      prior !== null &&
+      prior.client === viewer.client &&
+      prior.identity === identity
+    ) {
+      void refetch();
+    }
+  }, [telegramPressed, waiting, viewer.client, identity, refetch]);
+
+  return result;
 }

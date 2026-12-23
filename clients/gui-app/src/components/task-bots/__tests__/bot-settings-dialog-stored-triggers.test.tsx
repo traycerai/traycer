@@ -14,7 +14,6 @@ import {
   SENTRY_DESCRIPTOR,
   G1_ROW,
   G2_ROW,
-  chooseScope,
 } from "./bot-settings-dialog-trigger-support";
 import {
   act,
@@ -25,6 +24,7 @@ import {
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   buttonOf,
@@ -43,13 +43,10 @@ async function fillNewGithubTrigger(
   user: UserEvent,
   card: HTMLElement,
 ): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Add by hand" }));
+  await openService("GitHub (acme-org)");
   const g1 = within(card);
-  await chooseScope(
-    user,
-    await g1.findByRole("combobox", { name: "Scope" }),
-    "Repo One",
-  );
+  const scope = await g1.findByRole("combobox", { name: "Scope" });
+  await waitFor(() => expect(scope.textContent).toBe("Repo One"));
   await user.click(g1.getByTestId("bot-trigger-kind-new-github-push"));
   fireEvent.change(g1.getByTestId("bot-trigger-param-new-github-push-branch"), {
     target: { value: "g1-followup" },
