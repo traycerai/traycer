@@ -670,6 +670,7 @@ function useStagedTeamAttach(
  * cannot open the task. The check has no answer while the task's computer is
  * still being reached, so it is asked again. Past the held-landing deadline
  * the send goes on, as it may be attached: the sandbox's own answer decides.
+ * A refusal is an answer: from then on the send only goes back.
  */
 function AttachedMarkedSendDriver(props: {
   readonly send: PendingSandboxSend;
@@ -695,36 +696,47 @@ function AttachedMarkedSendDriver(props: {
     const retryIn = (ms: number): void => {
       retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
     };
-    // Also ends an attempt still pending then, so its late answer is ignored.
+    const stop = (): void => {
+      disposed = true;
+      if (retry !== null) window.clearTimeout(retry);
+    };
+    const giveBack = async (refused: RefusedAttach): Promise<void> => {
+      const returned = await giveBackRefusedSend(send, stage, refused);
+      if (!returned && isCurrent()) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+    };
+    const refusedBefore = refusedAttaches.get(send.id);
+    if (refusedBefore !== undefined) {
+      void giveBack(refusedBefore);
+      return stop;
+    }
     goesOnAt.current ??= Date.now() + HELD_LANDING_SEND_DEADLINE_MS;
-    const goOn = window.setTimeout(
-      () => setChecked(true),
-      goesOnAt.current - Date.now(),
-    );
+    const goOn = window.setTimeout(() => {
+      // An attempt still pending answers too late, even before React redraws.
+      disposed = true;
+      setChecked(true);
+    }, goesOnAt.current - Date.now());
     void attachTeam().then(
       () => {
         if (isCurrent()) setChecked(true);
       },
-      async (error: unknown) => {
+      (error: unknown) => {
         if (!isCurrent()) return;
         if (!stagedAttachRefused(error)) {
           retryIn(ATTACH_RECHECK_MS);
           return;
         }
-        // Refused is an answer: the send no longer goes on by itself.
         window.clearTimeout(goOn);
-        goesOnAt.current = null;
-        const returned = await returnMarkedSendToDrafts(send, stage, {
-          error,
-          line: stagedAttachRefusalLine(error),
-        });
-        if (!returned && isCurrent()) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+        const refused: RefusedAttach = {
+          notice: { error, line: stagedAttachRefusalLine(error) },
+          giveBack: null,
+        };
+        refusedAttaches.set(send.id, refused);
+        void giveBack(refused);
       },
     );
     return () => {
-      disposed = true;
+      stop();
       window.clearTimeout(goOn);
-      if (retry !== null) window.clearTimeout(retry);
     };
   }, [attachTeam, attempt, checking, send, stage]);
   return checking ? null : <ActivePendingSendDriver id={send.id} />;
@@ -791,6 +803,33 @@ async function returnMarkedSendToDrafts(
       draftId: pendingSandboxRecoveryDraftId(send.id),
     });
   return true;
+}
+
+/** A send whose sandbox's team refused its task. */
+interface RefusedAttach {
+  readonly notice: MarkedReturnNotice;
+  /** The give-back under way or done; `null` once main held it. */
+  giveBack: Promise<boolean> | null;
+}
+
+/** By send, for as long as this window runs: a driver mounted again gives it back too. */
+const refusedAttaches = new Map<string, RefusedAttach>();
+
+/** One give-back at a time, so the reason is said once. */
+function giveBackRefusedSend(
+  send: PendingSandboxSend,
+  stage: StagedSandbox,
+  refused: RefusedAttach,
+): Promise<boolean> {
+  refused.giveBack ??= returnMarkedSendToDrafts(
+    send,
+    stage,
+    refused.notice,
+  ).then((returned) => {
+    if (!returned) refused.giveBack = null;
+    return returned;
+  });
+  return refused.giveBack;
 }
 
 /**

@@ -28,7 +28,7 @@ import {
   syncCount,
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { act, waitFor } from "@testing-library/react";
+import { act, cleanup, waitFor } from "@testing-library/react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { TaskEnvironmentAttachmentResult } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
@@ -583,6 +583,63 @@ describe("a marked send an older version confirmed before its task was attached"
 
     expect(syncCount("return-driver")).toBeGreaterThan(1);
     expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it("only goes back once refused, however long main holds that, and after its driver mounts again", async () => {
+    mocks.attachTask
+      .mockResolvedValueOnce({ kind: "team_plan_required" })
+      .mockResolvedValue({ kind: "no_response" });
+    const heldAsks = 5;
+    for (let asked = 0; asked < heldAsks; asked += 1)
+      main.script("return-driver", "held", false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { row, said } = await leftConfirmed();
+    for (let asked = 1; asked < heldAsks; asked += 1) {
+      await main.whenAsked("return-driver", asked);
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_MS));
+    }
+    await main.whenAsked("return-driver", heldAsks);
+    expect(createChatCalls()).toHaveLength(0);
+    cleanup();
+    mount();
+
+    await waitFor(() => {
+      expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    });
+    expect(mocks.attachTask).toHaveBeenCalledTimes(1);
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(createChatCalls()).toHaveLength(0);
+  });
+
+  it("goes on at the held-landing deadline although every check before it was left without an answer", async () => {
+    mocks.attachTask.mockResolvedValue({ kind: "no_response" });
+    // Time also passes by itself: the delivery waits on timers of its own.
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date"],
+      shouldAdvanceTime: true,
+    });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    // The fixture's sandbox list counts as current for a minute only.
+    mocks.listReadAt = Date.now() + 10 * 60_000;
+    await leftConfirmed();
+    for (
+      let waited = 0;
+      waited < HELD_LANDING_SEND_DEADLINE_MS;
+      waited += ATTACH_RECHECK_MS
+    ) {
+      expect(createChatCalls()).toHaveLength(0);
+      await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
+    }
+    const asked = mocks.attachTask.mock.calls.length;
+
+    await act(() => vi.advanceTimersByTimeAsync(ATTACH_RECHECK_MS));
+    expect(mocks.attachTask).toHaveBeenCalledTimes(asked);
+    await waitForCreateChats(1);
   });
 
   it("says where the message went when its return is finished later", async () => {
