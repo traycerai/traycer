@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth/auth-service";
 import {
   skillRepositoryImportAnswerSchema,
+  skillRepositoryRefusalSchema,
   skillRepositoryScanAnswerSchema,
   skillSeenSchema,
   newSkillsSettingSchema,
@@ -58,6 +59,14 @@ export class SkillStoreNotAdmittedError extends Error {
   constructor() {
     super();
     this.name = "SkillStoreNotAdmittedError";
+  }
+}
+
+/** The server could not read a repository, and `message` says why. */
+export class SkillRepositoryUnreadableError extends Error {
+  constructor(cause: string) {
+    super(cause);
+    this.name = "SkillRepositoryUnreadableError";
   }
 }
 
@@ -150,6 +159,17 @@ function answerAs<T>(answer: SkillStoreAnswer, schema: z.ZodType<T>): T {
   const parsed = answer.status === 200 ? schema.safeParse(answer.body) : null;
   if (parsed === null || !parsed.success) throw new Error();
   return parsed.data;
+}
+
+/** A scan's or an import's answer. */
+function repositoryAnswerAs<T>(
+  answer: SkillStoreAnswer,
+  schema: z.ZodType<T>,
+): T {
+  const refusal = skillRepositoryRefusalSchema.safeParse(answer.body);
+  if (refusal.success)
+    throw new SkillRepositoryUnreadableError(refusal.data.error);
+  return answerAs(answer, schema);
 }
 
 /** A read's answer as `schema` holds it. Anything else fails, and the page says it could not read. */
@@ -286,7 +306,7 @@ export async function scanSkillRepository(
     "repository/scan",
     requestInEnvironment(caller, { input }),
   );
-  return answerAs(answer, skillRepositoryScanAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryScanAnswerSchema);
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -312,5 +332,5 @@ export async function importSkillRepository(
     "repository/import",
     requestInEnvironment(caller, body),
   );
-  return answerAs(answer, skillRepositoryImportAnswerSchema);
+  return repositoryAnswerAs(answer, skillRepositoryImportAnswerSchema);
 }

@@ -972,7 +972,12 @@ function connectorMentionAnswer(
       else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
       return {
         kind: "ok",
-        answer: { op: request.op, mentions, gitlabProjects: null },
+        answer: {
+          op: request.op,
+          mentions,
+          gitlabProjects: null,
+          chatMentions: null,
+        },
       };
     }
     case "mentions.update":
