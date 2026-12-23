@@ -211,7 +211,13 @@ export function useBrowserViewport(
     readonly geometry: ViewportShape;
   } | null>(null);
   const actionRevision = useRef(0);
-  const activationPending = useRef(false);
+  const {
+    openingPending: activationPending,
+    setOpening,
+    keepOpening,
+    holdBackOpening,
+    dropLostOpening,
+  } = useHeldOpening(state, viewerId);
   const { reportViewport: report } = sessions ?? {};
   const supported = state !== null;
   const connectionGeneration = sessions?.connectionGeneration;
@@ -267,17 +273,19 @@ export function useBrowserViewport(
     const area = areaRef.current;
     // Pressing the page in an already visible split also focuses that pane.
     // Its press handler owns the claim so Fit cannot get ahead of the click.
-    activationPending.current =
+    setOpening(
       input.visible &&
-      paneFocused &&
-      browserWindowHasFocus(input.instanceId) &&
-      !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
-      !(
-        geometryRef.current !== null &&
-        area !== null &&
-        shouldYieldPaneActivationRouteFocus(area)
-      );
+        paneFocused &&
+        browserWindowHasFocus(input.instanceId) &&
+        !(inDesktopApp && !input.native && isWindowUnusedSinceLoad()) &&
+        !(
+          geometryRef.current !== null &&
+          area !== null &&
+          shouldYieldPaneActivationRouteFocus(area)
+        ),
+    );
   }, [
+    setOpening,
     input.visible,
     paneFocused,
     input.instanceId,
@@ -406,7 +414,8 @@ export function useBrowserViewport(
     const endOpening = (): void => {
       if (!reporting) return;
       // A native pane's Fit held back by the agent's size waits for it.
-      if (!input.native || !agentHoldsSize) activationPending.current = false;
+      if (input.native && agentHoldsSize) holdBackOpening();
+      else setOpening(false);
       endBrowserLinkOpening(input.instanceId);
     };
     const publish = (
@@ -461,6 +470,7 @@ export function useBrowserViewport(
       const height = element.clientHeight;
       if (width <= 0 || height <= 0) return;
       const previous = lastShapeReportRef.current?.geometry;
+      dropLostOpening();
       const opening =
         activationPending.current &&
         browserWindowHasFocus(input.instanceId) &&
@@ -569,6 +579,10 @@ export function useBrowserViewport(
     input.instanceId,
     agentHoldsSize,
     hostSizesPage,
+    activationPending,
+    setOpening,
+    holdBackOpening,
+    dropLostOpening,
   ]);
 
   const claimFor = useCallback(
@@ -576,20 +590,24 @@ export function useBrowserViewport(
       if (agentHoldsSize) {
         // The person used the page: it fits this pane once the agent's step
         // ends, with no second press.
-        if (input.native) activationPending.current = true;
+        if (input.native) keepOpening();
         return;
       }
       const geometry = geometryRef.current;
       if (geometry === null || (nativeShape && ownedHere)) return;
       sendGeometry(geometry, mode);
     },
-    [agentHoldsSize, input.native, nativeShape, ownedHere, sendGeometry],
+    [
+      agentHoldsSize,
+      input.native,
+      nativeShape,
+      ownedHere,
+      keepOpening,
+      sendGeometry,
+    ],
   );
   const claim = useCallback(() => claimFor("fit"), [claimFor]);
 
-  const keepOpening = useCallback(() => {
-    activationPending.current = true;
-  }, []);
   useNativeFitReclaim({
     native: input.native,
     ownedHere,
@@ -930,6 +948,50 @@ function useNativeFitClaim({
           )
         : claim !== null,
     noteReport,
+  };
+}
+
+/**
+ * Whether an opening still owes its Fit claim. One the agent's size holds back
+ * remembers who held the tab then, and a viewer that took it since keeps it.
+ * Nothing here changes identity: the pane's measuring must not restart.
+ */
+function useHeldOpening(state: BrowserViewportState | null, viewerId: string) {
+  const openingPending = useRef(false);
+  // `undefined` for an opening nothing held back: it takes the tab from anyone.
+  const heldFrom = useRef<string | null | undefined>(undefined);
+  const latest = useRef<{
+    readonly holderId: string | null;
+    readonly viewerId: string;
+  }>({ holderId: null, viewerId });
+  const holderId = state?.fitOwnerId ?? null;
+  useLayoutEffect(() => {
+    latest.current = { holderId, viewerId };
+  }, [holderId, viewerId]);
+  const setOpening = useCallback((pending: boolean) => {
+    openingPending.current = pending;
+    heldFrom.current = undefined;
+  }, []);
+  const keepOpening = useCallback(() => {
+    openingPending.current = true;
+    heldFrom.current = latest.current.holderId;
+  }, []);
+  const holdBackOpening = useCallback(() => {
+    if (heldFrom.current === undefined)
+      heldFrom.current = latest.current.holderId;
+  }, []);
+  const dropLostOpening = useCallback(() => {
+    const { holderId: holder, viewerId: viewer } = latest.current;
+    if (heldFrom.current === undefined || holder === null) return;
+    if (holder !== viewer && holder !== heldFrom.current)
+      openingPending.current = false;
+  }, []);
+  return {
+    openingPending,
+    setOpening,
+    keepOpening,
+    holdBackOpening,
+    dropLostOpening,
   };
 }
 

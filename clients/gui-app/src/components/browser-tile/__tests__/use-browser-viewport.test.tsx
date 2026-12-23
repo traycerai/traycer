@@ -4217,6 +4217,29 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
+  it.each([
+    { name: "a press while the agent's chosen size holds", press: true },
+    { name: "opening the pane while it holds", press: false },
+  ])(
+    "leaves the tab to a viewer that takes it after $name",
+    async ({ press }) => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const acting = { ...LOCAL, agentDriven: true };
+      const chosen: BrowserViewportState = {
+        ...fixedState(false, 2, { width: 390, height: 844 }),
+        fitOwnerId: null,
+      };
+      const { reports, rerender } = await mount(chosen, acting);
+      if (press) fireEvent.pointerDown(screen.getByTestId("page"));
+
+      const taken = { ...fitState(false, 3), fitOwnerId: "phone" };
+      await rerender(taken, 1, acting);
+      await rerender(taken, 1, LOCAL);
+
+      expect(reports().filter((report) => report.claim)).toEqual([]);
+    },
+  );
+
   it("leaves a streamed viewer at the agent's default size while the agent works", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const { reports } = await mount(fitState(false, 1), {
