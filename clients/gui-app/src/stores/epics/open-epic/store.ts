@@ -4697,15 +4697,15 @@ export function createOpenEpicStore(
     }
 
     /**
-     * The wait ends once edits are placed with an answer, and not when that
-     * came: they may have to be placed again after another question. Once over,
-     * it stays over.
+     * The wait ends once edits are placed with an answer, when only their
+     * coverage is waited for. It goes on where nothing was placed, as they are
+     * placed again after another question. Once over, it stays over.
      */
     function settleRecordsWait(
       result: BodyProgressResult,
       { outdated }: SessionRecords,
     ): void {
-      const isPlaced = result.kind !== "wait" || result.for === "coverage";
+      const isPlaced = result.kind === "wait" && result.for === "coverage";
       if (isPlaced && outdated !== true) endRecordsWait();
     }
 
@@ -5056,10 +5056,7 @@ export function createOpenEpicStore(
         });
         if (held !== null && seed !== null && proof !== null) {
           const handedOff = await handOffProvedArchive(held, seed, capture);
-          if (handedOff !== null) {
-            settleRecordsWait(handedOff, records);
-            return handedOff;
-          }
+          if (handedOff !== null) return handedOff;
         }
         // A successor can begin placing while an earlier worker's apply
         // reply is in transit. Resolve custody before translating again.
