@@ -40,6 +40,8 @@ export function CanvasInlineTextEditor(props: {
   readonly onSend: () => void;
   /** The text is in the file, whose revision is now `sha256After`. */
   readonly onSaved: (sha256After: string) => void;
+  /** `text` was sent and may be in the file: no answer came. */
+  readonly onUnanswered: (text: string) => void;
 }) {
   const draft = useCanvasEditDraft(props.target.text);
   const action = useCanvasEditAction(props.selection.artifactId);
@@ -106,10 +108,11 @@ export function CanvasInlineTextEditor(props: {
       return;
     }
     committing.current = true;
-    const result = await action.apply(change.selection, change.edit);
-    if (result === null) {
+    const result = await action.attempt(change.selection, change.edit);
+    if (result === null || result === "unknown") {
       committing.current = false;
       draft.reject(id);
+      if (result === "unknown") props.onUnanswered(draft.value);
       return;
     }
     setSaved(true);

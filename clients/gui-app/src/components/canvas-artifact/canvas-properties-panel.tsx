@@ -25,6 +25,7 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 import { useArtboardEdit } from "./use-artboard-edit";
+import { canvasEditFailureMessage } from "./use-canvas-edit-action";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 
 function PropertySection(props: {
@@ -100,8 +101,8 @@ function SelectedElementProperties({
           };
       }
       return true;
-    } catch {
-      setMessage("The change could not be saved. Try again.");
+    } catch (error) {
+      setMessage(canvasEditFailureMessage(mutation.mayBeSaved(error)));
       return false;
     }
   };

@@ -184,6 +184,7 @@ export function CanvasEditingOverlay(
   const fields = (
     <CanvasRetypeFields
       opened={commenting ? null : opened}
+      artifactId={props.scope.artifactId}
       boardPath={boardPath}
       registry={registry}
     />

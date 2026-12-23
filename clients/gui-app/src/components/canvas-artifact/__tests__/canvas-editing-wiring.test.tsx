@@ -38,6 +38,7 @@ import {
   canvasElement,
   disposeBridges,
   failSave,
+  loseAnswer,
   pendingSaves,
   realBridge,
   settleSave,
@@ -198,10 +199,13 @@ function selectionOf(element: CanvasElement): CanvasSelection {
   };
 }
 
-const readSpan = vi.fn<ArtifactReadSpan>((_hash, offset, length, signal) => {
+/** The board's file at another revision, where it differs from `HTML`. */
+const boardAt = new Map<string, string>();
+const readSpan = vi.fn<ArtifactReadSpan>((hash, offset, length, signal) => {
   signal.throwIfAborted();
+  const bytes = new TextEncoder().encode(boardAt.get(hash) ?? HTML);
   return Promise.resolve({
-    bytes: BYTES.slice(offset, offset + length),
+    bytes: bytes.slice(offset, offset + length),
     totalBytes: BYTES.length,
     mediaType: "text/html",
   });
@@ -346,6 +350,7 @@ beforeEach(() => {
   pendingSaves.length = 0;
   frames.clear();
   readSpan.mockClear();
+  boardAt.clear();
   useCanvasSelectionStore.getState().clear();
   // The Layers list is virtualised; jsdom would give it a 0 by 0 viewport.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(360);
@@ -727,6 +732,66 @@ describe("the editing stack over a real canvas document", () => {
         );
       },
     );
+
+    describe("sent, and never answered", () => {
+      const MAY_BE_SAVED =
+        "The change may have been saved. Check the page before making another edit.";
+      // As long as the headline it replaces, so the file keeps its length.
+      const TEXT = "Hello, world";
+      const reads = (): readonly string[] =>
+        readSpan.mock.calls.map(([sha256]) => sha256);
+      /** The app has read the board's file at `sha256` and drawn with it. */
+      const boardIsRead = async (sha256: string): Promise<void> => {
+        await waitFor(() => expect(reads()).toContain(sha256));
+        await act(() => new Promise((done) => setTimeout(done, 0)));
+      };
+      const unanswered = async (how: "no answer" | "the pool's word") => {
+        const { view, field } = await opened();
+        await sends(field, TEXT, "click elsewhere");
+        if (how === "no answer") await loseAnswer(0);
+        else
+          await settleSave(0, {
+            ok: false,
+            reason: "outcome-unknown",
+            detail: MAY_BE_SAVED,
+          });
+        expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+        expect(texts()).toEqual([TEXT]);
+        return { view, field };
+      };
+
+      it.each(["no answer", "the pool's word"] as const)(
+        "goes once the board has the text, after %s",
+        async (how) => {
+          const { view } = await unanswered(how);
+          boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+          await view.replaceBoard(NEXT);
+          await waitFor(() => expect(texts()).toEqual([]));
+        },
+      );
+
+      it("stays with its message on a board without the text, and can be sent again", async () => {
+        const { view, field } = await unanswered("no answer");
+        boardAt.set(OTHER, HTML.replace("Welcome home", "Someone else"));
+        await view.replaceBoard(OTHER);
+        await boardIsRead(OTHER);
+        expect(texts()).toEqual([TEXT]);
+        expect(screen.getByText(MAY_BE_SAVED)).toBeDefined();
+
+        await sends(field, TEXT, "Enter");
+        expect(pendingSaves).toHaveLength(2);
+      });
+
+      it("stays when the person has typed on by then", async () => {
+        const { view, field } = await unanswered("no answer");
+        fireEvent.change(field, { target: { value: `${TEXT}, and more` } });
+        boardAt.set(NEXT, HTML.replace("Welcome home", TEXT));
+        await view.replaceBoard(NEXT);
+        // Nothing is left to look for in the board.
+        expect(reads()).not.toContain(NEXT);
+        expect(texts()).toEqual([`${TEXT}, and more`]);
+      });
+    });
 
     it("waits as long as it takes for a saved text's board, and then goes", async () => {
       const { view, field } = await opened();
