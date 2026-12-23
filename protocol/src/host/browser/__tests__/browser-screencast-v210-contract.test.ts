@@ -16,7 +16,32 @@ const resumeArm = {
 
 const preArm = { ...arm, kind: "preArm" } as const;
 
-describe("browser.screencast@2.10 pinch span contract", () => {
+const mouseMove = {
+  kind: "pointer",
+  hasBinaryPayload: false,
+  armEpoch: 1,
+  seq: 0,
+  type: "move",
+  normalizedX: 0.5,
+  normalizedY: 0.5,
+  button: "none",
+  buttons: 0,
+  modifiers: 0,
+  clickCount: 0,
+  deltaX: 0,
+  deltaY: 0,
+  castSequence: 1,
+  viewportEpoch: null,
+} as const;
+
+const touchMove = {
+  ...mouseMove,
+  type: "touchMove",
+  touchId: 0,
+  clientTimeMs: 5,
+} as const;
+
+describe("browser.screencast@2.10 pinch contract", () => {
   it("registers 2.10 as the latest minor of the 2.x line", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
     expect(line.latestMinor).toBe(BROWSER_SCREENCAST_PINCH_SPAN_MINOR);
@@ -81,4 +106,49 @@ describe("browser.screencast@2.10 pinch span contract", () => {
       }).success,
     ).toBe(false);
   });
+
+  it.each([true, false])("keeps moreTouches %s on a touch move", (value) => {
+    const frame = { ...touchMove, moreTouches: value };
+    expect(browserScreencastV210.clientFrameSchema.parse(frame)).toEqual(frame);
+  });
+
+  it.each([
+    { type: "touchStart", frame: { ...touchMove, type: "touchStart" } },
+    { type: "touchEnd", frame: { ...touchMove, type: "touchEnd" } },
+    { type: "touchCancel", frame: { ...touchMove, type: "touchCancel" } },
+    { type: "mouse move", frame: mouseMove },
+  ])("takes no moreTouches on a $type", ({ frame }) => {
+    expect(browserScreencastV210.clientFrameSchema.parse(frame)).toEqual(frame);
+    expect(
+      browserScreencastV210.clientFrameSchema.safeParse({
+        ...frame,
+        moreTouches: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a moreTouches that is no boolean", () => {
+    expect(
+      browserScreencastV210.clientFrameSchema.safeParse({
+        ...touchMove,
+        moreTouches: "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    { version: "2.8", contract: browserScreencastV28 },
+    { version: "2.9", contract: browserScreencastV29 },
+  ])(
+    "a $version host refuses a touch move over moreTouches alone",
+    ({ contract }) => {
+      expect(contract.clientFrameSchema.parse(touchMove)).toEqual(touchMove);
+      expect(
+        contract.clientFrameSchema.safeParse({
+          ...touchMove,
+          moreTouches: true,
+        }).success,
+      ).toBe(false);
+    },
+  );
 });

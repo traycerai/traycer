@@ -113,3 +113,52 @@ describe("an arm carrying pinchMinSpan and resumeField", () => {
     stream.close();
   });
 });
+
+describe("a touch move saying another finger's move follows", () => {
+  const touchMove = {
+    kind: "pointer",
+    hasBinaryPayload: false,
+    armEpoch: 1,
+    seq: 0,
+    type: "touchMove",
+    normalizedX: 0.5,
+    normalizedY: 0.5,
+    button: "none",
+    buttons: 0,
+    modifiers: 0,
+    clickCount: 0,
+    deltaX: 0,
+    deltaY: 0,
+    castSequence: 1,
+    viewportEpoch: null,
+    touchId: 0,
+    clientTimeMs: 5,
+  } as const;
+  const markedMove = { ...touchMove, moreTouches: true } as const;
+
+  it.each([
+    {
+      host: "a 2.10 host whole",
+      minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+      schema: browserScreencastV210.clientFrameSchema,
+      sent: markedMove,
+    },
+    {
+      host: "a 2.9 host without the mark",
+      minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
+      schema: browserScreencastV29.clientFrameSchema,
+      sent: touchMove,
+    },
+    {
+      host: "a 2.6 host without the mark",
+      minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+      schema: browserScreencastV26.clientFrameSchema,
+      sent: touchMove,
+    },
+  ])("reaches $host, which accepts it", ({ minor, schema, sent }) => {
+    const frames = sentToHostAt(minor, markedMove);
+
+    expect(frames).toEqual([sent]);
+    expect(schema.safeParse(frames[0]).success).toBe(true);
+  });
+});

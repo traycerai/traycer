@@ -4541,6 +4541,20 @@ const browserScreencastTouchPointerSchema = lazySchema(() =>
       { message: "Touch input requires touchId and clientTimeMs." },
     ),
 );
+const browserScreencastGroupedTouchPointerSchema = lazySchema(() =>
+  browserScreencastTouchPointerSchema
+    .safeExtend({
+      // Another finger's move of the same browser event follows this frame.
+      moreTouches: z.boolean().optional(),
+    })
+    .refine(
+      (frame) => frame.moreTouches === undefined || frame.type === "touchMove",
+      {
+        path: ["moreTouches"],
+        message: "Only a touch move says another finger's move follows.",
+      },
+    ),
+);
 const browserScreencastV26ClientSchemas = () =>
   [
     ...browserScreencastV23ClientSchemas(
@@ -4660,12 +4674,17 @@ const browserScreencastClientFrameV28Schema = lazySchema(() =>
   ]),
 );
 
-/** The live client line: 2.8's, with an `arm` that may carry `pinchMinSpan`. */
+/**
+ * The live client line: 2.8's, with an `arm` that may carry `pinchMinSpan` and
+ * a touch move that may carry `moreTouches`.
+ */
 export const browserScreencastClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastPinchArmSchema,
+    browserScreencastGroupedTouchPointerSchema,
     ...withoutArms(browserScreencastClientFrameV28Schema.options, [
       browserScreencastResumeArmSchema,
+      browserScreencastTouchPointerSchema,
     ]),
   ]),
 );
@@ -4809,8 +4828,10 @@ export const browserScreencastV29 = defineStreamRpcContract({
 /**
  * From 2.10 an `arm` may say how near two fingers come before the viewer's own
  * browser stops zooming a pinch (`pinchMinSpan`), and the host widens the
- * fingers it gives the page to match. A 2.9 host's strict `arm` rejects the
- * key, so a viewer sends it only at a negotiated 2.10. The other frames are
+ * fingers it gives the page to match. A touch move may say that another
+ * finger's move of the same browser event follows it (`moreTouches`), and the
+ * host gives the page both as one. A 2.9 host's strict frames reject either
+ * key, so a viewer sends them only at a negotiated 2.10. The other frames are
  * 2.9's.
  */
 export const BROWSER_SCREENCAST_PINCH_SPAN_MINOR = 10;

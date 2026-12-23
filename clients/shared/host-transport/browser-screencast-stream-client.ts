@@ -81,7 +81,7 @@ export class BrowserScreencastStreamClient {
       !this.servesTouchGestures()
     )
       return;
-    if (frame.kind === "arm" && !this.servesPinchSpan()) {
+    if (frame.kind === "arm" && !this.servesPinch()) {
       // An older host's strict `arm` drops the whole frame over a key it does
       // not know.
       const { pinchMinSpan: _pinchMinSpan, ...withoutSpan } = frame;
@@ -117,6 +117,15 @@ export class BrowserScreencastStreamClient {
         this.session.sendClientFrame(legacy, null);
         return;
       }
+    }
+    if (
+      frame.kind === "pointer" &&
+      frame.moreTouches !== undefined &&
+      !this.servesPinch()
+    ) {
+      const { moreTouches: _moreTouches, ...ungrouped } = frame;
+      this.session.sendClientFrame(ungrouped, null);
+      return;
     }
     if (
       frame.kind === "viewport" &&
@@ -199,7 +208,11 @@ export class BrowserScreencastStreamClient {
     );
   }
 
-  private servesPinchSpan(): boolean {
+  /**
+   * Whether the host serves `@2.10` or later: it reads an arm's `pinchMinSpan`
+   * and a touch move's `moreTouches`. `false` until a version is negotiated.
+   */
+  servesPinch(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
       version !== null &&

@@ -360,6 +360,11 @@ interface NativeTouchInput {
   readonly kind: "touch";
   readonly contact: NativeContact;
   readonly frame: ScreencastPointerInput;
+  /**
+   * The other finger's move of the same browser event. It leaves right behind
+   * `frame` or not at all, so `frame` never says a move follows that does not.
+   */
+  readonly partner: ScreencastPointerInput | null;
 }
 
 type ControllerInput =
@@ -718,6 +723,11 @@ export interface ScreencastController {
   readonly abandonKeystrokes: () => void;
   readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
+  /**
+   * The native `touchmove`, which closes a browser event's `pointermove`s:
+   * two fingers' moves, kept until now, leave together.
+   */
+  readonly handleTouchMove: () => void;
   readonly noteTouchGestureFrame: (frame: TouchGestureFrame) => void;
   /**
    * A finger took a selection handle: `start` at its press, from which the
@@ -1374,6 +1384,12 @@ export function createScreencastController(options: {
    */
   readonly readChannelTouch: () => boolean;
   /**
+   * Whether the host gives the page two fingers' moves as one when the first
+   * says the other follows (`moreTouches`). An older host's strict frame
+   * rejects the key, on the mux and on a channel alike.
+   */
+  readonly readGroupedTouch: () => boolean;
+  /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
    *
@@ -1407,6 +1423,7 @@ export function createScreencastController(options: {
   const {
     listeners,
     readChannelTouch,
+    readGroupedTouch,
     readRequestCloseTab,
     readHostJudgesStalePress,
     readNativeTouch,
@@ -1569,6 +1586,15 @@ export function createScreencastController(options: {
   let fling: Fling | null = null;
   let nextNativeTouchId = 0;
   const nativeTouches = new Map<number, NativeFinger>();
+  /**
+   * With two fingers down, each one's move waits here from its `pointermove`
+   * for the `touchmove` that closes the browser event, so both leave as one
+   * (`sendKeptTouchMoves`). Any other native pointer event sends them first.
+   */
+  const keptTouchMoves: {
+    readonly touch: NativeFinger;
+    readonly frame: ScreencastPointerInput;
+  }[] = [];
   /**
    * Kept across a lost arm and a reset of input in flight: whatever happens
    * meanwhile, only the finger's lift says whether the page lost a tap.
@@ -1910,6 +1936,24 @@ export function createScreencastController(options: {
     const frame = wireFrame(input);
     notePressLeaving(input);
     if (frame.kind === "insertText") engageControl();
+    noteTouchMenuActionLeaving(input, { armEpoch, seq: inputSequence });
+    if (input.kind !== "touch" || input.partner === null) {
+      sendWireFrame(frame, armEpoch, channel);
+      return;
+    }
+    sendWireFrame(
+      readGroupedTouch() ? { ...input.frame, moreTouches: true } : input.frame,
+      armEpoch,
+      channel,
+    );
+    sendWireFrame(input.partner, armEpoch, channel);
+  };
+
+  const sendWireFrame = (
+    frame: ScreencastInputFrame,
+    armEpoch: number,
+    channel: BrowserInputChannelLabel | null,
+  ): void => {
     // One encoder, two sinks: the DataChannels carry the SAME wire frame the
     // mux would have carried, so the host has a single parse path.
     const wire: BrowserScreencastClientFrame = {
@@ -1918,7 +1962,6 @@ export function createScreencastController(options: {
       armEpoch,
       seq: inputSequence,
     };
-    noteTouchMenuActionLeaving(input, { armEpoch, seq: inputSequence });
     inputSequence += 1;
     const transport = inputTransport;
     const preferred = usableChannel(channel, frame);
@@ -6424,8 +6467,9 @@ export function createScreencastController(options: {
   const sendNativeTouch = (
     contact: NativeContact,
     frame: ScreencastPointerInput,
+    partner: ScreencastPointerInput | null,
   ): void => {
-    const input: NativeTouchInput = { kind: "touch", contact, frame };
+    const input: NativeTouchInput = { kind: "touch", contact, frame, partner };
     if (frame.type === "touchStart") notePageTouchStart();
     // The arm grant can precede the field snapshot. Both fingers must
     // follow the first start, including every sample of a buffered flick.
@@ -6440,15 +6484,36 @@ export function createScreencastController(options: {
     else sendInput(input);
   };
 
+  /**
+   * Sends the moves kept for the browser event that is ending, as one input:
+   * every filter between here and the wire then takes or leaves both, and the
+   * first is marked only where its partner follows it (`sendAllowedWireInput`).
+   * A finger no longer down has no move left to send.
+   */
+  const sendKeptTouchMoves = (): void => {
+    const down = new Set(nativeTouches.values());
+    const moves = keptTouchMoves
+      .splice(0)
+      .filter(({ touch }) => down.has(touch));
+    const first = moves.at(0);
+    if (first === undefined) return;
+    sendNativeTouch(
+      first.touch.contact,
+      first.frame,
+      moves.at(1)?.frame ?? null,
+    );
+  };
+
   const cancelNativeTouch = (at: number): void => {
+    sendKeptTouchMoves();
     const first = nativeTouches.values().next().value;
     if (first === undefined) return;
     first.contact.cancelled = true;
-    sendNativeTouch(first.contact, {
-      ...first.last.frame,
-      type: "touchCancel",
-      clientTimeMs: at,
-    });
+    sendNativeTouch(
+      first.contact,
+      { ...first.last.frame, type: "touchCancel", clientTimeMs: at },
+      null,
+    );
     releaseNativeTouches();
   };
 
@@ -6723,6 +6788,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     event.preventDefault();
+    sendKeptTouchMoves();
     const first = nativeTouches.values().next().value;
     if (
       (first === undefined && !event.isPrimary) ||
@@ -6762,7 +6828,7 @@ export function createScreencastController(options: {
       holds: [],
     });
     armForGesture();
-    sendNativeTouch(contact, start.frame);
+    sendNativeTouch(contact, start.frame, null);
   };
 
   // Only refine an independently established drag. A pinch shares a
@@ -6788,7 +6854,7 @@ export function createScreencastController(options: {
       if (earlier === null || !sameTouchMapping(earlier, mapped)) break;
       touch.extraMovesLeft -= 1;
       touch.last = earlier;
-      sendNativeTouch(touch.contact, earlier.frame);
+      sendNativeTouch(touch.contact, earlier.frame, null);
       if (
         nativeTouches.get(event.pointerId) !== touch ||
         !inputEnabled ||
@@ -6804,6 +6870,10 @@ export function createScreencastController(options: {
   ): void => {
     const touch = nativeTouches.get(event.pointerId);
     if (touch === undefined) return;
+    // A finger moves once in a browser event, so its second move begins the
+    // next one, whose `touchmove` never came for the first.
+    if (keptTouchMoves.some((kept) => kept.touch === touch))
+      sendKeptTouchMoves();
     touch.contact.travelled ||= travelExceedsSlop(
       touch,
       event.clientX,
@@ -6825,7 +6895,11 @@ export function createScreencastController(options: {
     if (drag && !forwardNativeHistory(touch, event, mapped)) return;
     touch.last = mapped;
     touch.contact.movedOnPage ||= drag;
-    sendNativeTouch(touch.contact, mapped.frame);
+    if (nativeTouches.size < 2) {
+      sendNativeTouch(touch.contact, mapped.frame, null);
+      return;
+    }
+    keptTouchMoves.push({ touch, frame: mapped.frame });
   };
 
   const needsLiftMove = (
@@ -6851,6 +6925,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     cancelled: boolean,
   ): void => {
+    sendKeptTouchMoves();
     const touch = nativeTouches.get(event.pointerId);
     if (touch === undefined) return;
     if (cancelled) {
@@ -6890,12 +6965,16 @@ export function createScreencastController(options: {
     }
     const { frame } = mapped;
     if (sendLiftMove) {
-      sendNativeTouch(touch.contact, {
-        ...frame,
-        type: "touchMove",
-        button: touch.last.frame.button,
-        buttons: touch.last.frame.buttons,
-      });
+      sendNativeTouch(
+        touch.contact,
+        {
+          ...frame,
+          type: "touchMove",
+          button: touch.last.frame.button,
+          buttons: touch.last.frame.buttons,
+        },
+        null,
+      );
     }
     const focus = nativeContactIsPress(touch.contact)
       ? focusTapFor(
@@ -6904,7 +6983,7 @@ export function createScreencastController(options: {
           touch.localFocus,
         )
       : {};
-    sendNativeTouch(touch.contact, { ...frame, ...focus });
+    sendNativeTouch(touch.contact, { ...frame, ...focus }, null);
     nativeTouches.delete(event.pointerId);
     releaseCapture(touch.capture);
   };
@@ -8151,6 +8230,7 @@ export function createScreencastController(options: {
       endRefusedGesture();
       abandonPointers();
     },
+    handleTouchMove: sendKeptTouchMoves,
     handleWheel: (event, surface) => {
       if (!inputEnabled || inputAccess !== "all") return;
       // A tile without control that is not showing asks for nothing.
