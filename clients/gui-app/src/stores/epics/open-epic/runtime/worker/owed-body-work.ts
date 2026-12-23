@@ -403,8 +403,13 @@ function placedBlocks(input: {
       (proof.kind === "write" && context.includes(proof))) &&
     containsPlacement(seed, proof);
   const remember = (source: string, target: BodyBlockTarget) => {
-    if (target.kind === "write" || blocks.get(source)?.kind !== "write")
-      blocks.set(source, target);
+    const known = blocks.get(source);
+    const kept =
+      known?.kind === "write" && target.kind !== "write" ? known : target;
+    // Text once written stays so, and a write without text changes nothing.
+    const text =
+      known?.text === "write" ? known.text : (target.text ?? known?.text);
+    blocks.set(source, { ...kept, text: text ?? null });
   };
   for (const [source, entries] of owner?.correspondence ?? [])
     for (const { target, proof } of entries)
