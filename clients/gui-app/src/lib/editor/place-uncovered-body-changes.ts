@@ -337,6 +337,14 @@ function paragraphCharacters(block: Block): string[] | undefined {
   return text === undefined ? undefined : Array.from(text);
 }
 
+/** A block's kind and characters. Only blocks of one kind are compared. */
+function blockText(block: Block) {
+  const value = block.body.values.get(block.child);
+  return value && "type" in value
+    ? { kind: value.type.name, characters: Array.from(value.textContent) }
+    : undefined;
+}
+
 function gapMatches(
   base: readonly Block[],
   side: readonly Block[],
@@ -347,23 +355,20 @@ function gapMatches(
   );
   if (missing === undefined || positions.length === side.length)
     return positions.slice(0, side.length).map((i, j) => [i, j]);
-  const basis = positions.map((i) => paragraphCharacters(base[i]));
-  if (basis.every((text) => text === undefined))
-    return positions.slice(0, side.length).map((i, j) => [i, j]);
-  const peer = side.map(paragraphCharacters);
-  // A nonexact edge score cannot exceed its base paragraph's length.
-  // One exact pair must outweigh every possible nonexact edge-score gain.
+  const basis = positions.map((i) => blockText(base[i]));
+  const peer = side.map(blockText);
+  // A nonexact score cannot exceed its base block's length plus one.
+  // One exact pair must outweigh every possible nonexact gain.
   const exactWeight = basis.reduce(
-    (total, text) => total + (text?.length ?? 0),
+    (total, block) => total + (block?.characters.length ?? 0) + 1,
     1,
   );
   return orderedGapMatches(positions.length, side.length, (i, j) => {
     const left = basis[i];
     const right = peer[j];
-    if (left === undefined || right === undefined) return 0;
-    return equalContent(base[positions[i]], side[j])
-      ? exactWeight
-      : sharedEdges(left, right);
+    if (equalContent(base[positions[i]], side[j])) return exactWeight;
+    if (left === undefined || left.kind !== right?.kind) return 0;
+    return 1 + sharedEdges(left.characters, right.characters);
   }).map(([i, j]) => [positions[i], j]);
 }
 
@@ -1063,10 +1068,39 @@ function mergeBlocks(
       }
     }
   }
-  const common = alignRegions(base, seed, boundaries, (before, after) =>
-    commonMatches(before, after, eligible, missing),
+  const peerFrom = (known: readonly Match[]) =>
+    project(
+      base,
+      seed,
+      alignRegions(base, seed, known, (before, after) =>
+        commonMatches(before, after, eligible, missing),
+      ),
+      missing,
+    );
+  const inPlace = peerFrom(boundaries);
+  // What the writer changed and has no counterpart in its own place may have
+  // been moved by someone else.
+  const moved = new Set(
+    base.filter(
+      (block, i) =>
+        !inPlace.slots.has(i) &&
+        !eligible.has(block) &&
+        !missing.has(block) &&
+        isKeptOnce(block, base, seed),
+    ),
   );
-  const peer = project(base, seed, common, missing);
+  const peer =
+    moved.size === 0
+      ? inPlace
+      : peerFrom(
+          alignRegions(base, seed, boundaries, (before, after) =>
+            align(
+              before,
+              after,
+              (block, other) => moved.has(block) && equalContent(block, other),
+            ),
+          ),
+        );
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];
@@ -1085,6 +1119,18 @@ function mergeBlocks(
     );
   }
   return writePlan(base, seed, peer.slots, merged);
+}
+
+/** Whether `seed` still has the block as it was, with none other like it. */
+function isKeptOnce(
+  block: Block,
+  base: readonly Block[],
+  seed: readonly Block[],
+): boolean {
+  const isOnlyIn = (side: readonly Block[]) =>
+    side.filter((other) => equalContent(block, other)).length === 1;
+  const hasText = (blockText(block)?.characters.length ?? 0) > 0;
+  return hasText && isOnlyIn(base) && isOnlyIn(seed);
 }
 
 function commonMatches(

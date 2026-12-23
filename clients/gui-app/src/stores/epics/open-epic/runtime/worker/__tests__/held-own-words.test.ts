@@ -1179,3 +1179,112 @@ describe("a carry from an empty document", () => {
     expect(update).not.toBeNull();
   });
 });
+
+describe.each(paths)(
+  "a block the writer typed in while another person changed what is around it, on the %s path",
+  (path) => {
+    const heading = (text: string): Node => ({ name: "heading", text });
+    const code = (text: string): Node => ({ name: "codeBlock", text });
+    const rows = (...texts: string[]): Node => ({
+      name: "table",
+      children: texts.flatMap((text) => table(text, "end").children ?? []),
+    });
+    /** Each kind of block with a text in it, and the way to that text. */
+    const kinds: readonly (readonly [
+      string,
+      (text: string) => Node,
+      readonly number[],
+    ])[] = [
+      ["paragraph", P, []],
+      ["heading", heading, []],
+      ["code block", code, []],
+      ["list", (text) => list("one", text, "two"), [1, 0]],
+      ["table", (text) => rows("one", text), [1, 0, 0]],
+    ];
+    const others = {
+      "added one like it directly above": (above, own, added) => [
+        above,
+        added,
+        own,
+      ],
+      "added a paragraph directly above": (above, own) => [
+        above,
+        P("a note"),
+        own,
+      ],
+      "added two directly above": (above, own, added) => [
+        above,
+        added,
+        P("a note"),
+        own,
+      ],
+      "deleted the one above": (_, own) => [own],
+      "moved the one above below it": (above, own) => [own, above],
+    } satisfies Record<
+      string,
+      (above: Node, own: Node, added: Node) => readonly Node[]
+    >;
+    const body = (blocks: readonly Node[]): Node[] => [
+      P("Intro"),
+      ...blocks,
+      P("Last"),
+    ];
+
+    describe.each(kinds)("a %s", (_, block, at) => {
+      const above = block("ship it");
+      const added = block("ask again");
+      const typeIn = (keys: string): Writer => {
+        const writer = writerOf(body([above, block("alpha bravo")]));
+        writer.type([2, ...at], keys);
+        return writer;
+      };
+
+      it.each(Object.entries(others))(
+        "takes the typing and stays one where they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const head = replica(
+            201,
+            body(change(above, block("alpha bravo"), added)),
+          );
+          const { after } = stage(path, head, writer.held, new OwedBodyWork());
+          expect(shape(after)).toEqual(
+            body(change(above, block("alpha bravo local"), added)).map(html),
+          );
+        },
+      );
+
+      it.each(
+        Object.entries(others).filter(([name]) => !name.startsWith("moved")),
+      )(
+        "stays one where the typing had arrived and they %s",
+        (_name, change) => {
+          const writer = typeIn(" local");
+          const nodes = body(change(above, block("alpha bravo local"), added));
+          const { after } = stage(
+            path,
+            replica(201, nodes),
+            writer.held,
+            new OwedBodyWork(),
+          );
+          expect(shape(after)).toEqual(nodes.map(html));
+        },
+      );
+
+      it("leaves a copy of its earlier text alone that they added elsewhere", () => {
+        const writer = typeIn(" local");
+        const nodes = [
+          ...body([above, block("alpha bravo local")]),
+          block("alpha bravo"),
+        ];
+        const { after } = stage(
+          path,
+          replica(201, nodes),
+          writer.held,
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual(nodes.map(html));
+      });
+    });
+  },
+);

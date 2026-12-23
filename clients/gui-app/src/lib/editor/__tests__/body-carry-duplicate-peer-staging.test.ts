@@ -264,7 +264,7 @@ it("preserves a peer insertion in a split leaf while deleting from another leaf"
   }
 });
 
-it("does not silently credit an exact B match when the person edits A to B", () => {
+it("edits the A that someone else moved behind an exact B when the person edits A to B", () => {
   const source = makeDoc(933, ["A", "B"]);
   const baseUpdate = Y.encodeStateAsUpdate(source);
   const first = paragraph(source, 0).text;
@@ -304,10 +304,10 @@ it("does not silently credit an exact B match when the person edits A to B", () 
     Y.applyUpdate(recipient, baseSeed);
     for (const update of updates) Y.applyUpdate(recipient, update);
     expect(recipient.getXmlFragment(BODY).toJSON()).toBe(
-      "<paragraph>B</paragraph><paragraph>B</paragraph><paragraph>A</paragraph><paragraph>X peer</paragraph>",
+      "<paragraph>B</paragraph><paragraph>B</paragraph><paragraph>X peer</paragraph>",
     );
     expect(
-      [1, 2, 3].map((blockIndex) =>
+      [0, 1, 2].map((blockIndex) =>
         blockId(paragraph(recipient, blockIndex).block),
       ),
     ).toEqual(seedIds);
