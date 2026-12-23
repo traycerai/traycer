@@ -1041,7 +1041,7 @@ Account; the rest is the app itself.
   (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
   Permissions, Agents, Model routing, Variables & shells and Secrets. On
   Personal or a team, `Skills` is scoped to the active environment (its cloud
-  Skill Store plus tasks and bots in that environment) and `SkillsSidebarCount`
+  Skill Store) and `SkillsSidebarCount`
   counts waiting approvals for the active environment only. Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
@@ -1201,9 +1201,13 @@ server is refused one. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
-The Skills page (`skill-store/skills-settings-page.tsx`) has two tabs, Skills
-and Deleted, both read from the team's skill store through the shell's
-`skillsRequest`, so neither needs a computer.
+The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
+`skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
+approval, Activity, Deleted and Settings. All are read from the environment's
+skill store through the shell's `skillsRequest`, so none needs a computer. The
+page holds what the person set on the list (`skill-list-view.ts`), so a visit
+to another tab keeps it, and `showList` opens the list from elsewhere on the
+page with given ticks.
 
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill or a pull request raised, merged or

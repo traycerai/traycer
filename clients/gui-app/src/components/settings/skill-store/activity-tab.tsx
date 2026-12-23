@@ -36,7 +36,7 @@ import type {
   SkillActivity,
 } from "@/lib/skill-store/skill-store-answers";
 import { authorName } from "@/lib/skill-store/skill-store-words";
-import type { SkillsPick } from "@/lib/skill-store/skills-pick";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
@@ -44,11 +44,7 @@ import {
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
 import { InfoTip } from "./info-tip";
-import {
-  listedForPick,
-  listedRows,
-  type PickListing,
-} from "./skill-list-model";
+import type { ListRow } from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
 
 /** A person who never looked has seen nothing: every change of someone else's is new. */
@@ -56,32 +52,17 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 
 /**
  * The Activity tab: a row for each thing that happened over the chosen period,
- * newest first: a change to a skill the pick lists, whoever made it, and a pull
- * request raised, merged or closed. A dot marks a row that is new to the person.
+ * newest first: a change to a skill of the environment, whoever made it, and a
+ * pull request raised, merged or closed. A dot marks a row that is new to the
+ * person.
  */
 export function ActivityTab(props: {
-  readonly pick: SkillsPick;
-  readonly listing: PickListing | undefined;
+  readonly environment: SkillsPickEnvironment;
+  /** The list's rows, for what a skill's name opens; undefined until read. */
+  readonly rows: readonly ListRow[] | undefined;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
-  // What is new, and the seen moment the tab moves, are one environment's.
-  return (
-    <EnvironmentActivity
-      key={props.pick.environment.environmentId}
-      pick={props.pick}
-      listing={props.listing}
-      onOpen={props.onOpen}
-    />
-  );
-}
-
-function EnvironmentActivity(props: {
-  readonly pick: SkillsPick;
-  readonly listing: PickListing | undefined;
-  readonly onOpen: (selection: OpenOverList) => void;
-}): ReactNode {
-  const { pick } = props;
-  const { environmentId } = pick.environment;
+  const { environmentId, name } = props.environment;
   const [period, setPeriod] = useState<ActivityPeriod>(OPENING_PERIOD);
   const read = useSkillActivityQuery(environmentId, {
     kind: "hours",
@@ -89,15 +70,13 @@ function EnvironmentActivity(props: {
   });
   const look = useActivityLook(environmentId, read);
   const [viewing, setViewing] = useState<SkillChange | null>(null);
-  const skills = (look.shown?.answer.skills ?? []).filter((skill) =>
-    listedForPick(pick, skill.places, skill.owner),
-  );
+  const skills = (look.shown?.answer.skills ?? []).filter(appliesHere);
   // A Skills listing read before a removal can still hold the skill's row: a
   // skill the period left removed opens nothing.
   const removed = new Set(
     skills.filter(endsRemoved).map((skill) => skill.skillId),
   );
-  const listed = listedOpens(props.listing);
+  const listed = listedOpens(props.rows ?? []);
   const opensFor = (skillId: string): OpenOverList | null =>
     removed.has(skillId) ? null : (listed.get(skillId) ?? null);
   const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
@@ -109,7 +88,7 @@ function EnvironmentActivity(props: {
         isNew,
         row: (
           <ChangeRow
-            key={change.version}
+            key={`${skill.skillId}:${String(change.at)}`}
             changed={{ skill, change }}
             isNew={isNew}
             opens={opensFor(skill.skillId)}
@@ -149,7 +128,7 @@ function EnvironmentActivity(props: {
         onMarkAllRead={look.markAllRead}
       />
       <ActivityBody
-        environmentName={pick.environment.name}
+        environmentName={name}
         period={period}
         failed={read.data === null || (look.shown === null && read.isError)}
         reading={look.shown === null}
@@ -226,16 +205,20 @@ function useActivityLook(
   };
 }
 
-/** What each skill's name opens: its row on the Skills tab, for the skills the pick lists. */
+/** What each skill's name opens: its row on the Skills tab. */
 function listedOpens(
-  listing: PickListing | undefined,
+  rows: readonly ListRow[],
 ): ReadonlyMap<string, OpenOverList> {
-  if (listing === undefined) return new Map();
   return new Map(
-    listedRows(listing.groups).flatMap((row) =>
+    rows.flatMap((row) =>
       row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
     ),
   );
+}
+
+/** A skill reaches an agent of the environment, or did before it was removed. */
+function appliesHere(skill: ActivitySkill): boolean {
+  return skill.places.length > 0;
 }
 
 function ActivityToolbar(props: {
@@ -371,14 +354,17 @@ function ChangeRow(props: {
       who={authorName(change.by)}
       at={change.at}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={() => props.onView(props.changed)}
-      >
-        View
-      </Button>
+      {/* A store that does not say what the change made has nothing to show. */}
+      {change.version === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => props.onView(props.changed)}
+        >
+          View
+        </Button>
+      )}
     </ActivityRow>
   );
 }
@@ -501,26 +487,21 @@ function NewDot(props: { readonly words: string }): ReactNode {
 
 /**
  * The Activity label's dot, while another tab is open: something the tab would
- * mark as new. A change someone else made to a skill the pick lists, or a pull
- * request something happened to, after the person last looked.
+ * mark as new. A change someone else made to a skill of the environment, or a
+ * pull request something happened to, after the person last looked.
  */
 export function ActivityTabDot(props: {
-  readonly pick: SkillsPick;
+  readonly environmentId: string;
   readonly activityOpen: boolean;
 }): ReactNode {
-  const { pick } = props;
-  const sinceSeen = useSkillActivityQuery(
-    pick.environment.environmentId,
-    SINCE_SEEN,
-  );
+  const sinceSeen = useSkillActivityQuery(props.environmentId, SINCE_SEEN);
   if (props.activityOpen || !sinceSeen.data) return null;
   const { skills, pullRequests } = sinceSeen.data;
   const anyNew =
     pullRequests.length > 0 ||
     skills.some(
       (skill) =>
-        listedForPick(pick, skill.places, skill.owner) &&
-        skill.changes.some((change) => !change.mine),
+        appliesHere(skill) && skill.changes.some((change) => !change.mine),
     );
   if (!anyNew) return null;
   return <NewDot words="New changes since you last looked" />;

@@ -23,6 +23,7 @@ function answered(skills: readonly ListedSkill[]): readonly AnsweredSkill[] {
   return skillListSchema.parse({
     reviewer: true,
     newSkillsMode: "self_evolving",
+    newSkillsIn: null,
     skills,
   }).skills;
 }
@@ -34,6 +35,7 @@ function needsApproval(
   return pickListing(TEAM_PICK, {
     reviewer: true,
     newSkillsMode: "self_evolving",
+    newSkillsIn: null,
     traycerSkills: [],
     skills: [...skills],
   }).waiting;
