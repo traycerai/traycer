@@ -18,7 +18,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
@@ -1862,6 +1862,35 @@ describe("the Teams row's add-to-team link", () => {
     expect(harness.queryClient.isFetching()).toBe(0);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 2);
+  });
+
+  it("rereads the services when the app returns to the foreground after Add to a team, not while it is behind the lock screen", async () => {
+    const { harness } = mountHeldServiceRow({
+      provider: "teams",
+      status: "awaiting_approval",
+      teamsAddUrl: TEAMS_ADD_URL,
+      role: "editor",
+    });
+    const row = await rowFor("Teams");
+    await settled(harness);
+    const onSystemResumed = vi.spyOn(harness.runnerHost, "onSystemResumed");
+    const resume = (screenLocked: boolean) => {
+      for (const [handler] of onSystemResumed.mock.calls)
+        handler({ backgroundedForMs: null, screenLocked });
+    };
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Add to a team" }),
+    );
+    await settled(harness);
+    expect(onSystemResumed).toHaveBeenCalledTimes(1);
+    const reads = serviceReads(harness);
+
+    resume(true);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    resume(false);
+    expect(harness.queryClient.isFetching()).toBe(1);
+    await settled(harness);
+    expect(serviceReads(harness)).toBe(reads + 1);
   });
 
   it("rereads nothing on window focus before Add to a team is pressed", async () => {
