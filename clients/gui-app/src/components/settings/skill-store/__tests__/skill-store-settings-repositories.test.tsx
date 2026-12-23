@@ -574,6 +574,32 @@ describe("Stop following", () => {
     },
   );
 
+  it.each([
+    {
+      way: "Cancel",
+      close: (user: UserEvent, dialog: HTMLElement) =>
+        user.click(within(dialog).getByRole("button", { name: "Cancel" })),
+    },
+    { way: "Escape", close: (user: UserEvent) => user.keyboard("{Escape}") },
+  ])(
+    "gives the keyboard back to that row's menu button when the question is closed with $way",
+    async ({ close }) => {
+      await openSettings(
+        shellWith([writableRepository(), readOnlyRepository()]),
+        "admin",
+      );
+      const user = userEvent.setup();
+      const dialog = await askToStop(user, "acme/handbook");
+
+      await close(user, dialog);
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(document.activeElement).toBe(actionsOf("acme/handbook"));
+      });
+    },
+  );
+
   it("says it couldn't stop following, and why, and the repository stays", async () => {
     const shell = shellWith([writableRepository()]);
     shell.failing.set("repository/stop", { kind: "no_response" });

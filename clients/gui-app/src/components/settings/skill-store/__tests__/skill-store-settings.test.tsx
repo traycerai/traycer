@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
@@ -588,6 +594,33 @@ describe("how new skills start", () => {
     ]) {
       expect(await onHover(control)).toBe(ADMINS_ONLY);
     }
+  });
+
+  it("holds the two selects while the list cannot be read again, as each change sends along what was read", async () => {
+    const shell = shellRaisingIn(null);
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    const selects = (): HTMLElement[] => [
+      select("Made here"),
+      select("From a followed repository"),
+    ];
+
+    shell.failing.set("list", NO_ANSWER);
+    // Back at the window, the page reads again.
+    fireEvent(window, new Event("focus"));
+    await screen.findByText("Couldn't read Acme's skills.");
+
+    expect(selects().filter((control) => !isDisabled(control))).toEqual([]);
+    // Each of these sends only what it sets.
+    expect([skillsSwitch(), button("Leave it off")].filter(isDisabled)).toEqual(
+      [],
+    );
+
+    shell.failing.delete("list");
+    await user.click(button("Retry"));
+    await waitFor(() => {
+      expect(selects().filter(isDisabled)).toEqual([]);
+    });
   });
 
   it("holds every setting while one of them is on its way", async () => {
