@@ -680,7 +680,7 @@ function viewportTransform(page: Page) {
  * as one taken after it ends.
  */
 async function waitForBoardCentred(page: Page, title: string): Promise<void> {
-  const stage = page.getByRole("application", { name: "Canvas workspace" });
+  const stage = canvasStage(page);
   const iframe = page.locator(`iframe[title="${title}"]`);
   await expect(async () => {
     const stageBox = await stage.boundingBox();
@@ -1330,6 +1330,91 @@ function commentsSidebar(page: Page) {
 }
 function fullscreenBoardChoice(page: Page) {
   return page.getByRole("button", { name: "Choose board" });
+}
+
+/** The part of the canvas a reveal centres in: what the comments list leaves. */
+function canvasStage(page: Page) {
+  return page.getByRole("application", { name: "Canvas workspace" });
+}
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error("expected element to be laid out");
+  return box;
+}
+
+/**
+ * Waits for the viewport transform to stay unchanged across five consecutive
+ * animation frames, so any 200ms glide (including one triggered on a frame
+ * after a resize) has finished before measuring.
+ */
+async function waitForViewportSteady(page: Page): Promise<void> {
+  await page.locator(".react-flow__viewport").evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let previous = getComputedStyle(element).transform;
+        let steady = 0;
+        const step = (): void => {
+          const current = getComputedStyle(element).transform;
+          steady = current === previous ? steady + 1 : 0;
+          previous = current;
+          if (steady >= 5) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+}
+
+/** How far a board's centre is from the stage's, across. */
+async function boardOffCentre(page: Page, title: string): Promise<number> {
+  const stageBox = await boxOf(canvasStage(page));
+  const boardBox = await boxOf(page.locator(`iframe[title="${title}"]`));
+  return Math.abs(
+    boardBox.x + boardBox.width / 2 - (stageBox.x + stageBox.width / 2),
+  );
+}
+
+/** How far a canvas-point pin's spot is from the stage's centre. */
+async function pointOffCentre(page: Page, pin: Locator): Promise<number> {
+  const stageBox = await boxOf(canvasStage(page));
+  const pinBox = await boxOf(pin);
+  // A canvas-point pin translates `-translate-x-full` from `(left, top)`, so
+  // its top-right corner sits directly on the anchored flow point.
+  return Math.max(
+    Math.abs(pinBox.x + pinBox.width - (stageBox.x + stageBox.width / 2)),
+    Math.abs(pinBox.y - (stageBox.y + stageBox.height / 2)),
+  );
+}
+
+/**
+ * Clicks a pin while the comments list is closed, and waits for the canvas to
+ * rest with the pin's target centred beside the open list. The click can move
+ * the canvas twice, first to the stage as it was and then to the one the
+ * opening list leaves, and the canvas also holds still between the two. A
+ * measurement taken there is of the wrong stop, and a press started there can
+ * lose its pin before the button is released.
+ */
+async function clickPinAndWaitForReveal(
+  page: Page,
+  pin: Locator,
+  offCentre: () => Promise<number>,
+  limit: number,
+): Promise<void> {
+  await expect(commentsSidebar(page)).toBeHidden();
+  const stageBefore = await boxOf(canvasStage(page));
+  await pin.click();
+  await expect(commentsSidebar(page)).toBeVisible();
+  await expect
+    .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
+    .toBeLessThan(stageBefore.width);
+  await expect(async () => {
+    await waitForViewportSteady(page);
+    expect(await offCentre()).toBeLessThan(limit);
+  }).toPass({ timeout: 10_000 });
 }
 
 test.describe("comments mode and the shared sidebar", () => {
@@ -2154,7 +2239,12 @@ test.describe("pins for comments on one element", () => {
       0,
     );
 
-    await second.click();
+    await clickPinAndWaitForReveal(
+      page,
+      second,
+      () => boardOffCentre(page, "A"),
+      8,
+    );
     await expect(second).toHaveClass(/ring-2/);
     await expect(first).not.toHaveClass(/ring-2/);
     await first.click();
@@ -2436,94 +2526,19 @@ test.describe("Play gives the board the keyboard", () => {
 });
 
 test.describe("revealing a pin while the comments sidebar opens", () => {
-  const stage = (page: Page) =>
-    page.getByRole("application", { name: "Canvas workspace" });
-
-  /**
-   * Waits for the viewport transform to stay unchanged across five consecutive
-   * animation frames, so any 200ms glide (including one triggered on a frame
-   * after a resize) has finished before measuring.
-   */
-  async function waitForViewportSteady(page: Page): Promise<void> {
-    await page.locator(".react-flow__viewport").evaluate(
-      (element) =>
-        new Promise<void>((resolve) => {
-          let previous = getComputedStyle(element).transform;
-          let steady = 0;
-          const step = (): void => {
-            const current = getComputedStyle(element).transform;
-            steady = current === previous ? steady + 1 : 0;
-            previous = current;
-            if (steady >= 5) {
-              resolve();
-              return;
-            }
-            requestAnimationFrame(step);
-          };
-          requestAnimationFrame(step);
-        }),
-    );
-  }
-
-  async function boxOf(locator: Locator) {
-    const box = await locator.boundingBox();
-    if (box === null) throw new Error("expected element to be laid out");
-    return box;
-  }
-
-  /** How far board B's centre is from the stage's, across. */
-  async function boardOffCentre(page: Page): Promise<number> {
-    const stageBox = await boxOf(stage(page));
-    const boardBox = await boxOf(page.locator('iframe[title="B"]'));
-    return Math.abs(
-      boardBox.x + boardBox.width / 2 - (stageBox.x + stageBox.width / 2),
-    );
-  }
-
-  /** How far the canvas-point pin's spot is from the stage's centre. */
-  async function pointOffCentre(page: Page): Promise<number> {
-    const stageBox = await boxOf(stage(page));
-    const pinBox = await boxOf(commentPin(page, 3));
-    // A canvas-point pin translates `-translate-x-full` from `(left, top)`, so
-    // its top-right corner sits directly on the anchored flow point.
-    return Math.max(
-      Math.abs(pinBox.x + pinBox.width - (stageBox.x + stageBox.width / 2)),
-      Math.abs(pinBox.y - (stageBox.y + stageBox.height / 2)),
-    );
-  }
-
-  /**
-   * Waits for a reveal to rest with its target centred. A click can move the
-   * canvas twice, first to the stage as it was and then to the one the opening
-   * sidebar leaves, and the canvas also holds still between the two.
-   */
-  async function waitForRevealCentred(
-    page: Page,
-    offCentre: (page: Page) => Promise<number>,
-    limit: number,
-  ): Promise<void> {
-    await expect(async () => {
-      await waitForViewportSteady(page);
-      expect(await offCentre(page)).toBeLessThan(limit);
-    }).toPass({ timeout: 10_000 });
-  }
-
   test("clicking a board pin with the sidebar closed fits the whole board inside the narrowed stage", async ({
     page,
   }) => {
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
-
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
     // Fitted to the narrowed stage, not to the old width.
-    await waitForRevealCentred(page, boardOffCentre, 8);
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
 
-    const stageBox = await boxOf(stage(page));
+    const stageBox = await boxOf(canvasStage(page));
     const boardBox = await boxOf(page.locator('iframe[title="B"]'));
     expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
     expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(
@@ -2539,35 +2554,30 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     page,
   }) => {
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
     await page.evaluate(() =>
       (window as ProbeWindow).__playProbe?.addPointThread(),
     );
-    await expect(commentPin(page, 3)).toBeVisible();
-    const stageBefore = await boxOf(stage(page));
-
-    await commentPin(page, 3).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, pointOffCentre, 4);
+    const pin = commentPin(page, 3);
+    await clickPinAndWaitForReveal(
+      page,
+      pin,
+      () => pointOffCentre(page, pin),
+      4,
+    );
   });
 
   test("after a reveal settles, a pan followed by a resize does not snap back to the board", async ({
     page,
   }) => {
     await open(page);
-    const stageBefore = await boxOf(stage(page));
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
 
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, boardOffCentre, 8);
-
-    const stageAfterOpen = await boxOf(stage(page));
+    const stageAfterOpen = await boxOf(canvasStage(page));
     const revealedBoard = await boxOf(page.locator('iframe[title="B"]'));
     // Wheel-pan on empty canvas below the board to move away from the fit.
     await page.mouse.move(
@@ -2588,7 +2598,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     // so the stage narrows on the right without moving the panned board.
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageAfterOpen.width);
     await waitForViewportSteady(page);
 
@@ -2604,7 +2614,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     await page.clock.install();
     await open(page);
     await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
+    const stageBefore = await boxOf(canvasStage(page));
 
     const now = await page.evaluate(() => Date.now());
     await page.clock.pauseAt(now + 5_000);
@@ -2612,9 +2622,9 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     await commentPin(page, 2).click();
     await expect(commentsSidebar(page)).toBeVisible();
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageBefore.width);
-    const stageAfterOpen = await boxOf(stage(page));
+    const stageAfterOpen = await boxOf(canvasStage(page));
     // Advance past the sidebar refit's 200ms glide while staying inside the 1s window.
     await page.clock.runFor(400);
 
@@ -2637,7 +2647,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       "true",
     );
     await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+      .poll(async () => (await canvasStage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageAfterOpen.width);
     // Still under 1000ms total since the pin click, and long enough for any
     // wrongly re-fired 200ms refit glide to run to completion.
@@ -2733,8 +2743,6 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     });
 
     await open(page);
-    await expect(commentsSidebar(page)).toBeHidden();
-    const stageBefore = await boxOf(stage(page));
 
     await page.evaluate(() => {
       const target = document.querySelector('[aria-label="Canvas workspace"]');
@@ -2748,12 +2756,12 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       });
       observer.observe(target);
     });
-    await commentPin(page, 2).click();
-    await expect(commentsSidebar(page)).toBeVisible();
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeLessThan(stageBefore.width);
-    await waitForRevealCentred(page, boardOffCentre, 8);
+    await clickPinAndWaitForReveal(
+      page,
+      commentPin(page, 2),
+      () => boardOffCentre(page, "B"),
+      8,
+    );
     expect(
       await page.evaluate(
         () =>
@@ -2761,7 +2769,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
       ),
     ).toBeGreaterThan(0);
 
-    const stageBox = await boxOf(stage(page));
+    const stageBox = await boxOf(canvasStage(page));
     const boardBox = await boxOf(page.locator('iframe[title="B"]'));
     expect(boardBox.x).toBeGreaterThanOrEqual(stageBox.x);
     expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(

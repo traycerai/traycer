@@ -1,7 +1,17 @@
 import type { CanvasTool } from "./canvas-model";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { SandboxBridgeHost, SandboxSize } from "@/lib/sandbox/bridge-host";
+
+/** A change the person made by dragging, which the board does not show yet. */
+export interface CanvasSavingChange {
+  readonly id: string;
+  /** The element's new box, or the line at its new place. */
+  readonly shape: "box" | "line";
+  readonly box: CanvasBox;
+  /** It was sent and no answer came, so it may or may not be in the file. */
+  readonly unanswered: boolean;
+}
 
 export interface CanvasSelectionFrame {
   readonly source: SandboxSource | null;
@@ -12,6 +22,7 @@ export interface CanvasSelectionFrame {
     readonly sha256: string | null;
     readonly bridge: SandboxBridgeHost;
   } | null;
+  readonly saving: CanvasSavingChange | null;
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
@@ -29,6 +40,7 @@ export interface CanvasSelectionFrame {
 const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
   retype: null,
+  saving: null,
   bridge: null,
   frame: null,
   sha256: null,
@@ -113,6 +125,10 @@ export class CanvasFrameRegistry {
       this.adoptedTexts = updated;
     }
     this.changed();
+  }
+  /** Ends the change `id`, unless a newer one took its place. */
+  clearSaving(path: string, id: string): void {
+    if (this.get(path).saving?.id === id) this.update(path, { saving: null });
   }
   selectBoard(path: string | null): void {
     this.boardPath = path;

@@ -7,6 +7,7 @@ import {
 import { registerClosedFrames } from "../browser-closed-frames";
 
 const QUESTION = "question-1";
+const LATER_QUESTION = "question-2";
 
 interface Target {
   readonly type: string;
@@ -44,6 +45,68 @@ function debuggerListing(targets: readonly Target[]): FakeSend {
   );
 }
 
+/**
+ * A tab's debugger that forgets an object once its group is released, and can
+ * hold back the answer to a command.
+ */
+function debuggerKeepingObjects() {
+  const listed = debuggerListing([{ type: "iframe", targetId: "embedded" }]);
+  /** Each object's group. */
+  const objects = new Map<unknown, unknown>();
+  const held = new Map<
+    string,
+    { readonly reached: () => void; readonly released: Promise<void> }
+  >();
+  let resolved = 0;
+  const answer = (
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> => {
+    switch (method) {
+      case "DOM.resolveNode": {
+        resolved += 1;
+        const objectId = `owner-${String(resolved)}`;
+        objects.set(objectId, params["objectGroup"]);
+        return Promise.resolve({ object: { objectId } });
+      }
+      case "Runtime.callFunctionOn":
+        return objects.has(params["objectId"])
+          ? Promise.resolve({})
+          : Promise.reject(new Error("Could not find object with given id"));
+      case "Runtime.releaseObjectGroup":
+        for (const [objectId, group] of objects) {
+          if (group === params["objectGroup"]) objects.delete(objectId);
+        }
+        return Promise.resolve({});
+      default:
+        return listed(method, params);
+    }
+  };
+  const send: FakeSend = vi.fn(
+    async (method: string, params: Record<string, unknown>) => {
+      const answered = answer(method, params);
+      const hold = held.get(method);
+      if (hold !== undefined) {
+        held.delete(method);
+        hold.reached();
+        await hold.released;
+      }
+      return answered;
+    },
+  );
+  /** Holds back the answer to the next `method` until it is released. */
+  const holdNext = (method: string) => {
+    const reached = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    held.set(method, {
+      reached: () => reached.resolve(),
+      released: released.promise,
+    });
+    return { reached: reached.promise, release: () => released.resolve() };
+  };
+  return { send, holdNext };
+}
+
 function paramsOf(send: FakeSend, method: string): Record<string, unknown>[] {
   return send.mock.calls
     .filter(([sent]) => sent === method)
@@ -60,21 +123,20 @@ async function pageWorld() {
     "functionDeclaration"
   ];
   if (typeof declaration !== "string") throw new Error("No function was sent.");
-  const listening = vi.fn((type: string, listener: EventListener) => {
-    window.addEventListener(type, listener, { signal: page.signal });
-  });
   const onElement: (this: Element, question: string) => void = runInNewContext(
     `(${declaration})`,
     {
       ShadowRoot,
-      addEventListener: listening,
+      addEventListener: (type: string, listener: EventListener): void => {
+        window.addEventListener(type, listener, { signal: page.signal });
+      },
       getComputedStyle: (element: Element) => window.getComputedStyle(element),
     },
   );
-  const register = (frame: Element): void => {
-    onElement.call(frame, QUESTION);
+  const register = (frame: Element, question: string): void => {
+    onElement.call(frame, question);
   };
-  return { register, listening };
+  return { register };
 }
 
 interface HiddenFrame {
@@ -102,9 +164,9 @@ function frameWithin(modes: readonly ShadowRootMode[]): HiddenFrame {
 }
 
 /** Whether the question about a point of the page is cancelled. */
-function isCancelledAt(x: number, y: number): boolean {
+function isCancelledAt(question: string, x: number, y: number): boolean {
   return !window.dispatchEvent(
-    new CustomEvent(QUESTION, { cancelable: true, detail: { x, y } }),
+    new CustomEvent(question, { cancelable: true, detail: { x, y } }),
   );
 }
 
@@ -153,6 +215,34 @@ describe("registerClosedFrames", () => {
     ]);
     expect(methods.filter((method) => method.endsWith(".enable"))).toEqual([]);
   });
+
+  it("frees only its own objects when it ends during a later search", async () => {
+    const { send, holdNext } = debuggerKeepingObjects();
+    const stuck = holdNext("Runtime.callFunctionOn");
+    const earlier = registerClosedFrames(send, QUESTION);
+    await stuck.reached;
+    const resolving = holdNext("DOM.resolveNode");
+    const later = registerClosedFrames(send, LATER_QUESTION);
+    await resolving.reached;
+
+    stuck.release();
+    await earlier;
+    resolving.release();
+    await later;
+
+    const ran = send.mock.results.filter(
+      (_, index) => send.mock.calls[index]?.[0] === "Runtime.callFunctionOn",
+    );
+    await expect(Promise.all(ran.map(({ value }) => value))).resolves.toEqual([
+      {},
+      {},
+    ]);
+    expect(paramsOf(send, "Runtime.releaseObjectGroup")).toEqual(
+      paramsOf(send, "DOM.resolveNode").map(({ objectGroup }) => ({
+        objectGroup,
+      })),
+    );
+  });
 });
 
 describe("the script registered on an element that holds an embedded page", () => {
@@ -170,9 +260,9 @@ describe("the script registered on an element that holds an embedded page", () =
       const { register } = await pageWorld();
       const { frame } = frameWithin(modes);
 
-      register(frame);
+      register(frame, QUESTION);
 
-      expect(isCancelledAt(200, 150)).toBe(isAnswered);
+      expect(isCancelledAt(QUESTION, 200, 150)).toBe(isAnswered);
     },
   );
 
@@ -202,23 +292,34 @@ describe("the script registered on an element that holds an embedded page", () =
   ])("does not answer when $when", async ({ x, change }) => {
     const { register } = await pageWorld();
     const hidden = frameWithin(["closed"]);
-    register(hidden.frame);
-    expect(isCancelledAt(200, 150)).toBe(true);
+    register(hidden.frame, QUESTION);
+    expect(isCancelledAt(QUESTION, 200, 150)).toBe(true);
 
     change(hidden);
 
-    expect(isCancelledAt(x, 150)).toBe(false);
+    expect(isCancelledAt(QUESTION, x, 150)).toBe(false);
   });
 
-  it("listens once, and keeps the frame once, when it is registered twice", async () => {
-    const { register, listening } = await pageWorld();
+  it("keeps the frame once when it is registered twice", async () => {
+    const { register } = await pageWorld();
     const { frame, found } = frameWithin(["closed"]);
 
-    register(frame);
-    register(frame);
-    isCancelledAt(200, 150);
+    register(frame, QUESTION);
+    register(frame, QUESTION);
+    isCancelledAt(QUESTION, 200, 150);
 
-    expect(listening).toHaveBeenCalledTimes(1);
     expect(found).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers every question it is given, keeping the frame once", async () => {
+    const { register } = await pageWorld();
+    const { frame, found } = frameWithin(["closed"]);
+
+    register(frame, QUESTION);
+    register(frame, LATER_QUESTION);
+
+    expect(isCancelledAt(LATER_QUESTION, 200, 150)).toBe(true);
+    expect(isCancelledAt(QUESTION, 200, 150)).toBe(true);
+    expect(found).toHaveBeenCalledTimes(2);
   });
 });

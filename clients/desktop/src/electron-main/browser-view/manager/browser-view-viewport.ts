@@ -153,6 +153,16 @@ interface PendingPresentation {
   readonly timer: NodeJS.Timeout;
 }
 
+/** Whether a phone or another desktop has the tab, or has not yet given it back. */
+function isHeldElsewhere(state: ViewportEntry): boolean {
+  return (
+    state.touchLease !== null ||
+    state.densityLease !== null ||
+    state.latest.remoteHolder ||
+    state.confirmed?.remoteHolder === true
+  );
+}
+
 /** The buttons the window's page answers for: not back, forward or none. */
 const WINDOW_BUTTONS: ReadonlySet<string> = new Set([
   "left",
@@ -750,23 +760,34 @@ export class BrowserViewViewport {
   /**
    * Looks for embedded pages in closed shadow roots, which the preload cannot
    * see by itself when a press on one reaches the page around it. That happens
-   * after a size change, so it looks while another device has the tab, and what
-   * it found stays known to the document. Nothing waits for it.
+   * after a size change, so it looks while another device has the tab, a phone
+   * or another desktop. What it found stays known to the document after the
+   * debugger is gone. Nothing waits for it.
    */
   findClosedFrames(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
     if (state === undefined || state.isFrameLookQueued) return;
-    if (state.touchLease === null && state.densityLease === null) return;
+    if (!isHeldElsewhere(state)) return;
     state.isFrameLookQueued = true;
     state.frameLook = state.frameLook.then(async () => {
       state.isFrameLookQueued = false;
       try {
         const question = await this.askPreload(entry, "question");
-        if (typeof question !== "string") return;
-        await withinViewportDeadline(
-          async () => entry.debugSession?.registerClosedFrames(question),
-          () => new Error("The debugger did not answer in time."),
-        );
+        if (typeof question !== "string" || !isHeldElsewhere(state)) return;
+        const debug = this.resolveDebugSession(entry, true);
+        if (debug === null) return;
+        const lease = debug.acquireBare();
+        try {
+          await withinViewportDeadline(
+            async () => {
+              await lease.ready();
+              await debug.registerClosedFrames(question);
+            },
+            () => new Error("The debugger did not answer in time."),
+          );
+        } finally {
+          lease.release();
+        }
       } catch (error) {
         log.debug("[browser-view] could not look for closed frames", {
           error: describeLogError(error),
@@ -1444,6 +1465,9 @@ export class BrowserViewViewport {
       },
       isRemoteChange,
     );
+    // For a touch holder, turning touch on looks.
+    if (input.remoteHolder && input.touch !== true)
+      this.findClosedFrames(entry);
     const debug = entry.debugSession;
     if (!hadDensity && debug !== null) {
       if (await debug.clearDeviceMetricsOverride()) signal.throwIfAborted();

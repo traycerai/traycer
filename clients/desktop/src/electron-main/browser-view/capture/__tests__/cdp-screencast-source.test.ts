@@ -611,6 +611,77 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  describe("a start refused while a navigation replaces the page", () => {
+    /**
+     * Ends a scroll, which opens a fresh session, and refuses the start there.
+     * Resolves to that session once the refusal has been handled.
+     */
+    async function refuseStartAfterScroll(h: {
+      readonly debuggerPort: FakeDebugger;
+      readonly source: CdpScreencastSource;
+    }): Promise<string> {
+      const start = h.debuggerPort.deferNextStart();
+      h.source.guestScrolled(true);
+      await waitForScreencastStarts(h.debuggerPort, 2);
+      const session = h.debuggerPort.cast();
+      start.reject(new Error("Not attached to an active page"));
+      // The refusal is handled in microtasks, all run by the next timer turn.
+      await vi.advanceTimersByTimeAsync(0);
+      return session;
+    }
+
+    it("captures on a fresh session once the document committed afterwards paints", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      const refused = await refuseStartAfterScroll(h);
+
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+      h.navigate("commit");
+      h.painted("next", "firstPaint");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.debuggerPort.cast()).not.toBe(refused);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("starts again when the navigation stops without committing", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      await refuseStartAfterScroll(h);
+
+      h.navigate("stop");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+
+    it("captures on a fresh session once a document committed before it paints", async () => {
+      vi.useFakeTimers();
+      const h = setup({});
+      await h.debuggerPort.waitForStarts(1);
+      await h.settle();
+      h.navigate("start");
+      h.debuggerPort.frameTrees.push(frameTree("next"));
+      h.navigate("commit");
+      const refused = await refuseStartAfterScroll(h);
+
+      h.painted("next", "firstPaint");
+
+      await waitForScreencastStarts(h.debuggerPort, 3);
+      expect(h.debuggerPort.cast()).not.toBe(refused);
+      expect(h.failures).toEqual([]);
+      h.source.stop();
+    });
+  });
+
   it("ignores an in-flight start rejected by renewal and captures a fresh frame", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);

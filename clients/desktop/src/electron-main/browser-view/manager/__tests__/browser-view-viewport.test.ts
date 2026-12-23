@@ -12,6 +12,7 @@ import {
   GUEST_FRAMES_KEY,
   PRELOAD_WORLD_ID,
 } from "../../../../ipc-contracts/guest-frames";
+import { GUEST_FRAME_PRESS_CHANNEL } from "../../../../ipc-contracts/guest-frame-press-channel";
 import { log } from "../../../app/logger";
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import {
@@ -4427,6 +4428,11 @@ describe("BrowserViewViewport phone density", () => {
 
   describe("looking for pages embedded in closed shadow roots", () => {
     const QUESTION = "question-1";
+    /** Another desktop app's window has the tab: no touch, no phone density. */
+    const DESKTOP_HOLDER: BrowserViewElectronViewport = {
+      ...viewportInput(),
+      remoteHolder: true,
+    };
 
     /** Each look starts by asking the preload for its question's name. */
     function watchLooks(webContents: PhoneDensityWebContents) {
@@ -4482,9 +4488,81 @@ describe("BrowserViewViewport phone density", () => {
       },
     );
 
+    it("looks once in a tab another desktop app takes, and detaches the debugger again", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents);
+      const detach = vi.spyOn(webContents.debugger, "detach");
+      webContents.debugger.responses.set(
+        commandKey("Target.getTargets", undefined),
+        { targetInfos: [{ type: "iframe", targetId: "embedded" }] },
+      );
+
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+
+      expect(looked).toHaveBeenCalledTimes(1);
+      expect(
+        webContents.debugger.commands
+          .filter((command) => command.method === "Runtime.callFunctionOn")
+          .map((command) => command.params["arguments"]),
+      ).toEqual([[{ value: QUESTION }]]);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("looks again when a frame navigates while that app has the tab, and detaches again", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const looked = watchLooks(webContents);
+      const detach = vi.spyOn(webContents.debugger, "detach");
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+
+      // What a frame's commit calls.
+      viewport.findClosedFrames(entry);
+      await sending();
+
+      expect(looked).toHaveBeenCalledTimes(2);
+      expect(detach).toHaveBeenCalledTimes(2);
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("detaches the debugger once a look for that app has gone unanswered too long", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await sending();
+      vi.useFakeTimers();
+      watchLooks(webContents);
+      webContents.debugger.deferResponse("Target.getTargets", undefined);
+
+      viewport.findClosedFrames(entry);
+      await sending();
+      expect(webContents.debugger.attached).toBe(true);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(webContents.debugger.attached).toBe(false);
+    });
+
+    it("attaches no debugger for a look whose tab was given back before the page answered", async () => {
+      const { viewport, entry, webContents } = untakenTab();
+      const answer = Promise.withResolvers<unknown>();
+      const looked = watchLooks(webContents).mockReturnValueOnce(
+        answer.promise,
+      );
+      const attach = vi.spyOn(webContents.debugger, "attach");
+      await viewport.apply(entry, DESKTOP_HOLDER);
+      await viewport.apply(entry, { ...viewportInput(), revision: 2 });
+      expect(looked).toHaveBeenCalledTimes(1);
+
+      answer.resolve(QUESTION);
+      await sending();
+
+      expect(attach).not.toHaveBeenCalled();
+    });
+
     it("never looks in a tab no device holds, also after a frame navigates", async () => {
       const { viewport, entry, webContents } = untakenTab();
       const looked = watchLooks(webContents);
+      const attach = vi.spyOn(webContents.debugger, "attach");
 
       await viewport.apply(entry, viewportInput());
       // What a frame's commit calls.
@@ -4492,6 +4570,7 @@ describe("BrowserViewViewport phone density", () => {
       await sending();
 
       expect(looked).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
     });
 
     it("makes one look of the calls before it starts, and one more of those made while it runs", async () => {
@@ -9238,6 +9317,160 @@ describe("BrowserViewViewport phone density", () => {
             inChild("mouseReleased", moved, 1),
           ]);
           expect(tab.sent).not.toHaveBeenCalled();
+        });
+
+        describe("a report that comes after later events were heard", () => {
+          /** A tab whose page's preload reports its presses over the guest's IPC. */
+          async function preloadTab() {
+            const tab = await reportingTab();
+            const report = (at: Point, pressedAt: number): void => {
+              tab.harness.webContents.emit(
+                "ipc-message",
+                { senderFrame: { parent: null } },
+                GUEST_FRAME_PRESS_CHANNEL,
+                { button: "left", pressedAt, ...at },
+              );
+            };
+            return { ...tab, report };
+          }
+
+          /**
+           * A click that passed, and a later one that waits for a size change.
+           * Main was busy, and hears them all in the same millisecond.
+           */
+          async function laterClickWaiting() {
+            const tab = await preloadTab();
+            const firstAt = Date.now();
+            tab.stray("mouseDown", INSIDE, "page", 1);
+            tab.stray("mouseUp", INSIDE, "page", 1);
+            const end = await tab.change();
+            tab.stray("mouseDown", beside(30), "page", 1);
+            tab.stray("mouseUp", beside(30), "page", 1);
+            return { ...tab, firstAt, end };
+          }
+
+          const click = (at: Point, clickCount: number) => [
+            inChild("mousePressed", at, clickCount),
+            inChild("mouseReleased", at, clickCount),
+          ];
+
+          it("sends the reported click ahead of the one that waits", async () => {
+            vi.useFakeTimers();
+            const tab = await laterClickWaiting();
+
+            tab.report(INSIDE, tab.firstAt);
+            await tab.end();
+
+            expect(tab.dispatched).toEqual([
+              ...click(INSIDE, 1),
+              ...click(beside(30), 1),
+            ]);
+            expect(tab.sent).not.toHaveBeenCalled();
+          });
+
+          it("drops the reported click when the later one is already on its way into the embedded page", async () => {
+            vi.useFakeTimers();
+            const tab = await laterClickWaiting();
+            // The page is slow to say what is under the later press.
+            const answer = tab.holdScript();
+            await tab.end();
+            expect(tab.dispatched).toEqual([]);
+
+            tab.report(INSIDE, tab.firstAt);
+            answer();
+            await sending();
+
+            expect(tab.dispatched).toEqual(click(beside(30), 1));
+            expect(tab.sent).not.toHaveBeenCalled();
+          });
+
+          it("sends the reported click ahead of a later one when its own release waits too", async () => {
+            vi.useFakeTimers();
+            const tab = await preloadTab();
+            const firstAt = Date.now();
+            tab.stray("mouseDown", INSIDE, "page", 1);
+            const end = await tab.change();
+            tab.stray("mouseUp", INSIDE, "page", 1);
+            await vi.advanceTimersByTimeAsync(100);
+            tab.stray("mouseDown", beside(30), "page", 1);
+            tab.stray("mouseUp", beside(30), "page", 1);
+
+            tab.report(INSIDE, firstAt);
+            await end();
+
+            expect(tab.dispatched).toEqual([
+              ...click(INSIDE, 1),
+              ...click(beside(30), 1),
+            ]);
+            expect(tab.sent).not.toHaveBeenCalled();
+          });
+
+          it("sends a double click in its order when both reports come during one change", async () => {
+            vi.useFakeTimers();
+            const tab = await preloadTab();
+            const firstAt = Date.now();
+            tab.stray("mouseDown", INSIDE, "page", 1);
+            tab.stray("mouseUp", INSIDE, "page", 1);
+            await vi.advanceTimersByTimeAsync(100);
+            const secondAt = Date.now();
+            tab.stray("mouseDown", INSIDE, "page", 2);
+            tab.stray("mouseUp", INSIDE, "page", 2);
+            const end = await tab.change();
+
+            tab.report(INSIDE, firstAt);
+            tab.report(INSIDE, secondAt);
+            await sending();
+            expect(tab.dispatched).toEqual([]);
+            await end();
+
+            expect(tab.dispatched).toEqual([
+              ...click(INSIDE, 1),
+              ...click(INSIDE, 2),
+            ]);
+            expect(tab.sent).not.toHaveBeenCalled();
+          });
+
+          it("keeps another button's press between the reported press and its release", async () => {
+            vi.useFakeTimers();
+            const tab = await preloadTab();
+            const right = (type: Type): void => {
+              tab.pointAt(beside(30));
+              tab.deliver({
+                ...tab.event(type, 1),
+                button: "right",
+                clickCount: 1,
+              });
+            };
+            const rightInChild = (type: "mousePressed" | "mouseReleased") =>
+              expect.objectContaining({
+                type,
+                sessionId: "child-session",
+                x: beside(30).x - BOX.x,
+                y: beside(30).y - BOX.y,
+                button: "right",
+                clickCount: 1,
+              });
+            const firstAt = Date.now();
+            tab.stray("mouseDown", INSIDE, "page", 1);
+            const end = await tab.change();
+            await vi.advanceTimersByTimeAsync(100);
+            right("mouseDown");
+            await vi.advanceTimersByTimeAsync(100);
+            tab.stray("mouseUp", INSIDE, "page", 1);
+
+            tab.report(INSIDE, firstAt);
+            await end();
+            right("mouseUp");
+            await sending();
+
+            expect(tab.dispatched).toEqual([
+              inChild("mousePressed", INSIDE, 1),
+              rightInChild("mousePressed"),
+              inChild("mouseReleased", INSIDE, 1),
+              rightInChild("mouseReleased"),
+            ]);
+            expect(tab.sent).not.toHaveBeenCalled();
+          });
         });
       });
 

@@ -20,6 +20,7 @@ import {
 import {
   canvasSelectionIsCurrent,
   useCanvasEditAction,
+  type CanvasEditResult,
 } from "./use-canvas-edit-action";
 import {
   CANVAS_LAYOUT_CHANGED_NOTE,
@@ -154,9 +155,12 @@ export function useCanvasStructureGesture(props: {
   readonly node: CanvasLayoutNode | null;
   readonly disabled: boolean;
 }): CanvasStructureGesture {
+  const { registry } = props;
+  const { boardPath } = props.selection;
   const action = useCanvasEditAction(props.selection.artifactId);
   const gesture = useRef<StructureGesture | null>(null);
-  const saving = useRef(false);
+  /** The change being checked and saved, and whether it was sent yet. */
+  const saving = useRef<{ id: string; sent: boolean } | null>(null);
   const active = useRef(true);
   const attempt = useRef(0);
   const [checking, setChecking] = useState(false);
@@ -166,8 +170,12 @@ export function useCanvasStructureGesture(props: {
     return () => {
       active.current = false;
       gesture.current = null;
+      // The message about an unanswered change goes with this overlay.
+      const { saving: change } = registry.get(boardPath);
+      if (change?.unanswered === true)
+        registry.clearSaving(boardPath, change.id);
     };
-  }, []);
+  }, [boardPath, registry]);
   const cancel = (): void => {
     attempt.current += 1;
     gesture.current = null;
@@ -177,7 +185,7 @@ export function useCanvasStructureGesture(props: {
     const escape = (event: KeyboardEvent): void => {
       if (
         event.key !== "Escape" ||
-        (gesture.current === null && !saving.current)
+        (gesture.current === null && saving.current === null)
       )
         return;
       event.preventDefault();
@@ -185,23 +193,25 @@ export function useCanvasStructureGesture(props: {
       gesture.current = null;
       attempt.current += 1;
       setPreview(null);
+      if (saving.current?.sent === false)
+        registry.clearSaving(boardPath, saving.current.id);
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, []);
+  }, [boardPath, registry]);
   const start = (
     event: PointerEvent<HTMLButtonElement>,
     kind: GestureKind,
   ): void => {
     event.stopPropagation();
     event.preventDefault();
-    const entry = props.registry.get(props.selection.boardPath);
+    const entry = registry.get(boardPath);
     if (
       event.button !== 0 ||
       props.disabled ||
       action.pending ||
       action.computerNeeded ||
-      saving.current ||
+      saving.current !== null ||
       props.layout === null ||
       props.node === null ||
       entry.bridge === null ||
@@ -217,6 +227,7 @@ export function useCanvasStructureGesture(props: {
       return;
     if (kind === "move" && reorderRefusal(props.layout) !== null) return;
     action.setMessage(null);
+    if (entry.saving !== null) registry.clearSaving(boardPath, entry.saving.id);
     attempt.current += 1;
     const bounds = entry.frame.getBoundingClientRect();
     gesture.current = {
@@ -242,7 +253,7 @@ export function useCanvasStructureGesture(props: {
     const current = gesture.current;
     if (current === null || current.pointerId !== event.pointerId) return;
     event.stopPropagation();
-    if (!currentGesture(current, props.registry)) {
+    if (!currentGesture(current, registry)) {
       cancel();
       action.setMessage(CANVAS_LAYOUT_CHANGED_NOTE);
       return;
@@ -251,6 +262,27 @@ export function useCanvasStructureGesture(props: {
     if (point !== null)
       setPreview(gesturePreview(current, point, event.shiftKey));
   };
+  /**
+   * After the save: a saved change stays shown until the board has it. One that
+   * brings no new board, because it was not saved or changed nothing, goes.
+   */
+  const settle = (
+    id: string,
+    servedSha256: string,
+    result: CanvasEditResult,
+  ): void => {
+    const { saving: change } = registry.get(boardPath);
+    if (change?.id !== id) return;
+    if (result === "unknown" && active.current)
+      registry.update(boardPath, { saving: { ...change, unanswered: true } });
+    else if (
+      result === null ||
+      result === "unknown" ||
+      result.sha256After === servedSha256
+    )
+      registry.clearSaving(boardPath, id);
+  };
+  /** Shows the change until the board does, and sends it. */
   const commit = async (
     current: StructureGesture,
     point: Point,
@@ -258,17 +290,30 @@ export function useCanvasStructureGesture(props: {
   ): Promise<void> => {
     const locator = frameLocator(current.node);
     if (locator === null) return;
-    saving.current = true;
+    const edit = gestureEdit(current, point, ratio);
+    const { box, marker } = gesturePreview(current, point, ratio);
+    const rect = box ?? marker;
+    const change = { id: crypto.randomUUID(), sent: false };
+    if (edit !== null && rect !== null)
+      registry.update(boardPath, {
+        saving: {
+          id: change.id,
+          shape: box === null ? "line" : "box",
+          box: rect,
+          unanswered: false,
+        },
+      });
+    saving.current = change;
     setChecking(true);
     const sequence = attempt.current;
+    let result: CanvasEditResult = null;
     try {
       const fresh = await current.bridge.siblingLayout(locator);
       if (!active.current || sequence !== attempt.current) return;
-      if (!currentGesture(current, props.registry)) {
-        action.setMessage(CANVAS_LAYOUT_CHANGED_NOTE);
-        return;
-      }
-      if (JSON.stringify(fresh) !== JSON.stringify(current.layout)) {
+      if (
+        !currentGesture(current, registry) ||
+        JSON.stringify(fresh) !== JSON.stringify(current.layout)
+      ) {
         action.setMessage(CANVAS_LAYOUT_CHANGED_NOTE);
         return;
       }
@@ -279,13 +324,15 @@ export function useCanvasStructureGesture(props: {
         action.setMessage("Move elements only within their current container.");
         return;
       }
-      const edit = gestureEdit(current, point, ratio);
-      if (edit !== null) await action.apply(current.selection, edit);
+      if (edit === null) return;
+      change.sent = true;
+      result = await action.attempt(current.selection, edit);
     } catch {
       if (active.current)
         action.setMessage("The layout could not be read. Try again.");
     } finally {
-      saving.current = false;
+      settle(change.id, current.selection.servedSha256, result);
+      saving.current = null;
       if (active.current) setChecking(false);
     }
   };
@@ -298,7 +345,7 @@ export function useCanvasStructureGesture(props: {
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
     const point = framePoint(current.frame, event);
-    if (!currentGesture(current, props.registry)) {
+    if (!currentGesture(current, registry)) {
       action.setMessage(CANVAS_LAYOUT_CHANGED_NOTE);
       return;
     }

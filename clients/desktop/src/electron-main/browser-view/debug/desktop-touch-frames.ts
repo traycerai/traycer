@@ -98,6 +98,10 @@ const TOP_RECIPIENT: ResolvedRecipient = {
 };
 
 const MAX_FRAME_DEPTH = 16;
+
+/** Chromium's own limit: newer ones refuse a finger with a higher id. */
+const MAX_TOUCH_ID = 31;
+
 /**
  * How long after the page answered a lift its tap can still follow: Chromium
  * waits 300 ms for a second tap where one would zoom.
@@ -302,6 +306,13 @@ export class DesktopTouchFrames {
         )
         .catch(() => undefined);
     }
+  }
+
+  /** An id Chromium takes and no finger that is down has. */
+  unusedTouchId(): number {
+    let id = MAX_TOUCH_ID;
+    while (this.activeIds.has(id)) id -= 1;
+    return id;
   }
 
   async plan(input: DesktopTouchInput): Promise<DesktopTouchPlan> {

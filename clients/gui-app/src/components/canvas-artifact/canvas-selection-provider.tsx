@@ -44,6 +44,7 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { CanvasSavingPreview } from "./canvas-saving-preview";
 import {
   CanvasEditingPanel,
   CanvasElementEditingPanel,
@@ -561,7 +562,10 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        const bridge = registry.get(path).bridge;
+        const { bridge, saving } = registry.get(path);
+        // Only now does the person see the new page, or that there is none.
+        if (saving !== null && (status === "ready" || status === "crashed"))
+          registry.clearSaving(path, saving.id);
         const current = useCanvasSelectionStore.getState().selection;
         if (
           status !== "ready" ||
@@ -684,6 +688,9 @@ export function CanvasSelectionProvider(
             registry={registry}
           />
         </>
+      ),
+      renderSavingPreview: (path) => (
+        <CanvasSavingPreview boardPath={path} registry={registry} />
       ),
       renderPanel: (store, { onClose }) => (
         <CanvasSelectionPanel
