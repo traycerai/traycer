@@ -484,6 +484,7 @@ export class BrowserViewNativeCapture {
       state.committedAtMs = performance.now();
       // The old page took touches until now.
       entry.debugSession?.notifyTouchNavigationStarted();
+      entry.debugSession?.notifyDocumentCommitted();
     }
     if (event === "stop") state.outstanding = 0;
     if (

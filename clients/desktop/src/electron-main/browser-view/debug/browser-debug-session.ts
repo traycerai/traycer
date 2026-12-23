@@ -7,7 +7,10 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import {
+  NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+  type BrowserCdpTextEditOperation,
+} from "@traycer/protocol/host/browser/cdp-contracts";
 import {
   browserFieldReaderSampleSchema,
   type BrowserFieldReaderSample,
@@ -160,6 +163,11 @@ export class BrowserDebugSession {
   private disposed = false;
   private attachmentGeneration = 0;
   private attachmentEnd = new AbortController();
+  /** Aborted as the document a session shows goes; the tab's is undefined. */
+  private readonly documentEnds = new Map<
+    string | undefined,
+    AbortController
+  >();
   private readonly sessionEnd = new AbortController();
   /** True only inside a renewal's own detach. */
   private renewing = false;
@@ -237,12 +245,16 @@ export class BrowserDebugSession {
     };
     this.pointerFrames = new BrowserPointerFrames(framePort);
     this.personFrames = new BrowserPointerFrames(framePort);
-    this.touchFrames = new DesktopTouchFrames(framePort);
+    this.touchFrames = new DesktopTouchFrames({
+      ...framePort,
+      send: (method, params, sessionId) =>
+        this.sendToDocument(method, params, sessionId),
+    });
     this.touchZoom = new DesktopTouchZoom({
       isReady: () => this.isReady(),
       isTouchApplied: () => this.isTouchApplied(),
       sendCommand: (method, params, sessionId) =>
-        this.sendCommand(method, params, sessionId),
+        this.sendToDocument(method, params, sessionId),
       readViewportMetrics: () =>
         this.touchFrames.readViewportMetrics(undefined),
       onBindingCalled: (listener) => this.onBindingCalled(listener),
@@ -311,6 +323,46 @@ export class BrowserDebugSession {
   notifyTouchNavigationStarted(): void {
     this.touchZoom.navigationStarted();
     this.touchGestures.navigationStarted();
+  }
+
+  /** The tab shows another document, and none of its embedded pages is left. */
+  notifyDocumentCommitted(): void {
+    for (const sessionId of Array.from(this.documentEnds.keys()))
+      this.endDocument(sessionId);
+  }
+
+  private endDocument(sessionId: string | undefined): void {
+    this.documentEnds.get(sessionId)?.abort();
+    this.documentEnds.delete(sessionId);
+  }
+
+  /**
+   * Waits for an answer until the document it is asked of is gone: Chromium
+   * then never answers a touch, nor a wheel turn.
+   */
+  private untilDocumentEnds<T>(
+    answer: Promise<T>,
+    sessionId: string | undefined,
+  ): Promise<T> {
+    const end = this.documentEnds.get(sessionId) ?? new AbortController();
+    this.documentEnds.set(sessionId, end);
+    return untilEnded(
+      answer,
+      end.signal,
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    );
+  }
+
+  private sendToDocument(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    const answer = this.sendCommand(method, params, sessionId);
+    // An embedded page can take its session with it, and every answer.
+    return sessionId !== undefined || method.startsWith("Input.")
+      ? this.untilDocumentEnds(answer, sessionId)
+      : answer;
   }
 
   notifyTouchNavigationSettled(): void {
@@ -943,11 +995,17 @@ export class BrowserDebugSession {
           plan.recipient.kind === "oopif" &&
           !plan.recipient.session.isLive()
         ) {
-          throw new Error("Touch target frame detached before dispatch.");
+          void this.touchFrames.cancelActiveTouch();
+          if (plan.nextContactCount === 0) return Promise.resolve({});
+          throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
         }
         appliedGuestScale = guestScale;
         appliedDensityScale = this.currentViewportDensityScale();
-        if (zoomPre.suppressRawTouch) {
+        if (
+          zoomPre.suppressRawTouch ||
+          // Chromium refuses a lift or a cancel with no finger down.
+          (plan.previousContactCount === 0 && plan.nextContactCount === 0)
+        ) {
           plan.commit();
           return Promise.resolve({});
         }
@@ -971,10 +1029,16 @@ export class BrowserDebugSession {
             );
             if (touchInput.type === "touchStart")
               this.balanceFingerCount(plan, mappedPoints[0]);
-            return sent;
+            return this.untilDocumentEnds(sent, plan.sessionId);
           })
           .catch((error: unknown) => {
-            plan.rollback();
+            const isChanged = isDocumentChanged(error);
+            // Chromium took the step: with no finger left it is done.
+            if (isChanged && plan.nextContactCount === 0) return {};
+            // Any finger Chromium may still count has to go.
+            if (isChanged || plan.previousContactCount === 0)
+              void this.touchFrames.cancelActiveTouch();
+            else plan.rollback();
             throw error;
           });
       } catch (error) {
@@ -1954,6 +2018,7 @@ export class BrowserDebugSession {
       }
       if (typeof detached === "string") {
         this.touchFrames.invalidateSession(detached);
+        this.endDocument(detached);
       }
       this.frameRoutes.handleTargetDetached(event.params);
       return;
@@ -1961,6 +2026,11 @@ export class BrowserDebugSession {
     if (event.method === "Page.frameAttached") {
       this.frameRoutes.handleFrameAttached(event.params, event.sessionId);
     } else if (event.method === "Page.frameNavigated") {
+      if (
+        event.sessionId !== undefined &&
+        this.frameRoutes.isSessionPage(event.params, event.sessionId)
+      )
+        this.endDocument(event.sessionId);
       this.frameRoutes.handleFrameNavigated(event.params, event.sessionId);
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
@@ -2294,6 +2364,13 @@ function readCdpEvent(args: readonly unknown[]): CdpEvent | null {
   const sessionId =
     typeof args[3] === "string" && args[3] !== "" ? args[3] : undefined;
   return { method, params, sessionId };
+}
+
+function isDocumentChanged(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message === NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
+  );
 }
 
 /**

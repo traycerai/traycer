@@ -2217,4 +2217,53 @@ describe("DesktopTouchZoom", () => {
     });
     zoom.dispose();
   });
+
+  it("ends a pinch step whose wheel turn is never answered when the page commits, and takes the next finger", async () => {
+    const body = makeElement({
+      localName: "body",
+      parentElement: makeElement({ localName: "html" }),
+    });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+      viewportMeta: "width=device-width, initial-scale=1",
+      elementAt: () => body,
+    });
+    const release = await harness.ready();
+    const reached = Promise.withResolvers<void>();
+    const answer = harness.webContents.debugger.sendCommand;
+    harness.webContents.debugger.sendCommand = (method, params, sessionId) => {
+      const sent = answer(method, params, sessionId);
+      if (params["type"] !== "mouseWheel") return sent;
+      reached.resolve();
+      return new Promise(() => undefined);
+    };
+    const step = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      points: Parameters<typeof dispatchTouch>[2],
+    ) => dispatchTouch(harness.session, type, points, null, 1);
+    await step("touchStart", [{ id: 1, x: 150, y: 400 }]);
+    await step("touchStart", [
+      { id: 1, x: 150, y: 400 },
+      { id: 2, x: 250, y: 400 },
+    ]);
+    const spread = step("touchMove", [
+      { id: 1, x: 100, y: 400 },
+      { id: 2, x: 300, y: 400 },
+    ]);
+    await reached.promise;
+
+    harness.session.notifyTouchNavigationStarted();
+    harness.session.notifyDocumentCommitted();
+
+    await expect(spread).resolves.toMatchObject({ ok: true });
+    await step("touchEnd", []);
+    await expect(
+      step("touchStart", [{ id: 3, x: 150, y: 400 }]),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(harness.touchEventsSent().at(-1)?.params["type"]).toBe("touchStart");
+    release();
+  });
 });

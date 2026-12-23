@@ -1,3 +1,4 @@
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
 import { recordValue, stringValue } from "../guards";
 import type {
   PointerFrameSession,
@@ -321,16 +322,11 @@ export class DesktopTouchFrames {
     let localPoints: readonly DesktopTouchPoint[] | null = null;
     if (recipient.kind === "oopif") {
       if (!recipient.session.isLive()) {
-        if (
-          input.type === "touchCancel" ||
-          (input.type === "touchEnd" && input.touchPoints.length === 0)
-        ) {
-          this.pin(null);
-          this.pinnedHops = [];
-          this.pinnedLocalMapper = null;
-          this.activeIds.clear();
-        }
-        throw new Error("Touch target frame detached during gesture.");
+        void this.cancelActiveTouch();
+        // Its last lift or cancel has nothing left to end.
+        if (computeNextIds(previousIds, input).size === 0)
+          return this.plan(input);
+        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
       }
       // A hand-back while the page was read has turned touch off in the
       // embedded pages; this plan must not turn it back on.

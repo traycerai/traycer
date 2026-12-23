@@ -3,6 +3,7 @@ import type {
   BrowserCdpCommand,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchFrames,
@@ -998,24 +999,17 @@ describe("DesktopTouchFrames", () => {
       ok: false,
       error: {
         kind: "cdp_error",
-        message: "Touch target frame detached during gesture.",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
         code: null,
       },
     });
 
-    const droppedEnd = await harness.session.dispatch(
-      ROOT_TARGET,
-      touchCommand("touchEnd", []),
-    );
-    expect(droppedEnd).toEqual({
-      kind: "cdpDispatchTouchEvent",
-      ok: false,
-      error: {
-        kind: "cdp_error",
-        message: "Touch target frame detached during gesture.",
-        code: null,
-      },
-    });
+    // The last lift and a cancel have nothing left to end there.
+    for (const type of ["touchEnd", "touchCancel"] as const) {
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, touchCommand(type, [])),
+      ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    }
 
     // Zero touch events fell back to root.
     expect(harness.touchCommands()).toHaveLength(countBeforeDrop);
@@ -1048,7 +1042,7 @@ describe("DesktopTouchFrames", () => {
       ok: false,
       error: {
         kind: "cdp_error",
-        message: "Touch target frame detached before dispatch.",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
         code: null,
       },
     });
@@ -1119,9 +1113,13 @@ describe("DesktopTouchFrames", () => {
       how: "the last finger lifts from an embedded page that has gone",
       end: async (frames: DesktopTouchFrames, page: { live: boolean }) => {
         page.live = false;
+        // Nothing is left to lift there.
         await expect(
           frames.plan({ type: "touchEnd", touchPoints: [] }),
-        ).rejects.toThrow("detached");
+        ).resolves.toMatchObject({
+          previousContactCount: 0,
+          nextContactCount: 0,
+        });
       },
     },
   ])("settles the wait 350 ms after $how, and not before", async ({ end }) => {
@@ -1678,5 +1676,382 @@ describe("the finger count after the debugger puts fingers down", () => {
     await dispatch(touchCommand("touchMove", [first, second]));
 
     expect(touches()).toContainEqual(evening(undefined));
+  });
+});
+
+describe("a touch step whose document goes before Chromium answers", () => {
+  /** A point of the tab's own page, and one of the first embedded page. */
+  const OWN = { id: 1, x: 100, y: 600 };
+  const EMBEDDED = { id: 1, x: 100, y: 260 };
+  const OK = { kind: "cdpDispatchTouchEvent", ok: true };
+  const GONE = {
+    kind: "cdpDispatchTouchEvent",
+    ok: false,
+    error: {
+      kind: "cdp_error",
+      message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      code: null,
+    },
+  };
+
+  type TouchType = TouchCommand["type"];
+
+  const scene = () => sceneOf(twoOopifScenes());
+
+  async function sceneOf(scenes: readonly DocumentScene[]) {
+    const harness = new TouchSceneHarness(scenes);
+    await harness.ready();
+    harness.webContents.debugger.commands.length = 0;
+    const step = (type: TouchType, points: ReadonlyArray<typeof OWN>) =>
+      harness.session.dispatch(ROOT_TARGET, touchCommand(type, points));
+    /** Chromium never answers a touch of these types from now on. */
+    const silence = (...types: readonly TouchType[]): Promise<void> =>
+      harness.holdAnswer(
+        ({ method, params }) =>
+          method === "Input.dispatchTouchEvent" &&
+          types.some((type) => type === params["type"]),
+      ).reached;
+    /** The tab's page commits, as the desktop tells its session. */
+    const commit = (): void => {
+      harness.session.notifyTouchNavigationStarted();
+      harness.session.notifyDocumentCommitted();
+    };
+    const sent = () =>
+      harness.touchCommands().map((command) => command.params["type"]);
+    /** A page of `sessionId`'s process shows another document in a frame. */
+    const navigated = (
+      sessionId: string | undefined,
+      frame: { readonly id: string; readonly parentId: string | undefined },
+    ): void => {
+      harness.webContents.debugger.emitMessage(
+        "Page.frameNavigated",
+        { frame: { ...frame, url: "https://frame.test/next", name: "" } },
+        sessionId,
+      );
+    };
+    const embeddedSession = (): string => {
+      const sessionId = harness.sessionByFrameId.get("oopif-a");
+      if (sessionId === undefined)
+        throw new Error("expected the embedded page's session");
+      return sessionId;
+    };
+    return {
+      harness,
+      step,
+      silence,
+      commit,
+      sent,
+      navigated,
+      embeddedSession,
+    };
+  }
+
+  /** Whether `answer` has not come, once all that is due has run. */
+  async function isWaiting(answer: Promise<unknown>): Promise<boolean> {
+    let isAnswered = false;
+    void answer.finally(() => {
+      isAnswered = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    return !isAnswered;
+  }
+
+  it.each([
+    { cancel: "answered", silenced: ["touchMove"] as const },
+    {
+      cancel: "never answered",
+      silenced: ["touchMove", "touchCancel"] as const,
+    },
+  ])(
+    "ends a waiting move at the tab's commit, cancels the touch once and takes the next finger, the cancel $cancel",
+    async ({ silenced }) => {
+      const tab = await scene();
+      await tab.step("touchStart", [OWN]);
+      const reached = tab.silence(...silenced);
+      const move = tab.step("touchMove", [{ ...OWN, y: 620 }]);
+      await reached;
+
+      tab.commit();
+
+      await expect(move).resolves.toEqual(GONE);
+      expect(tab.sent()).toEqual(["touchStart", "touchMove", "touchCancel"]);
+      tab.commit();
+      await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
+      expect(tab.sent().slice(3)).toEqual(["touchStart"]);
+    },
+  );
+
+  it("keeps a wait of the tab's own page through an in-page move, an embedded page's commit and a navigation start", async () => {
+    const tab = await scene();
+    // A tap there, so that the embedded page has its session.
+    await tab.step("touchStart", [EMBEDDED]);
+    await tab.step("touchEnd", []);
+    await tab.step("touchStart", [OWN]);
+    const reached = tab.silence("touchMove");
+    const move = tab.step("touchMove", [{ ...OWN, y: 620 }]);
+    await reached;
+
+    tab.harness.webContents.debugger.emitMessage(
+      "Page.navigatedWithinDocument",
+      { frameId: "root", url: "https://example.test/root#next" },
+      undefined,
+    );
+    tab.navigated(tab.embeddedSession(), {
+      id: "oopif-a",
+      parentId: undefined,
+    });
+    tab.harness.session.notifyTouchNavigationStarted();
+
+    await expect(isWaiting(move)).resolves.toBe(true);
+    tab.commit();
+    await expect(move).resolves.toEqual(GONE);
+  });
+
+  it("sends the input queued behind a waiting step once the tab's page commits", async () => {
+    const tab = await scene();
+    const { session, webContents } = tab.harness;
+    await tab.step("touchStart", [OWN]);
+    /** One input operation at a time, as the focus guard runs them. */
+    let tail: Promise<unknown> = Promise.resolve();
+    const around = <T>(
+      send: (guestScale: number) => Promise<T>,
+    ): Promise<T> => {
+      const run = tail.then(() => send(1));
+      tail = run.catch(() => undefined);
+      return run;
+    };
+    const queuedIn = (command: BrowserCdpCommand) =>
+      session.dispatchAround(
+        ROOT_TARGET,
+        command,
+        session.inputResetCount(),
+        around,
+        () => null,
+      );
+    const mouseSent = () =>
+      webContents.debugger.commands.filter(
+        (command) => command.method === "Input.dispatchMouseEvent",
+      );
+    const reached = tab.silence("touchMove");
+    const move = queuedIn(touchCommand("touchMove", [{ ...OWN, y: 620 }]));
+    await reached;
+    const queued = queuedIn({
+      kind: "cdpDispatchMouseEvent",
+      type: "mouseMoved",
+      x: 100,
+      y: 600,
+      button: "none",
+      clickCount: null,
+      deltaX: null,
+      deltaY: null,
+    });
+    await expect(isWaiting(queued)).resolves.toBe(true);
+    expect(mouseSent()).toEqual([]);
+
+    tab.commit();
+
+    await expect(move).resolves.toEqual(GONE);
+    await expect(queued).resolves.toMatchObject({ ok: true });
+    expect(mouseSent()).toHaveLength(1);
+  });
+
+  it("counts a waiting last lift as done at the commit, and sends nothing for a cancel after it", async () => {
+    const tab = await scene();
+    await tab.step("touchStart", [OWN]);
+    const reached = tab.silence("touchEnd");
+    const lift = tab.step("touchEnd", []);
+    await reached;
+
+    tab.commit();
+
+    await expect(lift).resolves.toEqual(OK);
+    await expect(tab.step("touchCancel", [])).resolves.toEqual(OK);
+    expect(tab.sent()).toEqual(["touchStart", "touchEnd"]);
+  });
+
+  it("cancels a waiting first finger at the commit, and counts the next one as the first", async () => {
+    const tab = await scene();
+    const reached = tab.silence("touchStart");
+    const start = tab.step("touchStart", [OWN]);
+    await reached;
+
+    tab.commit();
+
+    await expect(start).resolves.toEqual(GONE);
+    expect(tab.sent()).toEqual(["touchStart", "touchCancel"]);
+    tab.silence();
+    await expect(tab.step("touchStart", [{ ...OWN, id: 2 }])).resolves.toEqual(
+      OK,
+    );
+    // A second finger would be followed by the lift that evens its count.
+    expect(tab.sent().slice(2)).toEqual(["touchStart"]);
+  });
+
+  it("cancels a first finger that Chromium refuses, and reports why", async () => {
+    const tab = await scene();
+    const fake = tab.harness.webContents.debugger;
+    const answer = fake.sendCommand;
+    fake.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      if (params["type"] === "touchStart") throw new Error("Refused.");
+      return sent;
+    };
+
+    await expect(tab.step("touchStart", [OWN])).resolves.toMatchObject({
+      ok: false,
+      error: { message: "Refused." },
+    });
+    expect(tab.sent()).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it("ends a waiting move as its embedded page is removed, and takes the next finger", async () => {
+    const tab = await scene();
+    await tab.step("touchStart", [EMBEDDED]);
+    const reached = tab.silence("touchMove");
+    const move = tab.step("touchMove", [{ ...EMBEDDED, y: 270 }]);
+    await reached;
+
+    tab.harness.detachFrame("oopif-a");
+
+    await expect(move).resolves.toEqual(GONE);
+    const before = tab.sent().length;
+    await expect(tab.step("touchCancel", [])).resolves.toEqual(OK);
+    expect(tab.sent()).toHaveLength(before);
+    await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
+    expect(tab.sent().slice(before)).toEqual(["touchStart"]);
+  });
+
+  it.each([
+    { asked: "to turn touch on", method: "Emulation.setTouchEmulationEnabled" },
+    { asked: "for its layout", method: "Page.getLayoutMetrics" },
+  ])(
+    "ends a first finger's step when its embedded page is removed before answering a request $asked, and takes the next finger",
+    async ({ method }) => {
+      const tab = await scene();
+      const { reached } = tab.harness.holdAnswer(
+        (command) =>
+          command.method === method && command.sessionId !== undefined,
+      );
+      const start = tab.step("touchStart", [EMBEDDED]);
+      await reached;
+
+      tab.harness.detachFrame("oopif-a");
+
+      await expect(start).resolves.toEqual(GONE);
+      await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
+      expect(tab.sent()).toEqual(["touchStart"]);
+    },
+  );
+
+  it("ends a move when an embedded page is removed before answering about the frame inside it, and takes the next finger", async () => {
+    // The first embedded page, with another process's page all over it.
+    const all = { left: 0, top: 0, width: 260, height: 200 };
+    const tab = await sceneOf([
+      ...twoOopifScenes().map((document) =>
+        document.frameId === "oopif-a"
+          ? {
+              ...document,
+              nodes: [
+                {
+                  kind: "iframe" as const,
+                  backendNodeId: 30,
+                  frameId: "inner",
+                  borderBox: all,
+                  inset: 0,
+                },
+              ],
+            }
+          : document,
+      ),
+      {
+        frameId: "inner",
+        parentFrameId: "oopif-a",
+        outOfProcess: true,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 1,
+        nodes: [{ kind: "element", backendNodeId: 301, rect: all }],
+      },
+    ]);
+    await tab.step("touchStart", [EMBEDDED]);
+    const outer = tab.embeddedSession();
+    expect(tab.harness.touchCommands().at(-1)?.sessionId).toBe(
+      tab.harness.sessionByFrameId.get("inner"),
+    );
+    const { reached } = tab.harness.holdAnswer(
+      (command) =>
+        command.method === "Page.getLayoutMetrics" &&
+        command.sessionId === outer,
+    );
+    const move = tab.step("touchMove", [{ ...EMBEDDED, y: 270 }]);
+    await reached;
+
+    tab.harness.detachFrame("inner");
+    tab.harness.detachFrame("oopif-a");
+
+    await expect(move).resolves.toEqual(GONE);
+    await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
+    expect(tab.sent()).toEqual(["touchStart", "touchStart"]);
+  });
+
+  it.each([
+    {
+      next: "a move",
+      type: "touchMove" as const,
+      points: [EMBEDDED],
+      expected: GONE,
+    },
+    {
+      next: "the last lift",
+      type: "touchEnd" as const,
+      points: [],
+      expected: OK,
+    },
+    {
+      next: "a cancel",
+      type: "touchCancel" as const,
+      points: [],
+      expected: OK,
+    },
+  ])(
+    "answers $next made after the finger's embedded page was removed, and takes the next finger",
+    async ({ type, points, expected }) => {
+      const tab = await scene();
+      await tab.step("touchStart", [EMBEDDED]);
+      tab.harness.detachFrame("oopif-a");
+
+      await expect(tab.step(type, points)).resolves.toEqual(expected);
+
+      await expect(tab.step("touchStart", [OWN])).resolves.toEqual(OK);
+      expect(tab.sent()).toEqual(["touchStart", "touchStart"]);
+    },
+  );
+
+  it("ends a waiting move when the embedded page navigates, and not when a frame inside it does", async () => {
+    const tab = await scene();
+    await tab.step("touchStart", [EMBEDDED]);
+    const reached = tab.silence("touchMove");
+    const move = tab.step("touchMove", [{ ...EMBEDDED, y: 270 }]);
+    await reached;
+    const sessionId = tab.embeddedSession();
+
+    tab.navigated(sessionId, { id: "inner", parentId: "oopif-a" });
+    await expect(isWaiting(move)).resolves.toBe(true);
+    tab.navigated(sessionId, { id: "oopif-a", parentId: undefined });
+
+    await expect(move).resolves.toEqual(GONE);
+  });
+
+  it("finishes a hand-back that waits for its cancel when the page commits", async () => {
+    const tab = await scene();
+    await tab.step("touchStart", [OWN]);
+    const reached = tab.silence("touchCancel");
+    const handBack = tab.harness.session.resetTouchViewport();
+    await reached;
+
+    tab.commit();
+
+    await expect(handBack).resolves.toBeUndefined();
+    expect(tab.sent()).toEqual(["touchStart", "touchCancel"]);
   });
 });

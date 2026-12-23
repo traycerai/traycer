@@ -2762,10 +2762,13 @@ describe("BrowserViewManager native tab lifecycle", () => {
       let scale = 1;
       const preparedPresses: string[] = [];
       const prepared = Promise.withResolvers<void>();
+      let areTouchesSilent = false;
       const sendCommand = view.debugger.sendCommand.bind(view.debugger);
       vi.spyOn(view.debugger, "sendCommand").mockImplementation(
         async (method, params, sessionId) => {
           const sent = sendCommand(method, params, sessionId);
+          if (areTouchesSilent && method === "Input.dispatchTouchEvent")
+            await new Promise(() => undefined);
           await free;
           const expression = String(params["expression"]);
           if (method === "Emulation.setPageScaleFactor") {
@@ -2826,12 +2829,19 @@ describe("BrowserViewManager native tab lifecycle", () => {
         commitNavigation: (): void => {
           view.emit("did-frame-navigate", {}, nextUrl, 200, "OK", true, 1, 1);
         },
+        navigateInPage: (): void => {
+          view.emit("did-navigate-in-page", {}, nextUrl, true, 1, 1);
+        },
         blockPage: (): void => {
           const answered = Promise.withResolvers<void>();
           free = answered.promise;
           answer = answered.resolve;
         },
         freePage: (): void => answer(),
+        /** Chromium answers no touch from now on; the page answers the rest. */
+        silenceTouches: (): void => {
+          areTouchesSilent = true;
+        },
         touch: (
           type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
           touchPoints: ReadonlyArray<typeof FINGER>,
@@ -2864,6 +2874,31 @@ describe("BrowserViewManager native tab lifecycle", () => {
           ),
       };
     }
+
+    it("ends a move the page never answers when it commits, and not for a navigation start or an in-page one", async () => {
+      const tab = await phoneTab();
+      await tab.touch("touchStart", [FINGER], 10);
+      tab.silenceTouches();
+      let isAnswered = false;
+      const move = tab
+        .touch("touchMove", [{ ...FINGER, y: 80 }], 10.02)
+        .finally(() => {
+          isAnswered = true;
+        });
+      await vi.advanceTimersByTimeAsync(0);
+
+      tab.startNavigation();
+      tab.navigateInPage();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.touchesSent()).toEqual(["touchStart", "touchMove"]);
+      expect(isAnswered).toBe(false);
+      tab.commitNavigation();
+
+      await expect(move).resolves.toMatchObject({
+        ok: false,
+        error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+      });
+    });
 
     it.each([
       { name: "lifts", type: "touchEnd", points: [] },
