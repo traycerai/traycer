@@ -42,7 +42,6 @@ import {
   boardFrame,
   canvasPageItems,
   canvasToolForKey,
-  CANVAS_INSPECTOR_ENABLED,
   createCursorThrottle,
   isCanvasTextInput,
   noteDimensions,
@@ -60,10 +59,7 @@ import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
 import { CanvasDotGrid } from "./canvas-dot-grid";
 import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import { CanvasPageViews } from "./canvas-page-views";
-import {
-  useCanvasSelectionStore,
-  type CanvasSelection,
-} from "./canvas-selection-store";
+import { useCanvasSelectionStore } from "./canvas-selection-store";
 import { CanvasFullscreen } from "./canvas-fullscreen";
 import { useCanvasPresentation } from "./use-canvas-presentation";
 import { usePublishVisibleCanvasCounts } from "./use-publish-visible-canvas-counts";
@@ -86,7 +82,6 @@ import {
   wheelOrigin,
 } from "@/lib/canvas-page";
 import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
-import { CanvasNoteProperties } from "./canvas-note-toolbar";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
@@ -264,103 +259,6 @@ function buildLiveDragItems(
   }
   return items;
 }
-function noteKind(note: CanvasNote): string {
-  if (note.type === "sticky" || note.type === undefined) return "Note";
-  if (note.type === "title") return "Text";
-  return "Shape";
-}
-/** The inspector for a free note or shape; boards and elements use renderPanel. */
-function CanvasNoteInspector({
-  id,
-  note,
-  onClose,
-}: {
-  readonly id: string;
-  readonly note: CanvasNote;
-  readonly onClose: () => void;
-}) {
-  const kind = noteKind(note);
-  return (
-    <aside
-      aria-label={`${kind} inspector`}
-      className="flex h-full w-full min-w-0 flex-col overflow-y-auto border-l bg-card shadow-sm"
-    >
-      <div className="flex items-center justify-between border-b px-3 py-1.5">
-        <h2 className="text-ui-sm font-medium">{kind}</h2>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close inspector"
-          onClick={onClose}
-        >
-          <X />
-        </Button>
-      </div>
-      <div className="p-3">
-        <CanvasNoteProperties id={id} note={note} />
-      </div>
-    </aside>
-  );
-}
-/** The inspector beside the canvas: note properties for one note, else renderPanel. */
-function CanvasInspectorOverlay({
-  store,
-  frameEvents,
-  selectedNotes,
-  onClose,
-}: {
-  readonly store: CanvasLayoutStorePort;
-  readonly frameEvents: CanvasFrameEvents | null;
-  readonly selectedNotes: readonly CanvasFlowNode[];
-  readonly onClose: () => void;
-}) {
-  const note = selectedNotes.length === 1 ? selectedNotes[0].data : null;
-  return (
-    <div className="flex h-full w-80 max-w-[45%] shrink-0 [&]:pointer-events-auto">
-      {note !== null && note.note !== null ? (
-        <CanvasNoteInspector
-          id={note.path}
-          note={note.note}
-          onClose={onClose}
-        />
-      ) : (
-        frameEvents?.renderPanel?.(store, { onClose })
-      )}
-    </div>
-  );
-}
-/** What the toggle-less inspector follows: the selected element, one note,
- * else the selected board (whose panel holds its size and fit controls). */
-function canvasInspectorKey(
-  elementSelection: CanvasSelection | null,
-  selectedNotes: readonly CanvasFlowNode[],
-  selectedBoards: readonly CanvasFlowNode[],
-): string | null {
-  if (elementSelection !== null) {
-    const element = elementSelection.element;
-    const identity = element.tid ?? element.marker ?? element.selector;
-    return `element:${elementSelection.boardPath}:${identity}`;
-  }
-  if (selectedNotes.length === 1) return `note:${selectedNotes[0].data.path}`;
-  if (selectedBoards.length === 1)
-    return `board:${selectedBoards[0].data.path}`;
-  return null;
-}
-
-function canvasInspectorOpen(
-  elementSelection: CanvasSelection | null,
-  selectedNotes: readonly CanvasFlowNode[],
-  selectedBoards: readonly CanvasFlowNode[],
-  dismissedKey: string | null,
-): boolean {
-  const key = canvasInspectorKey(
-    elementSelection,
-    selectedNotes,
-    selectedBoards,
-  );
-  return key !== null && key !== dismissedKey;
-}
-
 function canvasInteractionMode({
   readOnly,
   commenting,
@@ -907,12 +805,6 @@ function CanvasEditorSurface({
   const [pageErrors, setPageErrors] = useState<
     Readonly<Record<string, CanvasPageError | null | undefined>>
   >({});
-  // The inspector has no toolbar toggle: it opens beside the canvas while an
-  // in-board element or a single free note is selected, and closing it keeps
-  // it closed until the selection moves to a different target.
-  const [dismissedInspectorKey, setDismissedInspectorKey] = useState<
-    string | null
-  >(null);
   const elementSelection = useCanvasSelectionStore((state) =>
     state.selection?.artifactId === artifactId ? state.selection : null,
   );
@@ -1748,12 +1640,6 @@ function CanvasEditorSurface({
   const selectedBoards = nodes.filter(
     (node) => node.selected && node.data.board !== null,
   );
-  const inspectorOpen = canvasInspectorOpen(
-    elementSelection,
-    selectedNotes,
-    selectedBoards,
-    dismissedInspectorKey,
-  );
   const deleteSelectedNotes = (event: KeyboardEvent): void => {
     if (selectedNotes.length === 0) return;
     event.preventDefault();
@@ -2187,24 +2073,6 @@ function CanvasEditorSurface({
                         onDismiss={store.dismissWriteRefusal}
                       />
                     </div>
-                    {!CANVAS_INSPECTOR_ENABLED ||
-                    editingDisabled ||
-                    !inspectorOpen ? null : (
-                      <CanvasInspectorOverlay
-                        store={store}
-                        frameEvents={frameEvents}
-                        selectedNotes={selectedNotes}
-                        onClose={() =>
-                          setDismissedInspectorKey(
-                            canvasInspectorKey(
-                              elementSelection,
-                              selectedNotes,
-                              selectedBoards,
-                            ),
-                          )
-                        }
-                      />
-                    )}
                   </div>
                 ) : null}
               </div>

@@ -29,7 +29,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { X } from "lucide-react";
@@ -44,10 +43,6 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
-import {
-  CanvasEditingPanel,
-  CanvasElementEditingPanel,
-} from "./canvas-editing-panel";
 import { CanvasClipboardBoundary } from "./canvas-clipboard-controls";
 import {
   isCanvasBoardRoot,
@@ -57,8 +52,6 @@ import {
   CanvasAnnotationAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import { CanvasBoardPanel } from "./canvas-board-panel";
-import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { frameLocator } from "./canvas-structure-identity";
 
 /**
@@ -293,7 +286,6 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
-      registry.selectBoard(path);
       void bridge
         .hitTest({ x: point.x, y: point.y })
         .then(async (hit) => {
@@ -373,7 +365,6 @@ export function CanvasSelectionProvider(
       left.clear();
     if (!hadElement) {
       registry.view?.clearNodeSelection();
-      registry.selectBoard(null);
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
@@ -514,7 +505,6 @@ export function CanvasSelectionProvider(
         )
           return;
         requestSequence.current += 1;
-        registry.selectBoard(path);
         const store = useCanvasSelectionStore.getState();
         const generation = store.beginPick(selectionOwner, artifactId, path);
         store.completePick(selectionOwner, generation, {
@@ -622,12 +612,7 @@ export function CanvasSelectionProvider(
         registry.update(path, { page });
         parent?.onBoardPage?.(path, page);
       },
-      onSize: (path, size) => {
-        registry.update(path, { size });
-        parent?.onSize?.(path, size);
-      },
       onBoardSelect: (path) => {
-        registry.selectBoard(path);
         const state = useCanvasSelectionStore.getState();
         const selection = state.selection;
         if (
@@ -684,15 +669,6 @@ export function CanvasSelectionProvider(
             registry={registry}
           />
         </>
-      ),
-      renderPanel: (store, { onClose }) => (
-        <CanvasSelectionPanel
-          artifactId={artifactId}
-          owner={selectionOwner}
-          store={store}
-          registry={registry}
-          onClose={onClose}
-        />
       ),
     }),
     [
@@ -869,71 +845,5 @@ export function CanvasSelectionProvider(
         )}
       </div>
     </CanvasFrameEventsContext>
-  );
-}
-
-function CanvasSelectionPanel(props: {
-  readonly owner: symbol;
-  readonly artifactId: string;
-  readonly store: CanvasLayoutStorePort;
-  readonly registry: CanvasFrameRegistry;
-  readonly onClose: () => void;
-}) {
-  const path = useSyncExternalStore(
-    props.registry.subscribe,
-    () => props.registry.boardPath,
-  );
-  const contentHeight = useSyncExternalStore(props.registry.subscribe, () =>
-    path === null ? null : (props.registry.get(path).size?.height ?? null),
-  );
-  const selected = useCanvasSelectionStore((state) =>
-    state.selection?.artifactId === props.artifactId &&
-    state.selection.boardPath === path
-      ? state.selection
-      : null,
-  );
-  return (
-    <aside
-      aria-label="Inspector"
-      className="flex h-full w-full min-w-0 max-w-sm flex-col overflow-hidden border-l bg-card shadow-lg"
-    >
-      <div className="flex shrink-0 items-center justify-between gap-2 p-3">
-        <span className="text-ui-sm font-medium">Inspector</span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Close inspector"
-          onClick={props.onClose}
-        >
-          <X />
-        </Button>
-      </div>
-      {path === null ? (
-        <p className="p-3 text-ui-xs text-muted-foreground">
-          Select an artboard to inspect it.
-        </p>
-      ) : (
-        <CanvasEditingPanel
-          key={path}
-          artifactId={props.artifactId}
-          boardPath={path}
-          registry={props.registry}
-          owner={props.owner}
-        >
-          {selected === null ? (
-            <CanvasBoardPanel
-              store={props.store}
-              boardPath={path}
-              contentHeight={contentHeight}
-            />
-          ) : (
-            <CanvasElementEditingPanel
-              selection={selected}
-              registry={props.registry}
-            />
-          )}
-        </CanvasEditingPanel>
-      )}
-    </aside>
   );
 }

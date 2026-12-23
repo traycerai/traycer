@@ -4,7 +4,6 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import {
   canvasSourceElement,
-  canvasSourceOuterHtml,
   canvasTextDraftTarget,
   readCanvasBoardDocument,
   type CanvasBoardDocument,
@@ -12,7 +11,6 @@ import {
 
 const RANGE_MAX = 4 * 1024 * 1024;
 const TEXT_MAX = 25 * 1024 * 1024;
-const OUTER_HTML_MAX = 65_536;
 const ENTRY = "boards/home.html";
 
 function documentOf(text: string): CanvasBoardDocument {
@@ -165,57 +163,6 @@ describe("canvasTextDraftTarget", () => {
     // edit between.
     expect(node).not.toBeNull();
     expect(node === null ? null : canvasTextDraftTarget(node)).toBeNull();
-  });
-});
-
-describe("canvasSourceOuterHtml", () => {
-  it("returns the element exactly as authored, children included", () => {
-    const board = documentOf(PAGE);
-    expect(canvasSourceOuterHtml(board, pageElement({ tid: "lead" }))).toBe(
-      `<p data-tid="lead">Hello <b>big</b> world</p>`,
-    );
-  });
-
-  it("keeps the author's casing and quoting instead of the parser's", () => {
-    const text = `<P CLASS='x' data-tid="odd">Hi</P>`;
-    expect(
-      canvasSourceOuterHtml(documentOf(text), pageElement({ tid: "odd" })),
-    ).toBe(text);
-  });
-
-  it("returns a void element's tag alone", () => {
-    expect(
-      canvasSourceOuterHtml(documentOf(PAGE), byMarker(PAGE, "<img", "img")),
-    ).toBe(`<img src="a.png">`);
-  });
-
-  it.each([
-    ["a generated element", pageElement({ tid: "lead", generated: true })],
-    ["an ambiguous tid", pageElement({ tid: "twin" })],
-    ["an unknown tid", pageElement({ tid: "missing" })],
-  ])("returns null for %s", (_label, element) => {
-    expect(canvasSourceOuterHtml(documentOf(PAGE), element)).toBeNull();
-  });
-
-  it("returns markup of exactly 65536 bytes and null one byte past it", () => {
-    const shell = `<p data-tid="big"></p>`;
-    const padFor = (bytes: number): string =>
-      `<p data-tid="big">${"a".repeat(bytes - shell.length)}</p>`;
-    const element = pageElement({ tid: "big" });
-
-    const exact = padFor(OUTER_HTML_MAX);
-    expect(canvasSourceOuterHtml(documentOf(exact), element)).toBe(exact);
-    expect(
-      canvasSourceOuterHtml(documentOf(padFor(OUTER_HTML_MAX + 1)), element),
-    ).toBeNull();
-  });
-
-  it("counts bytes, not characters, against the cap", () => {
-    const text = `<p data-tid="wide">${"€".repeat(30_000)}</p>`;
-    expect(text.length).toBeLessThan(OUTER_HTML_MAX);
-    expect(
-      canvasSourceOuterHtml(documentOf(text), pageElement({ tid: "wide" })),
-    ).toBeNull();
   });
 });
 

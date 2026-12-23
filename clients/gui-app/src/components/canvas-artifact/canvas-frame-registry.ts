@@ -1,7 +1,7 @@
 import type { CanvasTool } from "./canvas-model";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import type { SandboxBridgeHost, SandboxSize } from "@/lib/sandbox/bridge-host";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 
 export interface CanvasSelectionFrame {
   readonly source: SandboxSource | null;
@@ -24,7 +24,6 @@ export interface CanvasSelectionFrame {
     readonly text: string;
   } | null;
   readonly page: string | null;
-  readonly size: SandboxSize | null;
 }
 const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
@@ -34,7 +33,6 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   sha256: null,
   adoptedText: null,
   page: null,
-  size: null,
 };
 
 /**
@@ -77,7 +75,6 @@ export class CanvasFrameRegistry {
   private adoptedTexts: ReadonlyMap<string, string> = new Map();
   private readonly listeners = new Set<() => void>();
   private version = 0;
-  boardPath: string | null = null;
   view: CanvasCommentView | null = null;
   setView(view: CanvasCommentView | null): void {
     this.view = view;
@@ -112,10 +109,6 @@ export class CanvasFrameRegistry {
       else updated.set(path, nextAdopted);
       this.adoptedTexts = updated;
     }
-    this.changed();
-  }
-  selectBoard(path: string | null): void {
-    this.boardPath = path;
     this.changed();
   }
   private changed(): void {

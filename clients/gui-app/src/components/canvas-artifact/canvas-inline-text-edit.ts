@@ -3,6 +3,9 @@ import type { ArtboardEdit } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CanvasTextDraftTarget } from "./canvas-board-document";
 import type { CanvasSelection } from "./canvas-selection-store";
 
+export const CANVAS_SCRIPT_TEXT_NOTE =
+  "This text was changed by a script. Ask the agent to change it.";
+
 export interface CanvasRetypeTarget extends CanvasTextDraftTarget {
   readonly textNodes?: readonly {
     readonly start: number;

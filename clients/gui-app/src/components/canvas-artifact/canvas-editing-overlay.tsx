@@ -28,8 +28,10 @@ import {
 } from "./canvas-retype-fields";
 import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { canvasRetypeTarget } from "./canvas-inline-text-edit";
-import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
+import {
+  CANVAS_SCRIPT_TEXT_NOTE,
+  canvasRetypeTarget,
+} from "./canvas-inline-text-edit";
 import { CanvasStructureOverlay } from "./canvas-structure-overlay";
 import { selectCanvasParentElement } from "./canvas-select-parent";
 
