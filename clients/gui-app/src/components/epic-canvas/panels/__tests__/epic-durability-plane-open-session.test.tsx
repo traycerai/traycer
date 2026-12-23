@@ -63,6 +63,7 @@ import {
   EpicConnectionStatusReader,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
+import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import { useSampledNow } from "@/lib/relative-time";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
@@ -1997,6 +1998,76 @@ describe("open-session durability status in the connection pill", () => {
         expect(pillLiveRegion(rendered.container).textContent).toContain(
           STALE_AGENT_MESSAGE,
         );
+      } finally {
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { route: "computer", hostId: COMPUTER_HOST_ID },
+    { route: "pool", hostId: POOL_HOST_ID },
+  ])(
+    "names a connection problem on the $route during a migration only when the connection is down",
+    async ({ hostId }) => {
+      // Healthy, the server states no cloud sync until the task is migrated.
+      const migrating = (cloudSyncStatus: "disconnected" | "reconnecting") =>
+        parseStatusSnapshot({
+          ...POOL_SNAPSHOT,
+          cloudSyncStatus,
+          migration: {
+            state: "running",
+            progress: { phase: "prepare", chunksDone: 0, chunksTotal: 1 },
+          },
+          deletion: { state: "unknown" },
+        });
+      const rig = await openStatusRig(
+        hostId,
+        migrating("disconnected"),
+        null,
+        null,
+      );
+      try {
+        // As the task's menu reads it until the task has loaded.
+        renderStatus(
+          rig.handle,
+          <EpicConnectionStatusReader epicId={EPIC_ID} durability={null}>
+            {(status) => (
+              <output data-testid="unloaded-status">{status.text}</output>
+            )}
+          </EpicConnectionStatusReader>,
+        );
+        const shown = () => screen.getByTestId("unloaded-status").textContent;
+        await waitForPill();
+        useGraceClock();
+        // Its records are withheld until the migration is done.
+        act(() => {
+          rig.stateCallbacks.onConnectionStatus(
+            "reconnecting",
+            null,
+            null,
+            null,
+          );
+        });
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("reconnecting"), false);
+        });
+        expect(shown()).toBe("Connecting…");
+        advanceClock(LINK_DOWN_ESCALATION_MS);
+        expect(shown()).toBe("Still connecting…");
+
+        act(() => {
+          rig.callbacks.onSnapshot(migrating("disconnected"), false);
+        });
+        expect(shown()).toBe("Connected");
+
+        act(() => {
+          rig.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        });
+        expect(shown()).toBe("Connecting…");
       } finally {
         rig.handle.dispose();
       }

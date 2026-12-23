@@ -608,6 +608,28 @@ export function useEpicSyncPillState(): EpicSyncPillState {
   );
 }
 
+/**
+ * The link the pill reports. The records of a task that is not migrated yet
+ * are withheld, so their lane says nothing about the connection. The control
+ * lane does, with `reconnecting` for a cloud that cannot be reached.
+ */
+function pillTransportStatus(
+  s: OpenEpicState,
+  servedByPool: boolean,
+): StreamConnectionStatus {
+  if (s.migration.status !== "idle")
+    return s.controlTransportStatus === "open" &&
+      s.cloudSyncStatus === "reconnecting"
+      ? "reconnecting"
+      : s.controlTransportStatus;
+  if (s.hostTransportStatus !== "open") return s.hostTransportStatus;
+  const bodiesBehind =
+    hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
+    (servedByPool &&
+      Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0);
+  return bodiesBehind ? "reconnecting" : "open";
+}
+
 function selectEpicSyncPillState(
   s: OpenEpicState,
   servedByPool: boolean,
@@ -615,15 +637,11 @@ function selectEpicSyncPillState(
   return deriveEpicSyncPillState({
     servedByPool,
     hasPendingPoolCommentWrite: servedByPool && s.poolCommentWrites.size > 0,
-    hostTransportStatus:
-      s.hostTransportStatus === "open" &&
-      (hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
-        (servedByPool &&
-          Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0))
-        ? "reconnecting"
-        : s.hostTransportStatus,
+    hostTransportStatus: pillTransportStatus(s, servedByPool),
     cloudSyncStatus: s.cloudSyncStatus,
-    hasFreshCloudSyncStatus: s.hasFreshCloudSyncStatus,
+    // Until a task is migrated its cloud sync is not stated, only the link.
+    hasFreshCloudSyncStatus:
+      s.hasFreshCloudSyncStatus && s.migration.status === "idle",
     hostDirtyState: selectHostDirtyState(s),
     hasUnsyncedDocClassChanges:
       s.isDirty || (servedByPool && s.unsyncedQueueSize > 0),
