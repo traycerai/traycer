@@ -146,7 +146,7 @@ const CHATS: ReadonlyArray<ChatProjection> = [
 ];
 
 // The plain chats' tabs have no row in the task, so no mark decides them:
-// they wear the ordinary chat icon and hold no state slot.
+// they wear the ordinary chat icon and hold the same state slot.
 const PLACED_CHATS = CHATS.filter(
   (entry) => !entry.id.startsWith("plain-width-"),
 );

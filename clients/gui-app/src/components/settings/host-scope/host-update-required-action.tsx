@@ -1,9 +1,13 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
-import { useOlderHostUpdate } from "@/hooks/host/use-older-host-update";
+import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
+import {
+  useOlderHostUpdate,
+  type OlderHostUpdate,
+} from "@/hooks/host/use-older-host-update";
 import { useHostProvisioningProgress } from "@/hooks/host/use-host-provisioning-progress";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { getClientAppVersion } from "@/lib/app-version";
@@ -49,23 +53,31 @@ export function HostUpdateAction(props: {
           <HostUpdateCheckInLine />
         </div>
       ) : (
-        <Button
-          type="button"
-          variant={props.buttonVariant ?? "default"}
-          size="sm"
-          disabled={update.pending || !update.writable}
-          onClick={update.update}
-          data-testid={props.testId}
-        >
-          {update.pending ? (
-            <AgentSpinningDots
-              className="mr-2 size-3"
-              testId={undefined}
-              variant={undefined}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant={props.buttonVariant ?? "default"}
+            size="sm"
+            disabled={update.pending || !update.writable}
+            onClick={update.update}
+            data-testid={props.testId}
+          >
+            {update.pending ? (
+              <AgentSpinningDots
+                className="mr-2 size-3"
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            {HOST_UPDATE_SKEW_COPY.action}
+          </Button>
+          {update.stopWork === null ? null : (
+            <StopWorkAndUpdate
+              stopWork={update.stopWork}
+              pending={update.pending}
             />
-          ) : null}
-          {HOST_UPDATE_SKEW_COPY.action}
-        </Button>
+          )}
+        </div>
       )}
       {update.remoteRequested && !update.remotePending ? (
         <p className="text-ui-sm text-muted-foreground" role="status">
@@ -88,5 +100,42 @@ export function HostUpdateAction(props: {
         </div>
       )}
     </div>
+  );
+}
+
+/** Asks as every forced update does before it ends running work. */
+function StopWorkAndUpdate(props: {
+  readonly stopWork: NonNullable<OlderHostUpdate["stopWork"]>;
+  readonly pending: boolean;
+}): ReactNode {
+  const { stopWork, pending } = props;
+  const [asking, setAsking] = useState(false);
+  const close = () => setAsking(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={pending}
+        onClick={() => setAsking(true)}
+      >
+        Stop agents and update
+      </Button>
+      <HostUpdateBusyDialog
+        busy={
+          asking
+            ? { continuation: "retry-with-force", message: stopWork.message }
+            : null
+        }
+        isForcing={pending}
+        onForce={() => {
+          stopWork.update();
+          close();
+        }}
+        onDefer={close}
+        onActivateOutcome={close}
+      />
+    </>
   );
 }

@@ -288,6 +288,7 @@ export function projectHostControllerStatus(
     mutation,
     lastEnsureFailure,
     updateDeferral,
+    olderHostUpdate,
   } = status;
   return {
     ...status,
@@ -332,6 +333,14 @@ export function projectHostControllerStatus(
             ...updateDeferral,
             message: scrubSupportText(updateDeferral.message),
           },
+    ...(olderHostUpdate?.kind === "failed"
+      ? {
+          olderHostUpdate: {
+            ...olderHostUpdate,
+            message: scrubSupportText(olderHostUpdate.message),
+          },
+        }
+      : {}),
   };
 }
 
