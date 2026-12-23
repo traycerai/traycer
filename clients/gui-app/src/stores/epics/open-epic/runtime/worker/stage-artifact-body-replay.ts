@@ -10,6 +10,7 @@ import {
   PassOutput,
   type BodyReplayBlocks,
   type OwedBodyWork,
+  type RefusedEdit,
 } from "./owed-body-work";
 import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
 import {
@@ -18,6 +19,7 @@ import {
   type SessionRecords,
 } from "../session-records";
 import { ServedBody } from "./served-body";
+import { statePlacing } from "./own-body-edits";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
   AcknowledgedBodyCutReader,
@@ -277,6 +279,10 @@ function stageSingleCut(
 interface BodyObligation extends BodyPlacementInput {
   readonly authority?: Y.Snapshot | null;
   readonly records?: SessionRecords | undefined;
+  /** The server refused what was last placed on this document. */
+  readonly refused?: boolean | undefined;
+  /** The position the server named for the copy `fresh` was read from. */
+  readonly publishedSeq?: number | undefined;
   readonly sources: readonly OwedSource[];
   readonly edits: readonly OwedRendererEdit[];
 }
@@ -284,6 +290,7 @@ interface BodyObligation extends BodyPlacementInput {
 /** What the records and the document itself say of the edits owed to it. */
 function readArrivedEdits(
   { records, target, sources, edits, work }: BodyObligation,
+  refused: readonly RefusedEdit[],
   head: Y.Snapshot,
   updateOf: (source: OwedSource) => Uint8Array,
 ): ArrivedEdits {
@@ -293,6 +300,8 @@ function readArrivedEdits(
   });
   for (const source of sources)
     arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
+  for (const { source, raw } of refused)
+    arrived.hold(source, () => readBodyBatchProof(authoredUpdate(source, raw)));
   for (const { source, update, cut } of edits)
     arrived.hold(
       {
@@ -303,6 +312,31 @@ function readArrivedEdits(
     );
   work?.holdPlaced(arrived);
   return arrived;
+}
+
+/** The edits of a refused placing that `head` does not hold. */
+function takeRefusedEdits(
+  { refused, work, target }: BodyObligation,
+  head: Y.Snapshot,
+): readonly RefusedEdit[] {
+  if (refused !== true || work === null) return [];
+  work.refusePlaced(target.docGuid, head);
+  return work.refusedEdits(target.docGuid);
+}
+
+/** What goes with `update` about the edits it places, once they are in `fresh`. */
+function statementOf(
+  { work, fresh, target, publishedSeq, records }: BodyObligation,
+  update: Uint8Array,
+): Pick<ReplayCompletion, "placed"> {
+  if (update.byteLength === 0 || work === null) return {};
+  const placed = statePlacing(publishedSeq, () =>
+    work.readPlaced(fresh, target.docGuid, {
+      records: records ?? NO_SESSION_RECORDS,
+      attempt: undefined,
+    }),
+  );
+  return placed === undefined ? {} : { placed };
 }
 
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
@@ -351,7 +385,8 @@ export function stageBodyObligation(
   };
   const head = Y.snapshot(fresh);
   const served = new ServedBody({ authority: head, start: head });
-  const arrived = readArrivedEdits(input, head, (source) =>
+  const refused = takeRefusedEdits(input, head);
+  const arrived = readArrivedEdits(input, refused, head, (source) =>
     authoredUpdate(replaySource(source).replay, undefined),
   );
   function placeSource(source: OwedSource): boolean {
@@ -378,6 +413,20 @@ export function stageBodyObligation(
     }
     return wrote;
   }
+  /** What was typed since a refused placing was typed on the edits in it. */
+  function placeRefused(): void {
+    for (const { binding, source, raw } of refused) {
+      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+        continue;
+      const staged = stageSingleCut(input, source, editPass, {
+        raw,
+        binding,
+        served,
+        takenBack: arrived.takenBack(source.sourceDocGuid),
+      });
+      editsPlaced.wrote ||= staged.wrote;
+    }
+  }
   function placeEdit(edit: OwedRendererEdit): void {
     if (edit.cut === undefined) {
       staging.discardCandidate();
@@ -389,6 +438,7 @@ export function stageBodyObligation(
     if (capture === null || input.work === null)
       throw new Error("The renderer's body edit is no longer owed");
     const { binding } = edit.cut;
+    input.work.noteTyped(binding, capture, edit.update);
     if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
@@ -400,6 +450,7 @@ export function stageBodyObligation(
     editsPlaced.wrote ||= staged.wrote;
   }
   try {
+    placeRefused();
     for (const item of ordered) {
       if ("source" in item)
         wroteSource = placeSource(item.source) || wroteSource;
@@ -426,6 +477,7 @@ export function stageBodyObligation(
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
+    ...statementOf(input, update),
     sources: sources.map((source) => ({
       cutId: source.cutId,
       throughLocalSequence: source.includedLocalSequence,

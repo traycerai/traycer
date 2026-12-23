@@ -193,7 +193,8 @@ describe("the bridge vocabulary and its version", () => {
     // manifest. 28 sends the chat migration's Try again.
     // 30 separates remote archive confirmation from confirmed removal.
     // 32 asks what the server holds of the documents held edits were made in.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(32);
+    // 33 reports a refused placing and carries what a placing states.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(33);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -221,6 +222,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/doc-in",
       "body/cuts-covered",
       "body/offered",
+      "body/placed-refused",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added

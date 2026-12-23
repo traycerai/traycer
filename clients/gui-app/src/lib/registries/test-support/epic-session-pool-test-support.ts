@@ -52,7 +52,10 @@ import {
   SOCKET_KEEPALIVE_PING,
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
-import { artifactSubscribeServerFrameSchemaV17 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV17,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -265,6 +268,7 @@ export interface CapturedPoolBodyLane {
   readonly updates: Array<{
     readonly docGuid: string;
     readonly update: Uint8Array;
+    readonly placed: ArtifactPlacing | null;
   }>;
   closed: boolean;
 }
@@ -468,8 +472,8 @@ export function installPoolTaskTransportSpy(
         }
         if (waiters.length === 0) bodyLaneWaiters.delete(key);
         const client: ArtifactLaneStreamClient = {
-          applyUpdate: (docGuid, update) => {
-            lane.updates.push({ docGuid, update });
+          applyUpdate: (docGuid, update, placed) => {
+            lane.updates.push({ docGuid, update, placed });
             const waiters = bodyUpdateWaiters.get(key) ?? [];
             for (const waiter of [...waiters]) {
               if (lane.updates.length < waiter.count) continue;

@@ -1,0 +1,241 @@
+/**
+ * When another server takes over, the window places its unsaved edits there
+ * again and says in the same message which of its edits those are. The server
+ * refuses the message when it took in another server's version since.
+ */
+import { cleanup } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  edits,
+  openReleaseRig,
+  prepareHeldBodyReleaseWorld,
+  type BodyEdit,
+  type ReleaseRig,
+} from "@/lib/registries/test-support/epic-session-held-body-release-rig";
+import type { CapturedPoolBodyLane } from "@/lib/registries/test-support/epic-session-pool-test-support";
+
+const START = "Doc B start.";
+const MINORS = { pool: 8, computer: 8 };
+
+let restore: (() => void) | null = null;
+let serial = 0;
+
+beforeEach(() => {
+  restore = prepareHeldBodyReleaseWorld();
+});
+
+afterEach(() => {
+  cleanup();
+  restore?.();
+  restore = null;
+});
+
+/** The document the window shows, as it stands now. */
+function readShown(rig: ReleaseRig): { client: number; holds: Y.Snapshot } {
+  const read: { now: { client: number; holds: Y.Snapshot } | null } = {
+    now: null,
+  };
+  rig.typeWithoutSending(({ doc }) => {
+    if (doc !== null)
+      read.now = { client: doc.clientID, holds: Y.snapshot(doc) };
+  });
+  if (read.now === null) throw new Error("expected a shown document");
+  return read.now;
+}
+
+interface LeftPool {
+  readonly rig: ReleaseRig;
+  readonly poolGuid: string;
+  readonly shown: { readonly client: number; readonly holds: Y.Snapshot };
+}
+
+/** Edited on the pool, which leaves before it answers `unanswered`. */
+async function leavesPool({
+  paragraph,
+  answered,
+  unanswered,
+}: {
+  readonly paragraph: string;
+  readonly answered: string | null;
+  readonly unanswered: readonly BodyEdit[];
+}): Promise<LeftPool> {
+  serial += 1;
+  const name = `placed-${String(serial)}`;
+  const rig = await openReleaseRig({
+    name,
+    paragraphs: [paragraph],
+    minors: MINORS,
+    staysOnComputer: false,
+  });
+  if (answered !== null) {
+    await rig.type(edits.suffix(0, answered));
+    await rig.poolAnswers(undefined, undefined);
+  }
+  rig.serversRecordWhatArrived("answered");
+  for (const edit of unanswered) await rig.type(edit);
+  const shown = readShown(rig);
+  await rig.poolLeaves();
+  return { rig, poolGuid: `${name}-pool-guid`, shown };
+}
+
+const typing = (text: string): BodyEdit[] =>
+  [...text].map((letter) => edits.suffix(0, letter));
+
+const leavesPoolWithCat = () =>
+  leavesPool({
+    paragraph: START,
+    answered: null,
+    unanswered: typing(" cat"),
+  });
+
+function placingsOf(lanes: readonly CapturedPoolBodyLane[]) {
+  return lanes
+    .flatMap(({ updates }) => updates)
+    .flatMap(({ placed }) => (placed === null ? [] : [placed]));
+}
+
+function snapshotOf(base64: string): Y.Snapshot {
+  return Y.decodeSnapshot(
+    Uint8Array.from(atob(base64), (character) => character.charCodeAt(0)),
+  );
+}
+
+describe("what the window states with the edits it places again", () => {
+  it("names all it typed in the earlier document, in the message that places it", async () => {
+    const { rig, poolGuid, shown } = await leavesPoolWithCat();
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat`]);
+
+    const [placed, ...more] = placingsOf(rig.computerBodyLanes());
+    expect(more).toEqual([]);
+    expect(placed.onPublishedSeq).toBe(71);
+    expect(placed.sessions.map(({ docGuid }) => docGuid)).toEqual([poolGuid]);
+    const stated = snapshotOf(placed.sessions[0].snapshotBase64);
+    expect(stated.sv).toEqual(new Map([[shown.client, " cat".length]]));
+    expect(stated.ds.clients.size).toBe(0);
+  }, 30_000);
+
+  it("counts from the first letter where the server's record names the start", async () => {
+    const { rig, shown } = await leavesPool({
+      paragraph: START,
+      answered: " one",
+      unanswered: typing(" two"),
+    });
+    await rig.computerSeeds({ paragraphs: [`${START} one`], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} one two`]);
+    const [placed] = placingsOf(rig.computerBodyLanes());
+    expect(snapshotOf(placed.sessions[0].snapshotBase64).sv).toEqual(
+      new Map([[shown.client, " one two".length]]),
+    );
+  }, 30_000);
+
+  it("says nothing where the server named no position", async () => {
+    const { rig } = await leavesPoolWithCat();
+    await rig.computerSeeds({ paragraphs: [START], position: undefined });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat`]);
+    expect(placingsOf(rig.computerBodyLanes())).toEqual([]);
+  }, 30_000);
+
+  it("names a deletion the window made in both documents", async () => {
+    const { rig } = await leavesPool({
+      paragraph: `${START} one`,
+      answered: null,
+      unanswered: [edits.remove(0, "one")],
+    });
+    await rig.computerSeeds({ paragraphs: [`${START} one`], position: 71 });
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([START]);
+    const [placed] = placingsOf(rig.computerBodyLanes());
+    const stated = snapshotOf(placed.sessions[0].snapshotBase64);
+    expect(stated.sv.size).toBe(0);
+    expect(
+      [...stated.ds.clients.values()].flat().map(({ len }) => len),
+    ).toEqual([" one".length]);
+  }, 30_000);
+
+  it("on the way back names what it placed and typed on the server between", async () => {
+    const { rig, poolGuid, shown } = await leavesPoolWithCat();
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.drive();
+    await rig.type(edits.suffix(0, " dog"));
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat dog`]);
+    const between = new Map<number, number>();
+    for (const { update } of rig
+      .computerBodyLanes()
+      .flatMap(({ updates }) => updates))
+      for (const { id, length } of Y.decodeUpdate(update).structs)
+        between.set(
+          id.client,
+          Math.max(between.get(id.client) ?? 0, id.clock + length),
+        );
+
+    // The next server took in the first document, and nothing of the second.
+    const { sessionRecords, sessions } = rig.transportSpy;
+    const earlier = sessions.length;
+    sessionRecords.clear();
+    sessionRecords.set(poolGuid, shown.holds);
+    rig.computerAway();
+    await rig.secondPoolSeeds({ paragraphs: [`${START} cat`] }, 72);
+    await rig.drive();
+    expect(rig.computerSaved()).toEqual([`${START} cat dog`]);
+
+    const placings = placingsOf(sessions[earlier].bodyLanes);
+    expect(placings).toHaveLength(1);
+    expect(placings[0].sessions).toHaveLength(1);
+    expect(placings[0].sessions[0].docGuid).not.toBe(poolGuid);
+    expect(snapshotOf(placings[0].sessions[0].snapshotBase64).sv).toEqual(
+      between,
+    );
+  }, 30_000);
+});
+
+describe("a placing the server refuses", () => {
+  const newerVersion = edits.after(0, "Doc B", "really");
+
+  it("is made again on the new copy, under a new name", async () => {
+    const { rig } = await leavesPoolWithCat();
+    rig.computerRefusesNextPlacing(newerVersion, null);
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.reaches({ text: ["Doc B really start. cat"], order: "exact" });
+    const [refused, placed, ...more] = placingsOf(rig.computerBodyLanes());
+    expect(more).toEqual([]);
+    expect(placed.placedId).not.toBe(refused.placedId);
+    expect(placed.onPublishedSeq).toBe(72);
+    expect(placed.sessions).toEqual(refused.sessions);
+  }, 30_000);
+
+  it("is made again after a second refusal", async () => {
+    const { rig } = await leavesPoolWithCat();
+    rig.computerRefusesNextPlacing(newerVersion, null);
+    rig.computerRefusesNextPlacing(edits.after(0, "Doc B", "truly"), null);
+    await rig.computerSeeds({ paragraphs: [START], position: 71 });
+    await rig.reaches({
+      text: ["Doc B truly really start. cat"],
+      order: "exact",
+    });
+    expect(placingsOf(rig.computerBodyLanes())).toHaveLength(3);
+  }, 30_000);
+
+  it.each(["before", "after"] as const)(
+    "keeps a letter typed since, which reaches the worker %s the refusal",
+    async (reachesWorker) => {
+      const { rig } = await leavesPoolWithCat();
+      rig.computerRefusesNextPlacing(newerVersion, {
+        edit: edits.suffix(0, "s"),
+        reachesWorker,
+      });
+      await rig.computerSeeds({ paragraphs: [START], position: 71 });
+      await rig.reaches({ text: ["Doc B really start. cats"], order: "exact" });
+      const [refused, placed, ...more] = placingsOf(rig.computerBodyLanes());
+      expect(more).toEqual([]);
+      expect(placed.onPublishedSeq).toBe(72);
+      expect(placed.sessions).toEqual(refused.sessions);
+    },
+    30_000,
+  );
+});

@@ -130,6 +130,7 @@ describe("ArtifactStreamClient negotiated minor", () => {
           onAwareness: () => {},
           onUnavailable: () => {},
           onSessionRecords: () => {},
+          onPlacedRefused: () => {},
           onBodySync: () => {},
           onConnectionStatus: () => {},
         },

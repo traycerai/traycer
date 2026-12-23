@@ -13,7 +13,10 @@ import { act, waitFor } from "@testing-library/react";
 import { z } from "zod";
 import { expect, onTestFinished } from "vitest";
 import * as Y from "yjs";
-import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeServerFrameSchemaV18,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -396,6 +399,17 @@ export interface ReleaseRig {
   readonly sameComputerPublishesConfirmedEdit: () => Promise<void>;
   /** From now on the computer takes what it is sent and never answers. */
   readonly computerStopsAnswering: () => void;
+  /**
+   * The computer refuses the next placing: another server's version, `edit`,
+   * reached it first. It takes nothing of the refused message, and nothing the
+   * window sends on that lane afterwards, and serves its document again.
+   * `typed` is typed in the window before the refusal arrives, and reaches the
+   * worker before it or only after it.
+   */
+  readonly computerRefusesNextPlacing: (
+    edit: BodyEdit,
+    typed: PlacingTyping | null,
+  ) => void;
   /** That computer's lane drops. */
   readonly computerAway: () => void;
   /** The same computer's lane comes back, with what it saved; it answers again. */
@@ -497,6 +511,11 @@ export interface ReleaseRigOptions {
   readonly seedGate?: Promise<void>;
   /** The rig reports the `fatal` of each runtime worker it spawns, as `workerFatals`. */
   readonly tapWorkerFatals?: true;
+}
+
+interface PlacingTyping {
+  readonly edit: BodyEdit;
+  readonly reachesWorker: "before" | "after";
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -981,7 +1000,13 @@ export async function openReleaseRig(
     answers: boolean;
     /** The position the server's copy stated. */
     position: number | undefined;
+    /** The versions that each make the server refuse one placing. */
+    readonly newerVersions: {
+      readonly edit: BodyEdit;
+      readonly typed: PlacingTyping | null;
+    }[];
   } = {
+    newerVersions: [],
     answers: true,
     position: undefined,
     doc: null,
@@ -990,6 +1015,50 @@ export async function openReleaseRig(
     epoch: "",
     guid: "",
     taken: 0,
+  };
+
+  const refusePlacing = async (
+    placedId: string,
+    { edit, typed }: (typeof computerRef.newerVersions)[number],
+  ) => {
+    const { lane, doc, worker, epoch, guid } = computerRef;
+    assertTestFixture(lane, "the server has no lane");
+    assertTestFixture(doc, "the server has no copy");
+    assertTestFixture(worker, "the server has no worker");
+    edit(bodyOf(doc));
+    typed?.edit(shownFragment());
+    if (typed?.reachesWorker === "before") await flushAll();
+    const frame = artifactSubscribeServerFrameSchemaV18.parse({
+      kind: "placedRefused",
+      hasBinaryPayload: false,
+      authorityEpoch: epoch,
+      artifactId,
+      docGuid: guid,
+      placedId,
+    });
+    if (frame.kind !== "placedRefused")
+      throw new Error("expected a refused placing");
+    await act(async () => {
+      lane.callbacks.onPlacedRefused(frame);
+      await worker.flush();
+    });
+    await flushAll();
+    const session = spy.sessions.at(-1);
+    const reopened = session?.bodyLanes.findLast(
+      (body) => body.artifactId === artifactId && !body.closed,
+    );
+    assertTestFixture(reopened, "expected the document to be opened again");
+    expect(reopened).not.toBe(lane);
+    computerRef.lane = reopened;
+    computerRef.taken = 0;
+    computerRef.position = (computerRef.position ?? 0) + 1;
+    await act(async () => {
+      sendDoc(reopened, guid, doc, {
+        position: computerRef.position,
+        receipt: undefined,
+      });
+      await worker.flush();
+    });
   };
 
   // The computer takes and acknowledges whatever w2 sends it.
@@ -1001,6 +1070,13 @@ export async function openReleaseRig(
       const writes = lane.updates.slice(computerRef.taken);
       if (writes.length === 0) return;
       computerRef.taken = lane.updates.length;
+      const placing = writes.find(({ placed }) => placed !== null)?.placed;
+      const newerVersion = placing ? computerRef.newerVersions.shift() : null;
+      if (placing && newerVersion) {
+        await refusePlacing(placing.placedId, newerVersion);
+        await serveComputer();
+        return;
+      }
       for (const { update } of writes) Y.applyUpdate(doc, update);
       if (!computerRef.answers) continue;
       await act(async () => {
@@ -1295,6 +1371,9 @@ export async function openReleaseRig(
     },
     computerStopsAnswering: () => {
       computerRef.answers = false;
+    },
+    computerRefusesNextPlacing: (edit, typed) => {
+      computerRef.newerVersions.push({ edit, typed });
     },
     computerAway: () => {
       const { lane } = computerRef;
@@ -1648,6 +1727,7 @@ export async function openReleaseRig(
       computerRef.worker = computer.worker;
       computerRef.epoch = computer.epoch;
       computerRef.guid = computer.guid;
+      computerRef.position = seed.position;
       let seedLane = computer.lane;
       let seedGuid = computer.guid;
       if (seed.beforeSeed !== undefined) {

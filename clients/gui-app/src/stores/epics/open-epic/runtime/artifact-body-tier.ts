@@ -1,3 +1,7 @@
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   captureRendererBodyCut,
@@ -29,6 +33,7 @@ import type {
   BodyCutAcknowledgement,
   BodyCutCoverage,
   BodyOffered,
+  BodyPlacedRefused,
   RuntimeWorkerCallRequest,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -198,6 +203,8 @@ export interface ArtifactBodyReplicaEntry {
   pendingReconcileUpdate: Uint8Array | null;
   /** The one named-lane batch waiting for its own docAck. */
   inFlightUpdate: SentBodyBatch | null;
+  /** Placed here and not yet sent. The next batch holds it. */
+  placing: BodyPlacing | null;
   /** Offered before attachment loss and still awaiting authority proof. */
   offeredUpdate: Uint8Array | null;
   /** Covered content at the same document lineage as outstanding local work. */
@@ -257,8 +264,43 @@ type RendererCutProof =
   | { readonly kind: "ordinary"; readonly offered: BodyBatchProof }
   | { readonly kind: "replay"; readonly coverage: ReplayCoverage };
 
+/** Edits placed again, and what is stated of them with the batch they go in. */
+interface BodyPlacing {
+  readonly placed: ArtifactPlacing;
+  readonly update: Uint8Array;
+}
+
+/**
+ * Two placings that go out in one batch. The later statement covers what the
+ * earlier one names of a document. The position is that of the older copy.
+ */
+function joinPlacings(
+  earlier: BodyPlacing | null,
+  later: BodyPlacing | null,
+): BodyPlacing | null {
+  if (earlier === null || later === null) return later ?? earlier;
+  const sessions = new Map(
+    [...earlier.placed.sessions, ...later.placed.sessions].map((session) => [
+      session.docGuid,
+      session,
+    ]),
+  );
+  return {
+    placed: {
+      placedId: later.placed.placedId,
+      onPublishedSeq: Math.min(
+        earlier.placed.onPublishedSeq,
+        later.placed.onPublishedSeq,
+      ),
+      sessions: [...sessions.values()].slice(-MAX_ARTIFACT_SESSION_RECORDS),
+    },
+    update: Y.mergeUpdates([earlier.update, later.update]),
+  };
+}
+
 interface SentBodyBatch {
   readonly bytes: Uint8Array;
+  readonly placing: BodyPlacing | null;
   readonly cuts: Map<number, RendererCutCoverage>;
 }
 
@@ -558,6 +600,7 @@ export interface ArtifactBodyTierSources {
   readonly onDivergenceChanged: () => void;
   readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   readonly onBodyOffered?: (offered: BodyOffered) => void;
+  readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   readonly onSentBatchRevoked?: (artifactRoomId: string) => void;
   readonly isDisposed: () => boolean;
   /**
@@ -856,6 +899,16 @@ export interface ArtifactBodyTier {
   // ── Outbound drains ─────────────────────────────────────────────────────
   flushPending(artifactRoomId: string): void;
   abandonPendingReceipt(artifactRoomId: string): void;
+  /**
+   * The host refused the placing `placedId`: drops this copy, which holds the
+   * refused edits, and keeps what was typed on it to be placed again. A refusal
+   * of anything but the batch in flight is ignored.
+   */
+  startOverAfterRefusal(
+    artifactRoomId: string,
+    docGuid: string,
+    placedId: string,
+  ): void;
   flushAllPending(): void;
   /**
    * While a room is paused it starts no new batch: local edits queue, as they
@@ -1450,7 +1503,7 @@ export function createArtifactBodyTier(
     artifactId: string,
     target: ArtifactBodyReplicaEntry,
     update: Uint8Array,
-    { admission, seedSnapshot }: AcceptCarryRequest,
+    { admission, seedSnapshot, placed }: AcceptCarryRequest,
   ): Promise<boolean> {
     if (
       target.coveredDoc !== null &&
@@ -1472,6 +1525,7 @@ export function createArtifactBodyTier(
         return;
       }
       recordCarryPlacement(target, update);
+      notePlacing(target, placed, update);
       Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
     };
     if (admission === "apply") {
@@ -1646,7 +1700,7 @@ export function createArtifactBodyTier(
       if (update === null) {
         releaseEmptyCarryTarget(artifactId, prepared);
       } else {
-        retainAdmittedCarry(artifactId, prepared, update);
+        retainAdmittedCarry(artifactId, prepared, update, input.placed);
       }
       return false;
     }
@@ -1692,9 +1746,11 @@ export function createArtifactBodyTier(
     artifactId: string,
     entry: ArtifactBodyReplicaEntry,
     update: Uint8Array,
+    placed: ArtifactPlacing | undefined,
   ): void {
     if (Y.snapshotContainsUpdate(Y.snapshot(entry.doc), update)) return;
     recordCarryPlacement(entry, update);
+    notePlacing(entry, placed, update);
     Y.applyUpdate(entry.doc, update, BIN_STREAM_ORIGIN);
     pushPendingRoomUpdate(entry, update);
     entry.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
@@ -1714,6 +1770,28 @@ export function createArtifactBodyTier(
     onDivergenceChanged();
   }
 
+  /** A statement goes out once: not again when the server has the edits. */
+  function readUnsentPlacing(
+    entry: ArtifactBodyReplicaEntry,
+  ): BodyPlacing | null {
+    const { placing, coveredDoc } = entry;
+    return placing !== null &&
+      coveredDoc !== null &&
+      snapshotContainsBodyUpdate(Y.snapshot(coveredDoc), placing.update)
+      ? null
+      : placing;
+  }
+
+  /** Before `update` is applied, since that may send it. */
+  function notePlacing(
+    entry: ArtifactBodyReplicaEntry,
+    placed: ArtifactPlacing | undefined,
+    update: Uint8Array,
+  ): void {
+    if (placed !== undefined)
+      entry.placing = joinPlacings(entry.placing, { placed, update });
+  }
+
   function sendRoomUpdate(
     entry: ArtifactBodyReplicaEntry,
     artifactRoomId: string,
@@ -1722,21 +1800,35 @@ export function createArtifactBodyTier(
     if (isSendingPaused?.(artifactRoomId) === true)
       return { kind: "queued", reason: "sending-paused" };
     if (!docGuidByRoom.has(artifactRoomId)) {
-      return send({ kind: "room-update", artifactRoomId, update });
+      return send({
+        kind: "room-update",
+        artifactRoomId,
+        update,
+        placed: null,
+      });
     }
     if (entry.inFlightUpdate !== null) {
       return { kind: "queued", reason: "awaiting-body-ack" };
     }
     // The transport can consume the supplied bytes. Keep the exact sent batch
     // until its receipt, including edits that only change the delete set.
+    const placing = readUnsentPlacing(entry);
     const receipt: SentBodyBatch = {
       bytes: update.slice(),
+      placing,
       cuts: new Map(entry.rendererCutCoverage),
     };
     entry.inFlightUpdate = receipt;
-    const outcome = send({ kind: "room-update", artifactRoomId, update });
+    entry.placing = null;
+    const outcome = send({
+      kind: "room-update",
+      artifactRoomId,
+      update,
+      placed: placing?.placed ?? null,
+    });
     if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
       entry.inFlightUpdate = null;
+      entry.placing = joinPlacings(placing, entry.placing);
     }
     publishOffered(artifactRoomId);
     return outcome;
@@ -2053,6 +2145,7 @@ export function createArtifactBodyTier(
     clearPendingRoomUpdates(entry);
     entry.pendingReconcileUpdate = null;
     entry.inFlightUpdate = null;
+    entry.placing = null;
     entry.dirtyWatermarkStateVectorBase64 = null;
     publishOffered(artifactRoomId);
     scheduleCooldown(artifactRoomId);
@@ -2154,6 +2247,7 @@ export function createArtifactBodyTier(
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
+          replica.placing = null;
           replica.outgoingBasis = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
           publishOffered(artifactRoomId);
@@ -2267,6 +2361,7 @@ export function createArtifactBodyTier(
       pendingBytesSinceCollapse: 0,
       pendingReconcileUpdate: null,
       inFlightUpdate: null,
+      placing: null,
       offeredUpdate: null,
       coveredDoc: null,
       lastLocalSequence: 0,
@@ -3423,6 +3518,7 @@ export function createArtifactBodyTier(
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
+      entry.placing = null;
       entry.outgoingBasis = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
       publishOffered(artifactRoomId);
@@ -3683,6 +3779,7 @@ export function createArtifactBodyTier(
       if (installTails === null) return "refused";
       const previousBatch = target.inFlightUpdate;
       const coverage = replayCoverage(completion, update);
+      notePlacing(target, completion.placed, update);
       const result =
         coverage.kind === "update"
           ? applyNamedLocalUpdate(target, coverage.update)
@@ -4442,6 +4539,26 @@ export function createArtifactBodyTier(
 
     flushPending,
 
+    startOverAfterRefusal(artifactRoomId, docGuid, placedId): void {
+      const entry = replicas.get(artifactRoomId);
+      if (
+        entry === undefined ||
+        docGuidByRoom.get(artifactRoomId) !== docGuid ||
+        entry.inFlightUpdate?.placing?.placed.placedId !== placedId
+      )
+        return;
+      // The host has nothing of this batch, so there is no answer to wait for.
+      // What was typed since the placing stays owed, with the copy it was typed
+      // on. The placed edits stay owed where they were made.
+      entry.inFlightUpdate = null;
+      entry.pendingReconcileUpdate = null;
+      clearPendingRoomUpdates(entry);
+      entry.dirtyWatermarkStateVectorBase64 = null;
+      discardEverythingFor(artifactRoomId, true);
+      sources.onPlacedRefused?.({ docKey: artifactRoomId, docGuid });
+      onDivergenceChanged();
+    },
+
     abandonPendingReceipt(artifactRoomId): void {
       attachmentByRoom.delete(artifactRoomId);
       const entry = replicas.get(artifactRoomId);
@@ -4456,6 +4573,7 @@ export function createArtifactBodyTier(
           ? offered
           : Y.mergeUpdates([entry.offeredUpdate, offered]);
       const pending = [offered, ...takePendingRoomUpdates(entry)];
+      entry.placing = joinPlacings(entry.inFlightUpdate.placing, entry.placing);
       entry.inFlightUpdate = null;
       for (const update of pending) pushPendingRoomUpdate(entry, update);
     },

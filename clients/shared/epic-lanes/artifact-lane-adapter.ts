@@ -71,11 +71,13 @@ import type {
   ArtifactDocAckFrame,
   ArtifactDocFrame,
   ArtifactDocUpdateFrame,
+  ArtifactPlacedRefusedFrame,
   ArtifactSessionRecordsFrame,
   ArtifactStreamCallbacks,
   ArtifactUnavailableFrame,
 } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  ArtifactPlacing,
   ArtifactSessionRecord,
   ArtifactSubscribeSeedOffer,
   ArtifactSubscribeUnavailableCodeV12,
@@ -84,7 +86,11 @@ import { artifactLaneId, type ArtifactLaneRequest } from "./lane-events";
 
 /** The subset of the body lane's stream client this adapter drives. */
 export interface ArtifactLaneStreamClient {
-  applyUpdate(docGuid: string, updateBytes: Uint8Array): void;
+  applyUpdate(
+    docGuid: string,
+    updateBytes: Uint8Array,
+    placed: ArtifactPlacing | null,
+  ): void;
   awareness(awarenessBytes: Uint8Array): void;
   needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
   needSessionRecords?(
@@ -391,6 +397,17 @@ export function createArtifactLaneAdapter(
         const question = recordQuestions.get(frame.requestId);
         if (question?.docGuid === frame.docGuid) question.end(frame.records);
       },
+      onPlacedRefused: (frame: ArtifactPlacedRefusedFrame) => {
+        if (!accepts(generation)) return;
+        endRecordQuestions();
+        emit({
+          kind: "doc-placed-refused",
+          authorityEpoch: frame.authorityEpoch,
+          docId: artifactId,
+          docGuid: frame.docGuid,
+          placedId: frame.placedId,
+        });
+      },
       onConnectionStatus: (status, reason, _retryCause, continuity) => {
         if (!accepts(generation)) return;
         if (status !== "open") endRecordQuestions();
@@ -513,7 +530,7 @@ export function createArtifactLaneAdapter(
       }
       switch (request.kind) {
         case "apply-update":
-          active.applyUpdate(request.docGuid, request.update);
+          active.applyUpdate(request.docGuid, request.update, request.placed);
           break;
         case "awareness":
           active.awareness(request.frame);
