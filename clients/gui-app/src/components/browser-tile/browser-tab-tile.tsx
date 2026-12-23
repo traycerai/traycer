@@ -423,20 +423,17 @@ function streamsTab(
 }
 
 /**
- * What a person's opening of this tile still has to do. `"ask"`: its page is
- * live headless on the host, which moves the browser here when asked for that
- * page. `"wait"`: the tab is not known, or not live, yet. `"done"`: it is
- * native, crashed, or this client cannot take it.
- *
- * A dormant tab waits even though the activation effect asks for it: the host
- * takes that ask for a restored tile's own and only wakes the tab where the
- * browser is.
+ * What a person's opening of this tile still has to do. `"move"`: its browser
+ * is live headless on the host, which moves it here for a `moveTab`, whether
+ * this tab is awake in it or not. `"wait"`: the tab is not known, or its
+ * browser is not placed, yet. `"done"`: it is native, crashed, or this client
+ * cannot take it.
  */
 function personOpeningStep(args: {
   readonly sessions: BrowserSessionsState;
   readonly session: BrowserSessionInfo | undefined;
   readonly tab: BrowserSessionInfo["tabs"][number] | undefined;
-}): "ask" | "wait" | "done" {
+}): "move" | "wait" | "done" {
   const { sessions, session, tab } = args;
   if (!sessions.inventoryReady) return "wait";
   if (
@@ -449,10 +446,7 @@ function personOpeningStep(args: {
   if (session.runtime.kind === "electron" || tab.status === "crashed") {
     return "done";
   }
-  return session.runtime.kind === "headless" &&
-    (tab.status === "ready" || tab.status === "navigating")
-    ? "ask"
-    : "wait";
+  return session.runtime.kind === "headless" ? "move" : "wait";
 }
 
 interface StreamedTabPresentation {
@@ -1454,6 +1448,24 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     hostReachable: reachability.status !== "unreachable",
     suppressRemoteTabAttach,
   });
+  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
+  const openingStep = personOpeningStep({ sessions, session, tab });
+  // Before the attach below, which only wakes a dormant tab where its browser
+  // is: the page would load there first and again on this desktop.
+  useLayoutEffect(() => {
+    if (!openedByPerson || !props.visible || openingStep === "wait") return;
+    const current = takePersonTileOpening(props.node.instanceId);
+    if (!current || openingStep !== "move") return;
+    attachRequestedTabIdRef.current = props.node.tabId;
+    void sendMoveTab().catch(() => undefined);
+  }, [
+    openedByPerson,
+    openingStep,
+    props.node.instanceId,
+    props.node.tabId,
+    props.visible,
+    sendMoveTab,
+  ]);
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1482,20 +1494,6 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     attachRequestedTabIdRef.current = props.node.tabId;
     sendAttachTab();
   }, [props.node.tabId, sendAttachTab, shouldRequestAttach]);
-  const openedByPerson = usePersonOpenedTile(props.node.instanceId);
-  const openingStep = personOpeningStep({ sessions, session, tab });
-  useEffect(() => {
-    if (!openedByPerson || !props.visible || openingStep === "wait") return;
-    const current = takePersonTileOpening(props.node.instanceId);
-    if (current && openingStep === "ask") sendAttachTab();
-  }, [
-    openedByPerson,
-    openingStep,
-    props.node.instanceId,
-    props.visible,
-    sendAttachTab,
-  ]);
-
   const onRequestClose = props.onRequestClose;
   useEffect(() => {
     if (session !== undefined && tab !== undefined) return;

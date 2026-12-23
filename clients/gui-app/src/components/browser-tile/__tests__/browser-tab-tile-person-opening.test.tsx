@@ -99,6 +99,7 @@ const LIVE_HEADLESS: Shown = {
 const attachTab = vi.fn<BrowserSessionsState["attachTab"]>(() =>
   Promise.resolve(),
 );
+const moveTab = vi.fn<BrowserSessionsState["moveTab"]>(() => Promise.resolve());
 
 function tile(shown: Shown) {
   const session = sessionInfo({
@@ -128,7 +129,7 @@ function tile(shown: Shown) {
     prepareOpenTab: vi.fn(),
     closeTab: vi.fn(),
     attachTab,
-    moveTab: vi.fn(),
+    moveTab,
     setViewport: vi.fn(),
     reportViewport: vi.fn(),
   };
@@ -169,6 +170,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   hooks.client = new ScreencastLineStreamClient(true, CURRENT_SCREENCAST_LINE);
   attachTab.mockClear();
+  moveTab.mockClear();
 });
 
 afterEach(() => {
@@ -182,14 +184,14 @@ afterEach(() => {
 });
 
 it.each(["before the tile mounts", "while the tile is on screen"])(
-  "asks once for a live headless tab the person opens %s",
+  "moves a live headless tab once when the person opens it %s",
   (when) => {
     if (when === "before the tile mounts") personOpens();
     const view = renderPeekTile(tile(LIVE_HEADLESS));
     if (when === "while the tile is on screen") personOpens();
     view.rerender(tile(LIVE_HEADLESS));
 
-    expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+    expect(moveTab).toHaveBeenCalledExactlyOnceWith("tab-1");
   },
 );
 
@@ -199,7 +201,7 @@ it("asks nothing for a tile nobody opened, across a remount and a new connection
   const remounted = renderPeekTile(tile(LIVE_HEADLESS));
   remounted.rerender(tile({ ...LIVE_HEADLESS, connectionGeneration: 2 }));
 
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(moveTab).not.toHaveBeenCalled();
 });
 
 it("does not ask again when an opened tile is remounted", () => {
@@ -207,25 +209,41 @@ it("does not ask again when an opened tile is remounted", () => {
   renderPeekTile(tile(LIVE_HEADLESS)).unmount();
   renderPeekTile(tile(LIVE_HEADLESS));
 
+  expect(moveTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+});
+
+it("moves an opened sleeping tab without waking it where its browser is first", () => {
+  personOpens();
+  const view = renderPeekTile(tile({ ...LIVE_HEADLESS, status: "dormant" }));
+  view.rerender(tile({ ...LIVE_HEADLESS, status: "dormant" }));
+
+  expect(moveTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+  expect(attachTab).not.toHaveBeenCalled();
+});
+
+it("only wakes a sleeping tab nobody opened", () => {
+  renderPeekTile(tile({ ...LIVE_HEADLESS, status: "dormant" }));
+
   expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+  expect(moveTab).not.toHaveBeenCalled();
 });
 
 it.each([
-  { waited: 10_000, asks: 2 },
-  { waited: 10_001, asks: 1 },
+  { waited: 10_000, moves: 1 },
+  { waited: 10_001, moves: 0 },
 ])(
-  "asks for an opened dormant tab while dormant, then $asks time(s) in all when it is ready after $waited ms",
-  async ({ waited, asks }) => {
+  "moves $moves time(s) when an opened tab's browser is placed after $waited ms",
+  async ({ waited, moves }) => {
     personOpens();
-    const view = renderPeekTile(tile({ ...LIVE_HEADLESS, status: "dormant" }));
-    expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
+    const view = renderPeekTile(
+      tile({ ...LIVE_HEADLESS, runtime: "dormant", status: "dormant" }),
+    );
+    expect(moveTab).not.toHaveBeenCalled();
 
     await act(() => vi.advanceTimersByTimeAsync(waited));
     view.rerender(tile(LIVE_HEADLESS));
 
-    expect(attachTab.mock.calls).toEqual(
-      Array.from({ length: asks }, () => ["tab-1"]),
-    );
+    expect(moveTab).toHaveBeenCalledTimes(moves);
   },
 );
 
@@ -240,12 +258,12 @@ it("spends an opening on a native tab, so a later move to headless asks nothing"
   };
   personOpens();
   const view = renderPeekTile(tile({ ...LIVE_HEADLESS, runtime: "electron" }));
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(moveTab).not.toHaveBeenCalled();
 
   desk.binding = null;
   view.rerender(tile(LIVE_HEADLESS));
 
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(moveTab).not.toHaveBeenCalled();
   expect(takePersonTileOpening(INSTANCE_ID)).toBe(false);
 });
 
@@ -262,5 +280,5 @@ it("asks nothing for a tab opened on an accepted remote desktop", () => {
     }),
   );
 
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(moveTab).not.toHaveBeenCalled();
 });
