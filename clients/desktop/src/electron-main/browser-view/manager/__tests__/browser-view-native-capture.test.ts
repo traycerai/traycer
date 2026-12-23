@@ -86,6 +86,7 @@ function setup() {
   const debugSessions = new BrowserViewDebugSessions({
     onDetached: () => undefined,
     isOnScreen: () => false,
+    isPageChanging: () => false,
   });
   const holdWindowDrawing = (held: BrowserViewEntry): { release(): void } => {
     windowHolds.push(held);
@@ -454,7 +455,7 @@ describe("BrowserViewNativeCapture navigations", () => {
     return { source, generations, frame };
   }
 
-  it("holds a capture that starts during a navigation in flight until it stops, and gives it that navigation's generations", async () => {
+  it("holds a capture that starts during a navigation in flight until it stops, then sends frames of one generation", async () => {
     const h = setup();
     h.capture.observeNavigation(h.entry, "start");
     const capture = await captureFrames(h);
@@ -462,6 +463,7 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.frame();
     expect(capture.generations).toEqual([]);
     expect(capture.source.settledNavigationGeneration()).toBeNull();
+    expect(capture.source.documentGeneration()).toBe(0);
     h.capture.observeNavigation(h.entry, "stop");
     // The stop measures the old document again, and a fresh cast session
     // starts and sends the next picture.
@@ -471,8 +473,8 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.frame();
     capture.frame();
 
-    expect(capture.generations).toEqual([1, 1]);
-    expect(capture.source.settledNavigationGeneration()).toBe(1);
+    expect(capture.generations).toEqual([0, 0]);
+    expect(capture.source.settledNavigationGeneration()).toBe(0);
     expect(capture.source.newestViewGeneration()).toBe(0);
     capture.source.stop();
   });
@@ -499,9 +501,73 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.frame();
     capture.frame();
 
-    expect(capture.generations).toEqual([1, 1]);
+    expect(capture.generations).toEqual([0, 0]);
     capture.source.stop();
   });
+
+  it("reports glides while a page loads, and the end of one its commit cut off", async () => {
+    const h = setup();
+    const capture = await captureFrames(h);
+    await awaitFreshCast(h.contents.debugger, capture.frame);
+    const glides: Array<{ generation: number; active: boolean }> = [];
+    assert(capture.source.enableTouchGestures);
+    capture.source.enableTouchGestures({
+      pageScale: () => undefined,
+      tapSettled: () => undefined,
+      touchGesture: () => undefined,
+      touchGlide: (generation, active) => glides.push({ generation, active }),
+    });
+    const guestReports = (payload: Record<string, unknown>): void => {
+      h.contents.debugger.emitMessage(
+        "Runtime.bindingCalled",
+        {
+          name: "traycerTouchGestureReport",
+          executionContextId: 5,
+          payload: JSON.stringify(payload),
+        },
+        undefined,
+      );
+    };
+    guestReports({ type: "ready" });
+
+    h.capture.observeNavigation(h.entry, "start");
+    guestReports({ type: "glide", active: true });
+    guestReports({ type: "glide", active: false });
+    expect(glides).toEqual([
+      { generation: 0, active: true },
+      { generation: 0, active: false },
+    ]);
+
+    guestReports({ type: "glide", active: true });
+    h.capture.observeNavigation(h.entry, "commit");
+    expect(glides.slice(2)).toEqual([
+      { generation: 0, active: true },
+      { generation: 0, active: false },
+    ]);
+    capture.source.stop();
+  });
+
+  it.each([
+    {
+      events: ["start", "start", "ready", "commit"] as const,
+      isPageChanging: false,
+    },
+    // The second load began after the first was ready, so it is still to come.
+    {
+      events: ["start", "ready", "start", "commit"] as const,
+      isPageChanging: true,
+    },
+    { events: ["ready"] as const, isPageChanging: false },
+  ])(
+    "takes a ready navigation to have replaced those before it: after $events the page is changing: $isPageChanging",
+    ({ events, isPageChanging }) => {
+      const h = setup();
+
+      for (const event of events) h.capture.observeNavigation(h.entry, event);
+
+      expect(h.capture.isPageChanging(h.entry)).toBe(isPageChanging);
+    },
+  );
 
   it("starts a capture outside any navigation once the last one stopped", async () => {
     const h = setup();

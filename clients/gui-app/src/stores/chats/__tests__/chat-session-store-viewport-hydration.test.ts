@@ -696,6 +696,39 @@ describe("chat session viewport hydration: bot viewport read-ahead", () => {
     }
   });
 
+  it("reads a run of rows above the end while the index still streams, and only the visible gap once an answer is cut short", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateBotWithSkeleton(harness, 200, false, () => 128);
+      const report =
+        harness.handle.store.getState().reportVisibleTranscriptRange;
+      report({ fromOrdinal: 177, toOrdinal: 200 });
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 160,
+        toOrdinal: 179,
+      });
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      expect(harness.rangeRequests).toHaveLength(1);
+
+      report({ fromOrdinal: 157, toOrdinal: 200 });
+      const cut = harness.rangeRequests[1];
+      expect(cut).toMatchObject({ fromOrdinal: 140, toOrdinal: 159 });
+      const answer = rangeAnswering(cut.requestId, 140, 142);
+      harness.deliverRange({
+        ...answer,
+        range: { ...answer.range, truncatedAtOrdinal: 142 },
+      });
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 157,
+        toOrdinal: 159,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("stops read-ahead at a hydrated span and keeps required jumps single-row", () => {
     const harness = createViewportHarness();
     try {

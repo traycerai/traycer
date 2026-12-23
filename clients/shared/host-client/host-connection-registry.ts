@@ -518,7 +518,7 @@ export function hostDirectoryEntryEquals(
     // some consumer named and expires a linger after the last holder lets go.
     // A host with a populated cache and nobody holding it is exactly the case
     // this module cannot see.
-    remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b) &&
+    sameRemoteKeyIdentity(a, b) &&
     hostOwnerKeyOf(a) === hostOwnerKeyOf(b) &&
     remoteAppVersionOf(a) === remoteAppVersionOf(b) &&
     remoteUpdateStateOf(a) === remoteUpdateStateOf(b) &&
@@ -549,6 +549,22 @@ function hostOwnerKeyOf(entry: HostDirectoryEntry): string | null {
     owner.id,
     owner.kind === "team" ? owner.name : null,
   ]);
+}
+
+/** Identical keys need no decoding; keys written differently can still agree. */
+function sameRemoteKeyIdentity(
+  a: HostDirectoryEntry,
+  b: HostDirectoryEntry,
+): boolean {
+  if (
+    isRemoteHostDirectoryEntry(a) &&
+    isRemoteHostDirectoryEntry(b) &&
+    a.publicKey === b.publicKey &&
+    a.pqPublicKey === b.pqPublicKey
+  ) {
+    return true;
+  }
+  return remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b);
 }
 
 function remoteKeyIdentityOf(entry: HostDirectoryEntry): string | null {

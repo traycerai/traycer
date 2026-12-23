@@ -40,6 +40,10 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import type { BodyPlacedRefused } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  MAX_ARTIFACT_SESSION_RECORDS,
+  type ArtifactPlacing,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
@@ -2928,8 +2932,8 @@ describe("edits of an earlier document placed again", () => {
     sessions: [{ docGuid: "typed", snapshotBase64: "AAA=" }],
   };
 
-  /** A served document that takes in "again", stated as `PLACED`. */
-  function placeAgain() {
+  /** A served document that takes in "again", stated as `placed`. */
+  function placeAgain(placed: ArtifactPlacing) {
     const harness = createHarness();
     const { tier, delivered } = harness;
     trackTierDisposal(tier);
@@ -2952,28 +2956,31 @@ describe("edits of an earlier document placed again", () => {
     const writer = new Y.Doc();
     onTestFinished(() => writer.destroy());
     Y.applyUpdate(writer, Y.encodeStateAsUpdate(server));
-    const before = Y.encodeStateVector(writer);
-    writer.getText("body").insert(6, "again");
-    const covered = tier.acceptExternalCarry(
-      {
-        artifactId: ROOM,
-        docGuid: DOC_GUID,
-        binding: "earlier-binding",
-        target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
-        generation: 1,
-        seedSnapshot: Y.encodeSnapshot(Y.snapshot(server)),
-        update: Y.encodeStateAsUpdate(writer, before),
-        placed: PLACED,
-      },
-      () => tier.statedAttachment(ROOM) === attachment,
-    );
+    const place = (word: string, statement: ArtifactPlacing) => {
+      const before = Y.encodeStateVector(writer);
+      writer.getText("body").insert(6, word);
+      return tier.acceptExternalCarry(
+        {
+          artifactId: ROOM,
+          docGuid: DOC_GUID,
+          binding: "earlier-binding",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: Y.encodeSnapshot(Y.snapshot(server)),
+          update: Y.encodeStateAsUpdate(writer, before),
+          placed: statement,
+        },
+        () => tier.statedAttachment(ROOM) === attachment,
+      );
+    };
+    const covered = place("again", placed);
     const writes = () =>
       delivered.filter((request) => request.kind === "room-update");
-    return { ...harness, server, seed, covered, writes };
+    return { ...harness, server, seed, place, covered, writes };
   }
 
   it("are stated with the batch they go in, and not with the next one", async () => {
-    const { tier, server, covered, writes } = placeAgain();
+    const { tier, server, covered, writes } = placeAgain(PLACED);
     expect(writes().map(({ placed }) => placed)).toEqual([PLACED]);
 
     requireHotEntry(tier, ROOM).doc.getText("body").insert(0, "typed ");
@@ -2992,7 +2999,7 @@ describe("edits of an earlier document placed again", () => {
     ["again where the server does not have them", false],
     ["no more where the server has them", true],
   ])("are stated after a lost connection %s", async (_name, arrived) => {
-    const { tier, server, seed, covered, writes } = placeAgain();
+    const { tier, server, seed, covered, writes } = placeAgain(PLACED);
     if (arrived) Y.applyUpdate(server, writes()[0].update);
     tier.abandonPendingReceipt(ROOM);
     seed();
@@ -3005,8 +3012,40 @@ describe("edits of an earlier document placed again", () => {
     await covered;
   });
 
+  it("keep the latest statements when a lost connection joins too many", async () => {
+    const state = (docGuid: string, snapshotBase64: string) => ({
+      docGuid,
+      snapshotBase64,
+    });
+    const earlier = Array.from(
+      { length: MAX_ARTIFACT_SESSION_RECORDS },
+      (_, index) => state(`typed-${String(index)}`, "AAA="),
+    );
+    const { tier, seed, place, covered, writes } = placeAgain({
+      ...PLACED,
+      sessions: earlier,
+    });
+    const later = [state(earlier[0].docGuid, "AAE="), state("latest", "AAA=")];
+    const alsoCovered = place("later ", {
+      ...PLACED,
+      placedId: "placing-2",
+      sessions: later,
+    });
+    tier.abandonPendingReceipt(ROOM);
+    seed();
+    tier.flushPending(ROOM);
+
+    expect(writes()[1].placed).toEqual({
+      ...PLACED,
+      placedId: "placing-2",
+      sessions: [...earlier.slice(2), ...later],
+    });
+    tier.dispose();
+    await Promise.all([covered, alsoCovered]);
+  });
+
   it("are not stated when the document did not take them", async () => {
-    const { tier, server, covered, writes } = placeAgain();
+    const { tier, server, covered, writes } = placeAgain(PLACED);
     Y.applyUpdate(server, writes()[0].update);
     tier.applyCoverage(
       ROOM,
@@ -3043,7 +3082,7 @@ describe("edits of an earlier document placed again", () => {
   });
 
   it("start over when the server refuses the batch in flight, and only then", async () => {
-    const { tier, refusedPlacings, covered, server } = placeAgain();
+    const { tier, refusedPlacings, covered, server } = placeAgain(PLACED);
     tier.startOverAfterRefusal(ROOM, DOC_GUID, "another placing");
     tier.startOverAfterRefusal(ROOM, "another document", PLACED.placedId);
     expect(refusedPlacings).toEqual([]);

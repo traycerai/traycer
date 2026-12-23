@@ -3285,6 +3285,10 @@ export class OpenEpicSessionRegistry {
     for (const epicId of this.bodyProgress.keys()) {
       this.discardBodyProgress(epicId);
     }
+    // What was placed where holds document text too. The words still owed do
+    // not depend on it: the same account's next open reads them, and where
+    // they were placed, from the device, as after a restart.
+    this.ownBodyEdits.clear();
     this.retained.clear();
     this.retainedCount = 0;
     this.retainedSoftCapLogged = false;

@@ -323,6 +323,8 @@ export function MobileNavDrawer(): ReactNode {
       open={open}
       onOpenChange={setOpen}
       widthClassName="w-3/4"
+      label="Menu"
+      followsOpenDrag={false}
     >
       {panel}
     </MobileNavDrawerSurface>

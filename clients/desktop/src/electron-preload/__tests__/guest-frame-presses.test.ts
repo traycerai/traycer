@@ -8,11 +8,15 @@ import {
   vi,
 } from "vitest";
 
-const ipc = vi.hoisted(() => ({ send: vi.fn() }));
+const ipc = vi.hoisted(() => ({ send: vi.fn(), on: vi.fn() }));
 
 vi.mock("electron", () => ({ ipcRenderer: ipc }));
 
 import { GUEST_FRAME_PRESS_CHANNEL } from "../../ipc-contracts/guest-frame-press-channel";
+import {
+  GUEST_EMBED_ANSWER_CHANNEL,
+  GUEST_EMBED_QUESTION_CHANNEL,
+} from "../../ipc-contracts/guest-embed-channel";
 import {
   GUEST_FRAMES_KEY,
   type GuestFrames,
@@ -21,7 +25,11 @@ import {
   findAt,
   layOutFrame,
 } from "../../ipc-contracts/__tests__/guest-frame-layout";
-import { claimFramePresses, offerGuestFrames } from "../guest-frame-presses";
+import {
+  answerEmbedQuestions,
+  claimFramePresses,
+  offerGuestFrames,
+} from "../guest-frame-presses";
 
 type Pointer = "mouse" | "touch" | "pen";
 
@@ -576,4 +584,83 @@ describe("a press the tab's page gets on an embedded page", () => {
 
     expect(guestFrames().isFrameAt(340, 260)).toBe(true);
   });
+});
+
+describe("what the preload tells main a finger would land on", () => {
+  /** The page as the person's zoom has it, moved inside its layout. */
+  const VIEW = { offsetLeft: 100, offsetTop: 40, scale: 2 };
+  /** In the visual viewport; on the frame only with its offset counted. */
+  const AT = { x: 50, y: 50 };
+
+  let ask: (event: unknown, question: unknown) => void;
+
+  beforeAll(() => {
+    answerEmbedQuestions();
+    const listened = ipc.on.mock.calls.find(
+      ([channel]) => channel === GUEST_EMBED_QUESTION_CHANNEL,
+    );
+    ask = listened?.[1];
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    {
+      what: "an iframe it can read",
+      isReadable: true,
+      hasNestedEmbed: false,
+      isEmbed: false,
+    },
+    {
+      what: "an iframe it cannot read",
+      isReadable: false,
+      hasNestedEmbed: false,
+      isEmbed: true,
+    },
+    // Nothing in the iframe's document tells the preload of that page: a frame
+    // in a closed shadow root is listed for main alone.
+    {
+      what: "an iframe it can read that holds another site's page",
+      isReadable: true,
+      hasNestedEmbed: true,
+      isEmbed: true,
+    },
+  ])("says that $what is an embed: $isEmbed", (row) => {
+    const { isReadable, hasNestedEmbed, isEmbed } = row;
+    document.body.replaceChildren();
+    const frame = frameIn(document.body, 1);
+    if (!isReadable)
+      Object.defineProperty(frame, "contentDocument", { value: null });
+    findAt(document, frame, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+    vi.stubGlobal("visualViewport", VIEW);
+    ipc.send.mockClear();
+
+    ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+
+    expect(ipc.send.mock.calls).toEqual([
+      [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed }],
+    ]);
+  });
+
+  it.each([true, false])(
+    "says that a point beside every iframe is no embed, with a nested page: %s",
+    (hasNestedEmbed) => {
+      const plain = document.createElement("div");
+      document.body.replaceChildren(plain);
+      frameIn(document.body, 1);
+      findAt(document, plain, AT.x + VIEW.offsetLeft, AT.y + VIEW.offsetTop);
+      vi.stubGlobal("visualViewport", VIEW);
+      ipc.send.mockClear();
+
+      ask({}, { id: "question-1", hasNestedEmbed, ...AT });
+
+      expect(ipc.send.mock.calls).toEqual([
+        [GUEST_EMBED_ANSWER_CHANNEL, { id: "question-1", isEmbed: false }],
+      ]);
+    },
+  );
 });

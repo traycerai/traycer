@@ -48,10 +48,6 @@ vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
-vi.mock("../canvas-clipboard-controls", () => ({
-  CanvasClipboardBoundary: (props: { readonly children: ReactNode }) =>
-    props.children,
-}));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
   AnchoredDraftPopover: (props: {
     readonly onTidInserted: (

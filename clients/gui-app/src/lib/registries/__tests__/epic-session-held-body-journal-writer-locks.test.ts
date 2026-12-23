@@ -24,6 +24,7 @@ import {
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
 import { describe, expect, it } from "vitest";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import { waitFor } from "@testing-library/react";
 
@@ -84,8 +85,13 @@ describe("the writer lock: live tabs, refused locks and no Web Locks", () => {
     await typeAndNeverConfirm(first);
     const recordsBefore = (await journalKeys()).length;
 
+    const held = (suite.timeouts ??= captureTimeouts(
+      [30_000],
+      "open-epic/session-registry.ts",
+    ));
     first.closeTab();
-    await waitFor(() => expect(first.peekSession(first.epicId)).toBeNull());
+    expect(held.fire(30_000)).toBe(1);
+    expect(first.peekSession(first.epicId)).toBeNull();
     expect((await journalKeys()).length).toBe(recordsBefore);
     endProcess();
 

@@ -37,6 +37,7 @@ import type {
   PipCaptureStartInput,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
+import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
 import { notifyNativeTabClosedObserver } from "./native-tab-close-observer";
@@ -434,6 +435,7 @@ export class BrowserViewManager {
         this.handleDebugSessionDetached(entry, webContentsId, reason);
       },
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
+      isPageChanging: (entry) => this.nativeCapture.isPageChanging(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
     // The window the <webview> is mounted in, which a surface move leaves in
@@ -1407,6 +1409,23 @@ export class BrowserViewManager {
     // The tab may have closed during that wait; nothing may be held on it now.
     if (this.findExactNativeEntry(input) !== entry) {
       return electronTabNotFound(input);
+    }
+    // The host holds the next touch until this read after a tap is answered,
+    // and goes on without the answer. No page answers while it changes.
+    if (
+      command.kind === "cdpEvaluate" &&
+      command.expression === READ_TAP_TEXT_FOCUS &&
+      debugSession.isPageChanging()
+    ) {
+      return {
+        kind: command.kind,
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "The page is changing.",
+          code: null,
+        },
+      };
     }
     if (isBrowserCdpInputCommand(command)) {
       const dispatch = (

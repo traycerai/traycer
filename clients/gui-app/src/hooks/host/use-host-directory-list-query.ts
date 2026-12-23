@@ -1,12 +1,60 @@
 import { useEffect } from "react";
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { useHostBinding } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
   registerHostPickerDirectory,
   useHostPickerListQuery,
 } from "@/hooks/host/use-host-picker-list";
 import { uiQueryKeys } from "@/lib/query-keys";
+
+interface SharedDirectoryRefetch {
+  consumers: number;
+  readonly subscription: Disposable;
+}
+
+const sharedRefetches = new WeakMap<
+  QueryClient,
+  Map<string, SharedDirectoryRefetch>
+>();
+
+/**
+ * Refetches the list on every directory emit while any consumer is mounted.
+ * One listener serves them all: they read one key, so a listener each would
+ * make every emit cost the square of their number.
+ */
+function retainDirectoryRefetch(
+  queryClient: QueryClient,
+  directory: HostDirectoryService,
+  directoryId: string,
+): () => void {
+  const refetches =
+    sharedRefetches.get(queryClient) ??
+    new Map<string, SharedDirectoryRefetch>();
+  sharedRefetches.set(queryClient, refetches);
+  const refetch = refetches.get(directoryId) ?? {
+    consumers: 0,
+    subscription: directory.onChange(() => {
+      void queryClient.invalidateQueries({
+        queryKey: uiQueryKeys.hostPicker(directoryId),
+      });
+    }),
+  };
+  refetches.set(directoryId, refetch);
+  refetch.consumers += 1;
+  return () => {
+    refetch.consumers -= 1;
+    if (refetch.consumers > 0) return;
+    refetches.delete(directoryId);
+    refetch.subscription.dispose();
+  };
+}
 
 /**
  * Hook form of `useHostPickerList` that internalizes directory binding,
@@ -52,14 +100,7 @@ export function useHostDirectoryListQuery(
     // Invalidate the SAME key rather than minting a new one (the old
     // revision-in-key design): a same-key refetch keeps the previous `data`,
     // so consumers never regress to a loading state on a directory emit.
-    const subscription = directory.onChange(() => {
-      void queryClient.invalidateQueries({
-        queryKey: uiQueryKeys.hostPicker(directoryId),
-      });
-    });
-    return () => {
-      subscription.dispose();
-    };
+    return retainDirectoryRefetch(queryClient, directory, directoryId);
   }, [subscribed, directory, directoryId, queryClient]);
 
   return useHostPickerListQuery(directoryId, subscribed);

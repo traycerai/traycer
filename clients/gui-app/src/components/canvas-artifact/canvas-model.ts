@@ -55,9 +55,6 @@ export function canvasDevice(
     ? "phone"
     : "tablet";
 }
-/** The selection/board inspector is parked, not removed: the panels stay in
- * the tree behind this flag until the inspector earns its place in the UI. */
-export const CANVAS_INSPECTOR_ENABLED: boolean = false;
 export const BOARD_HEADER_HEIGHT = 36;
 export type CanvasTool =
   | "select"

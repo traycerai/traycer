@@ -27,7 +27,6 @@ import {
 } from "../canvas-artifact-editor";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
-import { canvasElement } from "./canvas-edit-test-support";
 import type { CanvasFlowNode } from "../canvas-node-context";
 import type { CanvasLayoutStorePort } from "../canvas-layout-store";
 import {
@@ -484,46 +483,29 @@ describe("a view-only canvas (the phone)", () => {
     expect(onBoardSelect).toHaveBeenCalledWith(HOME);
   });
 
-  it("takes no edit pointer and renders no annotation panel", () => {
+  it("takes no edit pointer", () => {
     const onEditPointer = vi.fn();
-    const renderPanel = vi.fn(() => <aside aria-label="Annotations" />);
     mount({
       viewOnly: true,
       live: true,
-      frameEvents: frameEvents({ onEditPointer, renderPanel }),
+      frameEvents: frameEvents({ onEditPointer }),
     });
     const shield = document.querySelector("[data-canvas-frame-overlay]");
     expect(shield).not.toBeNull();
     if (shield !== null) fireEvent.pointerDown(shield);
     expect(onEditPointer).not.toHaveBeenCalled();
-    expect(renderPanel).not.toHaveBeenCalled();
-    expect(screen.queryByLabelText("Annotations")).toBeNull();
   });
 
-  it("hands the edit pointer and the panel over when editing is allowed", () => {
+  it("hands the edit pointer over when editing is allowed", () => {
     const onEditPointer = vi.fn();
-    const renderPanel = vi.fn(() => <aside aria-label="Annotations" />);
     mount({
       viewOnly: false,
       live: true,
-      frameEvents: frameEvents({ onEditPointer, renderPanel }),
+      frameEvents: frameEvents({ onEditPointer }),
     });
     const shield = document.querySelector("[data-canvas-frame-overlay]");
     if (shield !== null) fireEvent.pointerDown(shield);
     expect(onEditPointer).toHaveBeenCalledOnce();
-    // The inspector is parked behind its flag: picking an element still never
-    // opens the panel.
-    act(() => {
-      useCanvasSelectionStore.getState().select({
-        artifactId: ARTIFACT_ID,
-        boardPath: HOME,
-        page: null,
-        servedSha256: "sha",
-        element: canvasElement({}),
-        textRange: null,
-      });
-    });
-    expect(screen.queryByLabelText("Annotations")).toBeNull();
   });
 });
 

@@ -126,14 +126,12 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/browser-tile/browser-viewport-handles.tsx": 6,
   "gui-app/src/components/browser-tile/browser-viewport-toolbar.tsx": 5,
   // Escape and Shift+Enter on a canvas artifact: board full view closes its
-  // board picker or leaves full view ahead of tooltips, the overlay clears the
-  // selected element before the board itself deselects or moves selection to
-  // its parent element, and the structure gesture abandons a drag or resize in
-  // flight. Named keys, not registered chords.
+  // board picker or leaves full view ahead of tooltips, and the overlay clears
+  // the selected element before the board itself deselects or moves selection
+  // to its parent element. Named keys, not registered chords.
   "gui-app/src/components/canvas-artifact/canvas-fullscreen.tsx": 1,
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
-  "gui-app/src/components/canvas-artifact/use-canvas-structure-gesture.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
   // Marks editor input before Tiptap handles editing keys and layout-aware
   // undo or redo. The event still goes to the editor's normal keymaps.

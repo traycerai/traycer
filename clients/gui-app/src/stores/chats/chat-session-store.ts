@@ -9065,6 +9065,51 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly toOrdinal: number;
     } | null = null;
 
+    // A bot row can disappear when its body arrives. Fill a short run
+    // starting at the visible gap so each newly exposed row doesn't need
+    // another round trip. Leave the live tail alone.
+    const botRunBelow = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      const tailStart = transcript.rowCount - EAGER_TAIL_ROW_COUNT;
+      if (gap.toOrdinal !== visible.toOrdinal || gap.toOrdinal >= tailStart)
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: gap.fromOrdinal,
+        toOrdinal: Math.min(gap.fromOrdinal + EAGER_TAIL_ROW_COUNT, tailStart),
+      }).at(0);
+      return run?.fromOrdinal === gap.fromOrdinal &&
+        run.toOrdinal > gap.toOrdinal
+        ? run
+        : null;
+    };
+
+    // A bot chat's end can hold few rows it draws, so the rows above them
+    // fill the view, and most of those draw nothing once loaded. Until the
+    // index is complete no older-history read runs ahead of the view, so
+    // read a run upwards here, or each few rows cost their own round trip.
+    const botRunAbove = (
+      transcript: TranscriptWindow,
+      gap: OrdinalRange,
+      visible: OrdinalRange,
+    ): OrdinalRange | null => {
+      if (
+        transcript.skeletonComplete ||
+        gap.fromOrdinal !== visible.fromOrdinal ||
+        gap.toOrdinal >= visible.toOrdinal
+      )
+        return null;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        toOrdinal: gap.toOrdinal,
+      }).at(-1);
+      return run !== undefined && run.fromOrdinal < gap.fromOrdinal
+        ? run
+        : null;
+    };
+
     const planViewportRead = (
       state: ChatSessionState,
       required: readonly number[],
@@ -9075,42 +9120,32 @@ export function createChatSessionStoreWithNotificationDependencies(
       const visible =
         viewportSettleTimer === null ? visibleTranscriptRange : null;
       const planned = planTranscriptHydration(transcript, visible, required);
-      // A bot row can disappear when its body arrives. Fill a short run
-      // starting at the visible gap so each newly exposed row doesn't need
-      // another round trip. Leave the live tail and required reads alone.
       if (
-        !suppressViewportReadAhead &&
-        visible !== null &&
-        planned !== null &&
-        planned.toOrdinal === visible.toOrdinal &&
-        planned.toOrdinal < transcript.rowCount - EAGER_TAIL_ROW_COUNT &&
-        !required.includes(planned.fromOrdinal) &&
-        effectiveChatRole(state).kind === "bot"
-      ) {
-        const run = transcriptHydrationGaps(transcript, {
-          fromOrdinal: planned.fromOrdinal,
-          toOrdinal: Math.min(
-            planned.fromOrdinal + EAGER_TAIL_ROW_COUNT,
-            transcript.rowCount - EAGER_TAIL_ROW_COUNT,
-          ),
-        }).at(0);
-        if (
-          run?.fromOrdinal === planned.fromOrdinal &&
-          run.toOrdinal > planned.toOrdinal
-        )
-          return run;
-      }
-      return planned;
+        suppressViewportReadAhead ||
+        visible === null ||
+        planned === null ||
+        required.includes(planned.fromOrdinal) ||
+        effectiveChatRole(state).kind !== "bot"
+      )
+        return planned;
+      return (
+        botRunBelow(transcript, planned, visible) ??
+        botRunAbove(transcript, planned, visible) ??
+        planned
+      );
     };
 
     const noteStaleRange = (range: OpenChatRangeResponse): void => {
       // A write beyond the viewport can stale the whole reply. Retry
-      // just the visible gap so edits further down can't starve it.
+      // just the visible gap so edits outside it can't starve it.
+      const visible = visibleTranscriptRange;
+      if (visible === null) return;
+      const servedEnd = range.fromOrdinal + range.rowIds.length;
       if (
-        visibleTranscriptRange !== null &&
-        range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
-        range.fromOrdinal + range.rowIds.length >
-          visibleTranscriptRange.toOrdinal
+        (range.fromOrdinal < visible.toOrdinal &&
+          servedEnd > visible.toOrdinal) ||
+        (range.fromOrdinal < visible.fromOrdinal &&
+          servedEnd > visible.fromOrdinal)
       )
         suppressViewportReadAhead = true;
     };
@@ -10528,6 +10563,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       window: TranscriptWindow,
     ): void => {
       if (response.truncatedAtOrdinal === undefined) return;
+      // Rows above the visible gap used up the answer. Ask for the gap alone.
+      if (
+        visibleTranscriptRange !== null &&
+        response.fromOrdinal < visibleTranscriptRange.fromOrdinal &&
+        response.truncatedAtOrdinal < visibleTranscriptRange.toOrdinal
+      )
+        suppressViewportReadAhead = true;
       servedPrefix = {
         epoch: window.epoch,
         rowCount: window.rowCount,

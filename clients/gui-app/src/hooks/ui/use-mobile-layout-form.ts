@@ -4,6 +4,7 @@ import {
   mobileExpandedStripFits,
   resolveMobileLayoutForm,
   type MobileLayoutForm,
+  type MobileSidebar,
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
 import {
@@ -11,6 +12,8 @@ import {
   subscribeToSafeAreaInsets,
 } from "@/lib/safe-area-insets";
 import { getMobileAppPlatform, isPhoneLayoutOnly } from "@/lib/mobile-app";
+import { readStatusColumn, useStatusColumn } from "@/lib/layout/status-column";
+import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 // The prefixed form: range syntax needs WebKit 16.4, and on anything older the
@@ -116,6 +119,11 @@ export function useMobileLayoutForm(
   return useMobileLayoutFormWhen(openTiles, true);
 }
 
+function sidebarOf(statusColumn: boolean, docked: boolean): MobileSidebar {
+  if (!statusColumn) return "none";
+  return docked ? "docked" : "hidden";
+}
+
 function subscribeToNothing(_onChange: () => void): () => void {
   return () => {};
 }
@@ -156,11 +164,14 @@ export function useMobileLayoutFormWhen(
     enabled ? readCollapsed : readPhonePortraitServerSnapshot,
     enabled ? readInitialCollapsed : readPhonePortraitServerSnapshot,
   );
+  const statusColumn = useStatusColumn();
+  const docked = useDockedSidebarStore((state) => state.docked);
   const form = resolveMobileLayoutForm({
     contentWidth,
     phonePortrait,
     portrait,
     stripPreference: collapsed ? "rail" : "expanded",
+    sidebar: sidebarOf(statusColumn, docked),
     openTiles,
   });
   return { ...form, expandedFits: mobileExpandedStripFits(contentWidth) };
@@ -181,6 +192,10 @@ export function readMobileTwoTilesFit(): boolean {
       portrait: readScreenPortrait(),
       stripPreference:
         (strip.dragCollapsed ?? strip.collapsed) ? "rail" : "expanded",
+      sidebar: sidebarOf(
+        readStatusColumn(),
+        useDockedSidebarStore.getState().docked,
+      ),
       openTiles: 2,
     }).tiles === 2
   );
