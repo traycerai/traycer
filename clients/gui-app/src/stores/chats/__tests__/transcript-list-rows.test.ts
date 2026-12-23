@@ -2389,10 +2389,10 @@ describe("the carried skeleton through a void", () => {
       window: voided,
       rendered: [pending],
     });
-    expect(keys(voidRows)).toEqual([...ids, unplacedRowKey(6), "pending-send"]);
+    // The new ordinal is the send itself, so it takes no placeholder.
+    expect(keys(voidRows)).toEqual([...ids, "pending-send"]);
     expect(provenances(voidRows)).toEqual([
       ...ids.map(() => "carried"),
-      "index",
       "hydrated",
     ]);
     // Each carried row shows the descriptor the voided index held for it.
@@ -2711,10 +2711,83 @@ describe("the carried skeleton through a void", () => {
     expect(keys(rows)).not.toContain("old-row-2");
   });
 
+  it("keeps a turn a steer has split in its place, in order, until the replacement index names its slices", () => {
+    const turnId = "turn-split-through-void";
+    const queueItemId = "queue-split-through-void";
+    const transientId = transientLiveAssistantMessageId(turnId);
+    const part0Id = assistantSliceRowId(turnId, 0, true);
+    const part1Id = assistantSliceRowId(turnId, 1, true);
+    const steerId = queueSteerRowId(queueItemId);
+    const before = windowOf({
+      rowCount: 2,
+      spans: [],
+      skeleton: [
+        skeletonEntry("prior-user"),
+        skeletonEntry(assistantRowId(turnId)),
+      ],
+      skeletonComplete: true,
+      invalidated: false,
+      liveMessages: [liveSplitAssistant(turnId, queueItemId)],
+    });
+    const rowsOf = (window: TranscriptWindow): string[] =>
+      keys(
+        transcriptListRows({
+          window,
+          rendered: [
+            modelWithPersistentMessageId(part0Id, transientId),
+            modelWithoutPersistentMessageId(steerId),
+            modelWithPersistentMessageId(part1Id, transientId),
+          ],
+          splitLongTurns: true,
+          oldHistory: null,
+        }),
+      );
+    const drawn = ["prior-user", part0Id, steerId, part1Id];
+    expect(rowsOf(before)).toEqual(drawn);
+
+    const voided = reindexed(before, 2, 4);
+    expect(voided.invalidated).toBe(true);
+    expect(rowsOf(voided)).toEqual(drawn);
+    const snapshotted = snapshot(voided, 2, 4);
+    expect(rowsOf(snapshotted)).toEqual(drawn);
+    expect(
+      rowsOf(chunk(snapshotted, 0, drawn.map(skeletonEntry), true)),
+    ).toEqual(drawn);
+  });
+
+  it("seats a turn still held whole at the first slice the index names, and nothing at the later ones", () => {
+    const turnId = "turn-index-split-first";
+    const unsplitId = assistantRowId(turnId);
+    const rows = transcriptListRows({
+      splitLongTurns: true,
+      oldHistory: null,
+      window: windowOf({
+        rowCount: 5,
+        spans: [],
+        skeleton: [
+          skeletonEntry("prior-user"),
+          skeletonEntry(assistantSliceRowId(turnId, 0, true)),
+          skeletonEntry("steered-user"),
+          skeletonEntry(assistantSliceRowId(turnId, 1, true)),
+          skeletonEntry("later-row"),
+        ],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      rendered: [
+        modelWithPersistentMessageId(
+          unsplitId,
+          transientLiveAssistantMessageId(turnId),
+        ),
+      ],
+    });
+    expect(kinds(rows)).toEqual(["P:0", `H:${unsplitId}`, "P:2", "P:4"]);
+  });
+
   it("never draws a live turn twice when the carry also names it", () => {
     // `voidedTranscriptWindow` keeps the transient live assistant so the
     // streaming turn stays on screen, and the index it voided named that
-    // turn's row. The turn draws at the tail; its carried seat must yield.
+    // turn's row. The turn draws at its carried seat, and nowhere else.
     const turnId = "turn-live-through-void";
     const transientId = transientLiveAssistantMessageId(turnId);
     const transient: Extract<Message, { role: "assistant" }> = {
@@ -2743,9 +2816,8 @@ describe("the carried skeleton through a void", () => {
     });
     expect(keys(voidRows)).toEqual([
       "prior-user",
-      unplacedRowKey(1),
-      unplacedRowKey(2),
       liveRowId,
+      unplacedRowKey(2),
     ]);
     expectUniqueKeys(voidRows);
 
