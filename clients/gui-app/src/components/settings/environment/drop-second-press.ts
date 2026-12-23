@@ -1,20 +1,18 @@
-/** How long the second press of a double press can still arrive. */
-const SECOND_PRESS_MS = 500;
-
 /**
- * Drops the second press of a double press on a question that closes with its
- * first: it would land on the page behind it. A separate press (`detail` 1)
- * and one from the keyboard (`detail` 0) go through.
+ * Drops the second press of a double press on a control that opens or closes
+ * a question: it would land on the question or on the page behind it. How far
+ * apart the two may be is the system's setting, so nothing here is timed: the
+ * browser counts the second in `detail`, and the next separate press (1) or
+ * keyboard press (0) goes through and ends the guard.
  */
 export function dropSecondPress(): void {
-  const drop = (event: MouseEvent): void => {
-    if (event.detail < 2) return;
+  const onClick = (event: MouseEvent): void => {
+    if (event.detail < 2) {
+      window.removeEventListener("click", onClick, { capture: true });
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
   };
-  window.addEventListener("click", drop, { capture: true });
-  window.setTimeout(
-    () => window.removeEventListener("click", drop, { capture: true }),
-    SECOND_PRESS_MS,
-  );
+  window.addEventListener("click", onClick, { capture: true });
 }

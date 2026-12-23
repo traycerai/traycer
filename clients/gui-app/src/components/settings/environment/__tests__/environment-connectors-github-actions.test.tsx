@@ -29,7 +29,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
@@ -867,11 +867,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
       name: "Cancel request for octo-2",
     });
     await idle(harness);
-    // The opening press has its own window; let it lapse before the answer.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.click(button);
-    vi.advanceTimersByTime(500);
-    vi.useRealTimers();
 
     fireEvent.click(
       within(screen.getByRole("dialog", { name: QUESTION })).getByRole(
