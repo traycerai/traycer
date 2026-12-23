@@ -856,6 +856,61 @@ describe("deciding", () => {
     expect(decision("Decline").hasAttribute("disabled")).toBe(false);
   });
 
+  it.each([
+    ["one change waits", [CHANGE]],
+    ["two changes wait", twoChanges()],
+  ])(
+    "reads an open review's change again once the shared version moves under its id, while %s",
+    async (_waiting, changes) => {
+      const shell = shellWaiting(changes, { mode: "auto_update" });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await openReview(user);
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["old line"],
+          added: ["new line"],
+        });
+      });
+
+      // The source moved on: a new shared version, and the waiting change
+      // given other text under the id it has.
+      shell.addVersion(
+        "v2",
+        { "SKILL.md": "pushed line\n", "same.txt": "unchanged\n" },
+        {},
+      );
+      for (const change of changes) {
+        shell.addVersion(
+          change.version,
+          { "SKILL.md": "rewritten line\n", "same.txt": "unchanged\n" },
+          { name: change.name },
+        );
+      }
+      shell.skills = [
+        skillWith(changes, {
+          mode: "auto_update",
+          shared: "v2",
+          inUse: {
+            version: "v2",
+            name: "notes",
+            description: null,
+            places: [{ kind: "environment" }],
+            changedAt: Date.now(),
+          },
+        }),
+      ];
+      fireEvent(window, new Event("focus"));
+
+      await waitFor(() => {
+        expect(diffLines()).toEqual({
+          removed: ["pushed line"],
+          added: ["rewritten line"],
+        });
+      });
+    },
+  );
+
   describe("when what there is to see is not a drawn diff", () => {
     it("can be decided for a change that only renames the skill", async () => {
       const shell = new SkillStoreShell();
