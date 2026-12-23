@@ -153,6 +153,20 @@ function refusesPicture(error: unknown): error is Error {
   );
 }
 
+/** The host could not store the picture. It is asked again, which can take long. */
+function reportArtifactImageDelay(error: ArtifactImagePrepareRefusal): void {
+  reportableErrorToast(
+    "The image isn't in this artifact yet. Traycer keeps trying.",
+    { description: error.message },
+    {
+      title: "Could not store artifact image",
+      message: error.message,
+      code: null,
+      source: "Artifact editor",
+    },
+  );
+}
+
 function reportArtifactImageFailure(
   error: unknown,
   id: string | undefined,
@@ -606,11 +620,25 @@ export function useArtifactImagePaste(
         signedIn: PasteSignIn,
       ) => {
         let prepared: PreparedArtifactImage | null = null;
+        let delayReported = false;
         const [result] = await retry(
           [bytes],
           signal,
           async (client) => {
-            const response = await prepareBytes(client, bytes);
+            const response = await prepareBytes(client, bytes).catch(
+              (error: unknown) => {
+                // Nothing in the document shows that the image still waits.
+                if (
+                  !delayReported &&
+                  error instanceof ArtifactImagePrepareRefusal &&
+                  error.state === "io-error"
+                ) {
+                  delayReported = true;
+                  reportArtifactImageDelay(error);
+                }
+                throw error;
+              },
+            );
             prepared = {
               ...response,
               bytes,

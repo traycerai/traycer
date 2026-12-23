@@ -548,6 +548,39 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("says once why an image waits when the host can't store it, and inserts it when the host can", async () => {
+    const gate = controllableReadiness(true);
+    prepareBytes
+      .mockRejectedValueOnce(
+        new ArtifactImagePrepareRefusal("io-error", "The disk is full."),
+      )
+      .mockRejectedValueOnce(
+        new ArtifactImagePrepareRefusal("io-error", "The disk is full."),
+      );
+    const editor = makeEditor();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", gate.readiness),
+    );
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalledTimes(1));
+    expect(reportableErrorToast).toHaveBeenCalledWith(
+      "The image isn't in this artifact yet. Traycer keeps trying.",
+      { description: "The disk is full." },
+      expect.anything(),
+    );
+    expect(countImages(editor)).toBe(0);
+
+    gate.set(false);
+    gate.set(true);
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(2));
+    gate.set(false);
+    gate.set(true);
+    await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    expect(countImages(editor)).toBe(1);
+    expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+    editor.destroy();
+  });
+
   it("holds a later file when admission closes during its byte read and prepares it when admission reopens", async () => {
     let resolveSecondBytes = (_bytes: ArrayBuffer): void => {
       throw new Error("second file byte read was not initialized");
