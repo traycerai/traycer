@@ -6,6 +6,7 @@ import {
   BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
@@ -80,12 +81,19 @@ export class BrowserScreencastStreamClient {
       !this.servesTouchGestures()
     )
       return;
-    if (!this.supportsNativeTouch()) {
-      if (frame.kind === "arm") {
-        const { resumeField: _resumeField, ...legacy } = frame;
-        this.session.sendClientFrame(legacy, null);
+    if (frame.kind === "arm" && !this.servesPinchSpan()) {
+      // An older host's strict `arm` drops the whole frame over a key it does
+      // not know.
+      const { pinchMinSpan: _pinchMinSpan, ...withoutSpan } = frame;
+      if (this.supportsNativeTouch()) {
+        this.session.sendClientFrame(withoutSpan, null);
         return;
       }
+      const { resumeField: _resumeField, ...legacy } = withoutSpan;
+      this.session.sendClientFrame(legacy, null);
+      return;
+    }
+    if (!this.supportsNativeTouch()) {
       if (
         frame.kind === "textEdit" ||
         frame.kind === "textSelect" ||
@@ -188,6 +196,16 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 ||
         (version.major === 2 &&
           version.minor >= BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR))
+    );
+  }
+
+  private servesPinchSpan(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_PINCH_SPAN_MINOR))
     );
   }
 

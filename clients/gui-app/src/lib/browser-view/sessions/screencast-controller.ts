@@ -116,6 +116,13 @@ const NATIVE_TOUCH_ID_SLOTS = 32;
 const EXTRA_MOVES_PER_CONTACT = 8;
 /** Repeated access changes can outpace delivery of a single move. */
 const MAX_PENDING_TOUCH_HOLDS = 8;
+/** Android's own smallest pinch distance, 12 mm. */
+const ANDROID_PINCH_MIN_SPAN_PX = 75.6;
+/**
+ * On iOS Safari follows the fingers to any distance; 44 pt is about as near as
+ * two fingertips get.
+ */
+const IOS_PINCH_MIN_SPAN_PX = 44;
 
 interface TouchHold {
   from: number;
@@ -4193,7 +4200,18 @@ export function createScreencastController(options: {
     unconsumedReliableSeq = null;
     pendingArmIsPreArm = kind === "preArm";
     gestureArmed = kind === "arm";
-    return { kind, hasBinaryPayload: false, armEpoch: armEpochCounter };
+    const platform = getMobileAppPlatform();
+    if (kind === "preArm" || platform === null)
+      return { kind, hasBinaryPayload: false, armEpoch: armEpochCounter };
+    return {
+      kind,
+      hasBinaryPayload: false,
+      armEpoch: armEpochCounter,
+      pinchMinSpan:
+        platform === "android"
+          ? ANDROID_PINCH_MIN_SPAN_PX
+          : IOS_PINCH_MIN_SPAN_PX,
+    };
   };
 
   const makeResumeArm = (focused: boolean): ScreencastArmRequest | null => {
