@@ -134,22 +134,38 @@ export function courierBotNameOf(
   return botTitle ?? BOT_NAME_FALLBACK;
 }
 
+/** The bot `chatId` is or is a thread of, and its name; `null` while `chatId` is not loaded in `s`. */
+export function botOfChat(
+  s: OpenEpicState,
+  chatId: string,
+): Pick<BotFacts, "botChatId" | "botName"> | null {
+  const chats = s.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const botChatId = chats[chatId].threadOf ?? chatId;
+  // A thread whose bot the task has not loaded is not its own bot: its title
+  // names the thread, so the bot goes unnamed until its chat arrives.
+  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  return {
+    botChatId,
+    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
+  };
+}
+
 function botFactsOf(
   s: OpenEpicState,
   chatId: string,
   sessionHostId: string | null,
 ): BotFacts | null {
+  const named = botOfChat(s, chatId);
+  if (named === null) return null;
   const chats = s.chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return null;
   const chat = chats[chatId];
-  const botChatId = chat.threadOf ?? chatId;
-  // A thread whose bot the task has not loaded is not its own bot: its title
-  // names the thread, so the bot goes unnamed until its chat arrives.
-  const bot = Object.hasOwn(chats, botChatId) ? chats[botChatId] : null;
+  const bot = Object.hasOwn(chats, named.botChatId)
+    ? chats[named.botChatId]
+    : null;
   const botTitle = bot === null || bot.title.length === 0 ? null : bot.title;
   return {
-    botChatId,
-    botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
+    ...named,
     botTitle,
     botHostId: (bot ?? chat).hostId ?? sessionHostId,
     settledBot:

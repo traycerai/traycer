@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -24,6 +24,7 @@ import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real `HtmlArtifactFrame` showing a page at tree path `a/b` that links to
@@ -162,7 +163,7 @@ const runnerHost: IRunnerHost = Object.assign(
 const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");
 createRoot(container).render(
-  <QueryClientProvider client={new QueryClient()}>
+  <QueryClientProvider client={createPageQueryClient()}>
     <RunnerHostProvider runnerHost={runnerHost}>
       <TooltipProvider>
         <HtmlArtifactLinkContext value={(link) => links.push(link)}>

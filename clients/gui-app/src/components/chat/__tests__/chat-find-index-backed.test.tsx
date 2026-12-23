@@ -537,6 +537,7 @@ function renderFind(input: {
     );
     const find = useChatFindController({
       splitLongTurns: true,
+      drawnReplyQuote: null,
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
@@ -614,6 +615,7 @@ function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
     hideReasoning: false,
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
+    drawnReplyQuote: null,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;

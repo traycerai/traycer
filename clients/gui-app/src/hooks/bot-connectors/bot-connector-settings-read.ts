@@ -39,6 +39,14 @@ export function isBotConnectorOutage(error: unknown): boolean {
   );
 }
 
+/** The server's 404, which it gives alike for no access, no bot and no sandbox. */
+export function isBotConnectorNotFound(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "not_found"
+  );
+}
+
 export function retryBotConnectorRead(
   failureCount: number,
   error: Error,

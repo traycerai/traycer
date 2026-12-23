@@ -1,4 +1,4 @@
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
 
@@ -147,9 +147,9 @@ export function courierQuoteColor(hex: string | null): string {
   return `light-dark(${light}, ${dark})`;
 }
 
-/** {@link useCourierQuoteColor} for the conversation a bubble is drawn in. */
+/** {@link useCourierQuoteColor} for the bot's chat a message is drawn in. */
 export function useCourierBubbleQuoteColor(): string {
-  return useCourierQuoteColor(useCourierChatScope()?.chatId ?? null);
+  return useCourierQuoteColor(useReplyQuoteBot()?.chatId ?? null);
 }
 
 /**

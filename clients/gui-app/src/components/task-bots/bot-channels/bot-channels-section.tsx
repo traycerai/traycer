@@ -54,6 +54,7 @@ import {
   type ChannelScopeGroup,
 } from "@/hooks/bot-connectors/use-channel-scope-options-query";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
@@ -67,6 +68,7 @@ import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { TelegramChannel } from "./telegram-channel";
+import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
 
 function isOutage(error: Error): boolean {
@@ -678,6 +680,7 @@ interface ChannelSectionProps {
   readonly mentions?: BotMentionsForm;
   readonly profile?: string;
   readonly renamed?: boolean;
+  readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   readonly onConnect: (
@@ -710,6 +713,13 @@ function ChannelsReadStatus(props: {
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { channels } = props.form;
   const { mentions } = props;
+  useRenamedBotMentionsQuery(
+    props.form.bot,
+    !props.disabled &&
+      mentions !== undefined &&
+      mentions.installed.length > 0 &&
+      !mentions.pending,
+  );
   // The channels read draws the chat platforms only. Mentions draw from
   // their own reads, so a failed or pending channels read hides none of them.
   const chats = channels.isError ? null : (channels.data ?? null);
@@ -763,10 +773,13 @@ function ChannelHeading({
 function MentionStatus({
   mentions,
   locked,
+  sandboxRemoved,
 }: {
   mentions: BotMentionsForm | undefined;
   locked: boolean;
+  sandboxRemoved: boolean;
 }) {
+  if (sandboxRemoved) return <SandboxRemovedLine />;
   return (
     <>
       {" "}
@@ -885,7 +898,11 @@ function ChannelList(
     >
       <UnavailableChannels form={form} disabled={props.disabled} />
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
-      <MentionStatus mentions={mentions} locked={locked} />
+      <MentionStatus
+        mentions={mentions}
+        locked={locked}
+        sandboxRemoved={props.sandboxRemoved === true}
+      />
       {installed.length === 0 && !mentions?.installed.length ? (
         offers
       ) : (
@@ -1440,7 +1457,7 @@ function ChannelPicker(
                   props.onConnect(provider, () =>
                     props.mentions?.connected(provider),
                   );
-                else props.mentions?.choose(service, "everywhere", []);
+                else props.mentions?.choose(service, "everywhere", [], null);
               }}
             >
               {label}

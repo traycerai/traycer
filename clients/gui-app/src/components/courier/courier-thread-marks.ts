@@ -296,14 +296,29 @@ function personSide(message: ChatMessage, authorship: Authorship): Side {
  * answer is drawn as the viewer's, as before.
  */
 function answerSide(requestId: string, authorship: Authorship): Side {
-  const { viewerUserId, ownerUserId } = authorship;
-  const by = authorship.settlements.get(requestId)?.by;
-  if (ownerUserId === null || viewerUserId === null) return "you";
-  if (by === "owner" && ownerUserId !== viewerUserId) {
-    return `member:${ownerUserId}`;
-  }
-  if (by === "member" && ownerUserId === viewerUserId) return "member:";
-  return "you";
+  const answerer = otherAnswererOf(
+    authorship.settlements.get(requestId)?.by ?? null,
+    authorship,
+  );
+  return answerer === null ? "you" : `member:${answerer}`;
+}
+
+/**
+ * The member id of whoever answered a request settled `by` a role, when that
+ * is someone other than the viewer: empty for a member the chat cannot name,
+ * and `null` where the answer reads as the viewer's.
+ */
+export function otherAnswererOf(
+  by: ChatRequestSettlement["by"] | null,
+  people: {
+    readonly viewerUserId: string | null;
+    readonly ownerUserId: string | null;
+  },
+): string | null {
+  const { viewerUserId, ownerUserId } = people;
+  if (ownerUserId === null || viewerUserId === null) return null;
+  if (by === "owner" && ownerUserId !== viewerUserId) return ownerUserId;
+  return by === "member" && ownerUserId === viewerUserId ? "" : null;
 }
 
 /** The member id of another person's side, `null` for one with none. */

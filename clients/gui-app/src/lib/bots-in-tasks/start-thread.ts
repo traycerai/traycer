@@ -6,6 +6,8 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   HostMethodVersionUnsatisfiedError,
   type HostRpcError,
@@ -36,6 +38,16 @@ import type {
   ChatProjection,
   ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
+import {
+  isSurfacePinDeposed,
+  newConversationSurfaceKey,
+  useSurfaceHostSelectionStore,
+  type SurfacePinFleetView,
+} from "@/stores/host/surface-host-selection-store";
 import {
   NEW_THREAD_TITLE,
   openCreatedThread,
@@ -189,7 +201,7 @@ function openDraft(
         live?.type === "chat-draft" &&
         live.instanceId === unused.instanceId &&
         live.id === unused.id &&
-        live.hostId === unused.hostId
+        (thread === null || live.hostId === unused.hostId)
       ) {
         open(live);
         return;
@@ -208,14 +220,16 @@ function openDraft(
 const openingDrafts = new Set<string>();
 
 /**
- * The computer a new draft is for: the task's, or for a thread its bot's.
+ * The computer a new draft starts on: for a top-level bot, this task's
+ * placement memory, else its sole existing bot host, else the task's session
+ * host / effective computer; for a thread, its bot's computer.
  * `null`, having said why, when the bot cannot take a thread.
  */
 function draftHostOf(
   handle: OpenEpicStoreHandle,
   thread: CreateChatThread | null,
 ): string | null {
-  if (thread === null) return handle.hostId;
+  if (thread === null) return newBotDefaultHostOf(handle);
   const chats = handle.store.getState().chats.byId;
   const bot = Object.hasOwn(chats, thread.botChatId)
     ? chats[thread.botChatId]
@@ -234,6 +248,72 @@ function draftHostOf(
   return bot.hostId;
 }
 
+function soleHostIdOf(hostIds: ReadonlyArray<string>): string | null {
+  let sole: string | null = null;
+  for (const hostId of hostIds) {
+    if (hostId.length === 0) continue;
+    if (sole === null) sole = hostId;
+    else if (sole !== hostId) return null;
+  }
+  return sole;
+}
+
+function isTopLevelBotRow(chat: ChatProjection): boolean {
+  if (chat.chatKind === "bot") return true;
+  if (chat.chatKind === "thread" || chat.chatKind === "agent") return false;
+  return (chat.threadOf ?? "").length === 0 && chat.parentId === null;
+}
+
+function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
+  const selectionAuthority = useSelectionAuthorityStore.getState();
+  const membership = selectionAuthority.fleetMembership;
+  const fleet: SurfacePinFleetView = {
+    authorityAttached:
+      selectionAuthority.attached &&
+      fleetMembershipMatchesAccount(
+        membership,
+        useAuthStore.getState().profile?.userId ?? null,
+      ),
+    leases: selectionAuthority.leases,
+    membership,
+  };
+  const state = handle.store.getState();
+  const pinnedHostId =
+    useSurfaceHostSelectionStore.getState().selections[
+      newConversationSurfaceKey(handle.epicId)
+    ] ?? null;
+  const viewerLiveHostIds: string[] = [];
+  const viewerAnyHostIds: string[] = [];
+  for (const id of state.chats.allIds) {
+    const chat = state.chats.byId[id];
+    if (!chat.ownedByViewer || chat.hostId === null || !isTopLevelBotRow(chat))
+      continue;
+    viewerAnyHostIds.push(chat.hostId);
+    if (chat.archivedAt === null) viewerLiveHostIds.push(chat.hostId);
+  }
+  const soleLiveHostId = soleHostIdOf(viewerLiveHostIds);
+  const soleAnyHostId = soleHostIdOf(viewerAnyHostIds);
+  const effectiveHostId = servingComputerHostIdOf(selectionAuthority);
+  const candidates = [
+    pinnedHostId,
+    soleLiveHostId,
+    soleAnyHostId,
+    handle.hostId,
+    effectiveHostId,
+  ];
+  for (const candidate of candidates) {
+    if (
+      candidate !== null &&
+      candidate !== POOL_HOST_ID &&
+      !isSurfacePinDeposed(candidate, fleet)
+    ) {
+      return candidate;
+    }
+  }
+  if (handle.hostId !== POOL_HOST_ID) return handle.hostId;
+  return effectiveHostId ?? handle.hostId;
+}
+
 /**
  * This person's draft tab open in the task's view tab `tabId` for the same new
  * bot (`thread` null) or fresh thread of the same bot, with nothing typed,
@@ -249,13 +329,15 @@ async function unusedDraftTab(input: {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[input.tabId];
   if (canvas === undefined) return null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref?.type !== "chat-draft" || ref.hostId !== input.hostId) continue;
+    if (ref?.type !== "chat-draft") continue;
+    if (input.thread !== null && ref.hostId !== input.hostId) continue;
     const draft =
       useChatDrafts.getState().get(ref.id) ??
       (await readChatDraft(input.userId, ref.id));
     if (
       draft !== undefined &&
-      draft.hostId === ref.hostId &&
+      draft.hostId === input.hostId &&
+      (input.thread === null || draft.hostId === ref.hostId) &&
       unusedDraftFor(draft, input)
     )
       return ref;

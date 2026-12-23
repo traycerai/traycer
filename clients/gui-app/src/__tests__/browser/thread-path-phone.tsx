@@ -6,7 +6,6 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import { QueryClient } from "@tanstack/react-query";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -51,6 +50,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "../../../../mobile/src/web/index.native.css";
+import { createPageQueryClient } from "./page-query-client";
 
 const EPIC_ID = "thread-path-phone-epic";
 const HOST_ID = "thread-path-phone-host";
@@ -96,9 +96,7 @@ if (PARAMS.get("dir") === "rtl") document.documentElement.dir = "rtl";
 /** When the chats were started and T was answered: a fixed afternoon. */
 const STARTED_AT = Date.parse("2026-12-20T12:30:00Z");
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 
 const session = openStoreForTest({
   epicId: EPIC_ID,

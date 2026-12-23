@@ -8,6 +8,15 @@ import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
 /** Every save addresses the row revision the editor read, including creates. */
 export function useConfigurationItemMutations() {
+  return useItemMutations("Couldn't save these settings.");
+}
+
+/** The same writes, for a page that says itself how a save went: no toast. */
+export function useConfigurationItemWrites() {
+  return useItemMutations(null);
+}
+
+function useItemMutations(putErrorMessage: string | null) {
   const queries = useQueryClient();
   // Every page projection of this configuration, on every scope that read it,
   // and no other configuration. A conflict rereads the current value just as a
@@ -33,7 +42,7 @@ export function useConfigurationItemMutations() {
   const put = useEnvironmentCloudMutation({
     method: "environment.configuration.items.put",
     mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
+    errorMessage: putErrorMessage,
     invalidateMethods: [],
     onSuccess: (_result, request) => reread(request.environmentId),
     takeOrigin,

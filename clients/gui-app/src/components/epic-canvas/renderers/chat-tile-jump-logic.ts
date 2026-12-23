@@ -1,5 +1,6 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
@@ -8,6 +9,8 @@ import type {
   ChatFileEditApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { normalizedQuoteLines } from "@/components/chat/quote/append-quote-to-draft";
+import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import {
   unhydratedRowCount,
@@ -616,6 +619,11 @@ export interface ReplyQuoteIndex {
    * viewer's own.
    */
   readonly personAuthors: ReadonlyMap<string, string | null>;
+  /**
+   * Who settled the request each person's answer the rows hold answers, by
+   * the answer's row id; `null` while the rows do not hold the request.
+   */
+  readonly answeredBy: ReadonlyMap<string, ChatRequestSettlement["by"] | null>;
 }
 
 /**
@@ -651,6 +659,8 @@ export function buildReplyQuoteIndex(
   const messageIds = new Set<string>();
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
   const personAuthors = new Map<string, string | null>();
+  const requestOfAnswer = new Map<string, string>();
+  const settledBy = new Map<string, ChatRequestSettlement["by"]>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -682,7 +692,17 @@ export function buildReplyQuoteIndex(
       messageIds.add(message.persistentMessageId);
     }
     for (const id of message.turnMessageIds ?? []) messageIds.add(id);
-    for (const segment of message.segments) visit(segment);
+    const requestId = requestIdOfAnswerMessage(message.id);
+    if (message.role === "user" && requestId !== null) {
+      requestOfAnswer.set(message.id, requestId);
+    }
+    for (const segment of message.segments) {
+      visit(segment);
+      const stamp = requestStampOf(segment);
+      if (stamp !== null && stamp.settlement !== null) {
+        settledBy.set(stamp.requestId, stamp.settlement.by);
+      }
+    }
   }
   for (const entry of transcriptWindow?.skeleton ?? []) {
     if (entry !== undefined) messageIds.add(entry.rowId);
@@ -693,6 +713,12 @@ export function buildReplyQuoteIndex(
     messageIds,
     sends,
     personAuthors,
+    answeredBy: new Map(
+      [...requestOfAnswer].map(([messageId, requestId]) => [
+        messageId,
+        settledBy.get(requestId) ?? null,
+      ]),
+    ),
   };
 }
 

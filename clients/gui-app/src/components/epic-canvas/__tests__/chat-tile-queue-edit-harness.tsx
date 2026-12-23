@@ -161,8 +161,7 @@ export function queuedPromptItem(
 }
 
 // `@testing-library/jest-dom` (`toHaveAttribute`) is not wired into this
-// repo's vitest setup (see `fallback-behavior-group.test.tsx`'s AX8 note) -
-// read the attribute by hand instead.
+// repo's vitest setup - read the attribute by hand instead.
 export function editingPillQueueItemId(): string | null {
   return screen
     .getByTestId("queue-edit-draft-pill")

@@ -4,7 +4,7 @@
 import "@/lib/persist/preference-storage";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -51,6 +51,7 @@ import {
 import { feedRowInChat } from "./side-tab-strip-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PHONE'S DRAWER (`MobileNavDrawer`), open over the real stores.
@@ -100,9 +101,7 @@ const runnerHost = new MockRunnerHost({
 
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 queryClient.getQueryCache().subscribe(() => {
   for (const query of queryClient
     .getQueryCache()

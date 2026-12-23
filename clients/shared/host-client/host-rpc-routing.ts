@@ -636,6 +636,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.gui.listCommands": "target-host",
   "agent.gui.listHarnesses": "target-host",
   "agent.gui.listModels": "target-host",
+  "agent.gui.listProviderModels": "target-host",
   "agent.inbox.read": "target-host",
   "agent.list": "target-host",
   "agent.listHarnessModels": "target-host",

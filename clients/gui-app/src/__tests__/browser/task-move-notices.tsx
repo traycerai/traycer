@@ -1,5 +1,4 @@
 import { type ReactNode } from "react";
-import { QueryClient } from "@tanstack/react-query";
 import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationRow } from "@/components/notifications/notification-row";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
@@ -17,6 +16,7 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 import { MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE TASK MOVE'S TWO NOTICES, as the real bell rows draw them from the
@@ -92,9 +92,7 @@ useCloudNotificationsStore.setState({
   ),
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-move-notices",

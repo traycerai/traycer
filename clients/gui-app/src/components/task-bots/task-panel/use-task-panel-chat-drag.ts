@@ -1,10 +1,5 @@
-import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
-import {
-  useId,
-  useMemo,
-  type PointerEvent as ReactPointerEvent,
-  type PointerEventHandler,
-} from "react";
+import { useDraggable } from "@dnd-kit/core";
+import { useId, useMemo, type PointerEvent as ReactPointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   SIDEBAR_NODE_DND_TYPE,
@@ -15,6 +10,10 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+import {
+  pointerDragSource,
+  type PointerDragSource,
+} from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { taskChatIdentity } from "@/components/task-bots/chat-authority";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
@@ -22,16 +21,6 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import type { TaskChatRow } from "./task-bots-model";
-
-/** What a draggable panel row puts on its element. */
-export interface TaskPanelChatDrag {
-  readonly setNodeRef: (element: HTMLElement | null) => void;
-  /** The pointer sensor's press; `undefined` where the device has no drag. */
-  readonly onPointerDown: PointerEventHandler<HTMLElement> | undefined;
-  readonly isDragging: boolean;
-  /** The grab cursor, or `null` where the device has no drag. */
-  readonly cursorClass: string | null;
-}
 
 /**
  * A task panel bot or thread row as a sidebar row drag (`chatRow`), which
@@ -59,7 +48,7 @@ export function useTaskPanelChatDrag(input: {
   readonly rowKind: "bot" | "thread";
   /** Whether a click on the row opens its chat. */
   readonly opens: boolean;
-}): TaskPanelChatDrag {
+}): PointerDragSource {
   const { epicId, viewTabId, sessionHostId, chat, rowKind, opens } = input;
   const occurrenceId = useId();
   const dragDisabled = useDragSourceDisabled();
@@ -93,7 +82,7 @@ export function useTaskPanelChatDrag(input: {
     data,
   });
   useVirtualRowPin(`${rowKind}:${chat.id}`, isDragging);
-  return rowDrag(listeners, setNodeRef, isDragging, dragDisabled);
+  return pointerDragSource(listeners, setNodeRef, isDragging, dragDisabled);
 }
 
 /**
@@ -110,7 +99,7 @@ export function useTaskChatNameDrag(input: {
   readonly chatId: string | null;
   readonly hostId: string | null;
   readonly jump: ChatNameJump | null;
-}): TaskPanelChatDrag {
+}): PointerDragSource {
   const { chatId } = input;
   const viewTabId = useEpicViewTabId();
   const epicId = useMaybeOpenEpicId();
@@ -166,7 +155,7 @@ export function useTaskChatNameDrag(input: {
     data,
   });
   useVirtualRowPin(chatId ?? "", isDragging);
-  return rowDrag(listeners, setNodeRef, isDragging, disabled);
+  return pointerDragSource(listeners, setNodeRef, isDragging, disabled);
 }
 
 /**
@@ -186,7 +175,7 @@ export function useTeammateBotOrderDrag(input: {
   readonly ownerHostId: string;
   readonly title: string;
   readonly reorders: boolean;
-}): TaskPanelChatDrag | null {
+}): PointerDragSource | null {
   const { epicId, viewTabId, chatId, ownerUserId, ownerHostId, title } = input;
   const occurrenceId = useId();
   const dragDisabled = useDragSourceDisabled();
@@ -214,29 +203,7 @@ export function useTeammateBotOrderDrag(input: {
   useVirtualRowPin(input.rowKey, isDragging);
   return disabled && !isDragging
     ? null
-    : rowDrag(listeners, setNodeRef, isDragging, dragDisabled);
-}
-
-function rowDrag(
-  listeners: DraggableSyntheticListeners,
-  setNodeRef: (element: HTMLElement | null) => void,
-  isDragging: boolean,
-  dragDisabled: boolean,
-): TaskPanelChatDrag {
-  const pointerDown: unknown = listeners?.onPointerDown;
-  const onPointerDown =
-    typeof pointerDown === "function"
-      ? (event: ReactPointerEvent<HTMLElement>) => {
-          Reflect.apply(pointerDown, undefined, [event]);
-        }
-      : undefined;
-  const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
-  return {
-    setNodeRef,
-    onPointerDown,
-    isDragging,
-    cursorClass: dragDisabled ? null : grabCursor,
-  };
+    : pointerDragSource(listeners, setNodeRef, isDragging, dragDisabled);
 }
 
 /** Keeps a control's press inside a draggable row from starting the drag. */

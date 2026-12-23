@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -63,6 +63,7 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout-editor/layout-editor.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * THE PARITY REGRESSION (L-11, L-53, L-85), in real Chrome with the real
@@ -397,9 +398,7 @@ function ClipFadeCase(): ReactNode {
  * - the whole fixture inside a `LazyMotion` would also hand `contextUsage` a
  * live leaf it is excused from having.
  */
-const dockMetricQueryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+const dockMetricQueryClient = createPageQueryClient();
 
 const dockMetricRunnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",

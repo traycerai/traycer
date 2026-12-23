@@ -447,6 +447,9 @@ function HomeSurface(props: HomeSurfaceProps) {
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
   readonly workspaceSeed: LandingDraftWorkspaceSnapshot | null;
+  readonly onSeededWorkspaceEdit?:
+    | ((snapshot: LandingDraftWorkspaceSnapshot) => void)
+    | null;
   /**
    * The source conversation's intent for seeding the folder rows (top
    * precedence in the picker's seeding). `null` on the landing composer, and on
@@ -535,6 +538,7 @@ export function ActiveHostWorkspaceControls(
     props.stagingKey,
     props.workspaceSeed,
     activeHostId,
+    props.onSeededWorkspaceEdit,
   );
   const workspaceSource = useMemo<HomeWorkspaceSource>(
     () => inertWorkspaceSourceWhenDisabled(disabled, homeWorkspaceSource),

@@ -73,7 +73,7 @@ import {
   type ManualRungKind,
 } from "./fallback-copy";
 import {
-  fallbackDestinationOfTuple,
+  fallbackTupleIdentity,
   useFallbackModelCatalogues,
   useFallbackProfileLabels,
   type FallbackModelLabelResolver,
@@ -1331,8 +1331,7 @@ function switchLine(input: {
   const modelLabel =
     selectedModel !== null && selectedModel.slug === target.model
       ? modelDisplayLabel(selectedModel)
-      : fallbackDestinationOfTuple(target, labelFor, input.modelLabelFor)
-          .modelLabel;
+      : fallbackTupleIdentity(target, labelFor, input.modelLabelFor).model;
   return routingSwitchLine(modelLabel, labelFor(target.profileId));
 }
 

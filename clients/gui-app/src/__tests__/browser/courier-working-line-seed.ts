@@ -1,4 +1,3 @@
-import { QueryClient } from "@tanstack/react-query";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -11,6 +10,7 @@ import {
   createFixtureRunnerHost,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * What the bot's "Working with N agents" fixture pages share: one task whose
@@ -23,9 +23,7 @@ export const BOT_ID = "working-line-bot";
 export const AGENT_ID = "working-line-agent";
 const OWNER_ID = "working-line-owner";
 
-export const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
+export const queryClient = createPageQueryClient();
 export const runnerHost = createFixtureRunnerHost();
 export const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "courier-working-line",

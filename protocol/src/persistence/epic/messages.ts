@@ -333,6 +333,15 @@ export const slackUserMessageSchema = lazySchema(() =>
 );
 export type SlackUserMessage = z.infer<typeof slackUserMessageSchema>;
 
+/**
+ * Traycer's own record of a person behind an outside message, read when the
+ * message was admitted: a linked member of the environment, a person who is
+ * not one, or an app. Never taken from a name or from the message's text.
+ */
+const externalPersonStandingSchema = lazySchema(() =>
+  z.enum(["member", "outside", "app"]),
+);
+
 /** An attributed message received from a conversation outside Traycer. */
 export const externalUserMessageSchema = lazySchema(() =>
   z.object({
@@ -341,6 +350,8 @@ export const externalUserMessageSchema = lazySchema(() =>
     sender: z.object({
       displayName: z.string().nullable(),
       provider: z.string().min(1),
+      /** Absent: not checked. A `null` `displayName` is an event no person sent. */
+      standing: externalPersonStandingSchema.optional(),
     }),
     replyable: z.boolean(),
     late: z.boolean(),
@@ -351,6 +362,19 @@ export const externalUserMessageSchema = lazySchema(() =>
      * chat's consent person (creator, else owner) at admission. Absent: not.
      */
     fromCreator: z.literal(true).optional(),
+    /**
+     * Who wrote the text, when that is not the sender: a reaction quotes the
+     * message reacted to, and a label or review request carries the item's
+     * body. `displayName` is `null` when the service did not name them, and
+     * an absent `standing` is not checked. Absent: no other author was
+     * recorded; older messages and copies never say.
+     */
+    textAuthor: z
+      .object({
+        displayName: z.string().nullable(),
+        standing: externalPersonStandingSchema.optional(),
+      })
+      .optional(),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

@@ -1,12 +1,13 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
 
 /**
  * A DRAFT WITH THREE ATTACHED IMAGES OF THREE DIFFERENT SHAPES.
@@ -78,7 +79,7 @@ const content: JsonContent = {
   ],
 };
 
-const queryClient = new QueryClient();
+const queryClient = createPageQueryClient();
 
 export function Fixture(): ReactElement {
   return (

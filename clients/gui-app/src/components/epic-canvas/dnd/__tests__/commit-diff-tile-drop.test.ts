@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BROWSER_TILE_DND_TYPE,
   DIFF_TILE_DND_TYPE,
   readEpicCanvasDragSourceData,
   WORKSPACE_FILE_DND_TYPE,
@@ -12,6 +13,7 @@ import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace
 import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasTileRef,
@@ -96,6 +98,20 @@ function fileDrag(viewTabId: string) {
   });
 }
 
+/** What an "Open browser" row carries. */
+function browserDrag(viewTabId: string) {
+  return readDrag({
+    kind: BROWSER_TILE_DND_TYPE,
+    epicId: EPIC_ID,
+    viewTabId,
+    tile: makeBrowserSessionTileRef({
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+    }),
+  });
+}
+
 /** Drops the dragged diff in the middle of `paneId`, which holds one tab. */
 function dropOnPane(tabId: string, paneId: string, tile: SnapshotDiffTileRef) {
   const navigateNested = vi.fn<NavigateNestedFocus>(
@@ -168,6 +184,7 @@ describe("dropping one payload on the header tab strip twice", () => {
       dragOf: (viewTabId: string) => diffDrag(viewTabId, changedFileDiff()),
     },
     { what: "a file", dragOf: fileDrag },
+    { what: "a browser", dragOf: browserDrag },
   ])("gives each header tab its own instance of $what", ({ dragOf }) => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
     // One payload for both drops, as a control that stays mounted carries.

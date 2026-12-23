@@ -8,6 +8,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import {
   Popover,
@@ -167,7 +168,7 @@ export function BrowserTouchLayer(props: {
   return (
     <div
       ref={setRoot}
-      className="pointer-events-none absolute inset-0 overflow-hidden [container-type:size]"
+      className="pointer-events-none absolute inset-0 overflow-hidden [container-type:size] pointer-coarse:touch-chrome"
       data-touch-ui={platform}
     >
       <div className="absolute inset-0 m-auto" style={containBox(frameSize)}>
@@ -643,6 +644,13 @@ function SelectionHandle(props: {
     clientX: event.clientX,
     clientY: event.clientY,
   });
+  // iOS can take a held touch for its own text selection and send the handle
+  // no more pointer events, not even a cancel. The handle's `touchend` still
+  // comes, late: just before the next finger's press. After an ordinary lift
+  // the hold is already over and this does nothing.
+  const releaseOnLastLift = (event: ReactTouchEvent<HTMLDivElement>): void => {
+    if (event.targetTouches.length === 0) releaseFor(which);
+  };
   const handlers = {
     onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
@@ -666,6 +674,8 @@ function SelectionHandle(props: {
     onLostPointerCapture: (event: ReactPointerEvent<HTMLDivElement>) => {
       held.end(event.pointerId);
     },
+    onTouchEnd: releaseOnLastLift,
+    onTouchCancel: releaseOnLastLift,
     onMouseDown: keepFocus,
   };
   if (props.platform === "ios") {
