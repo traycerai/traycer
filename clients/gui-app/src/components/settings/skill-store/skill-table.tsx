@@ -35,7 +35,7 @@ import { SkillValueMark } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,2fr)_minmax(0,1.25fr)_minmax(0,1fr)_minmax(6.5rem,0.5fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.8fr)_minmax(0,1.35fr)_minmax(0,1fr)_minmax(6.5rem,0.5fr)]",
   count: 4,
 };
 
@@ -163,8 +163,9 @@ function ColumnHead(props: {
   const sorted = sort.column === column;
   const reversed = sorted && sort.reversed;
   // Newest first runs down the calendar; every other column's own order runs up.
-  const ascending = (column === "changed") === reversed;
-  const Arrow = ascending ? ArrowUp : ArrowDown;
+  const direction =
+    (column === "changed") === reversed ? "ascending" : "descending";
+  const Arrow = direction === "ascending" ? ArrowUp : ArrowDown;
   // Held here, because a head that is not sorted has no order to name. Without
   // its tooltip the button would be another element, and lose the keyboard.
   const [hovered, setHovered] = useState(false);
@@ -172,7 +173,7 @@ function ColumnHead(props: {
   return (
     <div
       role="columnheader"
-      aria-sort={sorted ? sortDirection(ascending) : "none"}
+      aria-sort={sorted ? direction : "none"}
       className="flex min-w-0 items-center"
     >
       <TooltipWrapper
@@ -197,10 +198,6 @@ function ColumnHead(props: {
       {props.filter}
     </div>
   );
-}
-
-function sortDirection(ascending: boolean): "ascending" | "descending" {
-  return ascending ? "ascending" : "descending";
 }
 
 /** A heading over the rows with one value. It stays in view over them, and folds them. */

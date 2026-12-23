@@ -27,7 +27,6 @@ import {
   modeSelectOf,
   mountSkillsPage,
   needsApprovalRowButtons,
-  pageTab,
   searchBoxText,
   unmountSkillsPage,
   noticeIsShown,
@@ -37,6 +36,7 @@ import {
   type ShellAnswer,
   type WaitingChange,
   openNeedsApproval,
+  openPageTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -314,7 +314,7 @@ describe("removing and restoring", () => {
     expect(shell.writes()).toEqual([]);
   });
 
-  it("removes the skill: the dialog closes, the row leaves, Skills goes down and Deleted up, and the app says Removed", async () => {
+  it("removes the skill: the dialog closes, the row leaves for Deleted, and the app says Removed", async () => {
     const shell = shellWith(notes({}));
     shell.onWrite = () => {
       shell.skills = [];
@@ -323,10 +323,6 @@ describe("removing and restoring", () => {
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await waitFor(() => {
-      pageTab("Skills", 1);
-      pageTab("Deleted", 0);
-    });
     const dialog = await openSkill(user);
 
     await confirmRemoval(user, dialog);
@@ -344,13 +340,12 @@ describe("removing and restoring", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();
-    await waitFor(() => {
-      pageTab("Skills", 0);
-      pageTab("Deleted", 1);
-    });
     expect(
       screen.queryByText("This changed while you were looking."),
     ).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    const removed = await screen.findByLabelText("Deleted skills");
+    expect(within(removed).getByText("notes")).toBeTruthy();
   });
 
   it("lists what was removed with who and when, and offers Restore exactly where the answer names a version", async () => {
@@ -453,10 +448,8 @@ describe("removing and restoring", () => {
       },
     ]);
     expect(await screen.findByText("Nothing removed.")).toBeTruthy();
-    await waitFor(() => {
-      pageTab("Skills", 1);
-      pageTab("Deleted", 0);
-    });
+    await openPageTab("Skills");
+    expect(await findListRow("notes")).toBeTruthy();
   });
 });
 
@@ -641,9 +634,7 @@ describe("a click that comes too late", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     expect(noticeIsShown("Accepted")).toBe(false);
   });
@@ -707,15 +698,17 @@ describe("while a write is on its way", () => {
     const release = shell.hold("write");
     await user.click(within(review).getByRole("button", { name: "Accept" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
+    await openPageTab("Skills");
     await user.click(await findListRow("other"));
     await screen.findByRole("dialog", { name: "other" });
 
     release();
     await findNotice("Accepted");
+    // Nothing waits any more, so its tab has lost its number.
     await waitFor(() => {
       expect(
-        screen.queryByRole("region", { name: "Needs approval", hidden: true }),
-      ).toBeNull();
+        screen.getByRole("tab", { name: "Needs approval", hidden: true }),
+      ).toBeTruthy();
     });
 
     expect(screen.getByRole("dialog", { name: "other" })).toBeTruthy();
@@ -731,6 +724,7 @@ describe("while a write is on its way", () => {
     await user.click(within(review).getByRole("button", { name: "Decline" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
 
+    await openPageTab("Skills");
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
@@ -830,14 +824,14 @@ describe("the page keeps itself true", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    expect(screen.getByText("Nothing waits.")).toBeTruthy();
   });
 
   it("shows a change made elsewhere when the window regains focus, with no reload", async () => {
     const shell = shellWith(notes({}));
     mountSkillsPage(shell, "team", "admin");
     await findListRow("notes");
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Needs approval" })).toBeTruthy();
     shell.skills = [notes({ waiting: [CHANGE] })];
 
     refocus();
@@ -885,7 +879,9 @@ describe("the page keeps itself true", () => {
     });
 
     expect(shell.callsTo("list")).toHaveLength(readsBeforeRetry + 1);
-    expect(screen.getByRole("region", { name: "Needs approval" })).toBeTruthy();
+    expect(
+      screen.getByRole("tab", { name: /^Needs approval\s*1$/ }),
+    ).toBeTruthy();
     expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(searchBoxText()).toBe("not");
@@ -930,9 +926,10 @@ describe("the page keeps itself true", () => {
     await act(async () => {
       await listReadFailed;
     });
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    // The open review hides the page behind it from assistive tech, not from the person.
-    expect(searchBoxText()).toBe("not");
+    const open = screen.getByRole("dialog");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
+    await user.click(within(open).getByRole("button", { name: "Close" }));
+    await openPageTab("Skills");
+    expect(searchBoxText()).toBe("not");
   });
 });

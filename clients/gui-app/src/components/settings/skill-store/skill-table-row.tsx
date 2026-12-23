@@ -71,25 +71,27 @@ export function SkillTableRow(props: {
           columns={props.columns}
           onOpen={props.onOpen}
           className={cn(
-            "grid-cols-[minmax(0,1fr)_fit-content(45%)]",
+            "grid-cols-[minmax(0,1fr)_auto]",
             tinted && "skill-row-added",
           )}
         >
           <NameCell row={row} />
-          <WhoCell
-            environment={props.environment}
-            places={row.places}
-            // The heading says it all only where it is the row's one place.
-            blank={
-              under?.column === "who" &&
-              whoKeys(row).every((key) => key === under.key)
-            }
-          />
-          <SourceCell
-            environment={props.environment}
-            row={row}
-            blank={under?.column === "source"}
-          />
+          <span className="col-span-2 row-start-2 flex min-w-0 items-center justify-between gap-4 @xl/skills:contents">
+            <WhoCell
+              environment={props.environment}
+              places={row.places}
+              // The heading says it all only where it is the row's one place.
+              blank={
+                under?.column === "who" &&
+                whoKeys(row).every((key) => key === under.key)
+              }
+            />
+            <SourceCell
+              environment={props.environment}
+              row={row}
+              blank={under?.column === "source"}
+            />
+          </span>
           <span className="col-start-2 row-start-1 flex min-w-0 self-start pt-0.5 @xl/skills:col-start-4 @xl/skills:self-center @xl/skills:pt-0">
             {row.lastChange === null ? (
               <span className="text-ui-xs text-muted-foreground">Traycer</span>
@@ -154,7 +156,8 @@ const PLACES_NAMED = 2;
 /**
  * Who gets the skill: each place with its mark. All of them, with their kind,
  * are in the tooltip and the accessible text, since a cell in a button takes
- * no focus.
+ * no focus. The names stand in a grid, which cuts the longer one first where a
+ * flex row would cut both.
  */
 function WhoCell(props: {
   readonly environment: SkillsPickEnvironment;
@@ -164,7 +167,7 @@ function WhoCell(props: {
   const { environment, places } = props;
   const titles = places.map((place) => placeValue(environment, place).title);
   return (
-    <span className="col-start-1 row-start-2 flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
+    <span className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
       {props.blank ? null : (
         <TooltipWrapper
           label={
@@ -174,7 +177,10 @@ function WhoCell(props: {
           sideOffset={undefined}
           align="start"
         >
-          <span aria-hidden className="flex min-w-0 items-center gap-2">
+          <span
+            aria-hidden
+            className="grid min-w-0 grid-flow-col items-center justify-start gap-2"
+          >
             {places.slice(0, PLACES_NAMED).map((place) => (
               <PlaceName
                 key={placeId(place)}
@@ -214,7 +220,7 @@ function SourceCell(props: {
 }): ReactNode {
   const { mark, label } = sourceValue(props.environment, props.row);
   return (
-    <span className="col-start-2 row-start-2 flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-3 @xl/skills:row-start-1">
+    <span className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-3 @xl/skills:row-start-1">
       {props.blank ? null : (
         <>
           {mark === null ? null : <SkillValueMark mark={mark} />}

@@ -31,7 +31,6 @@ import {
   UNRESOLVED_PICK,
 } from "@/lib/settings-environment-pages";
 import {
-  environmentPick,
   type SkillPlacesKind,
   type SkillsPick,
 } from "@/lib/skill-store/skills-pick";
@@ -39,7 +38,6 @@ import { useSkillChangeLinesStore } from "@/stores/notifications/skill-change-li
 import { useSkillReviewRequestsStore } from "@/stores/notifications/skill-review-requests-store";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { BellReader } from "./bell-reader";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
@@ -940,6 +938,7 @@ export function signInAsPerson(
  */
 function environmentListFor(
   teamRole: "owner" | "admin" | "editor" | "viewer",
+  teamName: string,
 ): EnvironmentListResponseV11 {
   return {
     environments: [
@@ -960,7 +959,7 @@ function environmentListFor(
         ownerKind: "organization",
         ownerId: "team-a",
         roomId: "room-a",
-        label: ACME_PLACE.name,
+        label: teamName,
         effectiveRole: teamRole === "owner" ? "admin" : teamRole,
         kind: "team",
         hostCount: 1,
@@ -976,15 +975,16 @@ function listEnvironmentsAnswer(harness: TeamPageHarness): void {
     Promise.resolve({
       kind: "ok",
       list: {
-        environments: environmentListFor("admin").environments.map(
-          (environment) => ({
-            environmentId: environment.environmentId,
-            ownerKind: environment.ownerKind,
-            ownerId: environment.ownerId,
-            roomId: environment.roomId,
-            label: environment.label,
-          }),
-        ),
+        environments: environmentListFor(
+          "admin",
+          ACME_PLACE.name,
+        ).environments.map((environment) => ({
+          environmentId: environment.environmentId,
+          ownerKind: environment.ownerKind,
+          ownerId: environment.ownerId,
+          roomId: environment.roomId,
+          label: environment.label,
+        })),
       },
     });
 }
@@ -1002,7 +1002,7 @@ function attendTheWindow(): void {
  */
 export function mountSidebarCount(shell: SkillStoreShell): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {
-    "environment.list": () => environmentListFor("admin"),
+    "environment.list": () => environmentListFor("admin", ACME_PLACE.name),
   });
   signInAsPerson(harness, shell);
   listEnvironmentsAnswer(harness);
@@ -1047,7 +1047,7 @@ export function mountSkillsPageWithHandlers(
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, ACME_PLACE.name),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1056,9 +1056,6 @@ export function mountSkillsPageWithHandlers(
       environment === "team"
         ? { kind: "team", environmentId: ENVIRONMENT_ID }
         : { kind: "personal" },
-  });
-  useSkillsPickStore.setState({
-    pick: environment === "team" ? environmentPick(ACME_PLACE) : null,
   });
   signInAsPerson(harness, shell);
   render(
@@ -1073,8 +1070,9 @@ export function mountSkillsPageWithHandlers(
 }
 
 /**
- * Mounts the real Skills page opened on `pick` (an environment, task or bot),
- * with `handlers` answering the host reads (such as `environment.host.list`).
+ * Mounts the real Skills page in the environment `pick` names, the team under
+ * that name, with `handlers` answering the host reads (such as
+ * `environment.host.list`).
  */
 export function mountSkillsPageForPick(
   shell: SkillStoreShell,
@@ -1088,8 +1086,11 @@ export function mountSkillsPageForPick(
   if (source.kind !== "pool") {
     throw new Error("The skills page mount is a pool environment.");
   }
+  const teamName = pick.environment.personal
+    ? ACME_PLACE.name
+    : pick.environment.name;
   const harness = mountTeamPage(source, {
-    "environment.list": () => environmentListFor(role),
+    "environment.list": () => environmentListFor(role, teamName),
     ...handlers,
   });
   shell.environmentId = source.environmentId;
@@ -1098,7 +1099,6 @@ export function mountSkillsPageForPick(
       ? { kind: "personal" }
       : { kind: "team", environmentId: pick.environment.environmentId },
   });
-  useSkillsPickStore.setState({ pick });
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
@@ -1185,7 +1185,7 @@ export function mountSkillsPageInApp(
   teamRole: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1219,7 +1219,7 @@ export function mountSkillsPageBesideChat(
   chat: ReactNode,
 ): MountedSkillsPage {
   const harness = mountTeamPage(poolSource(teamRole), {
-    "environment.list": () => environmentListFor(teamRole),
+    "environment.list": () => environmentListFor(teamRole, ACME_PLACE.name),
   });
   if (
     useSettingsEnvironmentPickStore.getState().defaultPick.kind === "unresolved"
@@ -1266,16 +1266,6 @@ export function diffLines(): {
       .filter((line) => line.startsWith("+"))
       .map((line) => line.slice(1)),
   };
-}
-
-/** One of the page's tabs with its number; at zero the tab draws none. */
-export function pageTab(
-  label: "Skills" | "Deleted",
-  count: number,
-): HTMLElement {
-  return screen.getByRole("tab", {
-    name: new RegExp(`^${label}\\s*${count === 0 ? "" : String(count)}$`),
-  });
 }
 
 /**
@@ -1432,7 +1422,6 @@ export function unmountSkillsPage(): void {
     defaultPick: UNRESOLVED_PICK,
     defaultHostId: null,
   });
-  useSkillsPickStore.setState({ pick: null });
   useSkillReviewRequestsStore.setState(
     useSkillReviewRequestsStore.getInitialState(),
     true,

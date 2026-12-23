@@ -16,6 +16,7 @@ import type { TaskOrBotPlace } from "../skill-store-words";
 const RELEASE_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-release",
+  taskName: null,
   chatId: "chat-release",
   name: "Release bot",
   appearance: null,
@@ -24,6 +25,7 @@ const RELEASE_BOT: TaskOrBotPlace = {
 const REVIEW_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-review",
+  taskName: null,
   chatId: "chat-review",
   name: "Review bot",
   appearance: null,
@@ -38,6 +40,7 @@ const ROADMAP_TASK: TaskOrBotPlace = {
 const HIDDEN_BOT: TaskOrBotPlace = {
   kind: "bot",
   taskId: "task-secret",
+  taskName: null,
   chatId: "chat-secret",
   name: null,
   appearance: null,

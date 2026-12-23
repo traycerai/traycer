@@ -21,6 +21,7 @@ import {
   type Place,
   type WaitingChange,
   openNeedsApproval,
+  openPageTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -557,11 +558,10 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+    await openPageTab("Skills");
     const row = await screen.findByRole("button", { name: /^notes/ });
     expect(within(row).getByText("now")).toBeTruthy();
     expect(
@@ -601,10 +601,9 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
+    await openPageTab("Skills");
     const row = await screen.findByRole("button", { name: /^notes/ });
     expect(within(row).getByText("10m")).toBeTruthy();
   });

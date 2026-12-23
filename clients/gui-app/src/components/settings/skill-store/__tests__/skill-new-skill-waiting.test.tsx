@@ -22,6 +22,7 @@ import {
   mountSkillsPage,
   needsApprovalRowButtons,
   openNeedsApproval,
+  openPageTab,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
@@ -357,6 +358,7 @@ describe("the review of a new skill waiting for approval", () => {
         mode: "frozen",
       },
     ]);
+    await openPageTab("Skills");
     const row = await findListRow("pr-review");
     expect(within(row).getByLabelText("Frozen")).toBeTruthy();
   });
