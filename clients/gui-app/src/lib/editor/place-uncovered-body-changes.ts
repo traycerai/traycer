@@ -674,7 +674,8 @@ function typedTextLanded(
 }
 
 /** Where `seed` holds the `typed` part of the writer's text in one piece, if it
- * holds all of that text, whatever others added around it. */
+ * holds all of that text and others added nothing directly before that part.
+ * What they added there can have the same letters by chance. */
 function placeOfAll(
   seed: readonly string[],
   text: readonly string[],
@@ -683,8 +684,8 @@ function placeOfAll(
   let start = typed.from;
   for (const { baseFrom, baseTo, from, to } of textChanges(text, seed)) {
     if (baseFrom !== baseTo) return null;
-    if (baseFrom > typed.from && baseFrom < typed.to) return null;
-    if (baseFrom <= typed.from) start += to - from;
+    if (baseFrom >= typed.from && baseFrom < typed.to) return null;
+    if (baseFrom < typed.from) start += to - from;
   }
   return start;
 }

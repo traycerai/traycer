@@ -613,14 +613,14 @@ describe.each(paths)("held own words on the %s path", (path) => {
       }
       return doc;
     };
-    const typeLocal = (before: readonly string[]): Writer => {
+    const typeWord = (before: readonly string[], word: string): Writer => {
       const writer = new Writer(lines(101, before), 1);
-      for (const [offset, key] of Array.from(" local").entries())
+      for (const [offset, key] of Array.from(word).entries())
         writer.edit(() =>
           withParagraph(writer.doc, [0], (paragraph) => {
             const leaf = paragraph.get(0);
             if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
-            leaf.insert("alpha".length + offset, key);
+            leaf.insert(before[0].length + offset, key);
           }),
         );
       return writer;
@@ -630,7 +630,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
         stage(path, lines(201, head), writer.held, new OwedBodyWork()).after,
       );
     const placed = ({ base: before, head }: Landed): string[] =>
-      stagedOn(typeLocal(before), head);
+      stagedOn(typeWord(before, " local"), head);
     const expectOnce = (landed: Landed): void => {
       expect(placed(landed)).toEqual([
         `<paragraph>${landed.head.join("<hardbreak></hardbreak>")}</paragraph>`,
@@ -678,8 +678,21 @@ describe.each(paths)("held own words on the %s path", (path) => {
         head: ["alpha", "bravo local"],
         expected: "alpha local<hardbreak></hardbreak>bravo local",
       },
+      {
+        name: "their last letter only stands inside another person's text",
+        base: ["alpha"],
+        head: ["alpha loca all good"],
+        expected: "alpha local all good",
+      },
     ])("are written when $name", ({ expected, ...landed }) => {
       expect(placed(landed)).toEqual([`<paragraph>${expected}</paragraph>`]);
+    });
+
+    it("are written when they only stand inside another person's text", () => {
+      const writer = typeWord(["Lunch? "], "yes");
+      expect(stagedOn(writer, ["Lunch? oh yes please"])).toEqual([
+        "<paragraph>Lunch? oh yes please yes</paragraph>",
+      ]);
     });
 
     it("are written in one piece when another person typed inside them", () => {
@@ -692,7 +705,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
     });
 
     it("stay once, with the bold the writer then gave the other line", () => {
-      const writer = typeLocal(["alpha", "bravo"]);
+      const writer = typeWord(["alpha", "bravo"], " local");
       writer.edit(() =>
         withParagraph(writer.doc, [0], (paragraph) => {
           const leaf = paragraph.get(2);
