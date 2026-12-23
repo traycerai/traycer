@@ -1,22 +1,18 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HOTFIX_BOT,
   RELEASE_BOT,
-  RELEASE_BOT_PICK,
   RELEASE_TASK,
   TEAM_OWNER,
   TEAM_PICK,
   WHOLE_ENVIRONMENT,
   newSkillWaiting,
   skillOn,
-  withWaiting,
 } from "./skill-list-world";
 import {
   SkillStoreShell,
-  answered,
   byBot,
   byPerson,
   bySource,

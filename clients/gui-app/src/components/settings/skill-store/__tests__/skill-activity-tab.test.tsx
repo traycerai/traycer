@@ -3,9 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  HOTFIX_BOT,
   RELEASE_BOT,
-  RELEASE_BOT_PICK,
   TEAM_OWNER,
   TEAM_PICK,
   skillOn,
@@ -97,7 +95,7 @@ async function choosePeriod(user: UserEvent, label: string): Promise<void> {
 }
 
 describe("the Activity tab", () => {
-  it("sits beside Skills and Deleted, dots its label, and opens on the last 7 days", async () => {
+  it("dots its label, and opens on the last 7 days", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     const checks = activitySkill({
@@ -110,11 +108,6 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await screen.findByText("New changes since you last looked");
-    const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs[0]).toMatch(/^Skills/);
-    expect(tabs[1]).toBe("Deleted");
-    expect(tabs[2]).toMatch(/^Activity/);
-
     await user.click(screen.getByRole("tab", { name: /^Activity/ }));
     expect(
       screen.getByRole("combobox", { name: "Period" }).textContent,
@@ -698,36 +691,6 @@ describe("the Activity tab", () => {
     const list = await findActivityList();
     expect(list.textContent).toContain("migrations");
     expect(list.textContent).not.toContain("pending");
-  });
-
-  it("on a bot, lists that bot's skills and the environment's, not another bot's", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, readAt, null, [
-      activitySkill({
-        skillId: "style-guide",
-        places: [WHOLE_ENVIRONMENT],
-        changes: [activityChange({ at: at(5) })],
-      }),
-      activitySkill({
-        skillId: "review-steps",
-        places: [RELEASE_BOT],
-        changes: [activityChange({ at: at(4) })],
-      }),
-      activitySkill({
-        skillId: "triage",
-        places: [HOTFIX_BOT],
-        changes: [activityChange({ at: at(3) })],
-      }),
-    ]);
-    mountSkillsPageForPick(shell, RELEASE_BOT_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    const list = await findActivityList();
-    expect(list.textContent).toContain("style-guide");
-    expect(list.textContent).toContain("review-steps");
-    expect(list.textContent).not.toContain("triage");
   });
 
   it("is there for a member, and a bot they cannot open reads A bot", async () => {

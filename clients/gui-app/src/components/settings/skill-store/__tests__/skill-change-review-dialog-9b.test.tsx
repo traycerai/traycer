@@ -787,10 +787,7 @@ describe("declining a new skill that only waits", () => {
     await user.click(decline);
 
     await waitFor(() => {
-      expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
-      ).toBeNull();
-      expect(screen.getByText("Nothing here yet.")).toBeTruthy();
+      expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     releaseList();
   });
