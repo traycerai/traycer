@@ -1001,6 +1001,18 @@ window memory while Settings observes them and for up to 30 minutes after the
 last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
 an offline computer has no account row or signed-out verdict.
 
+**One profile dialog.** On Personal and teams, Manage opens **Edit profile**:
+name, color, the agents switch, **Open from terminal** and **Switch account**.
+**Sign in again** opens the same form, held, titled **Sign in to <profile>**,
+with the sign-in running inside it; it has no X and cannot be dismissed until
+the sign-in settles. **Switch account** closes the dialog and opens **Add a
+profile**: another account is another profile, never a rebind of this one.
+**Open from terminal** names a directory on one computer, so its host picker
+changes only which computer's command shows. It starts on this computer, or on
+another connected one when this profile is not here. Computers Traycer is not
+connected to are listed but cannot be picked, sandboxes are left out, and a
+single computer is named without a picker.
+
 ## Scope: the organising idea
 
 Settings is grouped by WHAT A SETTING BELONGS TO, and the grouping is

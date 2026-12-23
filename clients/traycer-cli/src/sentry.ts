@@ -5,6 +5,7 @@ import {
   SANDBOX_HOST_KIND_MARKER_FILENAME,
   crashReportSpoolDir,
 } from "@traycer/protocol/config/crash-report-spool";
+import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryEventInPlace,
   scrubSentrySpanInPlace,
@@ -65,7 +66,8 @@ if (dsn) {
     // The client scrubber every other Traycer client runs. The CLI's frames
     // and the SDK's child-process breadcrumbs name absolute paths under the
     // person's home folder, and an error message carries whatever it quotes.
-    beforeSend: (event) => {
+    beforeSend: (event, hint) => {
+      cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
       return event;
     },
