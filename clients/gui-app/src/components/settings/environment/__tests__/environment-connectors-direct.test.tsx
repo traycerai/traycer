@@ -586,7 +586,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     // The refusal and the failed reload meet in the list's gate: one line.
     await retryFailed;
     expect(
-      await screen.findByText(/Couldn't read .*MCP servers\./u),
+      await screen.findByText(/Couldn't read .*connectors\./u),
     ).toBeTruthy();
     expect(reload.failures).toBe(2);
     expect(screen.getByText(UNAVAILABLE_LINE)).toBeTruthy();
@@ -606,7 +606,7 @@ describe("Guarded catalogue writes from the combined list", () => {
       within(serverRow("Linear")).getByText(UNAVAILABLE_LINE),
     ).toBeTruthy();
     expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(2);
     expect(preparedSelections(wire)).toMatchObject([
       { actionSnapshot: FIRST },
@@ -843,7 +843,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     // The refused press spent the answer it carried, not the one that replaced
     // it: the newer answer is unspent, so the row stays readable.
     expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
-    expect(screen.queryByText(/Couldn't read .*MCP servers\./u)).toBeNull();
+    expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(1);
 
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
@@ -2789,7 +2789,7 @@ describe("GitHub beside the generic direct connectors", () => {
 
 describe("Settings gate while a connection attempt is active", () => {
   const LIST_PATH = `${BASE}/mcp-servers`;
-  const FAILED_READ = /Couldn't read .*MCP servers\./u;
+  const FAILED_READ = /Couldn't read .*connectors\./u;
   const SIGN_IN_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/u;
 
   function SettingsAs(props: { readonly source: ConfigurationSource }) {
