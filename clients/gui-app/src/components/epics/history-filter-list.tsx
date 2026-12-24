@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
-import { Check } from "lucide-react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Check, ChevronRight, LayoutGrid, Search } from "lucide-react";
 import type { HistoryMatchMode } from "@/components/home/data/home-page.data";
+import { HistoryBrowseMenu } from "@/components/epics/history-browse-menu";
 import type {
   HistoryFilterGroup,
   HistoryFilterOption,
@@ -12,7 +13,7 @@ import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-/** How many options a section lists before "Show all". */
+/** How many options a section lists before the rest need "Browse all". */
 const SHORT_SET: Readonly<Record<HistoryFilterGroup, number>> = {
   label: 5,
   owner: Number.POSITIVE_INFINITY,
@@ -31,14 +32,33 @@ const MATCH_MODES: ReadonlyArray<{
   { value: "all", label: "All", hint: "Tasks with all of these" },
 ];
 
+const FILTER_ROW =
+  "flex min-h-7.5 w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50";
+
+/** Where a section's whole list opens: beside the sidebar, or over the drawer. */
+export type HistoryBrowsePlace =
+  | { readonly kind: "beside"; readonly frame: HTMLElement | null }
+  | {
+      readonly kind: "over";
+      readonly onBrowse: (
+        group: HistoryFilterGroup,
+        trigger: RefObject<HTMLButtonElement | null>,
+      ) => void;
+    };
+
 /** Every filter section, one under the other: the sidebar's and the drawer's. */
 export function HistoryFilterList(props: {
   readonly sections: ReadonlyArray<HistoryFilterSection>;
+  readonly place: HistoryBrowsePlace;
 }): ReactNode {
   return (
     <div className="flex flex-col gap-4">
       {props.sections.map((section) => (
-        <FilterListSection key={section.group} section={section} />
+        <FilterListSection
+          key={section.group}
+          section={section}
+          place={props.place}
+        />
       ))}
     </div>
   );
@@ -46,15 +66,19 @@ export function HistoryFilterList(props: {
 
 function FilterListSection(props: {
   readonly section: HistoryFilterSection;
+  readonly place: HistoryBrowsePlace;
 }): ReactNode {
   const { section } = props;
   const { mode, onModeChange, options, selected } = section;
   const headingId = useId();
-  const [expanded, setExpanded] = useState(false);
-  const limit = SHORT_SET[section.group];
-  const listed = expanded ? options : shortOptions(options, selected, limit);
+  const root = useRef<HTMLElement>(null);
+  const short = shortSet(options, SHORT_SET[section.group]);
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-px">
+    <section
+      ref={root}
+      aria-labelledby={headingId}
+      className="flex flex-col gap-px"
+    >
       <div className="flex min-h-7 items-center justify-between gap-2 px-2">
         <h3
           id={headingId}
@@ -99,8 +123,9 @@ function FilterListSection(props: {
           {section.note}
         </p>
       )}
-      {listed.map((option) => {
+      {options.map((option) => {
         const on = selected.has(option.value);
+        if (!on && !short.has(option.value)) return null;
         return (
           <HistoryFilterRow
             key={option.value}
@@ -115,30 +140,72 @@ function FilterListSection(props: {
           />
         );
       })}
-      {options.length > limit ? (
-        <Button
-          type="button"
-          variant="muted"
-          size="sm"
-          aria-expanded={expanded}
-          className="-ml-0.5 w-fit"
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? "Show fewer" : "Show all"}
-        </Button>
+      {/* Counted without what is on: a pick that lists the last option must not
+          take away the button its menu hangs from. */}
+      {short.size < options.length ? (
+        <BrowseAll section={section} place={props.place} anchor={root} />
       ) : null}
     </section>
   );
 }
 
-/** The first `limit`, and every option that is on beyond them. */
-function shortOptions(
+/** Opens the section's whole list, and stays put while options turn on. */
+function BrowseAll(props: {
+  readonly section: HistoryFilterSection;
+  readonly place: HistoryBrowsePlace;
+  readonly anchor: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const { section, place } = props;
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const folder = section.group === "folder";
+  const Icon = folder ? Search : LayoutGrid;
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={
+          folder ? undefined : `Browse all ${section.heading.toLowerCase()}`
+        }
+        className={cn(FILTER_ROW, "text-muted-foreground")}
+        onClick={() => {
+          if (place.kind === "over") place.onBrowse(section.group, trigger);
+          else setOpen(!open);
+        }}
+      >
+        <Icon aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">
+          {folder ? "Find a folder" : "Browse all"}
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0" />
+      </button>
+      {place.kind === "over" ? null : (
+        <HistoryBrowseMenu
+          section={section}
+          open={open}
+          onOpenChange={setOpen}
+          trigger={trigger}
+          anchor={props.anchor}
+          frame={place.frame}
+        />
+      )}
+    </>
+  );
+}
+
+/** What a section lists before anything is on: a removed computer is not in it. */
+function shortSet(
   options: ReadonlyArray<HistoryFilterOption>,
-  selected: ReadonlySet<string>,
   limit: number,
-): ReadonlyArray<HistoryFilterOption> {
-  return options.filter(
-    (option, index) => index < limit || selected.has(option.value),
+): ReadonlySet<string> {
+  return new Set(
+    options
+      .filter(({ host }) => host === null || !host.removed)
+      .slice(0, limit)
+      .map(({ value }) => value),
   );
 }
 
@@ -162,7 +229,8 @@ export function HistoryFilterRow(props: {
       disabled={props.disabled}
       onClick={props.onClick}
       className={cn(
-        "flex min-h-7.5 w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1 text-left text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
+        FILTER_ROW,
+        "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
         props.on && "bg-foreground/12 font-medium hover:bg-foreground/12",
       )}
     >

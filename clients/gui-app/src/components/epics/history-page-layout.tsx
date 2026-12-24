@@ -93,7 +93,10 @@ export function HistoryPageLayout(props: {
         {sections.length === 0 ? null : (
           <div className="flex flex-col gap-2 border-t pt-3 first:border-t-0 first:pt-0">
             <h2 className="px-2 text-ui-sm font-semibold">Filter by</h2>
-            <HistoryFilterList sections={sections} />
+            <HistoryFilterList
+              sections={sections}
+              place={{ kind: "beside", frame }}
+            />
           </div>
         )}
       </aside>

@@ -48,8 +48,8 @@ async function pickThreeFilters(page: Page, width: number): Promise<void> {
   const wide = width >= 860;
   if (!wide) await filtersButton(page).click();
   const scope = wide ? sidebar(page) : drawer(page);
-  // Two computers, so Any / All is on screen with them.
-  for (const name of ["Mine", "MacBook Air", "build-box"])
+  // Two repositories, so Any / All is on screen with them.
+  for (const name of ["Mine", "website", "traycer"])
     await scope.getByRole("button", { name, exact: true }).click();
   if (!wide) {
     await page.keyboard.press("Escape");
