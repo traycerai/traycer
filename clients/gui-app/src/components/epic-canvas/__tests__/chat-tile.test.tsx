@@ -1614,6 +1614,9 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import {
   __resetChatOpenExpectationsForTests,
   installChatOpenExpectation,
@@ -3942,6 +3945,7 @@ function chatTileTestTreeWithOptions(
           tileId="pane-test"
           isActive
         />
+        <ChangeHostDialogMount tabId={CHAT_TILE_TAB_ID} />
       </>
     ) : null,
     options.tabHostId,
@@ -22261,7 +22265,19 @@ describe("<ChatTile />", () => {
     afterEach(() => {
       resetChatLiveMovesForTests();
       __resetAppLocalNotificationsStoreForTests();
+      closeChangeHost();
+      useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
     });
+
+    /** The dialog draws only while the chat has a tab on the task's canvas. */
+    function openThisChatTab(): void {
+      openMovedChatTab({
+        tabId: CHAT_TILE_TAB_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+      });
+    }
 
     function move(sourceHostId: string, targetHostId: string) {
       return {
@@ -22498,6 +22514,7 @@ describe("<ChatTile />", () => {
     );
 
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
+      openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
       const retry = vi.fn();
@@ -22523,6 +22540,7 @@ describe("<ChatTile />", () => {
     });
 
     it("keeps the Change host dialog open while a new move starts and is refused", async () => {
+      openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
       act(() => {

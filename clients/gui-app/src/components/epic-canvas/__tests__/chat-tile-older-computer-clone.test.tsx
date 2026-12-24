@@ -1,4 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   afterEach,
   beforeEach,
@@ -344,6 +346,15 @@ it.each([
       },
       Date.now(),
     );
+    openMovedChatTab({
+      tabId: "tab-queue-edit-steer",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: CHAT_ARTIFACT.hostId,
+    });
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState("tab-queue-edit-steer");
+    });
     const { rerender } = renderChatTileForOwner(owner.tag);
     const registry = __getChatSessionRegistryForTests();
     await waitFor(() => {

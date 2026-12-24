@@ -22,6 +22,10 @@ import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { ChatDeadTileBannerContainer } from "@/components/epic-canvas/renderers/chat-tile";
+import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -605,8 +609,10 @@ function renderContainer(input: {
         }
         renderExtraActions={input.renderExtraActions}
       />
+      <ChangeHostDialogMount tabId="tab-1" />
     </EpicSessionHostClientContext>
   );
+
   const sessionSurface =
     input.session === undefined ? (
       <TestEpicSessionWrapper epicId={epicId}>
@@ -638,6 +644,21 @@ function renderContainer(input: {
     </TestRouterProvider>,
   );
   return rendered;
+}
+
+/**
+ * The chat's tab on the task tab the container is drawn for, which the Change
+ * host dialog needs. Opened once the epic session has settled.
+ */
+function openChatTab(): void {
+  act(() => {
+    openMovedChatTab({
+      tabId: "tab-1",
+      epicId: "epic-dialog",
+      chatId: CHAT_ID,
+      hostId: "owner-host-1",
+    });
+  });
 }
 
 /** Wait until the epic store holds the seeded snapshot and installed role. */
@@ -728,6 +749,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  closeChangeHost();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   listedWire?.spine.dispose();
   listedWire = null;
   useSelectionAuthorityStore.getState().reset();
@@ -891,6 +914,7 @@ describe("ChatDeadTileBannerContainer - a pooled team chat whose host is gone", 
     await settleEpicSession();
     expectReturnDamping(authority);
 
+    openChatTab();
     await user.click(screen.getByRole("button", { name: "Change host" }));
     await user.click(
       await screen.findByRole("option", { name: /label-team-host/ }),
@@ -964,6 +988,7 @@ describe("ChatDeadTileBannerContainer - a host that is gone", () => {
       expect(screen.getByTestId("banner-under-test").textContent).toContain(
         `"owner-host-1" is no longer available. Continue this ${noun} on another computer.`,
       );
+      openChatTab();
       await userEvent
         .setup()
         .click(screen.getByRole("button", { name: "Change host" }));
@@ -1108,6 +1133,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    openChatTab();
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Change host" }));
@@ -1323,6 +1349,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       });
       await settleEpicSession();
 
+      openChatTab();
       await userEvent.click(
         screen.getByRole("button", { name: "Change host" }),
       );

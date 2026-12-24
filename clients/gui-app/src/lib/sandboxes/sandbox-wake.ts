@@ -1,6 +1,8 @@
 import {
+  matchQuery,
   MutationObserver as QueryMutationObserver,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -932,33 +934,79 @@ export function wakeSandboxOnPickWithOutcome(
 
 /**
  * For a picker whose next step runs on the host itself: wakes it, or joins the
- * wake under way, and waits until this app can dial it. `false` when it did
- * not wake, which the wake has said, or when `signal` ended the wait.
+ * wake under way, and waits until this app can dial it, for as long as a wake
+ * may take. `false` when it did not wake or cannot be dialled, which has been
+ * said, or when `signal` ended the wait.
  */
 export async function wakeSandboxOnPickAndReach(
   host: HostScopeOption,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const { hostId } = host;
   const binding = getHostBindingSnapshot();
   const outcome = isSleepingSandboxPick(host)
     ? await wakeSandboxOnPickWithOutcome(host, null)
-    : await startSandboxWake(queryClient, binding, host.hostId, null);
+    : await startSandboxWake(queryClient, binding, hostId, null);
   if (binding === null || outcome?.kind !== "awake" || signal.aborted)
     return false;
-  const { directory } = binding;
-  if (hostListsCaughtUp(directory, host.hostId)) return true;
+  const listKey = sandboxQueryKeys.list(
+    binding.auth,
+    binding.auth.chosenSignIn().userId,
+  );
   return new Promise((resolve) => {
     const finish = (reached: boolean): void => {
-      unsubscribe();
+      clearTimeout(limit);
+      stopRows();
+      stopList();
       signal.removeEventListener("abort", cancel);
       resolve(reached);
     };
     const cancel = (): void => finish(false);
-    const unsubscribe = subscribeAnyHostRowChanged(() => {
-      if (hostListsCaughtUp(directory, host.hostId)) finish(true);
+    const fail = (): void => {
+      finish(false);
+      toastWakeFailed();
+    };
+    const check = (): void => {
+      if (hostListsCaughtUp(binding.directory, hostId)) finish(true);
+      else if (sandboxListedEnded(binding.directory, hostId, listKey)) fail();
+    };
+    const limit = setTimeout(
+      fail,
+      wakeBudgetMs(host.sandbox?.summary ?? undefined),
+    );
+    const stopRows = subscribeAnyHostRowChanged(check);
+    const stopList = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        matchQuery({ queryKey: listKey }, event.query)
+      )
+        check();
     });
     signal.addEventListener("abort", cancel);
+    check();
   });
+}
+
+/** Whether either list says the sandbox failed or is gone: it gets no route. */
+function sandboxListedEnded(
+  directory: HostDirectoryService,
+  hostId: string,
+  listKey: QueryKey,
+): boolean {
+  const entry = directory.findById(hostId);
+  const listed = queryClient
+    .getQueryData<SandboxListResponse | null>(listKey)
+    ?.sandboxes.find((row) => row.hostId === hostId);
+  const states = [
+    entry !== null && isRemoteHostDirectoryEntry(entry)
+      ? entry.sandbox?.state
+      : undefined,
+    listed?.state,
+  ];
+  return states.some(
+    (state) =>
+      state === "failed" || state === "destroying" || state === "destroyed",
+  );
 }
 
 /** The pool start owns the notice while its readiness deadline is running. */

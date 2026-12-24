@@ -210,8 +210,7 @@ import {
 } from "@/lib/chats/chat-live-move-state";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { ChangeHostDialog } from "./change-host-dialog";
-import type { ChatOfferSource } from "./use-chat-clone-offer";
+import { useOpenChangeHost } from "./use-open-change-host";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
@@ -2530,12 +2529,10 @@ function ChatLiveMoveComposerNotice(props: {
   readonly ownerUserId: string | undefined;
 }): ReactNode {
   const { banner, epicId, tabId, chatId, ownerUserId } = props;
-  // Held above the notice, which gives way to "Moving to…" when a move starts,
-  // so the dialog is still there to say why a host refused it.
-  const [changing, setChanging] = useState<ChatOfferSource | null>(null);
-  let notice: ReactNode = null;
-  if (banner?.kind === "moving") {
-    notice = (
+  const openChangeHost = useOpenChangeHost();
+  if (banner === null) return null;
+  if (banner.kind === "moving") {
+    return (
       <div
         role="status"
         data-testid="chat-live-move-status"
@@ -2552,36 +2549,26 @@ function ChatLiveMoveComposerNotice(props: {
         </span>
       </div>
     );
-  } else if (banner?.kind === "failed") {
-    notice = (
-      <ChatLiveMoveFailedNotice
-        banner={banner}
-        epicId={epicId}
-        chatId={chatId}
-        onChangeHost={() =>
-          setChanging({
+  }
+  return (
+    <ChatLiveMoveFailedNotice
+      banner={banner}
+      epicId={epicId}
+      chatId={chatId}
+      onChangeHost={() =>
+        openChangeHost({
+          chat: {
             epicId,
             tabId,
             chatId,
             sourceHostId: banner.sourceHostId,
             sourceOwnerUserId: ownerUserId,
-          })
-        }
-      />
-    );
-  }
-  return (
-    <>
-      {notice}
-      {changing === null ? null : (
-        <ChangeHostDialog
-          chat={changing}
-          name=""
-          pickedHostId={null}
-          onClose={() => setChanging(null)}
-        />
-      )}
-    </>
+          },
+          name: "",
+          pickedHostId: null,
+        })
+      }
+    />
   );
 }
 

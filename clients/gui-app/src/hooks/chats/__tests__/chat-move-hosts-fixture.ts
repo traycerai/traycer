@@ -16,6 +16,7 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /** The accounts, environments and hosts the chat move tests are written over. */
 
@@ -173,5 +174,24 @@ export function chatMoveRunnerHost(): MockRunnerHost {
     hasLocalHost: undefined,
     traycerCli: undefined,
     hostManagement: null,
+  });
+}
+
+/** The chat's tab on a task tab's canvas, which the Change host dialog needs. */
+export function openMovedChatTab(input: {
+  readonly tabId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+}): void {
+  const { tabId, epicId, chatId, hostId } = input;
+  const canvas = useEpicCanvasStore.getState();
+  canvas.openEpicTabWithId(tabId, epicId, "Task");
+  canvas.openTileInTab(tabId, {
+    id: chatId,
+    instanceId: `tile-${chatId}`,
+    type: "chat",
+    name: "Agent",
+    hostId,
   });
 }

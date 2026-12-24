@@ -477,7 +477,7 @@ import {
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
-import { ChangeHostDialog } from "./change-host-dialog";
+import { useOpenChangeHost } from "./use-open-change-host";
 import {
   useChatCloneOffer,
   type ChatOfferSource,
@@ -2223,39 +2223,34 @@ interface ChatDeadTileFallbackBannerProps {
 function ChatDeadTileFallbackBanner(
   props: ChatDeadTileFallbackBannerProps,
 ): ReactNode {
-  const [choosingHost, setChoosingHost] = useState(false);
+  const openChangeHost = useOpenChangeHost();
   const { moves, offer } = props;
   const gone = useHostGone(props.chat.sourceHostId) && moves;
   return (
-    <>
-      <ChatDeadTileBanner
-        hostLabel={props.hostLabel}
-        reason={gone ? "host-gone" : props.reason}
-        ownedByViewer={props.ownedByViewer}
-        ownerName={props.ownerName}
-        cloneTargetLabel={props.cloneTargetLabel}
-        environmentOwned={props.environmentOwned}
-        showsPublishedCopy={props.showsPublishedCopy}
-        chatKind={props.chatKind}
-        onAction={() => {
-          if (moves) setChoosingHost(true);
-          else if (!offer.readUnavailableOnPool()) offer.clone();
-        }}
-        actionUnavailable={!moves && offer.unavailableOnPool}
-        actionPending={offer.cloning}
-        extraActions={props.extraActions}
-        className={gone ? "order-last border-b-0 border-t" : undefined}
-        testId={props.testId}
-      />
-      {choosingHost ? (
-        <ChangeHostDialog
-          chat={props.chat}
-          name={props.sourceTitle}
-          pickedHostId={null}
-          onClose={() => setChoosingHost(false)}
-        />
-      ) : null}
-    </>
+    <ChatDeadTileBanner
+      hostLabel={props.hostLabel}
+      reason={gone ? "host-gone" : props.reason}
+      ownedByViewer={props.ownedByViewer}
+      ownerName={props.ownerName}
+      cloneTargetLabel={props.cloneTargetLabel}
+      environmentOwned={props.environmentOwned}
+      showsPublishedCopy={props.showsPublishedCopy}
+      chatKind={props.chatKind}
+      onAction={() => {
+        if (moves) {
+          openChangeHost({
+            chat: props.chat,
+            name: props.sourceTitle,
+            pickedHostId: null,
+          });
+        } else if (!offer.readUnavailableOnPool()) offer.clone();
+      }}
+      actionUnavailable={!moves && offer.unavailableOnPool}
+      actionPending={offer.cloning}
+      extraActions={props.extraActions}
+      className={gone ? "order-last border-b-0 border-t" : undefined}
+      testId={props.testId}
+    />
   );
 }
 
@@ -2352,7 +2347,7 @@ export function SandboxEndActions(props: {
 }): ReactNode {
   const { offer, sourceTitle, ownedByViewer, environmentOwned } =
     useChatCloneOffer(props.chat);
-  const [choosingHost, setChoosingHost] = useState(false);
+  const openChangeHost = useOpenChangeHost();
   const moves = ownedByViewer || environmentOwned;
   return (
     <>
@@ -2361,19 +2356,20 @@ export function SandboxEndActions(props: {
         variant="outline"
         size="sm"
         disabled={offer.cloning}
-        onClick={moves ? () => setChoosingHost(true) : offer.clone}
+        onClick={
+          moves
+            ? () =>
+                openChangeHost({
+                  chat: props.chat,
+                  name: sourceTitle,
+                  pickedHostId: null,
+                })
+            : offer.clone
+        }
       >
         {moves ? "Change host" : "Clone"}
       </Button>
       <TaskSandboxEndDetails ended={props.ended} />
-      {choosingHost ? (
-        <ChangeHostDialog
-          chat={props.chat}
-          name={sourceTitle}
-          pickedHostId={null}
-          onClose={() => setChoosingHost(false)}
-        />
-      ) : null}
     </>
   );
 }
@@ -2763,23 +2759,31 @@ interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
   readonly transcriptReveal: SurfaceReveal | null;
 }
 
-/** The move to a host picked in the message box's own computer control. */
-function PickedHostMove(props: {
-  readonly canAct: boolean;
-  readonly chat: ChatOfferSource;
+/** What picking a host in the message box's own computer control does. */
+function useMoveToPickedHost(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly ownerUserId: string | null;
   readonly name: string;
-  readonly pickedHostId: string | null;
-  readonly onClose: () => void;
-}): ReactNode {
-  if (!props.canAct || props.pickedHostId === null) return null;
-  return (
-    <ChangeHostDialog
-      key={props.pickedHostId}
-      chat={props.chat}
-      name={props.name}
-      pickedHostId={props.pickedHostId}
-      onClose={props.onClose}
-    />
+}): (hostId: string) => void {
+  const { epicId, tabId, chatId, sourceHostId, ownerUserId, name } = input;
+  const openChangeHost = useOpenChangeHost();
+  return useCallback(
+    (hostId) =>
+      openChangeHost({
+        chat: {
+          epicId,
+          tabId,
+          chatId,
+          sourceHostId,
+          sourceOwnerUserId: ownerUserId ?? undefined,
+        },
+        name,
+        pickedHostId: hostId,
+      }),
+    [chatId, epicId, name, openChangeHost, ownerUserId, sourceHostId, tabId],
   );
 }
 
@@ -3869,19 +3873,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                   onImmediate={view.teardownCommit.onImmediate}
                   onDismiss={view.teardownCommit.onDismiss}
                 />
-                <PickedHostMove
-                  canAct={view.lower.access.canAct}
-                  chat={{
-                    epicId: view.currentEpicId,
-                    tabId: view.viewTabId,
-                    chatId: view.node.id,
-                    sourceHostId: view.tabHostId,
-                    sourceOwnerUserId: view.chatOwnerUserId,
-                  }}
-                  name={view.chatTitle}
-                  pickedHostId={view.moveTarget}
-                  onClose={() => view.setMoveTarget(null)}
-                />
                 <ChatForkDialog
                   open={view.fork.open}
                   target={view.fork.target}
@@ -4751,11 +4742,9 @@ function useChatTileSessionViewModel(
   const [forkTarget, setForkTarget] = useState<ChatForkDialogTarget | null>(
     null,
   );
-  const [moveTarget, setMoveTarget] = useState<string | null>(null);
   const [prevForkNodeId, setPrevForkNodeId] = useState(node.id);
   if (node.id !== prevForkNodeId) {
     setPrevForkNodeId(node.id);
-    setMoveTarget(null);
     setForkTarget(null);
   }
   const replaceDraftContent = useComposerDraftStore(
@@ -6926,6 +6915,14 @@ function useChatTileSessionViewModel(
     openingChat,
     showOpeningFolders,
   );
+  const moveToPickedHost = useMoveToPickedHost({
+    epicId: currentEpicId,
+    tabId: viewTabId,
+    chatId: node.id,
+    sourceHostId: activeHostId,
+    ownerUserId: sourceOwnerUserId,
+    name: projectedChatTitle ?? state.chat?.title ?? node.name,
+  });
   const hostWorkspaceSelector = useMemo(() => {
     if (isCopy) return null;
     return (
@@ -6958,7 +6955,7 @@ function useChatTileSessionViewModel(
           missingWorktreePaths: effectiveMissingPaths,
           bindingResolved: state.snapshotLoaded || openingBinding !== null,
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
-          onMoveToHost: canAct && !inputClosed ? setMoveTarget : null,
+          onMoveToHost: canAct && !inputClosed ? moveToPickedHost : null,
           readOnly: inputClosed,
         }}
       />
@@ -6984,6 +6981,7 @@ function useChatTileSessionViewModel(
     clearMissingPathsAfterBindingCommit,
     canAct,
     inputClosed,
+    moveToPickedHost,
     viewTabId,
   ]);
   const usageChip = useMemo(
@@ -7623,15 +7621,11 @@ function useChatTileSessionViewModel(
         setTeardownDialog(null);
       },
     },
-    chatOwnerUserId: sourceOwnerUserId ?? undefined,
-    moveTarget,
-    setMoveTarget,
     fork: {
       open: forkTarget !== null,
       target: forkTarget,
       onOpenChange: handleForkOpenChange,
     },
-    chatTitle: projectedChatTitle ?? state.chat?.title ?? node.name,
   };
 }
 
