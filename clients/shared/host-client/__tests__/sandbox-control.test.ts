@@ -43,6 +43,7 @@ import {
   type SandboxWakeBudget,
   type SandboxWakeLimit,
 } from "../sandbox-control";
+import { sandboxSummarySchema } from "@traycer/protocol/host/sandbox-control";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
 const BASE = "https://server.example.test";
@@ -2627,6 +2628,174 @@ describe("ensureSandboxAwake", () => {
       expect(wake).toHaveBeenCalledTimes(1);
     },
   );
+
+  describe("a wake answered awake", () => {
+    const answeredRow = sandboxSummarySchema.parse({
+      ...SUMMARY,
+      wakeOperationId: WAKE_OPERATION_ID,
+      lastTransitionAt: suspended.lastTransitionAt + 1,
+    });
+
+    it.each([
+      { name: "without", waitForCapacity: false },
+      { name: "with", waitForCapacity: true },
+    ])(
+      "ends on the answer with no list read, $name a capacity wait",
+      async ({ waitForCapacity }) => {
+        const initial = waitForCapacity ? supported : suspended;
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled: true,
+            sandbox: answeredRow,
+            wakeOperationId: WAKE_OPERATION_ID,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        // The observer beside a held capacity POST is left in its first pause.
+        const sleep = vi.fn(
+          waitForCapacity
+            ? () => new Promise<void>(() => undefined)
+            : base.sleep,
+        );
+        const reported = Promise.withResolvers<void>();
+        const onAnsweredAwake = vi.fn(() => reported.promise);
+        let ended = false;
+        const outcome = ensureSandboxAwake({
+          ...base,
+          supportsCapacityWait: waitForCapacity,
+          readFacts,
+          sleep,
+          onAnsweredAwake,
+        }).finally(() => {
+          ended = true;
+        });
+
+        await vi.waitFor(() => expect(onAnsweredAwake).toHaveBeenCalled());
+        expect(onAnsweredAwake.mock.calls).toEqual([[answeredRow]]);
+        expect(ended).toBe(false);
+        reported.resolve();
+
+        expect(await outcome).toEqual({ kind: "awake" });
+        expect(readFacts).not.toHaveBeenCalled();
+        expect(sleep).toHaveBeenCalledTimes(waitForCapacity ? 1 : 0);
+      },
+    );
+
+    it("rejects the wake when taking the answered row fails", async () => {
+      const failure = new Error("row not taken");
+
+      await expect(
+        ensureSandboxAwake({
+          ...deps({
+            initial: suspended,
+            wake: async () => ({
+              kind: "ok",
+              settled: true,
+              sandbox: answeredRow,
+              wakeOperationId: WAKE_OPERATION_ID,
+            }),
+            reads: [awake],
+          }),
+          onAnsweredAwake: async () => {
+            throw failure;
+          },
+        }),
+      ).rejects.toBe(failure);
+    });
+
+    it.each([
+      {
+        name: "is not settled",
+        initial: suspended,
+        settled: false,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has no row",
+        initial: suspended,
+        settled: true,
+        sandbox: undefined,
+      },
+      {
+        name: "has a row that is not awake",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, state: "resuming" as const },
+      },
+      {
+        name: "has a frozen row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, frozen: true },
+      },
+      {
+        name: "has another sandbox's row",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, id: "sbx_2" },
+      },
+      {
+        name: "has a row with no operation id",
+        initial: suspended,
+        settled: true,
+        sandbox: { ...answeredRow, wakeOperationId: undefined },
+      },
+      {
+        name: "repeats the starting row's operation id",
+        initial: { ...suspended, wakeOperationId: WAKE_OPERATION_ID },
+        settled: true,
+        sandbox: answeredRow,
+      },
+      {
+        name: "has a row that has not moved on",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt,
+        },
+      },
+      {
+        name: "has a row older than the starting one",
+        initial: suspended,
+        settled: true,
+        sandbox: {
+          ...answeredRow,
+          lastTransitionAt: suspended.lastTransitionAt - 1,
+        },
+      },
+    ])(
+      "leaves the outcome to the list when the answer $name",
+      async ({ initial, settled, sandbox }) => {
+        const base = deps({
+          initial,
+          wake: async () => ({
+            kind: "ok",
+            settled,
+            sandbox,
+            wakeOperationId: sandbox?.wakeOperationId,
+          }),
+          reads: [awake],
+        });
+        const readFacts = vi.fn(base.readFacts);
+        const onAnsweredAwake = vi.fn(async () => undefined);
+
+        const outcome = await ensureSandboxAwake({
+          ...base,
+          readFacts,
+          onAnsweredAwake,
+        });
+
+        expect(outcome).toEqual({ kind: "awake" });
+        expect(readFacts).toHaveBeenCalledTimes(1);
+        expect(base.clock.t).toBe(1_000);
+        expect(onAnsweredAwake).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   describe("with the CLI signal", () => {
     const creating: SandboxDialFacts = { ...suspended, state: "creating" };

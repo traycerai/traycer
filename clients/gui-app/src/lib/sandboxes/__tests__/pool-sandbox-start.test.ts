@@ -25,13 +25,13 @@ vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => {
   };
 });
 
-/** A resting row the pool start can only reach once its wake finishes. */
-function restingEntry(): RemoteHostDirectoryEntry {
+/** A row with no address yet: the pool start can only reach it later. */
+function restingEntry(state: "stopped" | "resuming"): RemoteHostDirectoryEntry {
   return {
     ...sandboxHostEntry(HOST_ID, null),
     websocketUrl: null,
     sandbox: {
-      state: "stopped",
+      state,
       frozen: false,
       profile: "agent",
       ownerTeamName: null,
@@ -46,7 +46,7 @@ function setup(wake: Promise<SandboxWakeOutcome | null>) {
       { hostId: HOST_ID, kind: "sandbox", teamOwned: false, route: "relay" },
     ],
   });
-  let entry = restingEntry();
+  let entry = restingEntry("stopped");
   const listeners = new Set<HostDirectoryListener>();
   mocks.wake.mockReturnValue(wake);
   const directory = {
@@ -76,6 +76,11 @@ function setup(wake: Promise<SandboxWakeOutcome | null>) {
     finished,
     onReady,
     openTransport,
+    /** The directory lists the sandbox as resuming, with no address yet. */
+    listResuming(): void {
+      entry = restingEntry("resuming");
+      for (const listener of listeners) listener([entry], null);
+    },
     /** The wake landed: the host is connected and its row is dialable. */
     becomeReady(): void {
       authority.connectComputer(HOST_ID);
@@ -104,6 +109,26 @@ describe("finishPoolSandboxStart on a repeated create that returns a resting sup
     expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
 
     wake.resolve({ kind: "awake" });
+    start.becomeReady();
+    await start.finished;
+
+    expect(start.onReady).toHaveBeenCalledTimes(1);
+    expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
+  });
+
+  it("waits after an awake outcome while the directory still says resuming, then opens the pool", async () => {
+    const wake = Promise.withResolvers<SandboxWakeOutcome | null>();
+    const start = setup(wake.promise);
+
+    wake.resolve({ kind: "awake" });
+    await vi.advanceTimersByTimeAsync(0);
+    start.listResuming();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(start.onReady).not.toHaveBeenCalled();
+    expect(start.openTransport).not.toHaveBeenCalled();
+    expect(mocks.toastWakeFailed).not.toHaveBeenCalled();
+
     start.becomeReady();
     await start.finished;
 

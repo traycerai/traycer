@@ -200,7 +200,7 @@ export type SandboxVerbFetchResult =
   | {
       readonly kind: "ok";
       readonly settled: boolean;
-      /** A destroy's answered row, absent when its body did not carry one. */
+      /** The answered row, absent when the body did not carry one. */
       readonly sandbox?: SandboxSummary;
     }
   | SandboxControlFailure;
@@ -1415,6 +1415,12 @@ export interface EnsureSandboxAwakeDeps {
   readonly supportsCapacityWait?: boolean;
   readonly onCapacityWait?: (sandboxId: string, operationId: string) => void;
   /**
+   * The wake's own answer said awake, so the wake ends on this row with no
+   * further list read. Awaited before the outcome; a rejection rejects the
+   * wake.
+   */
+  readonly onAnsweredAwake?: (row: SandboxSummary) => Promise<void>;
+  /**
    * Calls the wake verb; the runner host's `runSandboxVerb`. `timeoutMs` is
    * what is left of the wake's budget (the verb's own limit with none), and
    * the request is aborted once it is spent. `signal` aborts at that cutoff
@@ -1562,9 +1568,10 @@ export function sandboxWakeRefusalMessage(
 /**
  * Wakes a sandbox, or waits for one being created: resume a suspended (or
  * suspending) one, start a stopped (or stopping) or released one, then wait
- * until the host list says `awake`. The app calls this at tab open, never
- * from a session's reconnect loop. A reconnect that woke sandboxes would
- * keep a forgotten tab's metered machine awake for as long as the tab exists.
+ * until the verb's own answer or the host list says `awake`. The app calls
+ * this at tab open, never from a session's reconnect loop. A reconnect that
+ * woke sandboxes would keep a forgotten tab's metered machine awake for as
+ * long as the tab exists.
  */
 export async function ensureSandboxAwake(
   deps: EnsureSandboxAwakeDeps,
@@ -1614,7 +1621,10 @@ export async function ensureSandboxAwake(
           return WAKE_REPLACED;
         operationId = result.wakeOperationId;
       }
-      return null;
+      const answered = answeredAwakeRow(initial, result);
+      if (answered === null) return null;
+      await deps.onAnsweredAwake?.(answered);
+      return { kind: "awake" };
     }
     // A lost answer or a concurrent wake can still be resolved by the list.
     if (
@@ -1702,6 +1712,28 @@ export async function ensureSandboxAwake(
   } finally {
     wait.close();
   }
+}
+
+/**
+ * The row of a wake's answer when it proves this wake landed awake: the
+ * server holds the request until then. It must be this sandbox's settled,
+ * thawed row, of a new operation and moved on since `initial`. `null` leaves
+ * the outcome to the list: a 202, a rest, an older server's row.
+ */
+function answeredAwakeRow(
+  initial: SandboxDialFacts,
+  result: Extract<WakeReply, { readonly kind: "ok" }>,
+): SandboxSummary | null {
+  const row = result.sandbox;
+  return result.settled &&
+    row !== undefined &&
+    row.id === initial.id &&
+    settledOutcome(row)?.kind === "awake" &&
+    row.wakeOperationId !== undefined &&
+    row.wakeOperationId !== initial.wakeOperationId &&
+    row.lastTransitionAt > initial.lastTransitionAt
+    ? row
+    : null;
 }
 
 const WAKE_REPLACED: SandboxWakeOutcome = {
