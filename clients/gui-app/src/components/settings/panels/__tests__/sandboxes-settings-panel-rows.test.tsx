@@ -1355,36 +1355,61 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(drawnRows()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(rowId));
     });
 
-    it("lists three named sessions, and every one of them on Show all", async () => {
+    it("lists three sessions, named ones first, and on Show all every one the row counts", async () => {
       const w = world(0);
-      const terminals = ["one", "two", "three", "four", "five"];
+      const terminals = ["one", "two", "three", "four"];
       w.state.hostStatus = () => ({
         busy: true,
         busySessionCount: 6,
         sessions: {
           agents: [agentSessionFixture({ name: null })],
-          terminals: terminals.map((name) =>
-            terminalSessionFixture({ sessionId: name, name }),
-          ),
+          terminals: [
+            terminalSessionFixture({ sessionId: "unnamed", name: null }),
+            ...terminals.map((name) =>
+              terminalSessionFixture({ sessionId: name, name }),
+            ),
+          ],
         },
       });
       await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "6 sessions running");
       pressRow(0);
-      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
       expect(textsOfList(openFoldOutOf(0))).toEqual(
         ["one", "two", "three"].map(containing),
       );
 
       click(
-        within(openFoldOutOf(0)).getByRole("button", { name: "Show all 5" }),
+        within(openFoldOutOf(0)).getByRole("button", { name: "Show all 6" }),
       );
 
-      expect(textsOfList(openFoldOutOf(0))).toEqual(terminals.map(containing));
+      expect(textsOfList(openFoldOutOf(0))).toEqual([
+        ...terminals.map(containing),
+        "Agent",
+        "Terminal",
+      ]);
       expect(
         within(openFoldOutOf(0)).getByRole("button", {
           name: "More in Hosts",
         }),
       ).toBeTruthy();
+    });
+
+    it("lists a terminal the host sends no name for by its kind", async () => {
+      const w = world(0);
+      w.state.hostStatus = () => ({
+        busy: true,
+        busySessionCount: 1,
+        sessions: {
+          agents: [],
+          terminals: [terminalSessionFixture({ sessionId: "t1", name: null })],
+        },
+      });
+      await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "1 session running");
+
+      pressRow(0);
+
+      expect(textsOfList(openFoldOutOf(0))).toEqual(["Terminal"]);
     });
 
     it("offers only More in Hosts for a row with nothing running", async () => {
@@ -1816,6 +1841,48 @@ describe("Settings › Sandboxes with a long list", () => {
 
       expect(textsOfList(openFoldOutOf(0))).toEqual([]);
       expect(document.activeElement).toBe(document.body);
+    });
+
+    it("keeps focus on a session with no name when the host answers with a new id for it", async () => {
+      const w = world(0);
+      let sent = 0;
+      w.state.hostStatus = () => ({
+        busy: true,
+        busySessionCount: 4,
+        sessions: {
+          agents: [],
+          terminals: Array.from({ length: 4 }, () => {
+            sent += 1;
+            return terminalSessionFixture({
+              sessionId: `terminal-${sent}`,
+              name: null,
+            });
+          }),
+        },
+      });
+      await mountPanel(w);
+      pressRow(0);
+      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+      click(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Show all 4" }),
+      );
+      const fourth = within(openFoldOutOf(0)).getAllByRole("listitem")[3];
+      expect(document.activeElement).toBe(fourth);
+
+      const reads = readsOf(w, "host.status", hostOf(0));
+      await readHosts(w);
+      let drawn = false;
+      notifyManager.schedule(() => {
+        drawn = true;
+      });
+      await advanceUntil(
+        () => drawn && readsOf(w, "host.status", hostOf(0)) > reads,
+      );
+
+      expect(document.activeElement).toBe(fourth);
+      expect(textsOfList(openFoldOutOf(0))).toEqual(
+        Array.from({ length: 4 }, () => "Terminal"),
+      );
     });
 
     it("takes no focus when a row that has none starts failing", async () => {

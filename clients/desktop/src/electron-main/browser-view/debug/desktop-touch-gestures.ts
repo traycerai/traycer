@@ -392,8 +392,13 @@ function desktopTouchGestureSource(): string {
     // A digit runs from left to right in any text, and a sign as the letters
     // beside it show: first one it touches, then one further along its row.
     const runsLeft = (at, letter) => {
-      if (/\p{N}/u.test(value[at])) return false;
-      if (/[\p{L}\p{M}]/u.test(value[at])) return RIGHT_TO_LEFT.test(value[at]);
+      // A mark, and the second half of a pair, run as the sign they belong to.
+      let of = at;
+      while (of > 0 && at - of < 100 && /[\p{M}\uDC00-\uDFFF]/u.test(value[of])) of -= 1;
+      const sign = String.fromCodePoint(value.codePointAt(of));
+      // Flags and boxed or circled letters run from left to right.
+      if (/[\p{N}\u24C2\u3297\u3299\u{1F110}-\u{1F251}]/u.test(sign)) return false;
+      if (/[\p{L}\p{M}]/u.test(sign)) return RIGHT_TO_LEFT.test(sign);
       const beside = [1, -1].map((step) => {
         // An emoji is several units with one place.
         let to = at + step, rect = letterAt(to);
@@ -401,7 +406,12 @@ function desktopTouchGestureSource(): string {
         return { step, rect };
       }).filter(({ rect }) => rect && rect.left !== letter.left && Math.abs(rect.top - letter.top) < letter.height / 2);
       const nearest = beside.find(({ rect }) => Math.min(Math.abs(rect.right - letter.left), Math.abs(rect.left - letter.right)) < 0.5) || beside[0];
-      return nearest ? nearest.rect.left < letter.left === nearest.step > 0 : style.direction === "rtl";
+      if (nearest) return nearest.rect.left < letter.left === nearest.step > 0;
+      if (style.unicodeBidi !== "plaintext") return style.direction === "rtl";
+      // With dir="auto" the first letter or direction mark of its paragraph
+      // decides, looked for in 10,000 units at most: this runs in every frame.
+      const from = value.lastIndexOf("\n", at) + 1, first = /[\p{L}\u24C2\u3297\u3299\u{1F110}-\u{1F251}\u061C\u200E\u200F\n]/u.exec(value.slice(from, from + 10_000));
+      return !!first && RIGHT_TO_LEFT.test(first[0]);
     };
     try {
       let at = atStart ? start : end - 1, letter = letterAt(at);

@@ -158,6 +158,12 @@ const ALLOWED: readonly Allowed[] = [
       "the owner's sidebar and History redesign names this History filter Environment (PR #7019)",
   },
   {
+    file: "gui-app/src/components/epics/history-filter-sections.tsx",
+    text: "Environments",
+    closedBy:
+      "the owner approved the History sidebar's section names (History redesign, 2026-12-24)",
+  },
+  {
     file: "gui-app/src/components/settings/environment/configuration-scope-panel.tsx",
     text: "Environment",
     closedBy:

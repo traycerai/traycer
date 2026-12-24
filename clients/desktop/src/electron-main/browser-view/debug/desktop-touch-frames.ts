@@ -4,7 +4,7 @@ import type {
   PointerFrameSession,
   PointerFramesPort,
 } from "./browser-pointer-frames";
-import { EmbedScroll, type NodeUnderFinger } from "./embed-scroll";
+import { EmbedScroll } from "./embed-scroll";
 import { TouchFingers } from "./touch-fingers";
 
 export type DesktopTouchEventType =
@@ -111,15 +111,12 @@ interface ResolvedRecipient {
   readonly recipient: DesktopTouchRecipient;
   readonly hops: readonly TouchFrameHop[];
   readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
-  /** In an embedded page of another process. */
-  readonly under: NodeUnderFinger | null;
 }
 
 const TOP_RECIPIENT: ResolvedRecipient = {
   recipient: { kind: "top" },
   hops: [],
   localMapper: null,
-  under: null,
 };
 
 const MAX_FRAME_DEPTH = 16;
@@ -161,21 +158,6 @@ export class DesktopTouchFrames {
   private released: PromiseWithResolvers<void> | null = null;
   private pinnedHops: readonly TouchFrameHop[] = [];
   private pinnedLocalMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
-  /** Where a lone first finger landed, and its last step that came in. */
-  private lone: {
-    readonly landing: DesktopTouchPoint;
-    readonly last: DesktopTouchPoint;
-    readonly lastSeconds: number;
-  } | null = null;
-  /** How large the window drew one pixel of the page as the finger landed. */
-  private shownScale: number | null = null;
-  /** A step that waits for what its embedded page says to the one ahead of it. */
-  private held: {
-    readonly step: DesktopTouchPoint;
-    readonly ahead: DesktopTouchPoint;
-    readonly aheadWent: PromiseWithResolvers<void>;
-    readonly went: PromiseWithResolvers<void>;
-  } | null = null;
   /** The page's scale at the last step, for one that cannot ask for it. */
   private pinnedPageScale = 1;
   private isPlain = false;
@@ -252,13 +234,9 @@ export class DesktopTouchFrames {
     const wasTouching = this.isTouching();
     this.unanswered.add(sent);
     this.noteTouching(wasTouching);
-    let landing = 0;
     try {
-      const answer = step();
-      landing = this.embedScroll.lastLanding();
-      return await answer;
+      return await step();
     } finally {
-      this.embedScroll.noteAnswered(sessionId, landing);
       this.forgetUnanswered((other) => other === sent);
     }
   }
@@ -300,7 +278,6 @@ export class DesktopTouchFrames {
 
   reset(): void {
     this.contactGeneration += 1;
-    this.lone = null;
     this.pin(null);
     this.forgetUnanswered(() => true);
     this.pinnedHops = [];
@@ -321,8 +298,6 @@ export class DesktopTouchFrames {
    */
   async cancelActiveTouch(): Promise<void> {
     this.contactGeneration += 1;
-    this.lone = null;
-    this.embedScroll.dropWait();
     const recipient = this.pinned;
     const hadContacts = this.active.size > 0;
     this.pin(null);
@@ -383,116 +358,6 @@ export class DesktopTouchFrames {
     return this.embedScroll.hasTakenPair();
   }
 
-  /**
-   * The step an embedded page hears before `input`, on the finger's own line,
-   * so that it can say who has the finger. `input` is held until then, and what
-   * comes after it too. Every step passes here as it comes in.
-   */
-  stepAhead(
-    input: DesktopTouchInput,
-    seconds: number | null,
-    mayAsk: boolean,
-  ): { readonly point: DesktopTouchPoint; readonly seconds: number } | null {
-    const [point] = input.touchPoints;
-    if (this.held !== null && this.held.ahead === point) return null;
-    const { lone } = this;
-    this.lone = this.loneAfter(input, seconds);
-    if (!mayAsk || lone === null || this.lone === null) return null;
-    if (input.type !== "touchMove" || point === undefined || seconds === null)
-      return null;
-    const { shownScale, pinnedLocalMapper: toLocal } = this;
-    if (shownScale === null || toLocal === null || this.active.size !== 1)
-      return null;
-    const { landing, last, lastSeconds } = lone;
-    const from = toLocal(landing);
-    const to = toLocal(point);
-    const goneTo = (at: TouchCoord): number =>
-      Math.hypot(at.x - landing.x, at.y - landing.y) * shownScale;
-    const share = this.embedScroll.shareAhead(
-      to.x - from.x,
-      to.y - from.y,
-      goneTo(point),
-      goneTo(last),
-    );
-    if (share === null) return null;
-    const place = {
-      id: point.id,
-      x: landing.x + (point.x - landing.x) * share,
-      y: landing.y + (point.y - landing.y) * share,
-    };
-    const before = Math.hypot(place.x - last.x, place.y - last.y);
-    const after = Math.hypot(point.x - place.x, point.y - place.y);
-    const part = before + after === 0 ? 1 : before / (before + after);
-    this.held = {
-      step: point,
-      ahead: place,
-      aheadWent: Promise.withResolvers<void>(),
-      went: Promise.withResolvers<void>(),
-    };
-    return {
-      point: place,
-      seconds: lastSeconds + (seconds - lastSeconds) * part,
-    };
-  }
-
-  /** The lone finger once `input` came in. */
-  private loneAfter(
-    { type, touchPoints }: DesktopTouchInput,
-    seconds: number | null,
-  ): DesktopTouchFrames["lone"] {
-    const [point] = touchPoints;
-    if (point === undefined || touchPoints.length !== 1 || seconds === null)
-      return null;
-    const { lone } = this;
-    if (type === "touchStart")
-      return lone === null && this.active.size === 0
-        ? { landing: point, last: point, lastSeconds: seconds }
-        : null;
-    if (type !== "touchMove" || lone === null || point.id !== lone.landing.id)
-      return null;
-    return { ...lone, last: point, lastSeconds: seconds };
-  }
-
-  /** Settles once the held step went. Null when `input` waits for none. */
-  whenHeldWent(input: DesktopTouchInput): Promise<void> | null {
-    const { held } = this;
-    const [point] = input.touchPoints;
-    if (held === null || held.ahead === point || held.step === point)
-      return null;
-    // A cancel leaves the held step no finger to move.
-    if (input.type === "touchCancel") this.embedScroll.dropWait();
-    // Chromium pinches only when the second finger lands before it took the first.
-    if (input.type === "touchStart") this.embedScroll.endWait();
-    return held.went.promise;
-  }
-
-  /** False when the held step has nowhere to go any more. */
-  async whenEmbedAnswered(): Promise<boolean> {
-    await this.held?.aheadWent.promise;
-    return this.embedScroll.whenAnswered();
-  }
-
-  /** `input` went to the page, or never will. */
-  noteWent(input: DesktopTouchInput): void {
-    const { held } = this;
-    const [point] = input.touchPoints;
-    if (held === null) return;
-    if (held.ahead === point) held.aheadWent.resolve();
-    if (held.step !== point) return;
-    held.went.resolve();
-    this.held = null;
-  }
-
-  /** The page the answer would come from is going. */
-  navigationStarted(): void {
-    this.embedScroll.dropWait();
-  }
-
-  /** A first finger goes to a page whose pixels the window draws this large. */
-  noteShownScale(shownScale: number): void {
-    this.shownScale = shownScale;
-  }
-
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,
@@ -544,7 +409,6 @@ export class DesktopTouchFrames {
     let recipient: DesktopTouchRecipient;
     let hops: readonly TouchFrameHop[] = [];
     let localMapper: ((pt: TouchCoord) => TouchCoord) | null = null;
-    let under: NodeUnderFinger | null = null;
 
     if (isFreshFirstFinger) {
       const first = input.touchPoints[0];
@@ -555,7 +419,6 @@ export class DesktopTouchFrames {
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
-        under = resolved.under;
       }
     } else if (this.pinned !== null) {
       recipient = this.pinned;
@@ -570,7 +433,6 @@ export class DesktopTouchFrames {
         recipient = resolved.recipient;
         hops = resolved.hops;
         localMapper = resolved.localMapper;
-        under = resolved.under;
       }
     } else {
       recipient = { kind: "top" };
@@ -619,7 +481,7 @@ export class DesktopTouchFrames {
 
     const sessionId =
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
-    if (previous.size === 0) this.embedScroll.begin(sessionId, under);
+    if (previous.size === 0) this.embedScroll.begin(sessionId);
     const numbers = new Map(previous);
     for (const { id } of input.touchPoints) {
       if (numbers.has(id)) continue;
@@ -719,7 +581,6 @@ export class DesktopTouchFrames {
   ): Promise<ResolvedRecipient> {
     let sessionId: string | undefined;
     let deepest: PointerFrameSession | null = null;
-    let under: NodeUnderFinger | null = null;
     const hops: TouchFrameHop[] = [];
     const stepMappers: Array<(pt: TouchCoord) => TouchCoord> = [];
     let at = point;
@@ -751,7 +612,6 @@ export class DesktopTouchFrames {
       const ownerNodeId = hit?.["backendNodeId"];
       const parentFrameId = stringValue(hit?.["frameId"]);
       if (typeof ownerNodeId !== "number" || parentFrameId === null) break;
-      under = { backendNodeId: ownerNodeId, frameId: parentFrameId };
       let node: Record<string, unknown> | null;
       try {
         node = recordValue(
@@ -794,7 +654,6 @@ export class DesktopTouchFrames {
         }),
       );
       deepest = childSession;
-      under = null;
       sessionId = childSession.sessionId;
       at = local;
       viewport = await this.readViewportMetrics(sessionId);
@@ -807,7 +666,6 @@ export class DesktopTouchFrames {
       recipient: { kind: "oopif", session: deepest },
       hops,
       localMapper: composeStepMappers(stepMappers),
-      under,
     };
   }
 

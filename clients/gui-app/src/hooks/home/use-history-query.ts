@@ -479,7 +479,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         completeness: null,
         chatHostFilterUnsupported: false,
@@ -493,7 +493,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // No page was served, so the host made no statement to report - the
         // same reason the withheld-rows branch below reports `null`.
@@ -522,7 +522,7 @@ export function useHistoryQuery(
       !isQueryDebouncing && !tasksQuery.isPlaceholderData;
     const facets = canUseServerFacets
       ? mapHistoryFacets(firstPage.facets)
-      : EMPTY_FACETS;
+      : EMPTY_HISTORY_FACETS;
     // The union's statement, not the first page's. `items` is assembled from
     // the first page AND every retained "Show more" tail, so reading
     // `tasksQuery.data.completeness` alone presented first-page-complete status
@@ -581,7 +581,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // Withheld rows are not a page the host made a statement about, so
         // there is nothing to report here - and `null` already reads as
@@ -805,17 +805,17 @@ export interface HistoryOwnershipFacet {
   readonly count: number;
 }
 
-const EMPTY_FACETS: HistoryFacets = {
+export const EMPTY_HISTORY_FACETS: HistoryFacets = {
   repos: [],
   workspaces: [],
   chatHosts: null,
   ownershipScopes: [],
 };
 
-function mapHistoryFacets(
+export function mapHistoryFacets(
   facets: NonNullable<ListTasksResponse["facets"]> | undefined,
 ): HistoryFacets {
-  if (facets === undefined) return EMPTY_FACETS;
+  if (facets === undefined) return EMPTY_HISTORY_FACETS;
   return {
     repos: facets.repos.map((facet) => ({
       label: `${facet.repoIdentifier.owner}/${facet.repoIdentifier.repo}`,

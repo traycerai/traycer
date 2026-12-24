@@ -64,11 +64,12 @@ const NEW_KINDS = ["html", "canvas", "file"] as const;
 
 // Comment anchors took a second minor (1.2) on the methods whose request
 // carries one or whose response lists threads, the canvas-point anchor a third
-// (1.3), and the caller's ids a fourth (1.4) on the create alone.
+// (1.3), the caller's ids one more on the create alone (1.4), and the drawn
+// item a point is on the last of each.
 const LATEST_MINOR_ABOVE_KINDS: Readonly<Record<string, number>> = {
-  "epic.createCommentThread": 4,
-  "epic.listCommentThreads": 3,
-  "comments.listThreads": 3,
+  "epic.createCommentThread": 5,
+  "epic.listCommentThreads": 4,
+  "comments.listThreads": 4,
 };
 
 describe("artifact-kind unary minors: registry shape", () => {

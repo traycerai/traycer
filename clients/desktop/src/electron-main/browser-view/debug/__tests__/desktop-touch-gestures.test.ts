@@ -3249,6 +3249,22 @@ describe("DesktopTouchGestures", () => {
         expected: handles(28, 100, 36, 100),
       },
       {
+        name: "run left to right over a flag between Hebrew words",
+        value: "\u05d0 \ud83c\uddee\ud83c\uddf1 \u05d1",
+        rightToLeft: true,
+        selected: [2, 6],
+        drawing: [[7, 6, [2, 3, 4, 5], 1, 0]],
+        expected: handles(36, 100, 44, 100),
+      },
+      {
+        name: "run an emoji with a variation mark as the Hebrew words beside it",
+        value: "\u05d0 \u2764\ufe0f \u05d1",
+        rightToLeft: true,
+        selected: [2, 4],
+        drawing: [[5, 4, [2, 3], 1, 0]],
+        expected: handles(44, 100, 36, 100),
+      },
+      {
         name: "pass over a first unit that shows nothing",
         value: "\u200F\u05d0\u05d1",
         rightToLeft: true,
@@ -3347,6 +3363,62 @@ describe("DesktopTouchGestures", () => {
         const release = await pressSelection(harness, [0, 4], press);
 
         expect(selections(harness).at(-1)).toEqual(handles(36, 100, endX, 120));
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "left to right when its own line holds no letter",
+        value: "\u05d0\n-\n\u05d1",
+        rightToLeft: true,
+        selected: [2, 3],
+        drawing: [[0], [2], [4]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "left to right when its paragraph starts with a flag",
+        value: "\ud83c\uddee\ud83c\uddf1 \u05d0 -",
+        rightToLeft: false,
+        selected: [7, 8],
+        drawing: [[[0, 1, 2, 3], null, 5], [7]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "right to left when its paragraph starts with a Hebrew letter",
+        value: "ab\n\u05d0 -",
+        rightToLeft: false,
+        selected: [5, 6],
+        drawing: [[0, 1], [3], [5]],
+        expected: handles(28, 140, 20, 140),
+      },
+      {
+        name: "left to right when the first letter is more than 10,000 characters on",
+        value: `ab\n${"-".repeat(10_000)}\u05d0`,
+        rightToLeft: false,
+        selected: [3, 4],
+        drawing: [[0, 1], [3]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "right to left when its paragraph starts with a right-to-left mark",
+        value: "ab\n\u200F-",
+        rightToLeft: false,
+        selected: [4, 5],
+        drawing: [[0, 1], [4]],
+        expected: handles(28, 120, 20, 120),
+      },
+    ] as const)(
+      'run a sign alone on its row of a dir="auto" box $name',
+      async ({ value, rightToLeft, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, rightToLeft, selected);
+        box.style.unicodeBidi = "plaintext";
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
         release();
       },
     );
