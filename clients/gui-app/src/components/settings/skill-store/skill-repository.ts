@@ -78,11 +78,12 @@ export function repositoryRead({ failure }: SkillRepository): RepositoryRead {
   }
 }
 
-/** Whether Traycer may raise pull requests in the repository: only in one that is followed, and that it can see and write to. */
+/** Whether Traycer may raise pull requests in the repository: only in one that is followed, that it can see and write to, and whose branch is still there. */
 export function takesPullRequests(repository: SkillRepository): boolean {
   return (
     repository.follow !== null &&
     repository.mayPropose &&
-    repositoryRead(repository) !== "no_access"
+    repositoryRead(repository) !== "no_access" &&
+    repository.failure?.kind !== "ref_not_found"
   );
 }

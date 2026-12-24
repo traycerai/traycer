@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
   useLaterTraycerSkillsChange,
-  useSkillSettingsChanging,
   useSkillsSwitch,
 } from "@/hooks/skill-store/use-skill-settings-mutations";
 import {
@@ -53,12 +52,12 @@ export function SkillsSettingsTab(
         void repositories.refetch();
       }}
     >
-      {list === null || repositories.data === undefined ? null : (
+      {list === null || repositories.isPending ? null : (
         <SkillsSettings
           {...actions}
           environmentId={environment.environmentId}
           list={list}
-          repositories={repositories.data}
+          repositories={repositories.data ?? null}
         />
       )}
     </SkillListRead>
@@ -76,7 +75,8 @@ function SkillsSettings(
   props: SkillsSettingsActions & {
     readonly environmentId: string;
     readonly list: SkillList;
-    readonly repositories: readonly SkillRepository[];
+    /** Null while they cannot be read: what depends on them is not shown, and the rest stays. */
+    readonly repositories: readonly SkillRepository[] | null;
   },
 ): ReactNode {
   const { environmentId, list, repositories } = props;
@@ -106,11 +106,13 @@ function SkillsSettings(
         inert={!skillsOn}
         className={cn("flex flex-col", gap, !skillsOn && "opacity-60")}
       >
-        <NewSkillsSettings
-          environmentId={environmentId}
-          list={list}
-          repositories={repositories}
-        />
+        {repositories === null ? null : (
+          <NewSkillsSettings
+            environmentId={environmentId}
+            list={list}
+            repositories={repositories}
+          />
+        )}
         <SettingsGroup
           group={SKILLS.definitions.traycerSkills}
           showTitle
@@ -132,7 +134,7 @@ function SkillsSettings(
             }
           />
         </SettingsGroup>
-        {repositories.length === 0 ? null : (
+        {repositories === null || repositories.length === 0 ? null : (
           <SkillRepositoriesSettings
             environmentId={environmentId}
             list={list}
@@ -141,6 +143,9 @@ function SkillsSettings(
           />
         )}
       </div>
+      {/* The Settings window brings Tab back round from its last control, and
+          counts the locked ones, which never have the keyboard. */}
+      {skillsOn ? null : <span tabIndex={0} />}
     </div>
   );
 }
@@ -151,7 +156,6 @@ function SkillsSwitch(props: {
   readonly on: boolean;
 }): ReactNode {
   const turn = useSkillsSwitch(props.environmentId);
-  const changing = useSkillSettingsChanging(props.environmentId);
   const describedById = useSettingsRowDescriptionId();
   return (
     <span className="inline-flex items-center gap-2">
@@ -161,7 +165,7 @@ function SkillsSwitch(props: {
           aria-label={SKILLS.definitions.skillsOn.label}
           aria-describedby={describedById}
           checked={props.on}
-          disabled={!props.reviewer || changing}
+          disabled={!props.reviewer}
           onCheckedChange={(on) => turn.mutate(on)}
         />
       </AdminOnly>
@@ -202,7 +206,6 @@ function LaterTraycerSkills(props: {
   readonly on: boolean;
 }): ReactNode {
   const change = useLaterTraycerSkillsChange(props.environmentId);
-  const changing = useSkillSettingsChanging(props.environmentId);
   return (
     <span className="inline-flex items-center gap-2">
       {change.isPending ? <MutedAgentSpinner /> : null}
@@ -211,7 +214,7 @@ function LaterTraycerSkills(props: {
           value={props.on ? "on" : "off"}
           options={LATER_TRAYCER_SKILLS}
           ariaLabel={SKILLS.definitions.laterTraycerSkills.label}
-          disabled={!props.reviewer || changing}
+          disabled={!props.reviewer}
           onChange={(value) => change.mutate(value === "on")}
         />
       </AdminOnly>

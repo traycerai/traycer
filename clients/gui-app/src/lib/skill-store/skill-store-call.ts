@@ -272,12 +272,12 @@ export async function writeSkillsSeen(
 }
 
 /**
- * A change of an environment's setting for new skills. The store asks for the
- * mode each time; the rest, left undefined, stays as it is. A null `createdIn`
- * makes new skills in Traycer.
+ * A change of an environment's settings for new skills: only what the person
+ * changed, so that it never undoes what somebody else set meanwhile. What is
+ * undefined stays as it is. A null `createdIn` makes new skills in Traycer.
  */
 export interface NewSkillsChange {
-  readonly mode: NewSkillsMode;
+  readonly mode: NewSkillsMode | undefined;
   readonly createdIn: NewSkillsIn | null | undefined;
   readonly followedSkillsPropose: boolean | undefined;
 }
