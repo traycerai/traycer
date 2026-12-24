@@ -127,8 +127,9 @@ export interface ListRow {
     readonly at: number;
   } | null;
   /**
-   * Set when this skill wins for no agent it reaches, with the listed skill
-   * used instead, null when that one is not listed.
+   * Set when this skill wins for no agent it reaches, or not for the bot the
+   * list was opened for (`markedForBot`), with the listed skill used instead,
+   * null when that one is not listed.
    */
   readonly notInUse: { readonly usedInstead: ListedSkill | null } | null;
   readonly opens: OpenOverList;
