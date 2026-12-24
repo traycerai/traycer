@@ -3,6 +3,7 @@ import {
   useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import {
+  useIsRunningSetupSandbox,
   useRunningSetupSandboxes,
   useSetupSandboxHere,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
@@ -31,8 +32,8 @@ export interface SandboxSetupSaveFacts {
   readonly usual: SandboxSetupBuildRun | null;
   /** How many sandboxes it reaches; `null` when that is not known. */
   readonly running: number | null;
-  /** Whether this chat runs on the one the proposal was written on. */
-  readonly here: boolean;
+  /** Words for the one the proposal was written on, while it is running. */
+  readonly writtenOn: string | null;
   readonly changes: SandboxSetupRunningChanges;
   readonly packages: boolean;
 }
@@ -65,8 +66,11 @@ export function useSandboxSetupSaveFacts(input: {
   /** The version running sandboxes have now, if any. */
   readonly inUseId: string | null;
   readonly saves: boolean;
+  /** Who sent it to the viewer; `null` for a proposal nobody sent them. */
+  readonly receivedFrom: string | null;
 }): SandboxSetupSaveFacts | null {
-  const { environmentId, os, proposed, inUseId } = input;
+  const { environmentId, os, proposed, inUseId, receivedFrom } = input;
+  const sourceHostId = proposed?.sourceHostId ?? null;
   const builds = useSandboxSetupBuilds(environmentId, proposed !== null);
   const changes = useSandboxSetupRunningChanges({
     environmentId,
@@ -75,12 +79,20 @@ export function useSandboxSetupSaveFacts(input: {
   });
   const running = useRunningSetupSandboxes({ environmentId, os }) ?? null;
   const here = useSetupSandboxHere({ environmentId, os });
+  const theirs = useIsRunningSetupSandbox(
+    { environmentId, os },
+    receivedFrom === null ? null : sourceHostId,
+  );
   if (proposed === null) return null;
+  let writtenOn: string | null = null;
+  if (theirs) writtenOn = `${receivedFrom}'s`;
+  else if (receivedFrom === null && here !== null && here === sourceHostId)
+    writtenOn = "this one";
   return {
     saves: input.saves,
     usual: sandboxSetupUsualBuild(builds.data ?? [], os),
     running,
-    here: here !== null && here === proposed.sourceHostId,
+    writtenOn,
     changes,
     packages: sandboxSetupHasPackages(proposed.content.card),
   };

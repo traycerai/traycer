@@ -478,7 +478,11 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         editing={editing}
         onEdit={() => actions.setEditingNote(data.path)}
         onCommit={(text) => {
-          if (text !== null) actions.setNoteText(data.path, text);
+          // A text label is its text and nothing else: left empty it would
+          // stay on the canvas as a placeholder nobody wrote.
+          if (type === "title" && (text ?? note.text ?? "").trim() === "")
+            actions.removeNote(data.path);
+          else if (text !== null) actions.setNoteText(data.path, text);
           actions.setEditingNote(null);
         }}
         onGrow={(height) => {

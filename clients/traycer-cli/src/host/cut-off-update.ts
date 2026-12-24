@@ -41,22 +41,35 @@ export async function restoreInstallOfCutOffUpdate(
         environment,
         verifyMutationCapability,
       );
-      if (restore.kind !== "restored") {
-        logger.warn(
-          "Host start found no usable install: the machine went down while an update was replacing it",
-          { environment, targetVersion: record.targetVersion },
-        );
-        return;
+      const { targetVersion } = record;
+      switch (restore.kind) {
+        case "restored":
+          logger.info(
+            "Host start put the previous install back: the machine went down while an update was replacing it",
+            {
+              environment,
+              version: restore.version,
+              replacedVersion: restore.replacedVersion,
+              targetVersion,
+            },
+          );
+          return;
+        case "unread":
+          logger.warn(
+            "Host start moved no install: the machine went down while an update was replacing it, and a file in it could not be read",
+            { environment, targetVersion },
+          );
+          return;
+        case "no-aside":
+        case "none-usable":
+          logger.warn(
+            "Host start found no usable install: the machine went down while an update was replacing it",
+            { environment, targetVersion },
+          );
+          return;
+        case "intact":
+          return;
       }
-      logger.info(
-        "Host start put the previous install back: the machine went down while an update was replacing it",
-        {
-          environment,
-          version: restore.version,
-          replacedVersion: restore.replacedVersion,
-          targetVersion: record.targetVersion,
-        },
-      );
     },
   );
 }
