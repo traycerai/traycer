@@ -458,7 +458,10 @@ async function renamePhoneHistoryRow(title: string, nextTitle: string) {
   fireTouchPointer(card, "pointerDown", 300);
   fireTouchPointer(card, "pointerMove", 220);
   fireTouchPointer(card, "pointerUp", 220);
-  fireEvent.click(within(row).getByRole("button", { name: `Rename ${title}` }));
+  fireEvent.click(
+    within(row).getByRole("button", { name: `More actions for ${title}` }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
   const input = await within(row).findByRole("textbox", {
     name: `Rename ${title}`,
   });
