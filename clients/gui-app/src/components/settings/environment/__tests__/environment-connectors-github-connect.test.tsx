@@ -24,6 +24,7 @@ import {
   carriesGithubCapability,
   mountGithubReturns,
   renderPage,
+  renderVisit,
   githubItem,
   spinningButtons,
 } from "./environment-connectors-github-test-support";
@@ -629,6 +630,54 @@ describe("an account line's Reconnect", () => {
     expect(wire.starts()).toEqual([]);
     expect(runtime.opened).toEqual([]);
   });
+
+  // The Connect view's lines carry no buttons, but they change too.
+  it.each([
+    { view: "the Connectors page", renderView: renderPage, offered: 1 },
+    {
+      view: "the Connect view opened from elsewhere",
+      renderView: renderVisit,
+      offered: 0,
+    },
+  ])(
+    "shows a suspension lifted on GitHub once the person returns to $view",
+    async ({ renderView, offered }) => {
+      const suspended = githubAccount(1, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      });
+      const { harness } = await mountGithubReturns(
+        newWorld([suspended]),
+        "editor",
+        {},
+      );
+      renderView(harness);
+      // Looked up each time: a read may draw a spinner in the row's place.
+      const line = (): HTMLElement => {
+        const item = screen.getByText("octo-1", { exact: true }).closest("li");
+        if (item === null) throw new Error("octo-1 is not on its own line.");
+        return item;
+      };
+      const reconnects = (): HTMLElement[] =>
+        within(line()).queryAllByRole("button", { name: "Reconnect" });
+      await screen.findByText("octo-1", { exact: true });
+      await settled(harness);
+      expect(reconnects()).toHaveLength(offered);
+      expect(within(line()).queryByText("Connected")).toBeNull();
+
+      answerWithAccounts(harness, [githubAccount(1, {})], false);
+      fireEvent.focus(window);
+
+      await waitFor(() => {
+        expect(within(line()).getByText("Connected")).toBeTruthy();
+        expect(reconnects()).toEqual([]);
+      });
+
+      await settled(harness);
+      fireEvent.focus(window);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    },
+  );
 
   it("shows no spinner on a line whose account turns out suspended while its press is unanswered", async () => {
     const world = newWorld([offAccount(1)]);
