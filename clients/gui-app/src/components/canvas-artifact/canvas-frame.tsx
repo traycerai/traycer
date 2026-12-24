@@ -144,6 +144,15 @@ function sameBoardSourceIdentity(
   );
 }
 
+/** Scrolls a page that waits to where the page on screen is. */
+async function scrollAlike(
+  onScreen: SandboxBridgeHost | null,
+  waiting: SandboxBridgeHost,
+): Promise<void> {
+  const position = (await onScreen?.scrollPosition()) ?? null;
+  if (position !== null) await waiting.scrollTo(position);
+}
+
 function boardSourceEquivalent(
   previous: SandboxSource,
   next: SandboxSource,
@@ -224,6 +233,7 @@ export function CanvasBoardFrame({
   // holds the pre-adoption bytes.
   const adoptedDocument = useRef(false);
   const [remountEpoch, setRemountEpoch] = useState(0);
+  const presentedEpoch = useRef(remountEpoch);
   // A board has no page port, so a page whose bytes did not arrive reaches it
   // as a crash. The frame is then blank and stays so until it is remounted.
   const [crashed, setCrashed] = useState(false);
@@ -296,6 +306,7 @@ export function CanvasBoardFrame({
       // at the bare entry URL, so a held navigation must be applied again
       // unless the document was given it while it waited off screen.
       if (bridge !== null) {
+        presentedEpoch.current = remountEpoch;
         const waited = waitingNavigation.current;
         adoptedDocument.current = false;
         appliedNavigation.current =
@@ -315,7 +326,7 @@ export function CanvasBoardFrame({
       events?.onServedSource?.(path, sha256);
       events?.onBridge(path, bridge);
     },
-    [events, path, onError],
+    [events, path, onError, remountEpoch],
   );
   const onStatus = useCallback(
     (status: SandboxStatus) => {
@@ -397,9 +408,14 @@ export function CanvasBoardFrame({
         // the cleared entry too, and starts it over.
         return false;
       }
-      return (await Promise.all(answers)).every(Boolean);
+      if (!(await Promise.all(answers)).every(Boolean)) return false;
+      // An edited board stays where it was scrolled to. One started over, as
+      // when play stops, begins at its top.
+      if (remountEpoch === presentedEpoch.current)
+        await scrollAlike(bridgeRef.current, bridge);
+      return true;
     },
-    [mode, covered, navigation, events, path, source],
+    [mode, covered, navigation, events, path, source, remountEpoch],
   );
   const sourceEquivalent = useCallback(
     (

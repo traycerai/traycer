@@ -854,7 +854,17 @@ export function useEpicUpdateChatRunSettings(): UseMutationResult<
   HostRpcError,
   UpdateChatRunSettingsRequestV13
 > {
-  const client = useTabHostClient();
+  return useEpicUpdateChatRunSettingsForClient(useTabHostClient());
+}
+
+/** The same write where no tab names the host. */
+export function useEpicUpdateChatRunSettingsForClient(
+  client: HostClient<HostRpcRegistry> | null,
+): UseMutationResult<
+  UpdateChatRunSettingsResponse,
+  HostRpcError,
+  UpdateChatRunSettingsRequestV13
+> {
   const queryClient = useQueryClient();
   return useHostMutation<
     HostRpcRegistry,

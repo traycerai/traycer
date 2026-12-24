@@ -9136,9 +9136,8 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Continue a removed team sandbox's chat on this sandbox host. Off-floor: a
-  // personal host, or one that predates it, does not advertise it, and the
-  // client offers Clone instead.
+  // Move a chat to this host from any host of its environment. Off-floor: the
+  // client does not offer a host that predates it as a destination.
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {

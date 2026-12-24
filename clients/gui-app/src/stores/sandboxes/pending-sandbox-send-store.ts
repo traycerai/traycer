@@ -476,6 +476,25 @@ export function rehydratePendingSandboxSend(id: string): void {
   void usePendingSandboxSendStore.persist.rehydrate();
 }
 
+/** Whether a message for this chat waits for its sandbox. */
+export function holdsMessageForChat(
+  sends: Readonly<Record<string, PendingSandboxSend>>,
+  chat: {
+    readonly userId: string | null;
+    readonly epicId: string;
+    readonly chatId: string;
+  },
+): boolean {
+  return Object.values(sends).some(
+    (send) =>
+      send.epicId === chat.epicId &&
+      send.userId === chat.userId &&
+      send.request.kind === "message" &&
+      send.request.chatId === chat.chatId &&
+      send.delivery === null,
+  );
+}
+
 /** This window's copy of a pending send, or `null` when it holds none. */
 export function readPendingSandboxSend(id: string): PendingSandboxSend | null {
   const { sends } = usePendingSandboxSendStore.getState();

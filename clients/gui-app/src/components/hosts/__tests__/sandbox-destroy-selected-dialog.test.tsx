@@ -118,9 +118,9 @@ async function open(targets: readonly SandboxSummary[]) {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const onOpenChange = vi.fn<(open: boolean) => void>();
-  const tree = (role: "editor" | "viewer") => (
+  const tree = () => (
     <QueryClientProvider client={client}>
-      <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
         <ListRead />
         <SandboxDestroySelectedDialog
           targets={targets}
@@ -129,7 +129,7 @@ async function open(targets: readonly SandboxSummary[]) {
       </ConfigurationSourceContext.Provider>
     </QueryClientProvider>
   );
-  const view = render(tree("editor"));
+  const view = render(tree());
   await waitFor(() =>
     expect(screen.getByTestId("list-read").textContent).not.toBe(""),
   );
@@ -148,10 +148,8 @@ async function open(targets: readonly SandboxSummary[]) {
     /** A host's next report, drawn. */
     reported: (hostId: string, report: SandboxSessionReport): void => {
       state.reports.set(hostId, report);
-      view.rerender(tree("editor"));
+      view.rerender(tree());
     },
-    demote: (): void => view.rerender(tree("viewer")),
-    promote: (): void => view.rerender(tree("editor")),
   };
 }
 
@@ -762,32 +760,21 @@ describe("Destroy the ticked sandboxes", () => {
     expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
   });
 
-  it("keeps a failed batch open on demotion, and lets only an editor retry it", async () => {
+  it("lets a team viewer send the batch and retry it once it failed", async () => {
     const dialog = await open([row("rested", { state: "suspended" })]);
     binding().auth.destroySandbox.mockResolvedValueOnce(
       refusal(503, "provider_unavailable"),
     );
+    expect(confirm().disabled).toBe(false);
     fireEvent.click(confirm());
     await screen.findByRole("button", { name: "Retry" });
 
-    dialog.demote();
-
-    expect(confirm().disabled).toBe(true);
     expect(dialog.onOpenChange).not.toHaveBeenCalled();
-    dialog.promote();
     expect(confirm().disabled).toBe(false);
-  });
-
-  it("closes, sending nothing, when the viewer loses the right to edit first", async () => {
-    const dialog = await open([row("rested", { state: "suspended" })]);
-    expect(confirm().disabled).toBe(false);
-
-    dialog.demote();
-
-    expect(dialog.onOpenChange).toHaveBeenCalledWith(false);
-    expect(confirm().disabled).toBe(true);
     fireEvent.click(confirm());
-    expect(binding().auth.destroySandbox).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(binding().auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
   });
 
   describe.each(["first press", "Retry"] as const)("on the %s", (attempt) => {

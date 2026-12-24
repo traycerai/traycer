@@ -1,4 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
+import { openMovedChatTab } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   afterEach,
   beforeEach,
@@ -268,8 +270,14 @@ it.each([
   [
     "destroyed sandbox, snapshot owner",
     false,
-    { tag: undefined, expected: OWNER },
+    { tag: undefined, expected: COLLABORATOR },
     "traycer",
+  ],
+  [
+    "destroyed sandbox, owned by viewer",
+    false,
+    { tag: undefined, expected: OWNER },
+    null,
   ],
   [
     "destroyed sandbox, explicit owner",
@@ -306,8 +314,7 @@ it.each([
     };
     cloneOffer.real = true;
     hostState.sessionSettings = null;
-    const snapshotOwner =
-      offline && owner.expected !== OWNER ? COLLABORATOR : OWNER;
+    const snapshotOwner = owner.expected === OWNER ? OWNER : COLLABORATOR;
     hostState.sessionOwnerUserId = snapshotOwner;
     if (snapshotOwner !== OWNER) chatHarness.install("viewer", []);
     liveSandbox.state = offline
@@ -339,6 +346,15 @@ it.each([
       },
       Date.now(),
     );
+    openMovedChatTab({
+      tabId: "tab-queue-edit-steer",
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: CHAT_ARTIFACT.hostId,
+    });
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState("tab-queue-edit-steer");
+    });
     const { rerender } = renderChatTileForOwner(owner.tag);
     const registry = __getChatSessionRegistryForTests();
     await waitFor(() => {
@@ -376,24 +392,21 @@ it.each([
       liveSandbox.offline = true;
       rerender();
     }
-    if (offline) {
-      const banner = within(
-        await screen.findByTestId(`chat-dead-tile-${CHAT_ARTIFACT.id}`),
-      );
-      if (snapshotOwner === OWNER) {
-        fireEvent.click(banner.getByRole("button", { name: "Change host" }));
-        expect(
-          await screen.findByRole("dialog", { name: "Change host" }),
-        ).toBeTruthy();
-        expect(target.requests).toEqual([]);
-        return;
-      }
-      fireEvent.click(banner.getByRole("button", { name: "Clone" }));
-    } else {
+    const actions = offline
+      ? within(await screen.findByTestId(`chat-dead-tile-${CHAT_ARTIFACT.id}`))
+      : screen;
+    // Its owner changes the chat's host; anybody else clones it.
+    if (snapshotOwner === OWNER) {
       fireEvent.click(
-        await screen.findByRole("button", { name: "Continue on another host" }),
+        await actions.findByRole("button", { name: "Change host" }),
       );
+      expect(
+        await screen.findByRole("dialog", { name: "Change host" }),
+      ).toBeTruthy();
+      expect(target.requests).toEqual([]);
+      return;
     }
+    fireEvent.click(await actions.findByRole("button", { name: "Clone" }));
     await target.retried;
 
     expect(target.requests[0].forkSource?.sourceOwnerUserId).toBe(

@@ -393,7 +393,7 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
     ).toBeNull();
   });
 
-  it("gives a viewer no tick box, no Select all and no bar, over rows an editor had ticked", async () => {
+  it("keeps a team viewer's tick boxes, Select all and bar over rows ticked before the role changed", async () => {
     const view = await mount([row("one", {})]);
     tick("one");
     expect(bar()).not.toBeNull();
@@ -401,8 +401,9 @@ describe("ticking rows of Settings › Sandboxes for a batch Destroy", () => {
     view.rerender(panel("viewer"));
 
     expect(names()).toEqual(["one"]);
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(bar()).toBeNull();
+    expect(tickedNames()).toEqual(["one"]);
+    expect(selectAll()).toBeTruthy();
+    expect(bar()).not.toBeNull();
   });
 
   it("lets the person tick and destroy their own sandboxes while the window is on a team's computer", async () => {
