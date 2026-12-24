@@ -19,15 +19,21 @@ export interface SkillAgentReviewLauncher {
 }
 
 /**
- * A host the person owns and may start work on. A sandbox whose owner is not
- * known may be a team's, so it is not taken as the person's own.
+ * A host the person owns and may start work on. A row can come without its
+ * owner. A sandbox is then not taken as the person's own, and a computer only
+ * when it is of the personal kind: a team's is a `machine`.
  */
 function isOwnHost(entry: HostScopeOption): boolean {
-  const group = hostOptionPickerGroup(entry, false);
-  return (
-    group === "personal" ||
-    (group === "sandbox" && entry.sandbox?.ownerKind === "user")
-  );
+  switch (hostOptionPickerGroup(entry, false)) {
+    case "personal":
+      return entry.kind === "personal";
+    case "sandbox":
+    case "agent-sandbox":
+      return entry.sandbox?.ownerKind === "user";
+    case "team-computer":
+    case "hidden":
+      return false;
+  }
 }
 
 /**
@@ -35,8 +41,8 @@ function isOwnHost(entry: HostScopeOption): boolean {
  * agent" and "Merge with an agent".
  *
  * Selects the person's active online host, else their first online computer,
- * else their first awake sandbox — never a team's host — and opens a new
- * unsent chat with no folder attached.
+ * else an awake sandbox they created, else one an agent created — never a
+ * team's host — and opens a new unsent chat with no folder attached.
  */
 export function useSkillAgentReview(): SkillAgentReviewLauncher {
   const scope = usePersonalHostScope();
@@ -54,6 +60,9 @@ export function useSkillAgentReview(): SkillAgentReviewLauncher {
   const host =
     reachable.find((entry) => entry.isActive) ??
     reachable.find((entry) => entry.sandbox === null) ??
+    reachable.find(
+      (entry) => hostOptionPickerGroup(entry, false) === "sandbox",
+    ) ??
     reachable.at(0);
   const startDraft = useStartHostLandingDraft(host?.hostId ?? null, true, {
     restoreWorkspace: false,

@@ -31,6 +31,7 @@ import type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 import type {
   HostConnectivity,
   HostListItem,
+  HostOwnerPrincipal,
   HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
@@ -4671,9 +4672,45 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     identity.dispose();
   });
 
-  it.each(["personal", "sandbox"] as const)(
-    "reports a changed key of the person's own %s host on the joined sign-in read without publishing it to the fleet",
-    async (kind) => {
+  it.each<{
+    readonly name: string;
+    readonly kind: HostListItem["kind"];
+    readonly owner: HostOwnerPrincipal | null;
+    readonly canVerify: boolean;
+  }>([
+    {
+      name: "the person's own personal host",
+      kind: "personal",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "the person's own sandbox host",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "a team's sandbox",
+      kind: "sandbox",
+      owner: { kind: "team", id: "team-1", name: "Platform" },
+      canVerify: false,
+    },
+    {
+      name: "another person's sandbox",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-b" },
+      canVerify: false,
+    },
+    {
+      name: "a sandbox with no owner",
+      kind: "sandbox",
+      owner: null,
+      canVerify: false,
+    },
+  ])(
+    "reports a changed key of $name on the joined sign-in read without publishing it to the fleet",
+    async ({ kind, owner, canVerify }) => {
       const authSession = new DesktopAuthSession();
       authSession.set(signedInSnapshot("user-a", "token-1"));
       const identity = new DesktopAuthorityIdentitySource(authSession);
@@ -4706,7 +4743,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
           ...buildHostListItem("replaced"),
           kind,
           publicKey: staticKeyHex("new"),
-          owner: { kind: "user" as const, id: "user-a" },
+          ...(owner === null ? {} : { owner }),
         };
         registry.calls[0]?.resolve({
           kind: "ok",
@@ -4723,7 +4760,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
                   hostId: "replaced",
                   displayName: null,
                   staging: false,
-                  canVerify: true,
+                  canVerify,
                 },
               ],
             },

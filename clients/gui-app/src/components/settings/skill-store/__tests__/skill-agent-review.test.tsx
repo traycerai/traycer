@@ -114,11 +114,19 @@ function rememberFolderOn(hostId: string): void {
   ]);
 }
 
-/** The person's own awake sandbox, as the host list builds it. */
-function ownSandboxOption(isActive: boolean): HostScopeOption {
+/**
+ * The person's own awake sandbox, as the host list builds it. `burst` marks
+ * one an agent created.
+ */
+function ownSandboxOption(options: {
+  readonly hostId: string;
+  readonly burst: boolean;
+  readonly isActive: boolean;
+}): HostScopeOption {
+  const { hostId, burst, isActive } = options;
   return hostScopeOptionFixture({
-    hostId: "own-sandbox",
-    name: "Own sandbox",
+    hostId,
+    name: hostId,
     kind: "sandbox",
     isActive,
     connectable: true,
@@ -126,11 +134,35 @@ function ownSandboxOption(isActive: boolean): HostScopeOption {
       state: "awake",
       registryState: "awake",
       frozen: false,
-      summary: sandboxSummaryFixture({ hostId: "own-sandbox", burst: false }),
+      summary: sandboxSummaryFixture({ hostId, burst }),
       ownerKind: "user",
       teamOwned: false,
     },
   });
+}
+
+/** Which of the person's own sandboxes a fleet lists, in list order. */
+type OwnSandboxes = "none" | "idle" | "active" | "agent" | "agent-then-idle";
+
+function ownSandboxOptions(ownSandbox: OwnSandboxes): HostScopeOption[] {
+  const created = { hostId: "own-sandbox", burst: false };
+  const agentCreated = ownSandboxOption({
+    hostId: "agent-sandbox",
+    burst: true,
+    isActive: false,
+  });
+  switch (ownSandbox) {
+    case "none":
+      return [];
+    case "idle":
+      return [ownSandboxOption({ ...created, isActive: false })];
+    case "active":
+      return [ownSandboxOption({ ...created, isActive: true })];
+    case "agent":
+      return [agentCreated];
+    case "agent-then-idle":
+      return [agentCreated, ownSandboxOption({ ...created, isActive: false })];
+  }
 }
 
 /** A team's awake sandbox, its registry row naming the team, and active. */
@@ -159,12 +191,11 @@ function teamSandboxOption(): HostScopeOption {
 function seedMixedFleet(options: {
   readonly activePersonalOnline: boolean;
   readonly backupPersonalOnline: boolean;
-  readonly ownSandbox: "none" | "idle" | "active";
+  readonly ownSandbox: OwnSandboxes;
 }): void {
+  const sandboxes = ownSandboxOptions(options.ownSandbox);
   const hosts: HostScopeOption[] = [
-    ...(options.ownSandbox === "none"
-      ? []
-      : [ownSandboxOption(options.ownSandbox === "active")]),
+    ...sandboxes,
     teamSandboxOption(),
     {
       ...teamComputerOptionFixture("team-machine", false),
@@ -191,7 +222,7 @@ function seedMixedFleet(options: {
     "team-machine",
     ...(options.backupPersonalOnline ? ["personal-backup"] : []),
     ...(options.activePersonalOnline ? ["personal-active"] : []),
-    ...(options.ownSandbox === "none" ? [] : ["own-sandbox"]),
+    ...sandboxes.map((sandbox) => sandbox.hostId),
   ];
   mountTestSelectionAuthority({
     hosts: [
@@ -219,16 +250,12 @@ function seedMixedFleet(options: {
         teamOwned: false,
         route: "direct",
       },
-      ...(options.ownSandbox === "none"
-        ? []
-        : [
-            {
-              hostId: "own-sandbox",
-              kind: "remote" as const,
-              teamOwned: false,
-              route: "relay" as const,
-            },
-          ]),
+      ...sandboxes.map((sandbox) => ({
+        hostId: sandbox.hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
     ],
     localHostId: options.activePersonalOnline ? "personal-active" : null,
     readyComputers,
@@ -469,6 +496,24 @@ describe("Review with an agent and Merge with an agent", () => {
       backupPersonalOnline: false,
       hostId: "own-sandbox",
     },
+    {
+      preferred: "an agent-created own sandbox when it is all that is online",
+      ownSandbox: "agent" as const,
+      backupPersonalOnline: false,
+      hostId: "agent-sandbox",
+    },
+    {
+      preferred: "a sandbox the person created over an agent-created one",
+      ownSandbox: "agent-then-idle" as const,
+      backupPersonalOnline: false,
+      hostId: "own-sandbox",
+    },
+    {
+      preferred: "a computer over an agent-created own sandbox",
+      ownSandbox: "agent" as const,
+      backupPersonalOnline: true,
+      hostId: "personal-backup",
+    },
   ])(
     "picks $preferred",
     async ({ ownSandbox, backupPersonalOnline, hostId }) => {
@@ -477,7 +522,7 @@ describe("Review with an agent and Merge with an agent", () => {
         backupPersonalOnline,
         ownSandbox,
       });
-      rememberFolderOn("own-sandbox");
+      rememberFolderOn(hostId);
       mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
       const user = userEvent.setup();
       const strip = await openNeedsApproval();
@@ -865,7 +910,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expect(routerNavigation.navigate).not.toHaveBeenCalled();
   });
 
-  it("never picks a sandbox whose owner is not known", async () => {
+  function seedUnknownOwnerSandbox(): void {
     seedMixedFleet({
       activePersonalOnline: false,
       backupPersonalOnline: false,
@@ -877,6 +922,64 @@ describe("Review with an agent and Merge with an agent", () => {
         ? [{ ...host, sandbox: { ...host.sandbox, ownerKind: "unknown" } }]
         : [],
     );
+  }
+
+  /** Listed alone and ready, with no row or directory entry naming an owner. */
+  function seedUnownedTeamComputer(): void {
+    const computer = teamComputerOptionFixture("unowned-computer", false);
+    if (computer.item === null) throw new Error("expected a registry row");
+    personalHost.hosts = [
+      {
+        ...computer,
+        isActive: true,
+        item: { ...computer.item, owner: undefined },
+      },
+    ];
+    mountLoneHost("unowned-computer");
+  }
+
+  /** Active, connectable and ready, so only its owner can rule it out. */
+  function seedAgentSandbox(ownerKind: "team" | "unknown"): void {
+    const option = ownSandboxOption({
+      hostId: "agent-sandbox",
+      burst: true,
+      isActive: true,
+    });
+    if (option.sandbox === null) throw new Error("expected a sandbox row");
+    personalHost.hosts = [
+      { ...option, sandbox: { ...option.sandbox, ownerKind } },
+    ];
+    mountLoneHost("agent-sandbox");
+  }
+
+  function mountLoneHost(hostId: string): void {
+    mountTestSelectionAuthority({
+      hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+      localHostId: null,
+      readyComputers: [hostId],
+      pool: "disabled",
+    });
+  }
+
+  it.each([
+    {
+      name: "a sandbox whose owner is not known",
+      seed: seedUnknownOwnerSandbox,
+    },
+    {
+      name: "a team's computer whose row has no owner",
+      seed: seedUnownedTeamComputer,
+    },
+    {
+      name: "a team's agent-created sandbox",
+      seed: () => seedAgentSandbox("team"),
+    },
+    {
+      name: "an agent-created sandbox whose owner is not known",
+      seed: () => seedAgentSandbox("unknown"),
+    },
+  ])("never picks $name", async ({ seed }) => {
+    seed();
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
