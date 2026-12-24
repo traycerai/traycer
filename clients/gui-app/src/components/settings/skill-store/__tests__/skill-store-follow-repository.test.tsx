@@ -313,15 +313,79 @@ describe("Follow or Import", () => {
     expect(addButton(dialog, 65).hasAttribute("disabled")).toBe(false);
   });
 
-  it("offers nothing to add when every skill found is here already", async () => {
+  it("says every skill found is here already, how to follow it all the same, and offers nothing to add", async () => {
     const shell = shellFinding([scanned("notes", { alreadyHere: true })], true);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await findAcmeSkills(user);
 
+    expect(
+      within(dialog).getByText(
+        "All its skills are here already. Remove them first to follow it.",
+      ),
+    ).toBeTruthy();
     expect(addButton(dialog, 0).hasAttribute("disabled")).toBe(true);
+
+    await user.click(choice(dialog, "Import"));
+    expect(
+      within(dialog).getByText("All its skills are here already."),
+    ).toBeTruthy();
   });
+
+  it.each<{
+    readonly when: string;
+    readonly skills: readonly ScannedRepositorySkill[];
+    readonly truncated: boolean;
+    readonly repositories: RepositoryRow[];
+    /** What shows that the dialog has drawn this case. */
+    readonly shown: string | RegExp;
+  }>([
+    {
+      when: "it is followed already",
+      skills: [scanned("notes", { alreadyHere: true })],
+      truncated: false,
+      repositories: [{ follow: {}, skills: [] }],
+      shown: FOLLOWED_ALREADY,
+    },
+    {
+      when: "one skill can still come",
+      skills: [scanned("notes", { alreadyHere: true }), scanned("deploy", {})],
+      truncated: false,
+      repositories: [],
+      shown: "deploy",
+    },
+    {
+      when: "the search was cut short",
+      skills: [scanned("notes", { alreadyHere: true })],
+      truncated: true,
+      repositories: [],
+      shown: /^Showing the first 500 folders\./,
+    },
+  ])(
+    "does not say every skill is here already when $when",
+    async ({ skills, truncated, repositories, shown }) => {
+      const shell = new SkillStoreShell();
+      shell.repositories = repositories;
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source: BRANCH_SCAN_SOURCE,
+          truncated,
+          mayPropose: true,
+          skills,
+        });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const dialog = await findAcmeSkills(user);
+
+      expect(await within(dialog).findByText(shown)).toBeTruthy();
+      expect(
+        within(dialog).queryByText(/All its skills are here already/),
+      ).toBeNull();
+    },
+  );
 
   it("says the skills arrive in a minute when none came at once", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
