@@ -332,33 +332,52 @@ function ConfirmBusySuspend({
   readonly sandbox: SandboxSummary;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const storage = storageCredits(useDialogConfiguration(sandbox));
   return (
     <>
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        onClick={() => setOpen(true)}
-      >
-        Suspend anyway
-      </Button>
-      <VerbConfirmDialog
+      <SuspendAnywayButton onClick={() => setOpen(true)} />
+      <SandboxSuspendAnywayDialog
         sandbox={sandbox}
-        name={sandbox.displayName}
         open={open}
         onOpenChange={setOpen}
-        verb="force-suspend"
-        title={`Suspend ${sandbox.displayName} anyway?`}
-        outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
-        caption={
-          storage === null
-            ? "Storage charges continue while suspended."
-            : `Storage uses ${storage} while suspended.`
-        }
-        actionLabel="Suspend anyway"
       />
     </>
+  );
+}
+
+export function SuspendAnywayButton(props: {
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="inline-xs"
+      onClick={props.onClick}
+    >
+      Suspend anyway
+    </Button>
+  );
+}
+
+export function SandboxSuspendAnywayDialog(
+  props: SandboxDialogProps,
+): ReactNode {
+  const { sandbox } = props;
+  const storage = storageCredits(useDialogConfiguration(sandbox));
+  return (
+    <VerbConfirmDialog
+      {...props}
+      name={sandbox.displayName}
+      verb="force-suspend"
+      title={`Suspend ${sandbox.displayName} anyway?`}
+      outcome="This sandbox is still running and charges continue. Active agents and terminals may stop. Unsaved work may be lost."
+      caption={
+        storage === null
+          ? "Storage charges continue while suspended."
+          : `Storage uses ${storage} while suspended.`
+      }
+      actionLabel="Suspend anyway"
+    />
   );
 }
 

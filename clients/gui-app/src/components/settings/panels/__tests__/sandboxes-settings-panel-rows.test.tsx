@@ -45,6 +45,11 @@ import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environmen
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import {
+  resetSandboxesPage,
+  sandboxSettingsRowAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostMethods,
@@ -174,12 +179,9 @@ vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 
 const TEAM_ENV = "env-acme";
-const ROWS = 40;
-// A 900 px Settings pane; every row 120 px, the list 400 px below its top,
-// so row 39 sits more than five pane heights below the visible part.
-const PANE_PX = 900;
-const ROW_PX = 120;
-const LIST_TOP_PX = 400;
+const ROWS = 30;
+const PAGE_ROWS = 10;
+const LAST_PAGE = ROWS / PAGE_ROWS;
 
 function rowId(index: number): string {
   return `sbx_${String(index).padStart(4, "0")}`;
@@ -251,13 +253,14 @@ interface WorldState {
   rows: SandboxSummary[];
   /** What `host.status` answers; a promise holds the answer. */
   hostStatus: () => unknown;
-  paneScroll: number;
 }
 
 interface World {
   readonly harness: TeamPageHarness;
   readonly binding: FakeSandboxBinding;
   readonly state: WorldState;
+  /** Lists a sandbox's host in the directory, with what it answers. */
+  readonly addHost: (hostId: string) => void;
 }
 
 const ONE_TERMINAL = {
@@ -275,16 +278,11 @@ function world(pods: number): World {
   resetNegotiatedManifests();
   const entries = new Map<string, HostDirectoryEntry>();
   const rows = rowsOf(pods);
-  for (const row of rows) {
-    entries.set(
-      row.hostId,
-      sandboxHostEntryFixture(row.hostId, "awake", false),
-    );
-    recordNegotiatedHostMethods(row.hostId, [
-      "environment.status",
-      "host.status",
-    ]);
-  }
+  const addHost = (hostId: string): void => {
+    entries.set(hostId, sandboxHostEntryFixture(hostId, "awake", false));
+    recordNegotiatedHostMethods(hostId, ["environment.status", "host.status"]);
+  };
+  for (const row of rows) addHost(row.hostId);
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "u1", username: "ada" },
@@ -296,7 +294,6 @@ function world(pods: number): World {
       busySessionCount: 0,
       sessions: { agents: [], terminals: [] },
     }),
-    paneScroll: 0,
   };
   // Every read answers with new objects, as a real response does.
   binding.auth.listSandboxes.mockImplementation(() =>
@@ -310,7 +307,8 @@ function world(pods: number): World {
     Promise.resolve({
       kind: "ok",
       automation: {
-        available: true,
+        // With no pods, no Automations row is listed ahead of the sandboxes.
+        available: pods > 0,
         sandbox: null,
         pods: structuredClone(state.rows.slice(0, pods)).map(
           (sandbox, ordinal) => ({
@@ -368,34 +366,7 @@ function world(pods: number): World {
     pick: { kind: "team", environmentId: TEAM_ENV },
     defaultPick: PERSONAL_PICK,
   });
-  return { harness, binding, state };
-}
-
-/** The fake layout: the pane and each row's box, from the scroll offset. */
-function fakeGeometry(w: World): void {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    function rect(this: HTMLElement): DOMRect {
-      if (this.hasAttribute("data-settings-panel-pane")) {
-        return new DOMRect(0, 0, 1000, PANE_PX);
-      }
-      if (
-        this.hasAttribute("data-sandbox-row") &&
-        this.parentElement !== null
-      ) {
-        const index = Array.prototype.indexOf.call(
-          this.parentElement.children,
-          this,
-        );
-        return new DOMRect(
-          0,
-          LIST_TOP_PX + index * ROW_PX - w.state.paneScroll,
-          1000,
-          ROW_PX,
-        );
-      }
-      return new DOMRect(0, 0, 0, 0);
-    },
-  );
+  return { harness, binding, state, addHost };
 }
 
 /** Drive host and React notifications until the observed state arrives. */
@@ -410,28 +381,31 @@ async function advanceUntil(ready: () => boolean): Promise<void> {
 }
 
 async function mountPanel(w: World): Promise<void> {
-  fakeGeometry(w);
   act(() => {
-    render(
-      <div data-settings-panel-pane>
-        <SandboxesSettingsPanel />
-      </div>,
-      { wrapper: w.harness.Wrapper },
-    );
+    render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
   });
   await advanceUntil(
-    () => screen.queryAllByTestId("sandboxes-row").length === ROWS,
+    () => screen.queryAllByTestId("sandboxes-row").length === PAGE_ROWS,
   );
 }
 
-function scrollPaneTo(w: World, offset: number): void {
-  w.state.paneScroll = offset;
-  const pane = document.querySelector("[data-settings-panel-pane]");
-  if (pane === null) throw new Error("Missing Settings pane");
+function goToPage(page: number): void {
   act(() => {
-    pane.dispatchEvent(new Event("scroll"));
-    vi.advanceTimersToNextFrame();
+    fireEvent.click(screen.getByRole("button", { name: `Page ${page}` }));
   });
+}
+
+/** The ids of the rows drawn, top to bottom. */
+function drawnRows(): (string | null)[] {
+  return screen
+    .queryAllByTestId("sandboxes-row")
+    .map((row) => row.getAttribute("data-sandbox-row"));
+}
+
+function queryRow(index: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-sandbox-row="${rowId(index)}"]`,
+  );
 }
 
 function statusReaders(w: World, method: string): Set<string> {
@@ -443,9 +417,7 @@ function statusReaders(w: World, method: string): Set<string> {
 }
 
 function rowOf(index: number): HTMLElement {
-  const row = document.querySelector<HTMLElement>(
-    `[data-sandbox-row="${rowId(index)}"]`,
-  );
+  const row = queryRow(index);
   if (row === null) throw new Error(`no row ${index}`);
   return row;
 }
@@ -458,19 +430,49 @@ function readsOf(w: World, method: string, hostId: string): number {
   ).length;
 }
 
-/** Starts a Suspend on a row and sends it; the verb is already in flight. */
-async function suspendRow(w: World, index: number): Promise<void> {
+function openSuspend(index: number): void {
   const button = within(rowOf(index)).getByTestId("sandbox-row-suspend");
   act(() => button.focus());
   act(() => {
     fireEvent.click(button);
   });
+}
+
+/** Sends the open Suspend confirmation; the verb is then in flight. */
+async function confirmSuspend(w: World): Promise<void> {
   const confirm = screen.getByTestId("sandbox-confirm-suspend-action");
   act(() => {
     fireEvent.click(confirm);
   });
   await advanceUntil(() => w.binding.auth.runSandboxVerb.mock.calls.length > 0);
   expect(w.binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+}
+
+async function suspendRow(w: World, index: number): Promise<void> {
+  openSuspend(index);
+  await confirmSuspend(w);
+}
+
+/** Leaves the next Suspend unanswered until the returned function is called. */
+function holdSuspend(w: World): () => Promise<void> {
+  const held = Promise.withResolvers<never>();
+  w.binding.auth.runSandboxVerb.mockImplementation(() => held.promise);
+  return async () => {
+    await act(async () => {
+      held.resolve({ kind: "ok", settled: true, state: "suspended" } as never);
+      await held.promise;
+    });
+  };
+}
+
+function listRowAs(
+  w: World,
+  index: number,
+  state: "suspending" | "suspended",
+): void {
+  w.state.rows = w.state.rows.map((row) =>
+    row.id === rowId(index) ? { ...row, state } : row,
+  );
 }
 
 /** Wait for the list's queued observer notifications before counting renders. */
@@ -499,6 +501,7 @@ async function everyRowRead(w: World): Promise<void> {
 describe("Settings › Sandboxes with a long list", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    resetSandboxesPage();
   });
 
   afterEach(() => {
@@ -507,6 +510,7 @@ describe("Settings › Sandboxes with a long list", () => {
     mocks.binding = null;
     mocks.rowRenders.clear();
     mocks.toastSuccess.mockClear();
+    useSettingsSearchStore.getState().clearReveal();
     vi.useRealTimers();
   });
 
@@ -557,19 +561,26 @@ describe("Settings › Sandboxes with a long list", () => {
         target: { value: "box" },
       });
     });
-    expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(ROWS);
+    expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(PAGE_ROWS);
+    expect(
+      screen.getByRole("navigation", { name: "Pages" }).parentElement
+        ?.textContent,
+    ).toContain(`of ${ROWS} sandboxes`);
     expect([...mocks.rowRenders.keys()]).toEqual([]);
   });
 
-  it("polls the host of a row far below the pane and shows each answer", async () => {
+  it("keeps polling the host of a row on another page and shows its latest answer there", async () => {
     const w = world(0);
     const far = ROWS - 1;
     w.state.hostStatus = () => ONE_TERMINAL;
     await mountPanel(w);
+    goToPage(LAST_PAGE);
     await advanceUntil(() =>
       rowOf(far).textContent.includes("1 session running"),
     );
 
+    goToPage(1);
+    expect(queryRow(far)).toBeNull();
     const before = readsOf(w, "host.status", hostOf(far));
     w.state.hostStatus = () => ({
       busy: false,
@@ -579,10 +590,12 @@ describe("Settings › Sandboxes with a long list", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
+    await advanceUntil(() => readsOf(w, "host.status", hostOf(far)) > before);
+
+    goToPage(LAST_PAGE);
     await advanceUntil(() =>
       rowOf(far).textContent.includes("0 sessions running"),
     );
-    expect(readsOf(w, "host.status", hostOf(far))).toBeGreaterThan(before);
   });
 
   it("keeps polling the host of a row the search hides", async () => {
@@ -609,25 +622,21 @@ describe("Settings › Sandboxes with a long list", () => {
     );
   });
 
-  it("says a Suspend settled after its row scrolled out of view", async () => {
+  it("says a Suspend settled while its row is on another page", async () => {
     const w = world(0);
-    const held = Promise.withResolvers<never>();
-    w.binding.auth.runSandboxVerb.mockImplementation(() => held.promise);
+    const settle = holdSuspend(w);
     await mountPanel(w);
     await everyRowRead(w);
     await suspendRow(w, 0);
 
-    scrollPaneTo(w, 3000);
-    await act(async () => {
-      held.resolve({ kind: "ok", settled: true, state: "suspended" } as never);
-      await held.promise;
-    });
+    goToPage(2);
+    expect(queryRow(0)).toBeNull();
+    await settle();
     await advanceUntil(() => mocks.toastSuccess.mock.calls.length > 0);
-    scrollPaneTo(w, 0);
     expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
   });
 
-  it("keeps a failed Suspend's notice and its Retry on the row after six minutes out of view", async () => {
+  it("keeps a failed Suspend's notice and its Retry on the row after six minutes on another page", async () => {
     const w = world(0);
     w.binding.auth.runSandboxVerb.mockImplementation(() =>
       Promise.resolve({ kind: "network-error", detail: "no route" } as never),
@@ -639,16 +648,102 @@ describe("Settings › Sandboxes with a long list", () => {
       () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
     );
 
-    scrollPaneTo(w, 3000);
+    goToPage(2);
+    expect(queryRow(0)).toBeNull();
     // Expire the mutation collection window without settling every unrelated
     // host poll between ticks. The polling test above drives those answers.
     act(() => {
       vi.advanceTimersByTime(6 * 60_000);
     });
-    scrollPaneTo(w, 0);
+    goToPage(1);
     await advanceUntil(
       () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
     );
     expect(within(rowOf(0)).getByText(/Couldn't suspend box-0/)).toBeTruthy();
+  });
+
+  it("keeps an open Suspend confirmation when a link takes the list to another page", async () => {
+    const w = world(0);
+    holdSuspend(w);
+    await mountPanel(w);
+    await everyRowRead(w);
+    openSuspend(0);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor(rowId(25)));
+    });
+    await advanceUntil(() => queryRow(25) !== null);
+    expect(queryRow(0)).toBeNull();
+
+    await confirmSuspend(w);
+    expect(w.binding.auth.runSandboxVerb.mock.calls[0].slice(0, 2)).toEqual([
+      rowId(0),
+      "suspend",
+    ]);
+  });
+
+  it("keeps a row in its place while its Suspend is in flight, then moves it to where it sorts", async () => {
+    const w = world(0);
+    const settle = holdSuspend(w);
+    await mountPanel(w);
+    await everyRowRead(w);
+    await suspendRow(w, 3);
+
+    const created = "sbx_new";
+    w.addHost(`host-${created}`);
+    listRowAs(w, 3, "suspending");
+    w.state.rows = [
+      ...w.state.rows,
+      {
+        ...w.state.rows[0],
+        id: created,
+        hostId: `host-${created}`,
+        displayName: "newest",
+        lastActivityAt: Date.now() + 60_000,
+      },
+    ];
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 3, 2, 4, 5, 6, 7, 8].map(rowId),
+    ]);
+
+    listRowAs(w, 3, "suspended");
+    await settle();
+    await readList(w);
+    await advanceUntil(() => queryRow(3) === null);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 4, 5, 6, 7, 8, 9].map(rowId),
+    ]);
+    // The new sandbox starts a page of its own, for the row sorted last.
+    goToPage(LAST_PAGE + 1);
+    expect(drawnRows()).toEqual([rowId(3)]);
+  });
+
+  it("keeps a row under Awake until its own Suspend settles", async () => {
+    const w = world(0);
+    const settle = holdSuspend(w);
+    await mountPanel(w);
+    await everyRowRead(w);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /^Awake/ }));
+    });
+    await suspendRow(w, 0);
+
+    listRowAs(w, 0, "suspending");
+    await readList(w);
+    expect(screen.getByRole("button", { name: /^Awake/ }).textContent).toBe(
+      `Awake${ROWS - 1}`,
+    );
+    expect(drawnRows()[0]).toBe(rowId(0));
+
+    listRowAs(w, 0, "suspended");
+    await settle();
+    await readList(w);
+    await advanceUntil(() => queryRow(0) === null);
+    expect(drawnRows()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(rowId));
   });
 });

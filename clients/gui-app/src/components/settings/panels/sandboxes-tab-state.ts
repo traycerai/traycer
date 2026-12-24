@@ -1,14 +1,14 @@
-import { useState } from "react";
+import { useLayoutEffect } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
-import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import {
-  useSettingsSearchStore,
-  type SettingsRevealRequest,
-} from "@/stores/settings/settings-search-store";
+  sandboxSettingsRowAnchor,
+  selectSandboxesTab,
+  useSandboxesPageView,
+  type SandboxesTab,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
-const SANDBOXES_TABS = ["list", "setup", "defaults"] as const;
-
-type SandboxesTab = (typeof SANDBOXES_TABS)[number];
+const SANDBOXES_TABS: readonly SandboxesTab[] = ["list", "setup", "defaults"];
 
 /** The search entry each tab's trigger carries. */
 export const SANDBOXES_TAB_GROUPS = {
@@ -27,31 +27,26 @@ function tabForAnchor(anchor: string | null): SandboxesTab | null {
   );
 }
 
-/** The page's tab, moved by a link into the page. */
-export function useSandboxesTab(): {
+/** The configuration's tab, moved by a link into the page. */
+export function useSandboxesTab(configurationKey: string): {
   readonly tab: SandboxesTab;
   readonly selectTab: (value: string) => void;
 } {
+  const { tab } = useSandboxesPageView(configurationKey);
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
-  const [tab, setTab] = useState<SandboxesTab>("list");
-  const [appliedReveal, setAppliedReveal] =
-    useState<SettingsRevealRequest | null>(null);
-  // Applied once per request during render, so the tab that holds the target
-  // is drawn before the reveal looks for it.
-  if (
-    pendingReveal !== null &&
-    pendingReveal.section === "sandboxes" &&
-    pendingReveal !== appliedReveal
-  ) {
-    setAppliedReveal(pendingReveal);
+  // Before paint, so the tab that holds the target is drawn by the time the
+  // reveal looks for it.
+  useLayoutEffect(() => {
+    if (pendingReveal?.section !== "sandboxes") return;
     const revealTab = tabForAnchor(pendingReveal.anchor);
-    if (revealTab !== null) setTab(revealTab);
-  }
+    if (revealTab !== null) selectSandboxesTab(configurationKey, revealTab);
+  }, [pendingReveal, configurationKey]);
   return {
     tab,
     selectTab: (value) => {
       const selected = SANDBOXES_TABS.find((entry) => entry === value);
-      if (selected !== undefined) setTab(selected);
+      if (selected !== undefined)
+        selectSandboxesTab(configurationKey, selected);
     },
   };
 }

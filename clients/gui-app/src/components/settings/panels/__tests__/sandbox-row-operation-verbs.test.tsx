@@ -24,7 +24,7 @@ import type {
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -377,7 +377,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(testCase, null);
     await renderWithRunnerHost(
       <section aria-label="Another view">
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={main}
           configuration={LISTED_UNDER}
@@ -967,7 +967,7 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <>
         <section aria-label="Settings pod row">
-          <SandboxRowActions
+          <DrawnSandboxRowActions
             pod={{ name: "build-box (Pod 1)", lifecycle: true }}
             summary={main}
             configuration={LISTED_UNDER}

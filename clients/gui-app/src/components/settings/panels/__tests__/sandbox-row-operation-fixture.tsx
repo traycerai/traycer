@@ -15,7 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -33,6 +33,7 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -266,6 +267,7 @@ export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
 function Rows(): ReactNode {
   const list = useSandboxList();
   const now = useSampledNow();
+  const [facts] = useState(createSandboxRowFactsStore);
   return list.data?.sandboxes.map((summary) => (
     <section key={summary.id} aria-label={summary.displayName}>
       <SandboxRowActions
@@ -277,7 +279,11 @@ function Rows(): ReactNode {
         frozenOffersAddCredits={false}
         now={now}
         settingsFailed={false}
-      />
+        listFailed={list.isError}
+        facts={facts}
+      >
+        {(controls) => controls}
+      </SandboxRowActions>
     </section>
   ));
 }

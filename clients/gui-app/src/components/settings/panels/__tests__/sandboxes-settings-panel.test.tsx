@@ -61,7 +61,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { EditorView } from "@uiw/react-codemirror";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
-import type { ReactElement, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import type {
   SandboxVerbFetchResult,
   SandboxListFetchResult,
@@ -103,10 +103,7 @@ import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type {
-  SandboxRowPod,
-  SandboxSessionReport,
-} from "@/lib/sandboxes/sandbox-row-lines";
+import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -541,22 +538,15 @@ vi.mock(
       >();
     return {
       ...original,
-      SandboxRowActions: (props: {
-        summary: SandboxSummary;
-        pod: SandboxRowPod | null;
-        configuration: SandboxPageConfiguration;
-        credits: SandboxPageConfiguration | null;
-        unreachable: boolean;
-        frozenOffersAddCredits: boolean;
-        settingsFailed: boolean;
-        now: number;
-      }) => {
+      SandboxRowActions: (
+        props: ComponentProps<typeof original.SandboxRowActions>,
+      ) => {
         if (mocks.realActions) return <original.SandboxRowActions {...props} />;
         const { primary } = sandboxRowActions(props);
-        return (
+        return props.children(
           <span data-testid="row-primary">
             {primary === null ? "" : sandboxRowActionLabel(primary)}
-          </span>
+          </span>,
         );
       },
     };
@@ -565,7 +555,7 @@ vi.mock(
 
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
-import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import {
   __resetTabNavigationControllerForTesting,
   tabNavigationController,
@@ -921,9 +911,7 @@ describe("<SandboxesSettingsPanel />", () => {
     host.members = [];
     host.put = null;
     harness = null;
-    useSandboxesPageStore.setState({
-      requestedConfiguration: null,
-    });
+    resetSandboxesPage();
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: PERSONAL_PICK,
@@ -2216,6 +2204,26 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBe("Suspend");
     });
 
+    it("moves a row up to the awake ones when its wait for a machine ends", () => {
+      const waiting = row("waiting", {
+        state: "resuming",
+        lastActivityAt: 300,
+        wakeOperationId: "0b6f3c1e-2a4d-4a53-9a57-1b1f7f0f4d21",
+        capacityWait: {
+          operationId: "0b6f3c1e-2a4d-4a53-9a57-1b1f7f0f4d21",
+          since: 1,
+        },
+      });
+      const awake = row("awake", { lastActivityAt: 100 });
+      mocks.sandboxes = [waiting, awake];
+      const { rerender } = renderUi(<SandboxesSettingsPanel />);
+      expect(names()).toEqual(["awake", "waiting"]);
+
+      mocks.sandboxes = [{ ...waiting, capacityWait: undefined }, awake];
+      rerender(<SandboxesSettingsPanel />);
+      expect(names()).toEqual(["waiting", "awake"]);
+    });
+
     it("places every added row by the rule and counts it immediately", () => {
       mocks.sandboxes = [
         row("older", { lastActivityAt: 100 }),
@@ -2903,6 +2911,42 @@ describe("<SandboxesSettingsPanel />", () => {
     });
 
     expect(names()).toEqual(["acme-box"]);
+  });
+
+  it("keeps Personal's and a team's own search as the person switches between them", () => {
+    mocks.configurations = [
+      { kind: "personal" },
+      {
+        kind: "team",
+        teamId: "team-1",
+        teamName: "Acme",
+        environmentId: "env-acme",
+      },
+    ];
+    renderPanel([
+      row("mine", { environmentId: null }),
+      row("acme-box", { environmentId: "env-acme" }),
+    ]);
+    const search = (): HTMLInputElement =>
+      screen.getByTestId<HTMLInputElement>("sandboxes-search");
+    const pickTeam = (): void =>
+      act(() =>
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "team", environmentId: "env-acme" }),
+      );
+    searchFor("mine");
+
+    pickTeam();
+    expect(search().value).toBe("");
+    searchFor("acme");
+
+    act(() =>
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK),
+    );
+    expect(search().value).toBe("mine");
+    pickTeam();
+    expect(search().value).toBe("acme");
   });
 
   it("stages this configuration's New sandbox row on a new task's tab from New task, creating nothing", async () => {
@@ -4282,7 +4326,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
     });
 
-    it("wakes nothing when the filter hides the clicked row before the lookup answers", async () => {
+    it("still wakes the pod when a search hides the row whose Retry was pressed", async () => {
       const { binding, answerLookup } = mountHeldRetry();
       await clickRetryHeldInLookup(binding);
 
@@ -4291,28 +4335,11 @@ describe("<SandboxesSettingsPanel />", () => {
       answerLookup();
       await settleHeldRetry("u1");
 
-      expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
-      expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
-
-      await userEvent.clear(screen.getByTestId("sandboxes-search"));
-      const remountedRetry =
-        await screen.findByTestId<HTMLButtonElement>("sandbox-row-retry");
-      expect(remountedRetry.disabled).toBe(false);
-      expect(screen.queryByRole("alert")).toBeNull();
-
-      await userEvent.click(remountedRetry);
-      answerLookup();
-      await waitFor(() => {
-        expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
-      });
+      expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledWith({
         environmentId: "env-acme",
         ordinal: 2,
       });
-      await waitFor(() => {
-        expect(binding.auth.openSandboxAutomation).toHaveResolved();
-      });
-      await settleHeldRetry("u1");
       expect(useLandingPanelStore.getState().tabs).toHaveLength(0);
     });
 
@@ -4387,6 +4414,20 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeNull();
       expect(tabCount()).toBe("3");
       expect(figure("Awake now")).toBe("2of 3 sandboxes");
+    });
+
+    it("lists the Automations row ahead of the sandboxes, on page 1 only", () => {
+      mocks.automation = NOT_CREATED;
+      const boxes = Array.from(
+        { length: 10 },
+        (_, index) => `box-${index + 10}`,
+      );
+      renderPanel(boxes.map((id) => row(id, {})));
+      expect(names()).toEqual(["Automations", ...boxes.slice(0, 9)]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+
+      expect(names()).toEqual(["box-19"]);
     });
 
     it("matches a Personal automation by its visible name while ordinary names keep their spacing", () => {
@@ -4592,32 +4633,55 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toHaveProperty("value", "77");
     });
 
-    it("keeps the segment and the search through a visit to another tab", () => {
-      renderPanel([
+    it("keeps the segment, search and page through another tab and reopening, until the account changes", () => {
+      mocks.sandboxes = [
+        ...Array.from({ length: 11 }, (_, index) =>
+          row(`box-${index + 10}`, { state: "suspended" }),
+        ),
         row("box-awake", {}),
-        row("box-asleep", { state: "suspended" }),
         row("other", { state: "suspended" }),
-      ]);
+      ];
+      const first = renderUi(<SandboxesSettingsPanel />);
       fireEvent.click(segment("Asleep"));
       searchFor("box");
+      fireEvent.click(screen.getByRole("button", { name: "Page 2" }));
+      const expectKept = (): void => {
+        expect(names()).toEqual(["box-20"]);
+        expect(segment("Asleep").getAttribute("aria-pressed")).toBe("true");
+        expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+          "value",
+          "box",
+        );
+      };
 
       openTab("Setup");
       openTab(LIST_TAB);
+      expectKept();
 
-      expect(names()).toEqual(["box-asleep"]);
-      expect(segment("Asleep").getAttribute("aria-pressed")).toBe("true");
+      first.unmount();
+      const second = renderUi(<SandboxesSettingsPanel />);
+      expectKept();
+
+      second.unmount();
+      act(() => resetSandboxesPage());
+      renderUi(<SandboxesSettingsPanel />);
+      expect(segment("All").getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
         "value",
-        "box",
+        "",
       );
+      expect(names()[0]).toBe("box-awake");
     });
 
-    it("selects the list and clears the filter hiding a row that a link reveals", () => {
+    it("selects the list, clears what hides a linked row and opens its page", () => {
       renderPanel([
+        ...Array.from({ length: 11 }, (_, index) =>
+          row(`other-${index + 10}`, {}),
+        ),
         row("wanted", { state: "suspended" }),
-        row("other", { state: "awake" }),
       ]);
       fireEvent.click(segment("Awake"));
+      searchFor("other");
       openTab("Setup");
 
       act(() => {
@@ -4628,7 +4692,11 @@ describe("<SandboxesSettingsPanel />", () => {
 
       expect(tab(LIST_TAB).getAttribute("aria-selected")).toBe("true");
       expect(segment("All").getAttribute("aria-pressed")).toBe("true");
-      expect(names()).toContain("wanted");
+      expect(screen.getByTestId("sandboxes-search")).toHaveProperty(
+        "value",
+        "",
+      );
+      expect(names()).toEqual(["other-20", "wanted"]);
     });
 
     it("selects Setup when a link reveals it", () => {

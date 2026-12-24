@@ -8,7 +8,10 @@ import {
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
@@ -114,6 +117,21 @@ export function useSandboxOperation(
       : {}),
     destroyRequest: destroyRetryRequest(latest.variables),
   };
+}
+
+/**
+ * Whether a verb or a Destroy of this sandbox is unsettled, from the press on.
+ * `useSandboxOperation` answers a moment later, once the mutation carries the
+ * account that pressed.
+ */
+export function useSandboxOperationInFlight(sandboxId: string): boolean {
+  const verbs = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.verb(sandboxId),
+  });
+  const destroys = useIsMutatingOf({
+    mutationKey: sandboxMutationKeys.destroy(sandboxId),
+  });
+  return verbs + destroys > 0;
 }
 
 /**
