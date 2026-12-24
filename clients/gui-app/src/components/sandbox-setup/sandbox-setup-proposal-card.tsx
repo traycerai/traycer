@@ -33,6 +33,7 @@ import {
   type SandboxSetupFooterActions,
 } from "./sandbox-setup-card-footer";
 import {
+  sandboxSetupChecksNotRun,
   sandboxSetupFailingChecks,
   setupFixPrompt,
   setupUpdatePrompt,
@@ -41,6 +42,7 @@ import {
 import { SandboxSetupSettledLine } from "./sandbox-setup-settled-line";
 import {
   SandboxSetupFailingBadge,
+  SandboxSetupNotRunBadge,
   SandboxSetupVersionBadge,
   SandboxSetupVersionCard,
   type SandboxSetupVersionPill,
@@ -401,6 +403,11 @@ function SandboxSetupProposalDecision(
         <DecisionBadge
           standing={standing}
           failing={failing.length}
+          notRun={
+            evidence === null
+              ? 0
+              : sandboxSetupChecksNotRun(evidence.content).length
+          }
           mine={mine}
         />
       }
@@ -467,6 +474,7 @@ function decisionFailure(
 function DecisionBadge(props: {
   readonly standing: ProposalStanding;
   readonly failing: number;
+  readonly notRun: number;
   /** Whether the viewer is the one to decide. */
   readonly mine: boolean;
 }) {
@@ -474,6 +482,7 @@ function DecisionBadge(props: {
     return <SandboxSetupVersionBadge pill={props.standing} />;
   if (props.failing > 0)
     return <SandboxSetupFailingBadge count={props.failing} />;
+  if (props.notRun > 0) return <SandboxSetupNotRunBadge count={props.notRun} />;
   return props.mine ? <SandboxSetupVersionBadge pill="decide" /> : null;
 }
 

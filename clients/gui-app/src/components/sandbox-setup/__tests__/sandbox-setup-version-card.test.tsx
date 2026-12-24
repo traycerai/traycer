@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -11,12 +11,27 @@ import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
 } from "@/components/chat/chat-diff-target";
-import type { SandboxSetupVersion } from "../sandbox-setup-account";
+import type {
+  SandboxSetupProposalRead,
+  SandboxSetupVersion,
+} from "../sandbox-setup-account";
 import { SandboxSetupCardFooter } from "../sandbox-setup-card-footer";
 import { SandboxSetupVersionCard } from "../sandbox-setup-version-card";
 
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
   useSandboxSetupEnvironment: () => ({ name: "Personal", openSetup: null }),
+}));
+
+/** What the read of the version a proposal was written against has answered. */
+const base = vi.hoisted<{
+  answer: SandboxSetupProposalRead | null | undefined;
+}>(() => ({ answer: undefined }));
+
+vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-reads", () => ({
+  useSandboxSetupVersion: (
+    _environmentId: string,
+    versionId: string | null,
+  ) => ({ data: versionId === null ? undefined : base.answer }),
 }));
 
 const api = { owner: "acme", repo: "api" };
@@ -79,17 +94,53 @@ function card(shown: SandboxSetupVersion) {
   );
 }
 
+type Card = SandboxSetupVersion["content"]["card"];
+
+/** A proposal written against a saved setup. */
+function proposal(content: Partial<Card>): SandboxSetupVersion {
+  return {
+    ...version(content, []),
+    baseVersionId: "22222222-2222-4222-8222-222222222222",
+  };
+}
+
+function saved(tools: readonly string[]): SandboxSetupProposalRead {
+  const installed = tools.map((tool) => ({ tool, version: "1" }));
+  return {
+    setup: { enabled: true, turnOnCount: 1 },
+    version: version({ installed }, []),
+  };
+}
+
+function open(row: "Installs" | "Checks"): HTMLElement {
+  const button = screen.getByRole("button", {
+    name: new RegExp(`^${row}`),
+  });
+  fireEvent.click(button);
+  return button;
+}
+
+function tableRows() {
+  return within(screen.getByRole("table"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => [
+      within(row).getByRole("rowheader").textContent,
+      ...within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ]);
+}
+
 /** Opens the Installs row and reads each tool's line of its table. */
 function installedRows() {
-  fireEvent.click(screen.getByRole("button", { name: /^Installs/ }));
-  const rows = within(screen.getByRole("table")).getAllByRole("row");
-  return rows.slice(1).map((row) => [
-    within(row).getByRole("rowheader").textContent,
-    ...within(row)
-      .getAllByRole("cell")
-      .map((cell) => cell.textContent),
-  ]);
+  open("Installs");
+  return tableRows();
 }
+
+beforeEach(() => {
+  base.answer = undefined;
+});
 
 afterEach(() => {
   cleanup();
@@ -222,6 +273,268 @@ describe("sandbox setup version card", () => {
     ).toEqual(["test passedin api", "test passedin web"]);
     expect(errors).not.toHaveBeenCalled();
   });
+
+  it("says what a proposal's tools change, where their versions come from and which OS packages it adds", () => {
+    const packages = ["curl", "git", "jq", "make", "unzip", "xz-utils", "zip"];
+    const asked = { repositories: ["acme/api"], unpinned: false };
+    base.answer = saved(["gh", "node"]);
+    render(
+      card(
+        proposal({
+          installed: [
+            { ...asked, tool: "gh", version: "2.60.0", onSandbox: "2.60.0" },
+            {
+              ...asked,
+              tool: "node",
+              version: "24.20.0",
+              onSandbox: "26.14.0",
+            },
+            // Replaces one on the sandbox, so never new though it is not saved.
+            { ...asked, tool: "go", version: "1.26.10", onSandbox: "1.25.3" },
+            {
+              ...asked,
+              tool: "jq",
+              version: "1.7.1",
+              onSandbox: null,
+              versionFrom: "mise.toml",
+            },
+            {
+              ...asked,
+              tool: "sops",
+              version: "3.9.0",
+              unpinned: true,
+              versionFrom: "latest release",
+            },
+          ],
+          systemPackages: packages,
+        }),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe(
+      "Installs5 tools: 2 new, node 26 → 24, go 1.25 → 1.26, 1 unpinned · 7 OS packages",
+    );
+    expect(tableRows()).toEqual([
+      ["gh", "2.60.0", "", "api"],
+      ["node", "26.14.0 → 24.20.0 changed", "", "api"],
+      ["go", "1.25.3 → 1.26.10 changed", "", "api"],
+      ["jq", "1.7.1 + new", "mise.toml", "api"],
+      [
+        "sops",
+        "3.9.0 + new",
+        "Unpinned: the newest release at each build",
+        "api",
+      ],
+    ]);
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(packages);
+    expect(
+      screen.getByText(
+        "This sandbox already has them: they were installed here while the proposal was checked, and Discard does not remove them.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    { read: "no answer yet", answer: undefined },
+    { read: "null", answer: null },
+    {
+      read: "a status without content",
+      answer: {
+        setup: { enabled: true, turnOnCount: 1 },
+        version: {
+          versionId: "22222222-2222-4222-8222-222222222222",
+          os: "linux" as const,
+          state: "approved" as const,
+          current: true,
+          replaced: false,
+          sender: null,
+          approver: null,
+          discarder: null,
+        },
+      },
+    },
+    { read: "no tools listed", answer: saved([]) },
+  ])("marks no tool new on $read for the saved setup", ({ answer }) => {
+    base.answer = answer;
+    render(
+      card(
+        proposal({
+          installed: [
+            {
+              tool: "node",
+              version: "24.20.0",
+              onSandbox: "26.14.0",
+              unpinned: false,
+            },
+            { tool: "jq", version: "1.7.1", unpinned: false },
+          ],
+        }),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe("Installs2 tools: node 26 → 24");
+    expect(screen.queryByText("+ new")).toBeNull();
+  });
+
+  it("marks every tool of a first setup new, and says nothing about no packages", () => {
+    render(
+      card(
+        version(
+          {
+            installed: [
+              { tool: "node", version: "22", unpinned: false },
+              { tool: "jq", version: "1.7.1", unpinned: false },
+            ],
+            systemPackages: [],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(open("Installs").textContent).toBe("Installs2 tools: 2 new");
+    expect(screen.getAllByText("+ new")).toHaveLength(2);
+    expect(screen.queryByText(/OS packages/)).toBeNull();
+  });
+
+  it("does not call the sandbox a proposal was sent from this one", () => {
+    render(card({ ...version({ systemPackages: ["jq"] }, []), state: "sent" }));
+
+    open("Installs");
+
+    expect(
+      screen.getByText(/^The sandbox it was proposed on already has them/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/This sandbox/)).toBeNull();
+  });
+
+  it("says who ran the checks, tags the host's and keeps a fixed failure in view", () => {
+    render(
+      card(
+        version(
+          {
+            checks: [
+              {
+                name: "unit",
+                outcome: "passed",
+                detail: null,
+                ranBy: "agent",
+                command: "bun test",
+                output: "12 passed",
+                earlierFailure: "A port was taken; freed it.",
+              },
+              {
+                name: "lint",
+                outcome: "passed",
+                detail: null,
+                ranBy: "agent",
+              },
+              {
+                name: "Tools install",
+                outcome: "passed",
+                detail: null,
+                ranBy: "host",
+                command: "bash setup.sh install",
+              },
+            ],
+          },
+          [],
+        ),
+      ),
+    );
+
+    expect(open("Checks").textContent).toBe(
+      "Checks3 passed (1 after a fix) · 2 run by the bot, 1 by the host",
+    );
+    expect(
+      screen.getByText(
+        'The bot ran these and reported the results. The host ran the ones tagged "host".',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "unit passedFailed, then passed after a fix. A port was taken; freed it.",
+      "lint passed",
+      "Tools install passedhost",
+    ]);
+    // A check with neither a command nor output opens to nothing.
+    expect(screen.queryByRole("button", { name: /^lint/ })).toBeNull();
+    expect(screen.queryByText("bun test")).toBeNull();
+    expect(screen.queryByText("12 passed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^unit/ }));
+    expect(screen.getByText("bun test")).toBeTruthy();
+    expect(screen.getByText("12 passed")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      who: "only the bot",
+      ranBy: "agent",
+      summary: "Checks2 passed · run by the bot",
+      line: "The bot ran these and reported the results. Each opens to its command and output.",
+    },
+    {
+      who: "an unnamed runner",
+      ranBy: undefined,
+      summary: "Checks2 passed",
+      line: null,
+    },
+  ])(
+    "claims no more than it knows of checks run by $who",
+    ({ ranBy, summary, line }) => {
+      const ran = { outcome: "passed", detail: null, command: "make" };
+      render(
+        card(
+          version(
+            {
+              checks: [
+                { ...ran, name: "unit", ranBy: "agent" },
+                { ...ran, name: "lint", ranBy },
+              ],
+            },
+            [],
+          ),
+        ),
+      );
+
+      expect(open("Checks").textContent).toBe(summary);
+      expect(screen.queryByText(/ran these/)?.textContent ?? null).toBe(line);
+    },
+  );
+
+  it.each([
+    { ranBy: "agent", summary: "Checks1 passed · 1 not run: e2e, no browser" },
+    { ranBy: undefined, summary: "Checks1 passed · 1 skipped" },
+  ])(
+    "reads a skipped check run by $ranBy as $summary",
+    ({ ranBy, summary }) => {
+      render(
+        card(
+          version(
+            {
+              checks: [
+                { name: "unit", outcome: "passed", detail: null, ranBy },
+                {
+                  name: "e2e",
+                  outcome: "skipped",
+                  detail: "no browser",
+                  ranBy,
+                },
+              ],
+            },
+            [],
+          ),
+        ),
+      );
+
+      expect(screen.getByRole("button", { name: /^Checks/ }).textContent).toBe(
+        summary,
+      );
+    },
+  );
 
   it("opens the full diff of both scripts from beside the Script row", () => {
     const onClick = vi.fn();
