@@ -350,6 +350,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       isActive
       sendDisabled={false}
       sendDisabledHint={null}
+      sendDisabledNotice="toast"
       mentionRoots={[]}
       runWorkingDirectory={null}
       fallbackToGlobalMentionRoots={false}
