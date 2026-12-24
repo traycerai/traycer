@@ -37,8 +37,9 @@ export type PendingThreadChange =
       readonly listedIds: readonly string[];
       /**
        * The thread's replies sent before this one that its list did not show
-       * then: their comments come before its own. One that leaves the screen
-       * stays here, as its comment can still arrive.
+       * then: their comments come before its own. One leaves when its comment
+       * is listed, and that comment joins `listedIds`. One that leaves the
+       * screen unlisted stays here, as its comment can still arrive.
        */
       readonly ahead: readonly string[];
     })

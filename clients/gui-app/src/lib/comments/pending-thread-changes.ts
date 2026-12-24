@@ -110,20 +110,14 @@ export function withPendingThreadChanges(
 /** Whether the list's own thread shows the change, or has lost its comment. */
 function isListed(
   thread: CommentThreadWire,
-  change: PendingThreadChange,
+  change: Exclude<PendingThreadChange, PendingReply>,
 ): boolean {
-  switch (change.kind) {
-    case "reply":
-      return listedReply(thread.comments, change) !== undefined;
-    case "edit": {
-      const comment = thread.comments.find(
-        ({ commentId }) => commentId === change.variables.commentId,
-      );
-      return comment?.updatedAt !== change.listedUpdatedAt;
-    }
-    case "resolve":
-      return thread.resolved === change.variables.resolved;
-  }
+  if (change.kind === "resolve")
+    return thread.resolved === change.variables.resolved;
+  const comment = thread.comments.find(
+    ({ commentId }) => commentId === change.variables.commentId,
+  );
+  return comment?.updatedAt !== change.listedUpdatedAt;
 }
 
 /**
@@ -131,6 +125,10 @@ function isListed(
  * are in it: the list's own thread is on screen from then on. One that is not
  * saved yet stays while it is listed, as a server also lists what it has only
  * queued and can still turn down.
+ *
+ * A reply whose comment is listed is no longer waited for by the replies
+ * behind it: they count that comment as listed instead, so deleting it later
+ * does not move them.
  */
 export function settleListedThreadChanges(
   epicId: string,
@@ -143,16 +141,40 @@ export function settleListedThreadChanges(
     all.filter(({ variables }) => variables.artifactId === artifactId),
   );
   const settled = new Set<string>();
+  /** The listed comment that took each reply's place, by the reply's id. */
+  const arrived = new Map<string, string>();
   // A surface can show a part of the list, so a thread it lacks says nothing.
   for (const thread of threads)
-    for (const change of grouped.get(thread.threadId) ?? [])
-      if (change.status === "saved" && isListed(thread, change))
-        settled.add(change.id);
-  if (settled.size === 0) return;
-  usePendingThreadChangeStore.getState().replace(
-    epicId,
-    all.filter(({ id }) => !settled.has(id)),
-  );
+    for (const change of grouped.get(thread.threadId) ?? []) {
+      const comment =
+        change.kind === "reply"
+          ? listedReply(thread.comments, change)
+          : undefined;
+      if (comment !== undefined) arrived.set(change.id, comment);
+      const listed =
+        change.kind === "reply"
+          ? comment !== undefined
+          : isListed(thread, change);
+      if (listed && change.status === "saved") settled.add(change.id);
+    }
+  let changed = settled.size > 0;
+  const next = all.flatMap((change) => {
+    if (settled.has(change.id)) return [];
+    if (change.kind !== "reply" || !change.ahead.some((id) => arrived.has(id)))
+      return [change];
+    changed = true;
+    return [
+      {
+        ...change,
+        ahead: change.ahead.filter((id) => !arrived.has(id)),
+        listedIds: [
+          ...change.listedIds,
+          ...change.ahead.flatMap((id) => arrived.get(id) ?? []),
+        ],
+      },
+    ];
+  });
+  if (changed) usePendingThreadChangeStore.getState().replace(epicId, next);
 }
 
 /** The reply or edit behind a comment the thread shows, if it is pending. */

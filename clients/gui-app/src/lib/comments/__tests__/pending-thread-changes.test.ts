@@ -278,6 +278,26 @@ describe("settleListedThreadChanges", () => {
     expect(changes()).toEqual([]);
   });
 
+  it("settles a later reply after the earlier one's listed comment is deleted", async () => {
+    reply("one");
+    reply("two");
+    await flush();
+    await answer(0);
+    settle([{ ...listed, comments: [first, comment("listed-one", "viewer")] }]);
+    await answer(1);
+    const withoutOne: CommentThreadWire = {
+      ...listed,
+      comments: [first, comment("listed-two", "viewer")],
+    };
+
+    expect(texts(withoutOne)).toEqual([
+      JSON.stringify(first.content),
+      JSON.stringify(paragraph("listed-two")),
+    ]);
+    settle([withoutOne]);
+    expect(changes()).toEqual([]);
+  });
+
   it("keeps a later reply when the earlier one is dropped before its comment is listed", async () => {
     reply("one");
     reply("two");
