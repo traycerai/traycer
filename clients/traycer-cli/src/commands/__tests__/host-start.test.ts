@@ -551,6 +551,8 @@ function makeRunStubs(
       reason: "no-journal" as const,
     }),
     readInstallRecord: async () => installRecord,
+    // The default reads the real host home and moves its install folders.
+    restoreInstallOfCutOffUpdate: async () => undefined,
     pathExists: async (p: string) =>
       (existsOverride ?? ((q: string) => q === installRecord?.executablePath))(
         p,
