@@ -9,6 +9,7 @@ import {
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TabItemIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import {
   BOT_ID,
@@ -30,13 +31,17 @@ import {
   warmTask,
   type MarkCounts,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -99,9 +104,12 @@ function chatTile(chatId: string): EpicCanvasTileRef {
 function openSavedTabs(
   tabs: ReadonlyArray<readonly [string, DesktopJsonValue | undefined]>,
 ): void {
-  const tiles = tabs.map(([chatId, mark]) =>
-    tileSavedWithMark(chatTile(chatId), mark),
+  openTiles(
+    tabs.map(([chatId, mark]) => tileSavedWithMark(chatTile(chatId), mark)),
   );
+}
+
+function openTiles(tiles: ReadonlyArray<EpicCanvasTileRef>): void {
   useEpicCanvasStore.setState({
     tabsById: {
       [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC_ID, name: "Task" },
@@ -159,6 +167,7 @@ interface Drawn {
   readonly container: HTMLElement;
   /** The markup of the first committed frame. */
   readonly firstFrame: () => HTMLElement;
+  readonly frameCount: () => number;
 }
 
 function draw(
@@ -190,6 +199,7 @@ function draw(
       frame.innerHTML = frames[0] ?? "";
       return frame;
     },
+    frameCount: () => frames.length,
   };
 }
 
@@ -471,17 +481,33 @@ describe("a remembered chat tab once the lists answer", () => {
     readonly cloudChats: ReadonlyArray<CloudChatSummaryV16>;
   }>([
     {
-      namedBy: "the task's own row",
+      namedBy: "the task's own row, on another computer",
       chats: markChats("host-b"),
       cloudChats: [],
     },
     {
-      namedBy: "the cloud list alone",
+      namedBy: "the cloud list alone, on another computer",
       chats: [],
       cloudChats: [{ ...cloudBotRow(BOT_ID), ownerHostId: "host-b" }],
     },
+    {
+      namedBy: "the task's own row, under a parent not listed yet",
+      chats: [chatProjection(BOT_ID, { parentId: "unlisted-chat" })],
+      cloudChats: [],
+    },
+    {
+      namedBy: "the cloud list alone, under a parent not listed yet",
+      chats: [],
+      cloudChats: [
+        {
+          ...cloudBotRow(BOT_ID),
+          chatKind: undefined,
+          parentChatId: "unlisted-chat",
+        },
+      ],
+    },
   ])(
-    "keeps the remembered mark of a chat $namedBy names on another computer",
+    "keeps the remembered mark of a chat named by $namedBy",
     ({ chats, cloudChats }) => {
       openSavedTabs([[BOT_ID, SAVED_BOT_MARK]]);
       const handle = warmTask(EPIC_ID, []);
@@ -512,6 +538,86 @@ describe("a remembered chat tab once the lists answer", () => {
     expect(markCounts(container)).toEqual(NO_MARK);
     expect(container.querySelector(BUBBLE)).not.toBeNull();
     expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+  });
+
+  it("keeps the remembered mark while an earlier visit's cloud list is read again", async () => {
+    openSavedTabs([[BOT_ID, SAVED_BOT_MARK]]);
+    const handle = warmTask(EPIC_ID, []);
+    const queryClient = new QueryClient();
+    landCloudList(queryClient, []);
+    const answer = Promise.withResolvers<{
+      readonly chats: ReadonlyArray<CloudChatSummaryV16>;
+    }>();
+    const reading = queryClient.fetchQuery(
+      queryOptions({
+        queryKey: cloudListKey(),
+        queryFn: () => answer.promise,
+        staleTime: 0,
+      }),
+    );
+    const { container } = drawTab(handle, queryClient, BOT_ID);
+
+    landChats(handle, []);
+    idle();
+    expectSavedLook(container, "xs");
+
+    await act(async () => {
+      answer.resolve({ chats: [] });
+      await reading;
+    });
+    idle();
+    expect(container.querySelector(BUBBLE)).not.toBeNull();
+    expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+  });
+
+  it("forgets a published copy's mark though the viewer's own chat has its id", () => {
+    const copy = {
+      ...makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: BOT_ID,
+        ownerUserId: "collaborator",
+        ownerHostId: "host-b",
+        name: "Copy",
+        hostId: MARK_HOST_ID,
+      }),
+      instanceId: `${BOT_ID}-tile`,
+    };
+    openTiles([tileSavedWithMark(copy, SAVED_BOT_MARK)]);
+    const handle = warmTask(EPIC_ID, []);
+    const queryClient = new QueryClient();
+    const { container } = drawTab(handle, queryClient, BOT_ID);
+    expectSavedLook(container, "xs");
+
+    landChats(
+      handle,
+      markChats(MARK_HOST_ID).map((chat) => ({ ...chat, userId: VIEWER_ID })),
+    );
+    landCloudList(queryClient, [cloudBotRow(BOT_ID)]);
+    idle();
+
+    expect(markCounts(container)).toEqual(NO_MARK);
+    expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+  });
+
+  it("does not draw a bot again when the record list only confirms its row", () => {
+    const handle = warmTask(EPIC_ID, botRowWearing(undefined));
+    const { container, frameCount } = draw(
+      handle,
+      new QueryClient(),
+      <TaskChatMark
+        chat={{ chatId: BOT_ID, ownerUserId: null, hostId: MARK_HOST_ID }}
+        className="size-3.5"
+        fallback={null}
+      />,
+    );
+    expect(markCounts(container)).toEqual(BOT_MARK);
+    const before = frameCount();
+
+    act(() => {
+      handle.store.setState({ chatRecordListAuthoritative: true });
+    });
+
+    expect(frameCount()).toBe(before);
   });
 
   it("draws the bubble and forgets as soon as the task retracts the chat", () => {

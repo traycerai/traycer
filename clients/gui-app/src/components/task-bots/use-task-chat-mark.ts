@@ -173,7 +173,27 @@ function answeredMark(
   if (mark === null) {
     return settled && remembered !== null ? null : undefined;
   }
-  return !settled && remembered?.kind === mark.kind ? remembered : mark;
+  const keepsRemembered = settled
+    ? resolvedTaskChatMarksEqual(mark, remembered)
+    : remembered?.kind === mark.kind;
+  return keepsRemembered ? remembered : mark;
+}
+
+/**
+ * Gives a watched chat its new answer and tells its readers. An equal mark
+ * keeps its object, so an answer that only settles renders no reader again.
+ */
+function updateWatchedAnswer(
+  watched: ObservedChatMarkEntry | ObservedMovedMarkEntry,
+  next: ChatMarkAnswer,
+): void {
+  const { mark, settled } = watched.answer;
+  const drawsTheSame = resolvedTaskChatMarksEqual(mark, next.mark);
+  if (drawsTheSame && settled === next.settled) return;
+  watched.answer = drawsTheSame ? { mark, settled: next.settled } : next;
+  for (const notify of Array.from(watched.listeners)) {
+    notify();
+  }
 }
 
 /** The parts of an open task its marks are resolved from. */
@@ -332,12 +352,7 @@ function ensureStoreObserverSubscribed(
     if (sameChatMarkInputs(observer.last, inputs)) return;
     observer.last = inputs;
     for (const watched of Array.from(observer.byKey.values())) {
-      const resolved = resolveTaskChatMark(next, watched.chat);
-      if (chatMarkAnswersEqual(watched.answer, resolved)) continue;
-      watched.answer = resolved;
-      for (const notify of Array.from(watched.listeners)) {
-        notify();
-      }
+      updateWatchedAnswer(watched, resolveTaskChatMark(next, watched.chat));
     }
     if (observer.botMapListeners.size > 0) {
       const nextBotMap = resolveTaskBotAppearances(next);
@@ -503,7 +518,7 @@ function resolveCloudRowTaskChatMark(
   state: OpenEpicState,
   chatId: string,
   cloudRow: CloudChatSummaryV16,
-): ChatMarkAnswer | null {
+): ChatMarkAnswer {
   if (cloudRow.chatKind === "bot") return cloudBotAnswer(chatId);
   if (cloudRow.chatKind === "thread" || cloudRow.threadOf !== undefined) {
     return THREAD_ANSWER;
@@ -512,13 +527,9 @@ function resolveCloudRowTaskChatMark(
     return AGENT_ANSWER;
   }
   if (cloudRow.parentChatId === null) return cloudBotAnswer(chatId);
-  if (Object.hasOwn(state.artifacts.byId, cloudRow.parentChatId)) {
-    return null;
-  }
-  if (Object.hasOwn(state.chats.byId, cloudRow.parentChatId)) {
-    return AGENT_ANSWER;
-  }
-  return null;
+  return Object.hasOwn(state.chats.byId, cloudRow.parentChatId)
+    ? AGENT_ANSWER
+    : NOT_ANSWERED;
 }
 
 /** A cloud row says that a chat is a bot, never how it looks. */
@@ -553,8 +564,10 @@ function recordIsMovedChat(input: {
 /**
  * The answer where no row places `chat` on its host: settled once the task
  * retracted it, or once both lists that could name it have arrived without
- * it. A failed or disabled cloud list says nothing, and a list that names it
- * on another computer says it moved: its tab is about to follow.
+ * it. A failed, disabled or still loading cloud list says nothing, so one
+ * kept from an earlier visit waits for its refetch. A list that names it
+ * without placing it has not decided its mark: it moved to another computer,
+ * and its tab is about to follow, or its parent is not listed yet.
  */
 function unplacedChatAnswer(
   handle: OpenEpicStoreHandle,
@@ -572,21 +585,30 @@ function unplacedChatAnswer(
   if (!chatRecordListAuthoritative || queryClient === null) {
     return NOT_ANSWERED;
   }
+  const namesOwner = (userId: string | null): boolean =>
+    chat.ownerUserId === null || userId === chat.ownerUserId;
+  const record = chatRow(chats.byId, chat.chatId);
+  if (record !== null && namesOwner(record.userId)) return NOT_ANSWERED;
   const cloudChats = readCachedCloudChatsForTask(
     queryClient,
     handle.epicId,
     getEpicSessionHandleHostId(handle),
   );
-  if (cloudChats === undefined) return NOT_ANSWERED;
-  const record = chatRow(chats.byId, chat.chatId);
-  const movedAway =
-    (record !== null && !sameTaskChatHost(chat.hostId, record.hostId)) ||
-    cloudChats.some(
-      (row) =>
-        row.identity.chatId === chat.chatId &&
-        !sameTaskChatHost(chat.hostId, row.ownerHostId),
-    );
-  return movedAway ? NOT_ANSWERED : NO_MARK;
+  if (
+    cloudChats === undefined ||
+    queryClient.isFetching({
+      predicate: (query) =>
+        matchesCloudChatTaskQueryKey(query.queryKey, handle.epicId, ""),
+    }) > 0
+  ) {
+    return NOT_ANSWERED;
+  }
+  const named = cloudChats.some(
+    (row) =>
+      row.identity.chatId === chat.chatId &&
+      namesOwner(row.identity.ownerUserId),
+  );
+  return named ? NOT_ANSWERED : NO_MARK;
 }
 
 /**
@@ -624,17 +646,11 @@ function resolveMovedTaskChatMark(
     return unplacedChatAnswer(handle, queryClient, { ...chat, hostId });
   }
 
-  const state = handle.store.getState();
-  const answer = placedChatAnswer(state, {
+  return placedChatAnswer(handle.store.getState(), {
     chat,
     cloudRow,
     sourceHostId: liveMove?.sourceHostId ?? null,
   });
-  if (answer !== null) return answer;
-  // The cloud list is here, so the record list is all that can still place it.
-  return cloudRow !== null && state.chatRecordListAuthoritative
-    ? NO_MARK
-    : NOT_ANSWERED;
 }
 
 /** The answer of the moved chat's own record, else of its cloud row. */
@@ -645,16 +661,16 @@ function placedChatAnswer(
     readonly cloudRow: CloudChatSummaryV16 | null;
     readonly sourceHostId: string | null;
   },
-): ChatMarkAnswer | null {
+): ChatMarkAnswer {
   const { chat, cloudRow } = move;
   const record = chatRow(state.chats.byId, chat.chatId);
   if (record !== null && recordIsMovedChat({ record, ...move })) {
     // Read on the host the record names, which is the one the chat left.
     const kind = taskChatMarkKind(state, { ...chat, hostId: record.hostId });
-    return kind === null ? null : recordAnswer(state, kind, record);
+    return kind === null ? NOT_ANSWERED : recordAnswer(state, kind, record);
   }
   return cloudRow === null
-    ? null
+    ? NOT_ANSWERED
     : resolveCloudRowTaskChatMark(state, chat.chatId, cloudRow);
 }
 
@@ -704,16 +720,10 @@ function recomputeMovedMarks(
 ): void {
   observer.previewByKey.clear();
   for (const watched of Array.from(observer.byKey.values())) {
-    const resolved = resolveMovedTaskChatMark(
-      handle,
-      watched.queryClient,
-      watched.chat,
+    updateWatchedAnswer(
+      watched,
+      resolveMovedTaskChatMark(handle, watched.queryClient, watched.chat),
     );
-    if (chatMarkAnswersEqual(watched.answer, resolved)) continue;
-    watched.answer = resolved;
-    for (const notify of Array.from(watched.listeners)) {
-      notify();
-    }
   }
 }
 
