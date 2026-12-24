@@ -63,6 +63,45 @@ test("keeps the heading of the rows on screen at the top, far down the list", as
     .toBeCloseTo(0, -1);
 });
 
+test("keeps the heading in view when its long group is folded from the middle", async ({
+  page,
+}) => {
+  const { table, pane } = await openTable(page, "?group=who");
+  await pane.evaluate((element) => {
+    element.scrollTop = 5000;
+  });
+  const heading = table.getByRole("button", { name: /^All of Acme/ });
+
+  await heading.click();
+
+  await expect(heading).toHaveAttribute("aria-expanded", "false");
+  await expect(heading).toBeInViewport();
+});
+
+test("counts the higher rows of a narrow pane before the far ones are drawn, so that the scroll bar ends with the list", async ({
+  page,
+}) => {
+  const { table, pane } = await openTable(page, "");
+  const lengthOfList = () =>
+    pane.evaluate((element) => element.scrollHeight);
+  const wide = await lengthOfList();
+
+  await pane.evaluate((element) => {
+    element.style.width = "360px";
+  });
+  await expect.poll(lengthOfList).toBeGreaterThan(wide * 1.2);
+  const narrow = await lengthOfList();
+  await pane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+
+  await expect(
+    table.getByRole("button", { name: /^skill-299/ }),
+  ).toBeInViewport();
+  const difference = Math.abs((await lengthOfList()) - narrow);
+  expect(difference).toBeLessThan(narrow * 0.02);
+});
+
 test("passes no row over as Tab goes from one to the next", async ({
   page,
 }) => {
