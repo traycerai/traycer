@@ -868,8 +868,6 @@ export class SkillStoreShell {
       });
     if (route === "repository/follow") return this.onRepositoryFollow(body);
     if (route === "repository/stop") return this.onRepositoryStop(body);
-    if (route === "repository/change")
-      throw new Error(`No screen sends ${route}.`);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
     if (route === "new-skills") return this.newSkillsAnswer(body);
