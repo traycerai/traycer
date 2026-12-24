@@ -166,8 +166,7 @@ vi.mock(
       >();
     return {
       ...actual,
-      hasReadyRemoteSession: (hostId: string) =>
-        mocks.readySessionHosts.has(hostId),
+      readyRemoteSessionHostIds: () => mocks.readySessionHosts,
     };
   },
 );
