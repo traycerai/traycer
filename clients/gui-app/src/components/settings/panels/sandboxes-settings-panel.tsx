@@ -5,7 +5,7 @@ import {
   useSandboxSetupTab,
   type SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
@@ -33,6 +33,7 @@ import {
   SandboxRowList,
 } from "@/components/settings/panels/sandbox-row-layout";
 import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
+import { SandboxRowQuickLook } from "@/components/settings/panels/sandbox-row-quick-look";
 import { useSandboxRowMenu } from "@/components/settings/panels/use-sandbox-row-menu";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
@@ -84,6 +85,7 @@ import {
   filterSandboxesList,
   sandboxSettingsRowAnchor,
   selectSandboxesListPage,
+  toggleSandboxesListRow,
   useSandboxesPageView,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -128,6 +130,7 @@ import {
   sandboxRowPurpose,
   sandboxRowStatus,
   type SandboxPublicState,
+  type SandboxRowStatusInput,
   type SandboxRowPod,
   sandboxTeamUsageUrl,
   sortSandboxRows,
@@ -138,6 +141,7 @@ import {
   type SandboxSegment,
   type SandboxStarterFilter,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxRowNeed } from "@/lib/sandboxes/sandbox-row-need";
 import {
   SANDBOX_LIST_FAILED,
   wakeString,
@@ -689,7 +693,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     props.listed.automation,
     podAccess,
   );
-  const { filter } = useSandboxesPageView(configurationKey);
+  const { filter, openRow } = useSandboxesPageView(configurationKey);
   const setFilter = (next: SandboxRowFilter): void =>
     filterSandboxesList(configurationKey, next);
   const unstartedShown =
@@ -710,7 +714,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         ),
       )
       .map(({ row }) => row.id),
-    heldIds: listedIds.filter((id) => heldIds.has(id)),
+    heldIds: listedIds.filter((id) => heldIds.has(id) || id === openRow),
   });
   const { shownIds } = listPage;
   useRevealSandboxRow({
@@ -813,6 +817,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                     shown={
                       place !== undefined && listPage.onPage(leading + place)
                     }
+                    open={row.id === openRow}
                     facts={facts}
                     podName={pod?.name ?? null}
                     podLifecycle={pod?.lifecycle ?? false}
@@ -1204,6 +1209,8 @@ function UnstartedAutomationsRow(props: {
             groups={UNSTARTED_AUTOMATIONS.menu(open.run)}
           />
         }
+        // It has no sandbox yet, so nothing to look at.
+        fold={null}
       />
     </SandboxRowItem>
   );
@@ -1265,6 +1272,8 @@ interface SandboxListRowProps {
    * of what was sent from it, and a dialog that is open.
    */
   readonly shown: boolean;
+  /** Folded out. */
+  readonly open: boolean;
   readonly facts: SandboxRowFactsStore;
   /**
    * A team pod's label and whether the viewer may stop, start and destroy
@@ -1329,8 +1338,20 @@ const SandboxListRow = memo(function SandboxListRow(
     sessions.failed && sessions.report.kind !== "live",
     props.refetchList,
   );
-  const drawRow = ({ outcome, menu }: SandboxRowUse): ReactNode => {
+  const quickLookId = useId();
+  const drawRow = (use: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
+    const status: SandboxRowStatusInput = {
+      summary,
+      outcome: use.outcome,
+      sessions: sessions.report,
+      unreachable,
+      resumePending: sessions.resumePending,
+      setupFailed,
+      credits,
+      viewerUserId,
+      now,
+    };
     return (
       <SandboxRowItem
         data-sandbox-row={summary.id}
@@ -1341,20 +1362,31 @@ const SandboxListRow = memo(function SandboxListRow(
         <SandboxRowLayout
           name={sandboxRowName(summary, pod)}
           purpose={sandboxRowPurpose(summary, configuration, viewerUserId)}
-          status={sandboxRowStatus({
-            summary,
-            outcome,
-            sessions: sessions.report,
-            unreachable,
-            resumePending: sessions.resumePending,
-            setupFailed,
-            credits,
-            viewerUserId,
-            now,
-          })}
+          status={sandboxRowStatus(status)}
           cost={sandboxRowCost(summary, credits, props.cost)}
-          menu={menu}
+          menu={use.menu}
+          fold={{
+            open: props.open,
+            onToggle: () =>
+              toggleSandboxesListRow(
+                configurationKeyOf(configuration),
+                summary.id,
+              ),
+            buttonRef: use.rowRef,
+            controls: quickLookId,
+          }}
         />
+        {props.open ? (
+          <SandboxRowQuickLook
+            id={quickLookId}
+            sandboxId={summary.id}
+            hostId={summary.hostId}
+            need={sandboxRowNeed(status)}
+            fix={use.fix}
+            focusRow={use.focusRow}
+            sessions={sessions.report}
+          />
+        ) : null}
       </SandboxRowItem>
     );
   };

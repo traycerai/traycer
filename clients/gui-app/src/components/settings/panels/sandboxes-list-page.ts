@@ -12,8 +12,8 @@ import {
 import {
   clampSandboxesListPage,
   filterSandboxesList,
+  openSandboxesListRow,
   sandboxSettingsRowAnchor,
-  selectSandboxesListPage,
   useSandboxesPageView,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -85,7 +85,7 @@ export function useSandboxesListPage(input: {
   };
 }
 
-/** A link to one row clears what could hide it, then goes to the row's page. */
+/** A link to one row clears what could hide it, then opens it on its page. */
 export function useRevealSandboxRow(input: {
   readonly configurationKey: string;
   readonly filter: SandboxRowFilter;
@@ -109,6 +109,6 @@ export function useRevealSandboxRow(input: {
       return;
     }
     applied.current = request;
-    selectSandboxesListPage(configurationKey, page);
+    openSandboxesListRow(configurationKey, revealed, page);
   }, [configurationKey, filter, page, request, revealed]);
 }

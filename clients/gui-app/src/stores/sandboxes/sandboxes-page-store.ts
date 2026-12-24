@@ -33,12 +33,15 @@ interface SandboxesPageView {
   readonly filter: SandboxRowFilter;
   /** The list's page, from 1. */
   readonly page: number;
+  /** The sandbox whose row is folded out, one at a time. */
+  readonly openRow: string | null;
 }
 
 const FIRST_VIEW: SandboxesPageView = {
   tab: "list",
   filter: SANDBOX_ROW_FILTER_NONE,
   page: 1,
+  openRow: null,
 };
 
 interface SandboxesPageStore {
@@ -114,8 +117,9 @@ export function selectSandboxesTab(
 }
 
 /**
- * A new segment, filter or search starts at the first page. Picking what is
- * already picked is no change: the page and the rows held on it stay.
+ * A new segment, filter or search starts at the first page with no row open.
+ * Picking what is already picked is no change: the page and the rows held on
+ * it stay.
  */
 export function filterSandboxesList(
   configurationKey: string,
@@ -125,14 +129,37 @@ export function filterSandboxesList(
   if (shallow((views.get(configurationKey) ?? FIRST_VIEW).filter, filter)) {
     return;
   }
-  changeView(configurationKey, () => ({ filter, page: 1 }));
+  changeView(configurationKey, () => ({ filter, page: 1, openRow: null }));
 }
 
+/** Another page closes the open row; the page already shown changes nothing. */
 export function selectSandboxesListPage(
   configurationKey: string,
   page: number,
 ): void {
-  changeView(configurationKey, () => ({ page }));
+  changeView(configurationKey, (view) => ({
+    page,
+    openRow: view.page === page ? view.openRow : null,
+  }));
+}
+
+/** Folds a row out, which closes any other, or back in. */
+export function toggleSandboxesListRow(
+  configurationKey: string,
+  sandboxId: string,
+): void {
+  changeView(configurationKey, ({ openRow }) => ({
+    openRow: openRow === sandboxId ? null : sandboxId,
+  }));
+}
+
+/** Goes to a row's page with that row folded out. */
+export function openSandboxesListRow(
+  configurationKey: string,
+  sandboxId: string,
+  page: number,
+): void {
+  changeView(configurationKey, () => ({ page, openRow: sandboxId }));
 }
 
 /** The list now ends at `lastPage`: a page past it is given up for good. */

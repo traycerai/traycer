@@ -387,7 +387,14 @@ function HostOverviewRunningGroup(props: {
       fill={false}
     >
       <div className="flex min-w-0 flex-col gap-2 px-5 py-4">
-        <HostSessionsPreview hostId={props.hostId} sessions={props.sessions} />
+        <HostSessionsPreview hostId={props.hostId} sessions={props.sessions}>
+          {({ list, showAll }) => (
+            <>
+              {list}
+              {showAll}
+            </>
+          )}
+        </HostSessionsPreview>
       </div>
     </SettingsGroup>
   );

@@ -14,6 +14,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   mountTeamPage,
   poolSource,
@@ -27,9 +28,11 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
+  agentSessionFixture,
   sandboxCostFixture,
   sandboxHostEntryFixture,
   sandboxSummaryFixture,
+  terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   teamSubscription,
@@ -262,6 +265,8 @@ interface World {
   readonly state: WorldState;
   /** Lists a sandbox's host in the directory, with what it answers. */
   readonly addHost: (hostId: string) => void;
+  /** Takes it out of the directory, so the app can't connect to it. */
+  readonly removeHost: (hostId: string) => void;
 }
 
 const ONE_TERMINAL = {
@@ -367,7 +372,10 @@ function world(pods: number): World {
     pick: { kind: "team", environmentId: TEAM_ENV },
     defaultPick: PERSONAL_PICK,
   });
-  return { harness, binding, state, addHost };
+  const removeHost = (hostId: string): void => {
+    entries.delete(hostId);
+  };
+  return { harness, binding, state, addHost, removeHost };
 }
 
 /** Drive host and React notifications until the observed state arrives. */
@@ -445,6 +453,63 @@ function openMenu(index: number): HTMLElement {
     fireEvent.keyDown(trigger, { key: "Enter" });
   });
   return screen.getByRole("menu");
+}
+
+function nameOf(index: number): HTMLElement {
+  return within(rowOf(index)).getByRole("button", { name: `box-${index}` });
+}
+
+function menuButtonOf(index: number): HTMLElement {
+  return within(rowOf(index)).getByRole("button", {
+    name: `Actions for box-${index}`,
+  });
+}
+
+function foldOutOf(index: number): HTMLElement | null {
+  return within(rowOf(index)).queryByTestId("sandboxes-row-quick-look");
+}
+
+function openFoldOutOf(index: number): HTMLElement {
+  const foldOut = foldOutOf(index);
+  if (foldOut === null) throw new Error(`row ${index} is not folded out`);
+  return foldOut;
+}
+
+/** Any text that names `part`. */
+function containing(part: string): unknown {
+  return expect.stringContaining(part);
+}
+
+/** Presses the row on what it says, away from its name and its "⋯". */
+function pressRow(index: number): void {
+  act(() => {
+    fireEvent.click(within(rowOf(index)).getByTestId("sandboxes-row-state"));
+  });
+}
+
+function click(element: HTMLElement): void {
+  act(() => {
+    fireEvent.click(element);
+  });
+}
+
+function textsOfList(container: HTMLElement): (string | null)[] {
+  return within(container)
+    .queryAllByRole("listitem")
+    .map((item) => item.textContent);
+}
+
+/** A suspended row whose paused session is lost within the week. */
+function losingSession(w: World, index: number): void {
+  w.state.rows = w.state.rows.map((row) =>
+    row.id === rowId(index)
+      ? {
+          ...row,
+          state: "suspended",
+          suspendedSessionEndsAt: Date.now() + 2 * 86_400_000,
+        }
+      : row,
+  );
 }
 
 function openSuspend(index: number): void {
@@ -887,5 +952,283 @@ describe("Settings › Sandboxes with a long list", () => {
     await readList(w);
     await advanceUntil(() => queryRow(0) === null);
     expect(drawnRows()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(rowId));
+  });
+
+  describe("folding a row out", () => {
+    it("folds out on a press and back in on a second, and its name says which", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      expect(nameOf(0).getAttribute("aria-expanded")).toBe("false");
+      expect(nameOf(0).getAttribute("aria-controls")).toBeNull();
+
+      pressRow(0);
+      expect(nameOf(0).getAttribute("aria-expanded")).toBe("true");
+      expect(nameOf(0).getAttribute("aria-controls")).toBe(openFoldOutOf(0).id);
+
+      pressRow(0);
+      expect(foldOutOf(0)).toBeNull();
+      expect(nameOf(0).getAttribute("aria-expanded")).toBe("false");
+      expect(nameOf(0).getAttribute("aria-controls")).toBeNull();
+    });
+
+    it("folds out once for Enter on the row's name", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      // user-event waits on real timers.
+      vi.useRealTimers();
+      act(() => nameOf(0).focus());
+
+      await userEvent.keyboard("{Enter}");
+
+      expect(nameOf(0).getAttribute("aria-expanded")).toBe("true");
+      expect(foldOutOf(0)).not.toBeNull();
+    });
+
+    it("stays as it is for a press on its menu button or on an item of the menu", async () => {
+      const w = world(0);
+      await mountPanel(w);
+
+      click(menuButtonOf(0));
+      expect(foldOutOf(0)).toBeNull();
+
+      click(within(openMenu(0)).getByRole("menuitem", { name: "Rename" }));
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(document.querySelector("[aria-expanded=true]")).toBeNull();
+      expect(screen.queryByTestId("sandboxes-row-quick-look")).toBeNull();
+    });
+
+    it("stays folded in for a press on its menu button while that is dimmed", async () => {
+      const w = world(0);
+      holdSuspend(w);
+      await mountPanel(w);
+      await suspendRow(w, 0);
+      expect(menuButtonOf(0).getAttribute("aria-disabled")).toBe("true");
+
+      click(menuButtonOf(0));
+
+      expect(foldOutOf(0)).toBeNull();
+    });
+
+    it("folds the open row in when another is opened", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      pressRow(0);
+
+      pressRow(1);
+
+      expect(foldOutOf(0)).toBeNull();
+      expect(foldOutOf(1)).not.toBeNull();
+    });
+
+    it("keeps an open row in its place when it would sort elsewhere, until it is folded in", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      pressRow(3);
+
+      listRowAs(w, 3, "suspended");
+      const created = joinNewest(w);
+      await readList(w);
+      expect(drawnRows()).toEqual([
+        created,
+        ...[0, 1, 3, 2, 4, 5, 6, 7, 8].map(rowId),
+      ]);
+
+      pressRow(3);
+      expect(drawnRows()).toEqual([
+        created,
+        ...[0, 1, 2, 4, 5, 6, 7, 8, 9].map(rowId),
+      ]);
+    });
+
+    it("keeps an open row under a segment it no longer matches, until it is folded in", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      click(screen.getByRole("button", { name: /^Awake/ }));
+      pressRow(0);
+
+      listRowAs(w, 0, "suspended");
+      await readList(w);
+      expect(screen.getByRole("button", { name: /^Awake/ }).textContent).toBe(
+        `Awake${ROWS - 1}`,
+      );
+      expect(drawnRows()[0]).toBe(rowId(0));
+
+      pressRow(0);
+      expect(drawnRows()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(rowId));
+    });
+
+    it("lists three named sessions, and every one of them on Show all", async () => {
+      const w = world(0);
+      const terminals = ["one", "two", "three", "four", "five"];
+      w.state.hostStatus = () => ({
+        busy: true,
+        busySessionCount: 6,
+        sessions: {
+          agents: [agentSessionFixture({ name: null })],
+          terminals: terminals.map((name) =>
+            terminalSessionFixture({ sessionId: name, name }),
+          ),
+        },
+      });
+      await mountPanel(w);
+      pressRow(0);
+      await advanceUntil(() => textsOfList(openFoldOutOf(0)).length > 0);
+      expect(textsOfList(openFoldOutOf(0))).toEqual(
+        ["one", "two", "three"].map(containing),
+      );
+
+      click(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Show all 5" }),
+      );
+
+      expect(textsOfList(openFoldOutOf(0))).toEqual(terminals.map(containing));
+      expect(
+        within(openFoldOutOf(0)).getByRole("button", {
+          name: "More in Hosts",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("offers only More in Hosts for a row with nothing running", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "Nothing running");
+
+      pressRow(0);
+
+      expect(openFoldOutOf(0).textContent).toBe("More in Hosts");
+      expect(within(openFoldOutOf(0)).queryByRole("list")).toBeNull();
+      expect(within(openFoldOutOf(0)).getAllByRole("button")).toHaveLength(1);
+    });
+
+    it("says what a row needs in place of its sessions, and its fix sends what the menu sends", async () => {
+      const w = world(0);
+      w.state.hostStatus = () => ONE_TERMINAL;
+      w.binding.auth.runSandboxVerb.mockResolvedValue({
+        kind: "network-error",
+        detail: "no route",
+      } as never);
+      await mountPanel(w);
+      await advanceUntil(() => stateOf(0) === "1 session running");
+      pressRow(0);
+      expect(textsOfList(openFoldOutOf(0))).toEqual([
+        expect.stringContaining("build-shell"),
+      ]);
+
+      await suspendRow(w, 0);
+      await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+
+      expect(openFoldOutOf(0).textContent).toContain(
+        "Suspend did not finish, so this sandbox is still awake.",
+      );
+      expect(textsOfList(openFoldOutOf(0))).toEqual([]);
+      click(
+        within(openFoldOutOf(0)).getByRole("button", { name: "Retry suspend" }),
+      );
+      await advanceUntil(
+        () => w.binding.auth.runSandboxVerb.mock.calls.length === 2,
+      );
+      expect(w.binding.auth.runSandboxVerb.mock.calls[1].slice(0, 2)).toEqual([
+        rowId(0),
+        "suspend",
+      ]);
+    });
+
+    it.each([
+      { from: "its fold-out", focused: "the row's name" },
+      { from: "its menu", focused: "the menu button" },
+    ] as const)(
+      "returns focus to $focused after cancelling a dialog opened from $from",
+      async ({ from }) => {
+        const w = world(0);
+        w.removeHost(hostOf(0));
+        await mountPanel(w);
+        await advanceUntil(() => stateOf(0) === "Can't connect");
+        pressRow(0);
+        const stopDialog = (): HTMLElement | null =>
+          screen.queryByRole("dialog", { name: "Stop box-0?" });
+
+        if (from === "its menu") {
+          click(within(openMenu(0)).getByRole("menuitem", { name: "Stop" }));
+        } else {
+          const fix = within(openFoldOutOf(0)).getByRole("button", {
+            name: "Stop",
+          });
+          // As a browser does for the button it presses.
+          act(() => fix.focus());
+          click(fix);
+        }
+        const dialog = stopDialog();
+        if (dialog === null) throw new Error("no Stop dialog");
+        // The menu gives focus back as it closes; let that pass first.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+        expect(dialog.contains(document.activeElement)).toBe(true);
+        click(within(dialog).getByRole("button", { name: "Cancel" }));
+        await advanceUntil(() => stopDialog() === null);
+
+        const target = from === "its menu" ? menuButtonOf(0) : nameOf(0);
+        await advanceUntil(() => document.activeElement === target);
+      },
+    );
+
+    it("moves focus to the row's name when the focused fix goes away", async () => {
+      const w = world(0);
+      losingSession(w, 0);
+      await mountPanel(w);
+      goToPage(LAST_PAGE);
+      pressRow(0);
+      const fix = within(openFoldOutOf(0)).getByRole("button", {
+        name: "Resume",
+      });
+      act(() => fix.focus());
+
+      listRowAs(w, 0, "awake");
+      await readList(w);
+
+      expect(fix.isConnected).toBe(false);
+      expect(document.activeElement).toBe(nameOf(0));
+    });
+
+    it("stays open when its sandbox fails", async () => {
+      const w = world(0);
+      await mountPanel(w);
+      pressRow(0);
+
+      listRowAs(w, 0, "failed");
+      await readList(w);
+
+      await advanceUntil(() => stateOf(0) === "Failed to start");
+      expect(openFoldOutOf(0).textContent).toContain(
+        "This sandbox did not start.",
+      );
+      expect(nameOf(0).getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("does not fold out the Automations row that has not started", async () => {
+      const w = world(0);
+      w.binding.auth.getSandboxAutomation.mockResolvedValue({
+        kind: "ok",
+        automation: { available: true, sandbox: null, pods: [] },
+      });
+      act(() => {
+        render(<SandboxesSettingsPanel />, { wrapper: w.harness.Wrapper });
+      });
+      await advanceUntil(
+        () =>
+          screen.queryByTestId("sandboxes-row-automations-unstarted") !== null,
+      );
+      const row = screen.getByTestId("sandboxes-row-automations-unstarted");
+
+      click(within(row).getByTestId("sandboxes-row-state"));
+
+      expect(
+        within(row)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Actions for Automations"]);
+      expect(screen.queryByTestId("sandboxes-row-quick-look")).toBeNull();
+    });
   });
 });

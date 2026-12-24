@@ -1071,7 +1071,9 @@ const CREATE_FAILURE_REASONS: ReadonlyMap<string, string> = new Map([
   ["provider-error", "The sandbox service couldn't start it."],
 ]);
 
-function sandboxCreateFailureReason(failureCode: string | null): string | null {
+export function sandboxCreateFailureReason(
+  failureCode: string | null,
+): string | null {
   if (failureCode === null) return null;
   const stage = failureCode.split(":", 1)[0];
   return (
@@ -1592,11 +1594,16 @@ function rowIdleRule(summary: SandboxSummary): string {
 }
 
 function removedLine(at: number, now: number): string {
+  return `Removed ${sandboxRemovalDay(at, now)}`;
+}
+
+/** `tomorrow`, or `on Jan 20`. */
+export function sandboxRemovalDay(at: number, now: number): string {
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
   return new Date(at).toDateString() === tomorrow.toDateString()
-    ? "Removed tomorrow"
-    : `Removed on ${formatSandboxDate(at, false)}`;
+    ? "tomorrow"
+    : `on ${formatSandboxDate(at, false)}`;
 }
 
 function withdrawnLine(endsAt: number): string {

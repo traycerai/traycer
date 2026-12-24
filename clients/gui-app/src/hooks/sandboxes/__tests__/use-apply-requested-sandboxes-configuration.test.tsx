@@ -136,6 +136,7 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       tab: "list",
       filter,
       page: 2,
+      openRow: null,
     });
     expect(views.get("personal")?.tab).toBe("setup");
   });

@@ -559,6 +559,9 @@ vi.mock(
               {primary === null ? "" : sandboxRowActionLabel(primary)}
             </span>
           ),
+          fix: null,
+          rowRef: null,
+          focusRow: () => undefined,
         });
       },
     };

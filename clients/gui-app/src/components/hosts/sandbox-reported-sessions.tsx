@@ -67,30 +67,39 @@ const SESSIONS_SHOWN = 3;
 /**
  * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
  * request, with focus on the first one revealed since the button is gone.
+ * `children` places the list and its button; each is `null` with nothing to
+ * list.
  */
 export function HostSessionsPreview(props: {
   readonly hostId: string;
   readonly sessions: HostStatusSessions;
+  readonly children: (parts: {
+    readonly list: ReactNode;
+    readonly showAll: ReactNode;
+  }) => ReactNode;
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
   const firstRevealed = useRef<HTMLLIElement>(null);
   const named = namedHostSessions(props.sessions);
-  return (
-    <>
-      <ul className="list-none space-y-1 p-0">
-        {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
-          (session, index) => (
-            <ReportedSessionItem
-              key={session.key}
-              session={session}
-              hostId={props.hostId}
-              onNavigate={null}
-              focusRef={index === SESSIONS_SHOWN ? firstRevealed : null}
-            />
-          ),
-        )}
-      </ul>
-      {showsAll || named.length <= SESSIONS_SHOWN ? null : (
+  return props.children({
+    list:
+      named.length === 0 ? null : (
+        <ul className="list-none space-y-1 p-0">
+          {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
+            (session, index) => (
+              <ReportedSessionItem
+                key={session.key}
+                session={session}
+                hostId={props.hostId}
+                onNavigate={null}
+                focusRef={index === SESSIONS_SHOWN ? firstRevealed : null}
+              />
+            ),
+          )}
+        </ul>
+      ),
+    showAll:
+      showsAll || named.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
           variant="link"
@@ -103,9 +112,8 @@ export function HostSessionsPreview(props: {
         >
           {`Show all ${named.length}`}
         </Button>
-      )}
-    </>
-  );
+      ),
+  });
 }
 
 function ReportedSessionItem(props: {

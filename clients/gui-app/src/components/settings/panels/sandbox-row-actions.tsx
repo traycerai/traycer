@@ -1,7 +1,7 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
@@ -25,7 +25,11 @@ import {
   type AutomationTerminalControls,
 } from "@/components/settings/panels/use-open-automation-terminal";
 import { useOpenSandboxOnLanding } from "@/components/settings/panels/use-open-sandbox-on-landing";
-import { useSandboxRowMenu } from "@/components/settings/panels/use-sandbox-row-menu";
+import type { SandboxRowFix } from "@/components/settings/panels/sandbox-row-quick-look";
+import {
+  useSandboxRowMenu,
+  type SandboxRowMenuState,
+} from "@/components/settings/panels/use-sandbox-row-menu";
 import { sandboxCardActions } from "@/components/hosts/sandbox-card-model";
 import {
   SandboxFailedRow,
@@ -79,6 +83,7 @@ import {
   type SandboxRowPendingAction,
   type SandboxRowPod,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxRowFix } from "@/lib/sandboxes/sandbox-row-need";
 import { alreadyDestroyedLine } from "@/lib/sandboxes/sandbox-strings";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -96,6 +101,11 @@ export interface SandboxRowUse {
   /** Where the person's last action on it stands; `null` once its state says it. */
   readonly outcome: SandboxRowOutcome | null;
   readonly menu: ReactNode;
+  /** The menu's first item, where it puts right a row that needs the person. */
+  readonly fix: SandboxRowFix | null;
+  /** The button that folds the row out. */
+  readonly rowRef: Ref<HTMLButtonElement>;
+  readonly focusRow: () => void;
 }
 
 interface SandboxRowActionsProps {
@@ -261,6 +271,20 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
     >
       {(row) => {
         const operation = rowOperation === null ? null : row.operation;
+        const groups = sandboxRowMenu({
+          actions: row.actions,
+          failedVerb: failedVerbOf(operation),
+          addCredits: false,
+          giveAnother: null,
+          setupFailed: false,
+          runs: {
+            retry: row.retry,
+            destroy: row.destroy,
+            "retry-failed":
+              operation?.kind === "failed" ? row.retryDestroy : null,
+            details: () => openSandboxDetails(summary.id),
+          },
+        });
         return (
           <>
             <PublishRowUse
@@ -280,28 +304,35 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
                   open={menu.open}
                   onOpenChange={menu.setOpen}
                   triggerRef={menu.triggerRef}
-                  groups={sandboxRowMenu({
-                    actions: row.actions,
-                    failedVerb: failedVerbOf(operation),
-                    addCredits: false,
-                    giveAnother: null,
-                    setupFailed: false,
-                    runs: {
-                      retry: row.retry,
-                      destroy: row.destroy,
-                      "retry-failed":
-                        operation?.kind === "failed" ? row.retryDestroy : null,
-                      details: () => openSandboxDetails(summary.id),
-                    },
-                  })}
+                  groups={groups}
                 />
               ),
+              fix: rowFix(menu, groups, row.busy),
+              rowRef: menu.rowRef,
+              focusRow: menu.focusRow,
             })}
           </>
         );
       }}
     </SandboxFailedRow>
   );
+}
+
+function rowFix(
+  menu: SandboxRowMenuState,
+  groups: readonly SandboxRowMenuGroup[],
+  busy: boolean,
+): SandboxRowFix | null {
+  const entry = sandboxRowFix(groups);
+  if (entry === null) return null;
+  return {
+    label: entry.label,
+    busy,
+    run: () => {
+      menu.startFromRow();
+      entry.run();
+    },
+  };
 }
 
 function failedRowOutcome(
@@ -754,6 +785,9 @@ function SandboxLifecycleRowActions(
             groups={groups}
           />
         ),
+        fix: rowFix(menu, groups, menuBusy),
+        rowRef: menu.rowRef,
+        focusRow: menu.focusRow,
       })}
       <SandboxRowDialogs
         summary={summary}

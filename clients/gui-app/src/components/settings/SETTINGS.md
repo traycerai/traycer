@@ -1095,8 +1095,8 @@ link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
 **Setup**. Every tab stays mounted, so a row's result and an unsaved edit
 survive a look at another tab; picking another configuration or leaving the page
-drops them. The tab, the segment, the filter and the search are kept for the
-session, each configuration's its own
+drops them. The tab, the segment, the filter, the search and the open row are
+kept for the session, each configuration's its own
 (`stores/sandboxes/sandboxes-page-store.ts`). So is the page, until the list no
 longer reaches it: the last page then takes its place for good. **Nothing
 running** can therefore reopen on page 1, since its rows match only once their
@@ -1126,16 +1126,18 @@ The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
 its host read, its unfinished action, its failure and its open dialog. A row the
-person is acting on (its menu or a dialog open, or an action not settled) keeps
-its place, and stays even when that action ends its match with the filter; the
-others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
-takes its sorted place once the action settles, and the person's own change of
-filter lets go of it at once. A new segment, filter or search opens page 1;
-picking the current one again changes nothing. A page that empties gives way to
-the last one for good, under every filter, so a row that joins later does not
-move the person on. Changing page with the pager brings the top of the list into
-view. A link to a row clears the segment, the filter and the search, then opens
-the row's page. An Automations row that has not started yet is first on page 1.
+person is acting on (folded out, its menu or a dialog open, or an action not
+settled) keeps its place, and stays even when that action ends its match with
+the filter; the others sort and filter around it
+(`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
+folded in and the action settles, and the person's own change of filter lets go
+of it at once. A new segment, filter or search opens page 1 with no row open,
+and so does going to another page; picking the current one again changes
+nothing. A page that empties gives way to the last one for good, under every
+filter, so a row that joins later does not move the person on. Changing page
+with the pager brings the top of the list into view. A link to a row clears the
+segment, the filter and the search, then goes to the row's page and folds it
+out. An Automations row that has not started yet is first on page 1.
 
 Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
 a state dot, the name over what the sandbox is for, what it is doing over what
@@ -1150,9 +1152,16 @@ and today's cost otherwise. Below the list width where a 20-character name,
 idle rule and cost range fit on one line, what it is for has a line of its own
 under the name, and the two status lines become one under that.
 
-A row has no other button: its actions are in the **⋯** menu
-(`panels/sandbox-row-menu.tsx`), the state's main one first and **Destroy**
-last. **Give it another {period}** leads on a resting row inside its warning
+Pressing a row folds it out in place, one row at a time
+(`panels/sandbox-row-quick-look.tsx`); its name is the button for the keyboard
+and assistive technology. A row that needs the person says so in one sentence
+(`lib/sandboxes/sandbox-row-need.ts`) over the first item of its **⋯** menu,
+where that item is the fix. Any other row lists the sessions on it that have a
+name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
+every fold-out. An Automations row that has not started yet does not fold out.
+
+A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
+state's main one first and **Destroy** last. **Give it another {period}** leads on a resting row inside its warning
 lead, **Retry applying** (or **Repair setup** on an older host) after a failed
 setup, with **Choose another host** after **Stop**, and **Add credits** on a
 frozen row for whoever can add them, **Resume** for everyone else. A row waiting
@@ -1162,7 +1171,7 @@ it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
 pressed from; while the sandbox is moving the row shows the movement instead,
 and once it comes to rest in any other state the failure is dropped. A dialog
 opened from a row's menu returns focus to that row's **⋯** when it closes
-without the row leaving.
+without the row leaving, and one opened from its fold-out returns it to the row.
 **Details** retains lifecycle status, settings diagnostics, history and export.
 Keep states who pays while it is awake (you, or the team) once.
 

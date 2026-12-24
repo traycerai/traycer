@@ -1,4 +1,9 @@
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import type {
+  ComponentPropsWithoutRef,
+  MouseEvent,
+  ReactNode,
+  Ref,
+} from "react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import type {
   SandboxRowCost,
@@ -36,6 +41,7 @@ export function SandboxRowList(props: {
   );
 }
 
+/** A row and what it folds out to, on the same columns. */
 export function SandboxRowItem(
   props: ComponentPropsWithoutRef<"li">,
 ): ReactNode {
@@ -43,10 +49,35 @@ export function SandboxRowItem(
     <li
       {...props}
       className={cn(
-        "@min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:grid @min-[34rem]/sandboxes:grid-cols-subgrid",
+        "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 first:rounded-t-xl last:rounded-b-xl has-[[data-sandbox-row-toggle]]:hover:bg-foreground/5 has-[[data-sandbox-row-toggle][aria-expanded=true]]:bg-foreground/5 has-[[data-sandbox-row-toggle]:focus-visible]:ring-3 has-[[data-sandbox-row-toggle]:focus-visible]:ring-ring/50 has-[[data-sandbox-row-toggle]:focus-visible]:ring-inset @min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:grid-cols-subgrid @min-[34rem]/sandboxes:gap-x-3.5",
         props.className,
       )}
     />
+  );
+}
+
+/** What pressing a row does. */
+export interface SandboxRowFold {
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly buttonRef: Ref<HTMLButtonElement>;
+  /** The id of what it folds out. */
+  readonly controls: string;
+}
+
+/**
+ * Whether a press is the row's own. One in a `data-sandbox-row-control` cell is
+ * not, nor one in the menu that cell opened, which reaches the row only
+ * through React.
+ */
+function pressesRow({
+  target,
+  currentTarget,
+}: MouseEvent<HTMLElement>): boolean {
+  return (
+    target instanceof Element &&
+    currentTarget.contains(target) &&
+    target.closest("[data-sandbox-row-control]") === null
   );
 }
 
@@ -56,6 +87,9 @@ export function SandboxRowItem(
  * narrow, what it is for has a line of its own under the name, and the two
  * status lines become one under that. Columns are counted from the row's end,
  * where they are the same whatever the list puts in front of the dot.
+ *
+ * A row that folds out does so wherever it is pressed. Its name is the button
+ * for the keyboard and assistive technology, and its press reaches the row.
  */
 export function SandboxRowLayout(props: {
   readonly name: string;
@@ -63,10 +97,24 @@ export function SandboxRowLayout(props: {
   readonly status: SandboxRowStatus;
   readonly cost: SandboxRowCost;
   readonly menu: ReactNode;
+  /** `null` for a row with nothing to fold out. */
+  readonly fold: SandboxRowFold | null;
 }): ReactNode {
-  const { status, cost } = props;
+  const { status, cost, fold } = props;
+  const name = (
+    <TruncatedTextWithTooltip text={props.name} className="block truncate" />
+  );
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[34rem]/sandboxes:col-span-full @min-[34rem]/sandboxes:min-h-15 @min-[34rem]/sandboxes:grid-cols-subgrid @min-[34rem]/sandboxes:gap-x-3.5 @min-[34rem]/sandboxes:pr-2.5 @min-[34rem]/sandboxes:pl-4">
+    <div
+      role="presentation"
+      className={cn(
+        "col-span-full grid grid-cols-subgrid items-center gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[34rem]/sandboxes:min-h-15 @min-[34rem]/sandboxes:pr-2.5 @min-[34rem]/sandboxes:pl-4",
+        fold !== null && "cursor-pointer",
+      )}
+      onClick={(event) => {
+        if (fold !== null && pressesRow(event)) fold.onToggle();
+      }}
+    >
       <span
         aria-hidden
         data-testid="sandboxes-row-dot"
@@ -80,10 +128,17 @@ export function SandboxRowLayout(props: {
           className="-col-start-4 row-start-1 min-w-0 text-ui-sm font-medium text-foreground"
           data-testid="sandboxes-row-name"
         >
-          <TruncatedTextWithTooltip
-            text={props.name}
-            className="block truncate"
-          />
+          {fold === null ? (
+            name
+          ) : (
+            <RowToggle
+              open={fold.open}
+              controls={fold.controls}
+              buttonRef={fold.buttonRef}
+            >
+              {name}
+            </RowToggle>
+          )}
         </p>
         <RowPurpose {...props.purpose} />
       </div>
@@ -133,10 +188,34 @@ export function SandboxRowLayout(props: {
           <span className="text-muted-foreground"> /h</span>
         ) : null}
       </p>
-      <div className="-col-start-2 row-start-1 -my-1 size-7 @min-[34rem]/sandboxes:my-0">
+      <div
+        data-sandbox-row-control=""
+        className="-col-start-2 row-start-1 -my-1 size-7 @min-[34rem]/sandboxes:my-0"
+      >
         {props.menu}
       </div>
     </div>
+  );
+}
+
+function RowToggle(props: {
+  readonly open: boolean;
+  readonly controls: string;
+  readonly buttonRef: Ref<HTMLButtonElement>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { open, controls, buttonRef, children } = props;
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      data-sandbox-row-toggle=""
+      aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      className="block max-w-full text-left outline-none"
+    >
+      {children}
+    </button>
   );
 }
 
