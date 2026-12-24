@@ -249,7 +249,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
   ));
   // Home, Tracy, Settings and History are tabs, so they sit in a tablist of their own, whose
   // arrow keys move between them as the task list's do between its rows.
-  const fixedTabs = (className: string) => (
+  const fixedTabs = (className: string, leadingRows: ReactNode) => (
     <div
       role="tablist"
       aria-label="Pinned tabs"
@@ -260,12 +260,15 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
       onKeyDown={moveFocusByArrow}
       className={className}
     >
-      {fixedRows}
+      {leadingRows}
       {systemRows}
     </div>
   );
   if (props.variant === "expanded") {
-    return fixedTabs(cn(SIDE_STRIP_INSET_CLASS, "flex flex-col gap-1"));
+    return fixedTabs(
+      cn(SIDE_STRIP_INSET_CLASS, "flex flex-col gap-1"),
+      fixedRows,
+    );
   }
   return (
     <>
@@ -274,7 +277,12 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
         data-testid="side-strip-rail-divider"
         className={cn(SIDE_STRIP_RAIL_DIVIDER_CLASS, "shrink-0 self-center")}
       />
-      {fixedTabs("flex flex-col gap-2")}
+      {/* The rail's tiles stay children of its column for their spacing; Tracy's
+          keeps the 8px rhythm after Home's. */}
+      {fixedTabs(
+        "contents",
+        <div className="flex flex-col gap-2">{fixedRows}</div>,
+      )}
     </>
   );
 }

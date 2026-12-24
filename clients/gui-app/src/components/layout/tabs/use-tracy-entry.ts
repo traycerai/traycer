@@ -79,8 +79,8 @@ export function useTracyStrip(): {
 
 /**
  * Opens the assistant task: its open tab at once, else the task the computer
- * serving the app answers with. With no computer serving, the task's own
- * screen opens and says what it needs.
+ * serving the app answers with. With no computer serving there is none to ask,
+ * so the derived id opens.
  */
 export function useOpenTracy(): {
   readonly open: (onOpened: () => void) => void;
