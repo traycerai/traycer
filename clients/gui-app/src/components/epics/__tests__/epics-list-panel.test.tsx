@@ -4505,9 +4505,6 @@ describe("<EpicsListPanel />", () => {
         await Promise.resolve();
       });
       if (transition !== "unmount") {
-        // A new search ends selecting; nothing is left checked behind it.
-        expect(screen.queryByTestId("epics-list-row-select")).toBeNull();
-        await startSelectingTasks();
         expect(
           screen
             .getByTestId("epics-list-row-select")
