@@ -160,8 +160,8 @@ export interface SettingsSection {
  * stay contiguous per group or the sidebar renders a group heading twice.
  *
  * Only the first ten entries can carry a digit
- * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`), and there are now twenty-seven on
- * desktop (twenty-eight with a team's Members). Getting started and the
+ * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`), and there are now twenty-eight on
+ * desktop (twenty-nine with a team's Members). Getting started and the
  * Application entries take 1 to 9 and 0. A build that offers Sounds has nine
  * of them, so Sessions, the first Account entry, goes without; a build that
  * does not has eight, so Sessions takes 0. Everything after goes without -
@@ -340,6 +340,14 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: LayoutGrid,
     group: "personal",
   },
+  // One host's worktrees at a time, picked on the page. Beside Hosts, whose
+  // chosen host it shares.
+  {
+    id: "worktrees",
+    label: "Worktrees",
+    icon: GitBranch,
+    group: "personal",
+  },
   {
     id: "providers",
     label: "Providers",
@@ -467,15 +475,8 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Wrench,
     group: "personal",
   },
-  // A host's worktrees and its logs are tabs of Hosts now. Not offered in
-  // navigation (`RETIRED_SETTINGS_SECTION_IDS`); each route opens Hosts on its
-  // tab.
-  {
-    id: "worktrees",
-    label: "Worktrees",
-    icon: GitBranch,
-    group: "personal",
-  },
+  // A host's logs are a tab of Hosts. Not offered in navigation
+  // (`RETIRED_SETTINGS_SECTION_IDS`); the route opens Hosts on that tab.
   {
     id: "diagnostics",
     label: "Diagnostics",
@@ -570,14 +571,13 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * and Browser agent access became the Browser tab of Permissions.
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
- * Worktrees and a host's Diagnostics are tabs of each host on Hosts.
+ * A host's Diagnostics is a tab of each host on Hosts.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",
   "agent-definitions",
   "browser-agent-access",
   "notifications",
-  "worktrees",
   "diagnostics",
 ]);
 
@@ -596,11 +596,10 @@ export const RETIRED_SECTION_REPLACEMENTS: Readonly<
   "machine-setup": "sandboxes",
   "app-notifications": "alerts",
   notifications: "alerts",
-  worktrees: "host",
   diagnostics: "host",
 };
 
-type RetiredHostTab = "worktrees" | "diagnostics";
+type RetiredHostTab = "diagnostics";
 
 /**
  * The Hosts tab a retired host section's page became: a remembered section or
@@ -609,7 +608,6 @@ type RetiredHostTab = "worktrees" | "diagnostics";
 export const RETIRED_SECTION_HOST_TABS: Readonly<
   Partial<Record<SettingsSectionId, RetiredHostTab>>
 > = {
-  worktrees: "worktrees",
   diagnostics: "diagnostics",
 };
 

@@ -3,11 +3,21 @@ import {
   botConversation,
   openPicker,
 } from "./chat-tile-courier-reactions-harness";
-import { describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi, type Mock } from "vitest";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pairing";
+import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -46,6 +56,12 @@ const STAGED_PICK: WorktreeIntent = {
     },
   ],
 };
+
+/** The chat actions a reaction uses, each recording its calls. */
+interface RecordingActions {
+  readonly sendMessage: Mock<ChatActions["sendMessage"]>;
+  readonly queueCancel: Mock<ChatActions["queueCancel"]>;
+}
 
 async function pickHeart(): Promise<void> {
   openPicker();
@@ -126,6 +142,59 @@ describe("React on a bot's bubble, through the chat tile", () => {
       expect(frame.deliveryPolicy).toBe(policy);
     },
   );
+
+  it("keeps one react callback as the chat's settings and actions are renewed, and a press uses the latest of both", async () => {
+    await botConversation(REACTIONS_MINOR);
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    if (handle === undefined) throw new Error("expected the chat's session");
+    const queue = handle.store.getState().queue;
+    const hostId = laneHostId();
+    const actions = (): RecordingActions => ({
+      sendMessage: vi.fn<ChatActions["sendMessage"]>(),
+      queueCancel: vi.fn<ChatActions["queueCancel"]>(),
+    });
+    const earlier = actions();
+    const later = actions();
+    const view = renderHook(
+      (props: {
+        readonly settings: ChatRunSettings;
+        readonly chatActions: RecordingActions;
+      }) =>
+        usePersonReactionsValue({
+          store: handle.store,
+          reactions: NO_COURIER_REACTIONS,
+          viewerUserId: "owner-1",
+          hostId,
+          settings: props.settings,
+          canSend: true,
+          chatActions: props.chatActions,
+          queue,
+        }),
+      {
+        initialProps: { settings: QUEUED_SETTINGS, chatActions: earlier },
+      },
+    );
+    const react = view.result.current.react;
+    if (react === null) throw new Error("expected to be able to react");
+    const renewed = { ...QUEUED_SETTINGS, model: "renewed-model" };
+
+    view.rerender({ settings: renewed, chatActions: later });
+
+    expect(view.result.current.react).toBe(react);
+    act(() => {
+      react({
+        onMessageId: SEND_RECORD_ID,
+        onBlockId: SEND_BLOCK_ID,
+        emoji: "❤️",
+      });
+    });
+    expect(earlier.sendMessage).not.toHaveBeenCalled();
+    expect(later.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ settings: renewed }),
+    );
+  });
 
   describe("a reaction the host parks in a paused queue", () => {
     function emitQueued(status: "pending" | "paused"): void {

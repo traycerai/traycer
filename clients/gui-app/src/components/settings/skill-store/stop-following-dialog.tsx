@@ -31,6 +31,7 @@ export function StopFollowingDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { repository, name, openedBy, onClose } = props;
+  const skillsHere = repository.skills.length;
   const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
   const [skills, setSkills] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
@@ -57,45 +58,47 @@ export function StopFollowingDialog(props: {
             Stop following {name}?
           </DialogTitle>
           <DialogDescription>
-            {skillsComeFromIt(repository.skills.length)}
+            {skillsComeFromIt(skillsHere)}
             {props.takesNewSkills
               ? " New skills are made in Traycer again and wait for approval."
               : ""}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-h-0 flex-col overflow-y-auto px-5 py-4">
-          <div className="rounded-md border p-3">
-            <RadioGroup
-              aria-label="Its skills"
-              value={skills}
-              disabled={stop.isPending}
-              onValueChange={(value) => {
-                if (value === "keep" || value === "remove") setSkills(value);
-              }}
-            >
-              <LabelledControl
-                label="Keep its skills"
-                sub={`They stay as skills made here, on Supervised. No more updates from ${name}.`}
-                testId={undefined}
-                control={{
-                  kind: "radio",
-                  value: "keep",
-                  disabled: stop.isPending,
+        {skillsHere === 0 ? null : (
+          <div className="flex min-h-0 flex-col overflow-y-auto px-5 py-4">
+            <div className="rounded-md border p-3">
+              <RadioGroup
+                aria-label="Its skills"
+                value={skills}
+                disabled={stop.isPending}
+                onValueChange={(value) => {
+                  if (value === "keep" || value === "remove") setSkills(value);
                 }}
-              />
-              <LabelledControl
-                label="Remove its skills"
-                sub="They go to Deleted. You can restore them there."
-                testId={undefined}
-                control={{
-                  kind: "radio",
-                  value: "remove",
-                  disabled: stop.isPending,
-                }}
-              />
-            </RadioGroup>
+              >
+                <LabelledControl
+                  label="Keep its skills"
+                  sub={`They stay as skills made here, on Supervised. No more updates from ${name}.`}
+                  testId={undefined}
+                  control={{
+                    kind: "radio",
+                    value: "keep",
+                    disabled: stop.isPending,
+                  }}
+                />
+                <LabelledControl
+                  label="Remove its skills"
+                  sub="They go to Deleted. You can restore them there."
+                  testId={undefined}
+                  control={{
+                    kind: "radio",
+                    value: "remove",
+                    disabled: stop.isPending,
+                  }}
+                />
+              </RadioGroup>
+            </div>
           </div>
-        </div>
+        )}
         <DialogFooter>
           <Button
             type="button"
@@ -127,6 +130,7 @@ export function StopFollowingDialog(props: {
 }
 
 function skillsComeFromIt(count: number): string {
+  if (count === 0) return "It has no skills here.";
   return count === 1
     ? "1 skill here comes from it."
     : `${String(count)} skills here come from it.`;

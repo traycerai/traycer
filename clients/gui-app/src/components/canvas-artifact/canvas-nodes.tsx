@@ -455,6 +455,10 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const type = note.type ?? "sticky";
   const readOnly = actions.viewOnly;
   const editing = !readOnly && actions.editingNote === data.path;
+  // An armed drawing tool lays its layer over the bar, where a press on a
+  // swatch would draw instead.
+  const barVisible =
+    actions.selectionEnabled && !readOnly && (selected || editing);
   return (
     <div
       className={cn(
@@ -470,11 +474,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         } as CSSProperties
       }
     >
-      <CanvasNoteToolbar
-        id={data.path}
-        note={note}
-        visible={!readOnly && (selected || editing)}
-      />
+      <CanvasNoteToolbar id={data.path} note={note} visible={barVisible} />
       <NodeResizer
         // An ink mark's box lets the pointer through. Its corners take it
         // back; its edges do not, as they lie on a rectangle's own line,

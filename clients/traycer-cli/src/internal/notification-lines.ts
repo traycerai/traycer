@@ -2,7 +2,7 @@ import {
   formatHostNotificationPresentation,
   NOTIFICATION_CATEGORY_BY_HOST_KIND,
   type HostNotificationCategory,
-  type HostNotificationsCloudFeedRowV113,
+  type HostNotificationsCloudFeedRowV114,
   type HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
 
@@ -20,7 +20,7 @@ const BODY_MAX = 80;
 
 /** One JSON line per row the filter keeps, oldest first; empty when it keeps none. */
 export function notificationLines(
-  rows: readonly HostNotificationsCloudFeedRowV113[],
+  rows: readonly HostNotificationsCloudFeedRowV114[],
   filter: NotificationFilter,
 ): string {
   return rows
@@ -32,7 +32,7 @@ export function notificationLines(
 
 function keeps(
   filter: NotificationFilter,
-  { entry }: HostNotificationsCloudFeedRowV113,
+  { entry }: HostNotificationsCloudFeedRowV114,
 ): boolean {
   return (
     (filter.kinds === null || filter.kinds.has(entry.severity)) &&
@@ -44,12 +44,12 @@ function keeps(
 }
 
 function categoryOf(
-  kind: HostNotificationsCloudFeedRowV113["entry"]["kind"],
+  kind: HostNotificationsCloudFeedRowV114["entry"]["kind"],
 ): HostNotificationCategory {
   return NOTIFICATION_CATEGORY_BY_HOST_KIND[kind] ?? "task";
 }
 
-function lineOf({ entry, presentation }: HostNotificationsCloudFeedRowV113) {
+function lineOf({ entry, presentation }: HostNotificationsCloudFeedRowV114) {
   return {
     kind: entry.severity,
     category: categoryOf(entry.kind),

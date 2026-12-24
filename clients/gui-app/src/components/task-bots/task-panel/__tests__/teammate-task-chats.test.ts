@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  CloudChatSummaryV13,
-  CloudChatSummaryV14,
-} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   cloudThreadOriginOf,
@@ -12,33 +8,10 @@ import {
   type TeammateTaskBot,
 } from "../teammate-task-chats";
 
-/** The open task's record list holds no row for any of the cloud rows. */
-const NOT_HELD = (): ChatParentKind | null => null;
-
-const STATED = { heldParentKind: NOT_HELD } as const;
-
-interface TaskFacts {
-  readonly heldParentKind: (chat: CloudChatSummaryV13) => ChatParentKind | null;
-}
-
-/** The task's record list states these kinds for these chats' parents. */
-function holding(
-  kinds: Readonly<Record<string, ChatParentKind>>,
-): TaskFacts["heldParentKind"] {
-  return (chat) => kinds[chat.identity.chatId] ?? null;
-}
-
 function listBots(
   rows: ReadonlyArray<CloudChatSummaryV14>,
 ): ReadonlyArray<TeammateTaskBot> {
-  return teammateTaskBots(rows, STATED, new Set());
-}
-
-function listBotsWith(
-  rows: ReadonlyArray<CloudChatSummaryV14>,
-  task: TaskFacts,
-): ReadonlyArray<TeammateTaskBot> {
-  return teammateTaskBots(rows, task, new Set());
+  return teammateTaskBots(rows, new Set());
 }
 
 const TASK = "task-1";
@@ -393,42 +366,13 @@ describe("teammateTaskBots", () => {
       ).toEqual(["top"]);
     });
 
-    it("lists a row whose parent its computer's own list states is no chat or artifact as a bot", () => {
-      expect(
-        ids(
-          listBotsWith([row({ chatId: "orphan", parentId: "deleted" })], {
-            heldParentKind: holding({ orphan: "none" }),
-          }),
-        ),
-      ).toEqual(["orphan"]);
-    });
-
-    it.each(["artifact", "deleted-artifact"] as const)(
-      "does not list a row whose parent is stated a %s",
-      (kind) => {
-        expect(
-          listBotsWith(
-            [row({ chatId: "under-artifact", parentId: "artifact-1" })],
-            {
-              heldParentKind: holding({ "under-artifact": kind }),
-            },
-          ),
-        ).toEqual([]);
-      },
-    );
-
     it("lists neither a bot nor a thread for a row whose parent kind is not known and is not among its owner's rows", () => {
       expect(
         listBots([row({ chatId: "no-role", parentId: "not-held" })]),
       ).toEqual([]);
-      expect(
-        listBotsWith([row({ chatId: "no-role", parentId: "not-held" })], {
-          heldParentKind: holding({ "no-role": "unconfirmed" }),
-        }),
-      ).toEqual([]);
     });
 
-    it("lists a top-level unlabelled row and a stated bot whatever the task's record list holds", () => {
+    it("lists a top-level unlabelled row and a stated bot", () => {
       const bots = listBots([
         row({ chatId: "top" }),
         row({ chatId: "no-role", parentId: "not-held" }),
@@ -477,28 +421,17 @@ describe("teammateTaskBots", () => {
       expect(after.map((bot) => bot.unlabelled)).toEqual([true, false, true]);
     });
 
-    it("never reads another owner's chat as the parent: a child naming it is a bot of its own owner once its parent is stated none", () => {
-      const bots = listBotsWith(
-        [
-          row({ chatId: "a-top", ownerUserId: "teammate-a" }),
-          row({
-            chatId: "b-child",
-            ownerUserId: "teammate-b",
-            parentId: "a-top",
-          }),
-        ],
-        { heldParentKind: holding({ "b-child": "none" }) },
-      );
-
-      expect(
-        bots.map((bot) => [
-          bot.chat.identity.ownerUserId,
-          bot.chat.identity.chatId,
-        ]),
-      ).toEqual([
-        ["teammate-a", "a-top"],
-        ["teammate-b", "b-child"],
+    it("does not resolve an unlabelled row's parent against another owner's rows", () => {
+      const bots = listBots([
+        row({ chatId: "a-top", ownerUserId: "teammate-a" }),
+        row({
+          chatId: "b-child",
+          ownerUserId: "teammate-b",
+          parentId: "a-top",
+        }),
       ]);
+
+      expect(ids(bots)).toEqual(["a-top"]);
     });
 
     it("lists a team computer's, and not the viewer's own", () => {
@@ -574,7 +507,7 @@ describe("teammateTaskBots", () => {
           .filter((chat) => chat.isOwnedByViewer)
           .map((chat) => cloudChatRowKey(chat.identity)),
       );
-      const bots = teammateTaskBots(ROWS, STATED, recorded);
+      const bots = teammateTaskBots(ROWS, recorded);
       const underMine = teammateThreadsOfOwnBots(ROWS, recorded);
 
       expect(ids(bots)).toEqual(["their-bot"]);

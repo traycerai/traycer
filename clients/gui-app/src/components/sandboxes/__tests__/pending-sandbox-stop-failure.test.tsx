@@ -69,7 +69,6 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useSandboxHostConfiguration: () => null,
   useSandboxHostPayer: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({

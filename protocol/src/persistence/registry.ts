@@ -20,7 +20,14 @@ import {
   DRAFT_HEAD_SCHEMA_VERSION,
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
-import type { EpicArtifact } from "@traycer/protocol/persistence/epic/artifacts";
+import type {
+  EpicArtifact,
+  MarkdownArtifactHead,
+} from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  MARKDOWN_REVISION_HEAD_PATH,
+  MARKDOWN_REVISION_HEAD_SCALARS_FIELD,
+} from "@traycer/protocol/persistence/epic/markdown-revision";
 import {
   epicSchema,
   epicSchemaPreCancelled,
@@ -176,18 +183,56 @@ const epicUpgradeV400ToV500 = defineRecordUpgradePath<
   upgradeRecord: (record) => epicRecordV500.schema.parse(record),
 });
 
-/** Epic 4.0 and older require an assignee on a ticket and on a story. */
+/**
+ * Epic 4.0 and older require an assignee on a ticket and on a story, and 4.0
+ * also in the scalars of a markdown head that names one of the two.
+ */
 function artifactsForOlderLines(
   artifacts: Readonly<Record<string, EpicArtifact>>,
 ): Record<string, EpicArtifact> {
   return Object.fromEntries(
     Object.entries(artifacts).map(([id, artifact]) => [
       id,
-      artifact.kind === "ticket" || artifact.kind === "story"
-        ? { ...artifact, assignee: artifact.assignee ?? "" }
-        : artifact,
+      artifactForOlderLines(artifact),
     ]),
   );
+}
+
+function artifactForOlderLines(artifact: EpicArtifact): EpicArtifact {
+  switch (artifact.kind) {
+    case "ticket":
+    case "story":
+      return {
+        ...artifact,
+        ...(artifact.head && { head: headForOlderLines(artifact.head) }),
+        assignee: artifact.assignee ?? "",
+      };
+    case "spec":
+    case "review":
+      return {
+        ...artifact,
+        ...(artifact.head && { head: headForOlderLines(artifact.head) }),
+      };
+    case "html":
+    case "canvas":
+    case "file":
+      return artifact;
+  }
+}
+
+function headForOlderLines(head: MarkdownArtifactHead): MarkdownArtifactHead {
+  const file = head.files[MARKDOWN_REVISION_HEAD_PATH];
+  const scalars = file[MARKDOWN_REVISION_HEAD_SCALARS_FIELD];
+  if (!("status" in scalars) || scalars.assignee !== undefined) return head;
+  return {
+    ...head,
+    files: {
+      [MARKDOWN_REVISION_HEAD_PATH]: {
+        ...file,
+        [MARKDOWN_REVISION_HEAD_SCALARS_FIELD]: { ...scalars, assignee: "" },
+      },
+    },
+  };
 }
 
 const epicDowngradeV500ToV400 = defineRecordDowngradePath<

@@ -1,5 +1,6 @@
 // Each surface that shows threads, over its real hooks, with a comment that is
 // still being saved.
+import { HtmlSource } from "@traycer/html-source";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -288,7 +289,7 @@ describe("the canvas pins", () => {
             artifactType="html"
             ordered={[{ thread, number: 1 }]}
             threads={[thread]}
-            source={'<p data-tid="el-1">one</p>'}
+            source={new HtmlSource('<p data-tid="el-1">one</p>')}
             bridge={bridge}
             frame={document.createElement("iframe")}
             locateWithoutId={() => null}

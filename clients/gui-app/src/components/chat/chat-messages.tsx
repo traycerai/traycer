@@ -296,6 +296,7 @@ import {
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
@@ -593,6 +594,7 @@ function useBotTailStart(
 }
 
 const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
+const NO_COURIER_ROWS: ReadonlyArray<ChatMessageModel> = [];
 
 function sameOrdinalRange(
   left: OrdinalRange | null,
@@ -3425,7 +3427,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // out: a bot view draws its projection, the detailed view every row. A
   // person's reaction leaves only here, after the projection has read it as
   // the end of a turn: it is never drawn, but it is still a boundary.
-  const viewMessages = useMemo(
+  const projectedMessages = useMemo(
     () =>
       withholdPersonReactionRows(
         courierSkin
@@ -3445,6 +3447,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       oldHistoryCutNow,
     ],
   );
+  const heldMessages = useHeldCourierRows(
+    courierSkin ? projectedMessages : NO_COURIER_ROWS,
+  );
+  const viewMessages = courierSkin ? heldMessages : projectedMessages;
   // Where each person's answer to a request sits against the request in what
   // this view draws, which decides whether the answer draws and whether the
   // request links to it.

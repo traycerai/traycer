@@ -19,6 +19,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import {
@@ -131,6 +136,12 @@ function root(id: string, selected: number, tag: string): Root {
 const DELETE_OK = { outcome: "deleted", descendantsByKind: DELETED } as const;
 
 let rig: IndexLaneRig;
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+/** What a computer that serves only the unchecked delete negotiated. */
+const LEGACY_COMPUTER = ["epic.deleteArtifact"];
+/** Whether the selection the dialog was opened for still stands. */
+const selection = { current: true };
 const onClose = vi.fn<() => void>();
 const onDeletedSelection = vi.fn<() => void>();
 
@@ -159,6 +170,7 @@ function Harness(props: {
       snapshot={props.snapshot}
       returnFocusTo={document.createElement("button")}
       readHeldTitle={props.readHeldTitle}
+      selectionIsCurrent={() => selection.current}
       onClose={onClose}
       onDeletedSelection={onDeletedSelection}
     />
@@ -207,6 +219,10 @@ function deleteRequests() {
   return rig.questions.requests("deleteSubtree");
 }
 
+function legacyRequests() {
+  return rig.questions.requests("deleteArtifact");
+}
+
 function moveConfirmation(): void {
   act(() => {
     rig.lane.setIndexConfirmed(false);
@@ -228,9 +244,12 @@ beforeEach(() => {
     lane: true,
   });
   vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
+  selection.current = true;
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   cleanup();
   disposeIndexLaneRig();
   vi.restoreAllMocks();
@@ -263,6 +282,7 @@ describe("IndexedBulkDeleteDialog on a multi-page selection", () => {
       ],
     );
     expect(new Set(deleteRequests().map((r) => r.actionId)).size).toBe(2);
+    expect(legacyRequests()).toHaveLength(0);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(tiles.stateOf("a-1")).toEqual(TILES_AFTER_CHECKED_DELETE);
     expect(tiles.stateOf("a-2")).toEqual(TILES_AFTER_CHECKED_DELETE);
@@ -366,6 +386,129 @@ describe("IndexedBulkDeleteDialog on a multi-page selection", () => {
     expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
     expect(onDeletedSelection).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("IndexedBulkDeleteDialog on a computer that does not serve the checked delete", () => {
+  beforeEach(() => {
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+    );
+  });
+
+  it("deletes the summary's outermost roots, not the rows that were selected, and closes the selection", async () => {
+    tiles.open(["a-1", "a-2"]);
+    rig.questions.answer("summarizeSubtrees", () =>
+      page([root("a-1", 3, "p"), root("a-2", 2, "p")], null, NONE),
+    );
+    rig.questions.answer("deleteArtifact", { deleted: true });
+    open(selectionOf(["row-1", "row-2", "row-3"], 5, null), NO_HELD_TITLE);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(onDeletedSelection).toHaveBeenCalledTimes(1));
+    expect(legacyRequests()).toEqual([
+      { epicId: EPIC_ID, artifactId: "a-1" },
+      { epicId: EPIC_ID, artifactId: "a-2" },
+    ]);
+    expect(deleteRequests()).toHaveLength(0);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(tiles.stateOf("a-1")).toEqual(TILES_AFTER_CHECKED_DELETE);
+    expect(tiles.stateOf("a-2")).toEqual(TILES_AFTER_CHECKED_DELETE);
+  });
+
+  it("applies only the roots the computer deleted, and keeps the selection when one was not", async () => {
+    tiles.open(["a-1", "a-2"]);
+    rig.questions.answer("summarizeSubtrees", () =>
+      page([root("a-1", 3, "p"), root("a-2", 2, "p")], null, NONE),
+    );
+    rig.questions.answer("deleteArtifact", (request) => ({
+      deleted: request.artifactId === "a-1",
+    }));
+    open(selectionOf(["a-1", "a-2"], 5, null), NO_HELD_TITLE);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onDeletedSelection).not.toHaveBeenCalled();
+    expect(tiles.stateOf("a-1")).toEqual(TILES_AFTER_CHECKED_DELETE);
+    expect(tiles.stateOf("a-2")).toEqual(TILES_UNTOUCHED);
+    expect(deleteRequests()).toHaveLength(0);
+  });
+
+  it("sends no root that was still waiting for a slot once the selection was retired", async () => {
+    tiles.open(["a-1"]);
+    rig.questions.answer("summarizeSubtrees", () =>
+      page(
+        [
+          root("a-1", 1, "p"),
+          root("a-2", 1, "p"),
+          root("a-3", 1, "p"),
+          root("a-4", 1, "p"),
+        ],
+        null,
+        NONE,
+      ),
+    );
+    const holds = [1, 2, 3].map(() => rig.questions.holdNext("deleteArtifact"));
+    open(selectionOf(["a-1", "a-2", "a-3", "a-4"], 4, null), NO_HELD_TITLE);
+    fireEvent.click(await confirmEnabled());
+    await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+
+    selection.current = false;
+    act(() => {
+      for (const hold of holds) hold.release({ deleted: true });
+    });
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+
+    expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+      "a-1",
+      "a-2",
+      "a-3",
+    ]);
+    expect(deleteRequests()).toHaveLength(0);
+    expect(onDeletedSelection).not.toHaveBeenCalled();
+    expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
+  });
+
+  it("sends nothing, and closes, when the selection was retired before the press", async () => {
+    rig.questions.answer("summarizeSubtrees", () =>
+      page([root("a-1", 1, "p")], null, NONE),
+    );
+    open(selectionOf(["a-1"], 1, { artifactId: "a-1" }), () => "Spec one");
+    const confirm = await confirmEnabled();
+
+    selection.current = false;
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(legacyRequests()).toHaveLength(0);
+    expect(deleteRequests()).toHaveLength(0);
+    expect(onDeletedSelection).not.toHaveBeenCalled();
+  });
+});
+
+describe("IndexedBulkDeleteDialog while the computer has not said which delete it serves", () => {
+  it("keeps Delete disabled and sends nothing, then offers it once the computer says", async () => {
+    resetNegotiatedManifests();
+    rig.questions.answer("summarizeSubtrees", () =>
+      page([root("a-1", 1, "p")], null, NONE),
+    );
+    rig.questions.answer("deleteArtifact", { deleted: true });
+    open(selectionOf(["a-1"], 1, { artifactId: "a-1" }), () => "Spec one");
+    await waitFor(() => expect(summaryCursors()).toEqual([null]));
+    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+
+    expect(isDisabled(await confirmButton())).toBe(true);
+    fireEvent.click(await confirmButton());
+    expect(legacyRequests()).toHaveLength(0);
+    expect(deleteRequests()).toHaveLength(0);
+
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+    );
+
+    await confirmEnabled();
   });
 });
 

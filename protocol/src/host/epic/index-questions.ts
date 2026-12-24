@@ -592,8 +592,9 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  * still checks the caller's right to delete.
  *
  * The contract fixes what a token means; its digest and encoding are the
- * serving computer's own. A token names the task, the selected artifact, the
- * serving backend (a computer, or Traycer cloud) and the HISTORY the view was
+ * serving computer's own. A peer serving checked delete issues a token
+ * naming the task, the selected artifact, the serving backend (a computer,
+ * or Traycer cloud) and the HISTORY the view was
  * read at: the canonical task, its source or conversion history, the
  * namespace it was received into and its restore epoch, as of the serving
  * computer's last confirmed read. For the selected artifact and each live
@@ -619,7 +620,11 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  * minted by one serving computer is honoured by another only where both hold
  * an identical history and encoding.
  *
- * A token is evidence for the delete's check, which the writer makes again in
+ * A peer without checked delete returns a marked fields-only token.
+ * Counts still come from the complete confirmed index. The client sends
+ * this token with no write, and every checked writer rejects it.
+ *
+ * A checked token is evidence for the delete's check, which the writer makes again in
  * the write, and never proof that the history it names is still current: a
  * confirmed view can trail a reset of its source, and a token read from it
  * then answers `changed`.
@@ -714,7 +719,8 @@ function refineSummaryPage(
  *   outermost subtree counts it.
  *
  * Deleting an outermost subtree deletes every selected row within it, so the
- * app sends one delete per `subtrees` entry (`index-delete.ts`).
+ * app sends one delete per `subtrees` entry. It sends a token only when it
+ * uses the checked delete (`index-delete.ts`).
  *
  * The counts cover this page's subtrees: `selectedByKind` their selected
  * rows, `descendantsByKind` every other live descendant, each kind present.
@@ -731,7 +737,8 @@ function refineSummaryPage(
  *   first page may be on no page, whatever its id, and so may a row that
  *   becomes outermost because its selected ancestor left; a row that moves
  *   from one page's subtree into a later page's is counted on both, and the
- *   earlier subtree's delete answers `changed`.
+ *   earlier subtree's checked delete answers `changed`. An unchecked
+ *   delete applies to the subtree the writer finds under that id.
  * - encodes, whole, to at most {@link EPIC_INDEX_PIN_FRAME_TARGET_BYTES}, and
  *   may be underfilled (the serving computer bounds a page's work too) or
  *   empty with a non-null cursor (a run of nested rows): the cursor records
@@ -753,12 +760,12 @@ function refineSummaryPage(
  * backend and its history (as a token does) and the last id walked, holding
  * that id as `searchTitles`' cursor does (a prefix and a digest), since ids
  * have no length cap. It does not bind the index revision. The caller is
- * authorized again on every page. A cursor the serving computer can no
- * longer continue (another computer, a history change, a reload, or a
- * long-id cut whose prefix and digest no longer resolve) answers
- * `cursorExpired`, and the app starts again from the first page; one sent
- * with another selection, or that fails its check, is refused with
- * `E_INVALID_ARGUMENT`.
+ * authorized again on every page. A cursor with the signed wire shape that
+ * the serving process cannot verify or continue answers `cursorExpired`.
+ * This includes a cursor from before a restart, one sent with another
+ * selection, or an otherwise valid cursor whose history or last id can no
+ * longer be resolved. The app starts again from the first page. Only a
+ * cursor malformed on the wire is refused with `E_INVALID_ARGUMENT`.
  *
  * A token is minted only from a whole, confirmed view. While the index is
  * first loading, being restored or replaced, or without authority, a page is
