@@ -752,6 +752,7 @@ describe("projectCourierTranscript: the worktree setup line", () => {
       "one repository failed and one still setting up",
       ["failed", "setting-up"],
     ],
+    ["a retry running after a failure", ["retrying"]],
   ] as const)("keeps the live line whole for %s", (_name, states) => {
     const row = setupRow(true, states);
 
@@ -766,10 +767,11 @@ describe("projectCourierTranscript: the worktree setup line", () => {
   });
 
   it.each([
-    ["a live setup script", true, "setting-up"],
+    ["a live setup script that never failed", true, "setting-up"],
     ["a live finished setup", true, "ready"],
     ["a live cancelled setup", true, "cancelled"],
     ["a closed window's failure", false, "failed"],
+    ["a closed window's retry", false, "retrying"],
   ] as const)("drops %s", (_name, isActive, state) => {
     expect(drawn([setupRow(isActive, [state])])).toEqual([]);
   });

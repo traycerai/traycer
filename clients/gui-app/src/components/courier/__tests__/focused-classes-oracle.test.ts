@@ -1785,6 +1785,8 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
 
   const running = ["setup.running", "repo-a"] as const;
   const failed = ["setup.failed", "repo-a"] as const;
+  const succeeded = ["setup.succeeded", "repo-a"] as const;
+  const cancelled = ["setup.cancelled", "repo-a"] as const;
   const missing = ["worktree.missing", "repo-a"] as const;
 
   it.each<
@@ -1796,14 +1798,35 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
   >([
     ["running", [running], ["none"]],
     ["failed", [running, failed], ["drawn"]],
-    ["failed then retried", [running, failed, running], ["none"]],
-    ["succeeded", [running, ["setup.succeeded", "repo-a"]], ["none"]],
+    ["failed then retried", [running, failed, running], ["drawn"]],
+    [
+      "failed, retried, failed again",
+      [running, failed, running, failed],
+      ["drawn"],
+    ],
+    [
+      "failed, retried, then succeeded",
+      [running, failed, running, succeeded],
+      ["none"],
+    ],
+    ["failed then cancelled", [running, failed, cancelled], ["none"]],
+    [
+      "one repository retried to success and another on its first run",
+      [running, ["setup.running", "repo-b"], failed, running, succeeded],
+      ["none"],
+    ],
+    ["succeeded", [running, succeeded], ["none"]],
     [
       "one repository failed and another running",
       [running, ["setup.running", "repo-b"], failed],
       ["drawn"],
     ],
     ["failed then closed", [running, failed, missing], ["none"]],
+    [
+      "failed, retried, then closed",
+      [running, failed, running, missing],
+      ["none"],
+    ],
     [
       "failed, closed, then a new window",
       [running, failed, missing, running],

@@ -127,6 +127,7 @@ function workspace(
   return {
     workspacePath: "/repo",
     label: "repo",
+    failureUnsettled: overrides.state === "failed",
     setupExitCode: null,
     terminalSessionId: "term-1",
     worktreePath: "/worktrees/repo/feature",

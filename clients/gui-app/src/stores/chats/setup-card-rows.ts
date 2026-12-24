@@ -13,6 +13,7 @@ import {
 import {
   partitionSetupCardWindows,
   setupEventsByWorkspace,
+  setupFailureUnsettled,
   setupWorkspaceState,
   type SetupCardWindow,
   type SetupWorkspaceState,
@@ -754,6 +755,7 @@ function deriveWorkspace(
     // a real folder name (the card shows it as a secondary "· <folder>" detail).
     label: workspaceFolderName(workspacePath),
     state,
+    failureUnsettled: setupFailureUnsettled(groupEvents),
     // Only a `failed` state surfaces an exit code; the failing event carries it.
     setupExitCode:
       state === "failed" ? readMetadataNumber(latest, "setupExitCode") : null,

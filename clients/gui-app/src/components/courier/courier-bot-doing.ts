@@ -72,8 +72,8 @@ export function courierBotDoing(
 
 /**
  * The step of the live worktree setup, or `null` when none is in flight. The
- * bots view drops the setup line the Detailed view draws, so the working line
- * names its step. Read per workspace of the live window, as the pre-turn
+ * bots view draws the setup line only from a failure until it settles, so the
+ * working line names the step. Read per workspace of the live window, as the pre-turn
  * row's gate reads it (`useRenderedMessages`): a window closed mid-setup
  * keeps its last state, and the rolled-up state ranks a failed repository
  * above one still running.

@@ -98,9 +98,10 @@ export interface CourierTranscriptInput {
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
  * - the host's unchecked-command warning;
- * - the live worktree setup line once a repository's setup has failed, whole,
- *   with its reason and Retry (while setup runs the line above the message
- *   box names its step, and a setup that finished is not drawn);
+ * - the live worktree setup line from a repository's setup failing until it
+ *   settles, whole: its reason and Retry, then the retry's progress (a setup
+ *   that never failed, finished or was cancelled is not drawn; the line above
+ *   the message box names the step a first run is in);
  * - a decided approval, as its own segment, for its settled card, except a
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
@@ -702,7 +703,7 @@ function projectRow(
           },
         );
   }
-  if (row.role === "system") return isFailedSetupLine(row) ? row : null;
+  if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
   const segments = joinedExchangeLines(
     documentLines(
       row.segments.flatMap((segment) =>
@@ -726,17 +727,18 @@ function projectRow(
 }
 
 /**
- * The live worktree setup line with a repository whose setup failed: its
- * reason and Retry are the person's to act on. A closed window keeps its last
+ * The live worktree setup line with a repository whose setup failed and has
+ * not settled since: the reason and Retry are the person's to act on, and the
+ * retry they started is theirs to follow. A closed window keeps its last
  * state, so a failure there is history. A change here is a change in the
  * protocol's `focused-classes.ts`.
  */
-function isFailedSetupLine(row: ChatMessage): boolean {
+function isUnsettledSetupLine(row: ChatMessage): boolean {
   const segment = singleSpecialSegment(row.segments);
   return (
     segment?.kind === "setup-card" &&
     segment.model.isActive &&
-    segment.model.workspaces.some((workspace) => workspace.state === "failed")
+    segment.model.workspaces.some((workspace) => workspace.failureUnsettled)
   );
 }
 

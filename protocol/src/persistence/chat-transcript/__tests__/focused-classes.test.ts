@@ -435,6 +435,8 @@ describe("focusedRowClasses", () => {
     const failed = setupEvent("setup.failed", "e-fail", "repo-a");
     const otherRunning = setupEvent("setup.running", "e-run-b", "repo-b");
     const retried = setupEvent("setup.running", "e-retry", "repo-a");
+    const succeeded = setupEvent("setup.succeeded", "e-done", "repo-a");
+    const cancelled = setupEvent("setup.cancelled", "e-stop", "repo-a");
     const missing = eventOf("worktree.missing", { eventId: "e-missing" });
 
     function setupClasses(
@@ -452,7 +454,14 @@ describe("focusedRowClasses", () => {
         [running, failed, otherRunning],
         "drawn",
       ],
-      ["failed then retried", [failed, retried], "none"],
+      ["a retry running after a failure", [failed, retried], "drawn"],
+      ["a retry that succeeded", [failed, retried, succeeded], "none"],
+      ["a failure then cancelled", [failed, cancelled], "none"],
+      [
+        "one workspace's first run beside another's settled retry",
+        [otherRunning, failed, retried, succeeded],
+        "none",
+      ],
       ["failed then closed", [failed, missing], "none"],
     ])("classes %s", (_name, events, expected) => {
       expect(setupClasses(events, events)).toEqual([expected]);

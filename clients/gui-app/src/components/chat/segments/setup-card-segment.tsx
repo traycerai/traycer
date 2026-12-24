@@ -48,6 +48,12 @@ export interface SetupCardWorkspace {
   /** Human-facing label (folder / branch name) precomputed by the deriver. */
   readonly label: string;
   readonly state: SetupWorkspaceState;
+  /**
+   * The setup failed in this lifecycle and has not settled since: still
+   * `failed`, or a retry is in flight. The bots view draws the card while a
+   * workspace says so.
+   */
+  readonly failureUnsettled: boolean;
   /** Exit code for a `failed` workspace; `null` otherwise / when unknown. */
   readonly setupExitCode: number | null;
   /**

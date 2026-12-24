@@ -296,6 +296,22 @@ export function setupWorkspaceState(
   }
 }
 
+/**
+ * Whether one workspace's setup failed in this window and has not settled
+ * since: it is still failed, or a retry is running. A retry that finishes or
+ * is cancelled settles it.
+ */
+export function setupFailureUnsettled(
+  workspaceEvents: readonly SetupWindowEvent[],
+): boolean {
+  const state = setupWorkspaceState(workspaceEvents);
+  return (
+    state !== "ready" &&
+    state !== "cancelled" &&
+    workspaceEvents.some((event) => event.type === "setup.failed")
+  );
+}
+
 function windowHasForPath(
   windowEvents: readonly SetupWindowEvent[],
   type: ChatEvent["type"],

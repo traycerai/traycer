@@ -25,7 +25,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   setupEventsByWorkspace,
-  setupWorkspaceState,
+  setupFailureUnsettled,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type {
   OpenChatEvent,
@@ -326,8 +326,9 @@ function rowClass(
 }
 
 /**
- * The live worktree setup line: drawn once a workspace's setup has failed,
- * whose reason and Retry are the person's to act on.
+ * The live worktree setup line: drawn from a workspace's setup failing until
+ * it settles, since the reason and Retry are the person's to act on and the
+ * retry they started is theirs to follow.
  */
 function liveSetupCardClass(
   source: SetupCardSource,
@@ -340,10 +341,11 @@ function liveSetupCardClass(
     if (event === undefined || repeated.has(`event:${id}`)) return "full";
     events.push(event);
   }
-  const failed = [...setupEventsByWorkspace(events).values()].some(
-    (workspaceEvents) => setupWorkspaceState(workspaceEvents) === "failed",
-  );
-  return failed ? "drawn" : "none";
+  return [...setupEventsByWorkspace(events).values()].some(
+    setupFailureUnsettled,
+  )
+    ? "drawn"
+    : "none";
 }
 
 /**
