@@ -200,6 +200,15 @@ export function writeStdout(text: string): void {
   stdoutTail = tracked(process.stdout, text, stdoutTail);
 }
 
+/**
+ * {@link writeStdout}, settling once the text has left this process however
+ * long its reader takes, or could not (see {@link stdoutReaderClosed}).
+ */
+export function writeStdoutDelivered(text: string): Promise<void> {
+  writeStdout(text);
+  return stdoutTail;
+}
+
 // Raw byte passthrough for callers already holding a Buffer (`host logs
 // --follow` streams file chunks verbatim). Kept separate from `writeStdout`
 // so those bytes are never round-tripped through a string.

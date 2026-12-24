@@ -100,6 +100,7 @@ import {
   buildMetricsPublishCommand,
   readMetricsPublishStdin,
 } from "./commands/metrics-publish";
+import { buildNotificationsFollowCommand } from "./commands/notifications-follow";
 import { buildWorktreeListCommand } from "./commands/worktree-list";
 import { buildWorktreeDeleteCommand } from "./commands/worktree-delete";
 import {
@@ -1144,6 +1145,7 @@ function registerCommands(program: Command): void {
   registerSandboxCommands(program);
   registerTaskCommands(program);
   registerMetricsCommands(program);
+  registerNotificationsCommands(program);
   registerAgentCommands(program);
 }
 
@@ -3802,6 +3804,49 @@ function stringValues(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
+}
+
+function registerNotificationsCommands(program: Command): void {
+  const notifications = program
+    .command("notifications")
+    .description("Follow your notifications");
+
+  withRunner(
+    notifications
+      .command("follow")
+      .description(
+        "Print each new notification as one JSON line until you stop it. The first run starts from now and prints nothing you already have.",
+      )
+      .option(
+        "--kind <list>",
+        "Only these kinds: needs_action, failure, done, info. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option(
+        "--category <list>",
+        "Only these categories: task, collaboration. Separate several with commas.",
+        collectRepeatedOption,
+        [],
+      )
+      .option("--unread", "Leave out notifications you have already read")
+      .option(
+        "--include-own-task",
+        "In a shell Traycer started, also print notifications from that shell's own Task",
+      )
+      .option(
+        "--cursor <name>",
+        "Continue where the last run with this name stopped. A shell Traycer started continues by itself.",
+      ),
+    (opts) =>
+      buildNotificationsFollowCommand({
+        kinds: stringValues(opts.kind),
+        categories: stringValues(opts.category),
+        unread: opts.unread === true,
+        includeOwnTask: opts.includeOwnTask === true,
+        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
+      }),
+  );
 }
 
 function registerAgentCommands(program: Command): void {
