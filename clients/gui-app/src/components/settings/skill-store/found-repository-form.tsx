@@ -24,6 +24,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AddSkillFooter, GivenLine } from "./add-skill-parts";
 import { NewSkillAppliesTo } from "./applies-to-panel";
+import { headerCheckboxState } from "./header-checkbox-state";
 import {
   followedSkillOptions,
   skillModeOptions,
@@ -71,6 +72,8 @@ export function FoundRepositoryForm(props: {
   /** Opened to import more of it, which leaves nothing to choose between. */
   readonly importsMore: boolean;
   readonly pending: boolean;
+  /** Why the last press added nothing; null until one fails. */
+  readonly refusal: string | null;
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
   readonly onFollow: (choice: FollowChoice) => void;
@@ -123,6 +126,7 @@ export function FoundRepositoryForm(props: {
           />
           <RepositoryNotes
             found={found}
+            follows={follows}
             followedAlready={followedAlready}
             importIsFull={!follows && importIsFull(skills, ticked)}
           />
@@ -143,7 +147,7 @@ export function FoundRepositoryForm(props: {
           skills={skills}
           ticked={follows ? null : ticked}
           disabled={pending}
-          onToggle={(name) => setTicked(toggled(ticked, name))}
+          onTicked={setTicked}
         />
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4">
           <dt id={appliesToLabel} className="text-muted-foreground">
@@ -178,6 +182,7 @@ export function FoundRepositoryForm(props: {
         ) : null}
       </div>
       <AddSkillFooter
+        refusal={props.refusal}
         label={count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`}
         ready={count > 0}
         pending={pending}
@@ -289,10 +294,16 @@ function FoundLine(props: {
 
 function RepositoryNotes(props: {
   readonly found: SkillRepositoryFound;
+  readonly follows: boolean;
   readonly followedAlready: boolean;
   readonly importIsFull: boolean;
 }): ReactNode {
-  const { source, truncated } = props.found;
+  const { source, skills, truncated } = props.found;
+  // A repository followed already has its own line for why nothing is left to add.
+  const allHere =
+    !props.followedAlready &&
+    !truncated &&
+    skills.every(({ alreadyHere }) => alreadyHere);
   return (
     <>
       {source.refKind === "pinned" ? (
@@ -303,6 +314,12 @@ function RepositoryNotes(props: {
       {props.followedAlready ? (
         <p className="text-ui-xs text-muted-foreground wrap-anywhere">
           {source.label} is followed already. Its new skills come by themselves.
+        </p>
+      ) : null}
+      {allHere ? (
+        <p className="text-ui-xs text-muted-foreground">
+          All its skills are here already.
+          {props.follows ? " Remove them first to follow it." : null}
         </p>
       ) : null}
       {truncated ? (
@@ -433,58 +450,113 @@ function NewSkillsHereTick(props: {
   );
 }
 
-/** The skills found, each with a box to tick; `ticked` null lists them without, when all of them come. */
+/**
+ * The skills found, each with a box to tick and one for all of them; `ticked`
+ * null lists them without, when all of them come.
+ */
 function SkillsFound(props: {
   readonly skills: readonly ScannedRepositorySkill[];
   readonly ticked: ReadonlySet<string> | null;
   readonly disabled: boolean;
-  readonly onToggle: (name: string) => void;
+  readonly onTicked: (ticked: ReadonlySet<string>) => void;
 }): ReactNode {
-  const { skills, ticked } = props;
+  const { skills, ticked, onTicked } = props;
   const baseId = useId();
+  const headingId = `${baseId}-heading`;
+  const coming = skills.filter(comes).length;
   const full = ticked !== null && importIsFull(skills, ticked);
   return (
     <div
-      aria-label="Skills found"
-      className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60"
+      role="group"
+      aria-labelledby={headingId}
+      className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-md border border-border/60"
     >
-      {skills.map((skill) => {
-        if (ticked === null)
+      <div className="flex items-center gap-2.5 px-3 py-2">
+        {ticked === null ? null : (
+          <SelectAll
+            tickedCount={ticked.size}
+            tickableCount={Math.min(coming, MAX_IMPORT_SELECTION)}
+            disabled={props.disabled}
+            onChange={(all) =>
+              onTicked(all ? tickedAtFirst(skills) : new Set())
+            }
+          />
+        )}
+        <span id={headingId} className="text-ui-sm font-semibold">
+          Skills found
+        </span>
+        <span className="ms-auto text-ui-xs text-muted-foreground tabular-nums">
+          {ticked === null
+            ? coming
+            : `${String(ticked.size)} of ${String(coming)}`}
+        </span>
+      </div>
+      <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto">
+        {skills.map((skill) => {
+          if (ticked === null)
+            return (
+              <div
+                key={skill.name}
+                className={cn("px-3 py-2.5", !comes(skill) && "opacity-65")}
+              >
+                <FoundSkillWords skill={skill} />
+              </div>
+            );
+          const checked = ticked.has(skill.name);
+          const disabled =
+            !comes(skill) || props.disabled || (full && !checked);
+          const checkboxId = `${baseId}-${skill.name}`;
           return (
-            <div
+            <label
               key={skill.name}
-              className={cn("px-3 py-2.5", !comes(skill) && "opacity-65")}
+              htmlFor={checkboxId}
+              className={cn(
+                "flex items-start gap-2.5 px-3 py-2.5 text-left",
+                disabled
+                  ? "cursor-default opacity-65"
+                  : "cursor-pointer hover:bg-foreground/3",
+              )}
             >
+              <Checkbox
+                id={checkboxId}
+                checked={checked}
+                disabled={disabled}
+                className="mt-0.5 shrink-0"
+                aria-label={skill.name}
+                onCheckedChange={() => onTicked(toggled(ticked, skill.name))}
+              />
               <FoundSkillWords skill={skill} />
-            </div>
+            </label>
           );
-        const checked = ticked.has(skill.name);
-        const disabled = !comes(skill) || props.disabled || (full && !checked);
-        const checkboxId = `${baseId}-${skill.name}`;
-        return (
-          <label
-            key={skill.name}
-            htmlFor={checkboxId}
-            className={cn(
-              "flex items-start gap-2.5 px-3 py-2.5 text-left",
-              disabled
-                ? "cursor-default opacity-65"
-                : "cursor-pointer hover:bg-foreground/3",
-            )}
-          >
-            <Checkbox
-              id={checkboxId}
-              checked={checked}
-              disabled={disabled}
-              className="mt-0.5 shrink-0"
-              aria-label={skill.name}
-              onCheckedChange={() => props.onToggle(skill.name)}
-            />
-            <FoundSkillWords skill={skill} />
-          </label>
-        );
-      })}
+        })}
+      </div>
     </div>
+  );
+}
+
+/** Ticks as many skills as one import takes, or none once some are. */
+function SelectAll(props: {
+  readonly tickedCount: number;
+  readonly tickableCount: number;
+  readonly disabled: boolean;
+  readonly onChange: (all: boolean) => void;
+}): ReactNode {
+  const { tickedCount, tickableCount } = props;
+  const anyTicked = tickedCount > 0;
+  return (
+    <TooltipWrapper
+      label={anyTicked ? "Clear selection" : null}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      <Checkbox
+        checked={headerCheckboxState(tickableCount, tickedCount)}
+        disabled={props.disabled || tickableCount === 0}
+        aria-label={anyTicked ? "Clear selection" : "Select all"}
+        onCheckedChange={() => props.onChange(!anyTicked)}
+      />
+    </TooltipWrapper>
   );
 }
 

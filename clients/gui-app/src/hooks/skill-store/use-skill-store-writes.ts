@@ -92,6 +92,9 @@ interface SkillWrite {
   readonly settles?: readonly string[];
 }
 
+/** Tells of a write that failed: `said` is its first line, and the error has the cause, if any. */
+type ShowWriteFailure = (error: Error, said: string) => void;
+
 /**
  * Ordinary store actions go through here, so each says that it worked or
  * why it failed in the same notices, and none of the components that offer
@@ -109,10 +112,12 @@ function useSkillStoreWrite<TVariables>(
   mutationKey: MutationKey,
   options: {
     readonly failure: (variables: TVariables) => string;
+    /** Where a failure is told, with its first line; a notice when left out. */
+    readonly showFailure?: ShowWriteFailure;
     readonly prepare: (variables: TVariables) => SkillWrite;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
-  const { prepare, failure } = options;
+  const { prepare, failure, showFailure = toastFromAuthError } = options;
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
@@ -158,7 +163,7 @@ function useSkillStoreWrite<TVariables>(
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failure(variables));
+      showFailure(error, failure(variables));
     },
     onSettled: async (result) => {
       const isList = (query: Query): boolean =>
@@ -822,6 +827,7 @@ export interface SkillAdd {
  */
 export function useSkillAdd(
   environmentId: string,
+  showFailure: ShowWriteFailure,
 ): UseMutationResult<SkillWriteResult, Error, SkillAdd> {
   // A new skill has no id until the store answers, so the environment stands
   // in for it: one add at a time there.
@@ -835,6 +841,7 @@ export function useSkillAdd(
         becomesPullRequest
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
+      showFailure,
       prepare: ({ skill, appliesTo, mode }: SkillAdd) => ({
         operation: {
           kind: "create",
@@ -900,6 +907,7 @@ export interface SkillRepositoryImportInput {
 /** Imports selected skills from a scanned GitHub repository commit. */
 export function useSkillRepositoryImport(
   environmentId: string,
+  showFailure: ShowWriteFailure,
 ): UseMutationResult<
   SkillRepositoryImportAnswer,
   Error,
@@ -955,7 +963,7 @@ export function useSkillRepositoryImport(
     },
     onError: (error) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, "Couldn't import these skills.");
+      showFailure(error, "Couldn't import these skills.");
     },
     onSettled: () =>
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),
@@ -984,6 +992,7 @@ export interface SkillRepositoryFollowed {
  */
 export function useSkillRepositoryFollow(
   environmentId: string,
+  showFailure: ShowWriteFailure,
 ): UseMutationResult<
   SkillRepositoryFollowed,
   Error,
@@ -1051,7 +1060,7 @@ export function useSkillRepositoryFollow(
     },
     onError: (error, { source }) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, `Couldn't follow ${source.label}.`);
+      showFailure(error, `Couldn't follow ${source.label}.`);
     },
     onSettled: () =>
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),

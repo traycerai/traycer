@@ -36,14 +36,16 @@ import {
 } from "@/lib/skill-store/skill-store-call";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import { AdminOnly } from "./admin-only";
+import { NEW_FOLLOWED_SKILL_OPTIONS } from "./skill-dialog-words";
+import { SkillModeSelect } from "./skill-mode-select";
 import {
   repositoryName,
   repositoryNameWithFolder,
   takesPullRequests,
 } from "./skill-repository";
 
-/** One value of a setting for new skills, and what picking it asks of the store. */
-interface NewSkillsOption {
+/** One way for a skill made here to start, and what picking it asks of the store. */
+interface MadeHereOption {
   readonly value: string;
   readonly label: string;
   readonly change: NewSkillsChange;
@@ -96,10 +98,9 @@ export function NewSkillsSettings(props: {
         }
         controlSpansLine
         control={
-          <NewSkillsSelect
+          <MadeHereSelect
             environmentId={environmentId}
             reviewer={reviewer}
-            label={SKILLS.definitions.madeHere.label}
             value={newSkillsIn?.sourceId ?? list.newSkillsMode}
             options={[
               madeInTraycer("self_evolving", "Used at once"),
@@ -123,19 +124,10 @@ export function NewSkillsSettings(props: {
           row={SKILLS.definitions.fromFollowed}
           controlSpansLine
           control={
-            <NewSkillsSelect
+            <FromFollowedSelect
               environmentId={environmentId}
               reviewer={reviewer}
-              label={SKILLS.definitions.fromFollowed.label}
-              value={
-                list.followedSkillsPropose
-                  ? "auto_update_proposing"
-                  : "auto_update"
-              }
-              options={[
-                addedByRepository("auto_update"),
-                addedByRepository("auto_update_proposing"),
-              ]}
+              propose={list.followedSkillsPropose}
             />
           }
         />
@@ -144,7 +136,7 @@ export function NewSkillsSettings(props: {
   );
 }
 
-function madeInTraycer(mode: NewSkillsMode, label: string): NewSkillsOption {
+function madeInTraycer(mode: NewSkillsMode, label: string): MadeHereOption {
   return {
     value: mode,
     label,
@@ -156,7 +148,7 @@ function madeInTraycer(mode: NewSkillsMode, label: string): NewSkillsOption {
 function raisedIn(
   repository: SkillRepository,
   offered: readonly SkillRepository[],
-): NewSkillsOption {
+): MadeHereOption {
   const { sourceId } = repository;
   const name = repositoryName(repository);
   const offeredTwice =
@@ -172,26 +164,11 @@ function raisedIn(
   };
 }
 
-function addedByRepository(
-  setting: "auto_update" | "auto_update_proposing",
-): NewSkillsOption {
-  return {
-    value: setting,
-    label: skillModeLabel(setting),
-    change: {
-      mode: undefined,
-      createdIn: undefined,
-      followedSkillsPropose: setting === "auto_update_proposing",
-    },
-  };
-}
-
-function NewSkillsSelect(props: {
+function MadeHereSelect(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
-  readonly label: string;
   readonly value: string;
-  readonly options: readonly NewSkillsOption[];
+  readonly options: readonly MadeHereOption[];
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
   return (
@@ -211,7 +188,7 @@ function NewSkillsSelect(props: {
         >
           <SelectTrigger
             size="sm"
-            aria-label={props.label}
+            aria-label={SKILLS.definitions.madeHere.label}
             className="max-w-full"
           >
             <SelectValue />
@@ -225,6 +202,37 @@ function NewSkillsSelect(props: {
           </SelectContent>
         </Select>
       </AdminOnly>
+    </span>
+  );
+}
+
+function FromFollowedSelect(props: {
+  readonly environmentId: string;
+  readonly reviewer: boolean;
+  readonly propose: boolean;
+}): ReactNode {
+  const change = useNewSkillsChange(props.environmentId);
+  return (
+    <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
+      {change.isPending ? <MutedAgentSpinner /> : null}
+      <SkillModeSelect
+        value={props.propose ? "auto_update_proposing" : "auto_update"}
+        options={NEW_FOLLOWED_SKILL_OPTIONS}
+        disabled={false}
+        memberReadOnly={!props.reviewer}
+        pending={false}
+        ariaLabel={SKILLS.definitions.fromFollowed.label}
+        onChange={(setting) =>
+          change.mutate({
+            change: {
+              mode: undefined,
+              createdIn: undefined,
+              followedSkillsPropose: setting === "auto_update_proposing",
+            },
+            value: skillModeLabel(setting),
+          })
+        }
+      />
     </span>
   );
 }

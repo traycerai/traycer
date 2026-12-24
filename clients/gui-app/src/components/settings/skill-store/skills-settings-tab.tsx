@@ -52,7 +52,7 @@ export function SkillsSettingsTab(
         void repositories.refetch();
       }}
     >
-      {list === null || repositories.isPending ? null : (
+      {list === null || !repositories.isFetched ? null : (
         <SkillsSettings
           {...actions}
           environmentId={environment.environmentId}
@@ -143,9 +143,6 @@ function SkillsSettings(
           />
         )}
       </div>
-      {/* The Settings window brings Tab back round from its last control, and
-          counts the locked ones, which never have the keyboard. */}
-      {skillsOn ? null : <span tabIndex={0} />}
     </div>
   );
 }

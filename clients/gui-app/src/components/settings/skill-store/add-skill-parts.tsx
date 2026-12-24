@@ -36,6 +36,8 @@ export function GivenLine(props: {
 }
 
 export function AddSkillFooter(props: {
+  /** Why the last press added nothing; null until one fails. */
+  readonly refusal: string | null;
   readonly label: string;
   readonly ready: boolean;
   readonly pending: boolean;
@@ -44,26 +46,36 @@ export function AddSkillFooter(props: {
 }): ReactNode {
   const { pending } = props;
   return (
-    <DialogFooter>
-      <Button
-        type="button"
-        variant="outline"
-        size="default-touch"
-        disabled={pending}
-        onClick={props.onCancel}
-      >
-        Cancel
-      </Button>
-      <Button
-        type="button"
-        size="default-touch"
-        disabled={!props.ready || pending}
-        onClick={props.onSubmit}
-      >
-        {pending ? <FilledButtonSpinner /> : null}
-        {props.label}
-      </Button>
-    </DialogFooter>
+    <>
+      {props.refusal === null ? null : (
+        <p
+          role="alert"
+          className="px-5 pb-4 text-ui-xs text-destructive wrap-anywhere"
+        >
+          {props.refusal}
+        </p>
+      )}
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          size="default-touch"
+          disabled={pending}
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="default-touch"
+          disabled={!props.ready || pending}
+          onClick={props.onSubmit}
+        >
+          {pending ? <FilledButtonSpinner /> : null}
+          {props.label}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
