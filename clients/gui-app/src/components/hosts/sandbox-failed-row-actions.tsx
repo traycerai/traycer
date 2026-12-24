@@ -27,11 +27,13 @@ import {
   sandboxRetryConfirmation,
   useSandboxOperation,
   useSandboxOperationInFlight,
+  type SandboxRowOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   sandboxRowActions,
   type SandboxPageConfiguration,
+  type SandboxRowActions,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -201,26 +203,78 @@ interface SandboxFailedRowProps {
   readonly credits: SandboxPageConfiguration | null;
 }
 
+/** The chat slot's controls for a failed create. */
 export function SandboxFailedRowActions(
   props: SandboxFailedRowProps,
 ): ReactNode {
+  const { summary, configuration, credits } = props;
   return (
-    <SandboxFailedRow {...props}>{({ controls }) => controls}</SandboxFailedRow>
+    <SandboxFailedRow {...props} onCloseAutoFocus={undefined}>
+      {({ actions, pendingVerb, busy, operation, ...row }) => (
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+          {pendingVerb !== null || actions.primary === "retry" ? (
+            <FailedRowRetryButton
+              pendingVerb={pendingVerb}
+              busy={busy}
+              disabled={busy || configuration === null}
+              onRetry={row.retry}
+            />
+          ) : null}
+          <FailedRowDetailsButton sandboxId={summary.id} />
+          {pendingVerb === null && actions.menu.includes("destroy") ? (
+            <Button
+              type="button"
+              variant="destructive-ghost"
+              size="sm"
+              disabled={busy}
+              data-testid="sandbox-row-menu-destroy"
+              aria-label={`Destroy ${summary.displayName}`}
+              onClick={row.destroy}
+            >
+              Destroy
+            </Button>
+          ) : null}
+          <SandboxOperationFailure
+            sandboxId={summary.id}
+            name={summary.displayName}
+            hostId={summary.hostId}
+            configuration={credits ?? undefined}
+            operation={operation}
+            busy={busy}
+            onRetry={row.retryDestroy}
+          />
+        </div>
+      )}
+    </SandboxFailedRow>
   );
 }
 
+/** What a failed create offers, and where its last action stands. */
+export interface SandboxFailedRowState {
+  readonly actions: SandboxRowActions;
+  readonly pendingVerb: SandboxRowVerb | null;
+  /** A verb or a Retry has not settled. */
+  readonly busy: boolean;
+  /** The last Destroy, where it failed or left the sandbox as it is. */
+  readonly operation: SandboxRowOperation | null;
+  readonly retry: () => void;
+  /** Asks first. */
+  readonly destroy: () => void;
+  /** `null` unless what failed was a Destroy. */
+  readonly retryDestroy: (() => void) | null;
+  readonly dialogOpen: boolean;
+  readonly inFlight: boolean;
+}
+
 /**
- * The failed-create row's safe actions, shared by Settings and the chat slot.
- * `children` places the controls. The dialog is outside it, so a row that
- * draws nothing keeps an open one.
+ * The failed-create row's safe actions, shared by Settings and the chat slot,
+ * which `children` draws. The dialog is outside it, so a row that draws
+ * nothing keeps an open one.
  */
 export function SandboxFailedRow(
   props: SandboxFailedRowProps & {
-    readonly children: (row: {
-      readonly controls: ReactNode;
-      readonly dialogOpen: boolean;
-      readonly inFlight: boolean;
-    }) => ReactNode;
+    readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+    readonly children: (row: SandboxFailedRowState) => ReactNode;
   },
 ): ReactNode {
   const { summary, configuration, credits } = props;
@@ -292,56 +346,27 @@ export function SandboxFailedRow(
     );
   };
 
-  const controls = (
-    <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-      {pendingVerb !== null || actions.primary === "retry" ? (
-        <FailedRowRetryButton
-          pendingVerb={pendingVerb}
-          busy={busy}
-          disabled={busy || configuration === null}
-          onRetry={() => void retry()}
-        />
-      ) : null}
-      <FailedRowDetailsButton sandboxId={summary.id} />
-      {pendingVerb === null && actions.menu.includes("destroy") ? (
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          disabled={busy}
-          data-testid="sandbox-row-menu-destroy"
-          aria-label={`Destroy ${summary.displayName}`}
-          onClick={() => setDestroyOpen(true)}
-        >
-          Destroy
-        </Button>
-      ) : null}
-      <SandboxOperationFailure
-        sandboxId={summary.id}
-        name={summary.displayName}
-        hostId={summary.hostId}
-        configuration={credits ?? undefined}
-        operation={shown}
-        busy={busy}
-        onRetry={
-          shown?.kind === "failed" && shown.verb === "destroy"
-            ? () => {
-                // A pod's failure is hidden above, so this cannot run for one
-                // today; it stays so a pod's Destroy would ask again if this
-                // row ever offered it.
-                if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
-                  setDestroyOpen(true);
-                else destroy.mutate(shown.destroyRequest);
-              }
-            : null
+  // A pod's failure is hidden above, so this cannot run for one today; it
+  // stays so a pod's Destroy would ask again if this row ever offered it.
+  const retryDestroy =
+    shown?.kind === "failed" && shown.verb === "destroy"
+      ? () => {
+          if (sandboxRetryConfirmation(summary.kind, shown.verb) !== null)
+            setDestroyOpen(true);
+          else destroy.mutate(shown.destroyRequest);
         }
-      />
-    </div>
-  );
+      : null;
+
   return (
     <>
       {props.children({
-        controls,
+        actions,
+        pendingVerb,
+        busy,
+        operation: shown,
+        retry: () => void retry(),
+        destroy: () => setDestroyOpen(true),
+        retryDestroy,
         dialogOpen: destroyOpen,
         inFlight: busy || operationInFlight,
       })}
@@ -351,6 +376,7 @@ export function SandboxFailedRow(
         hostState={undefined}
         open={destroyOpen}
         onOpenChange={setDestroyOpen}
+        onCloseAutoFocus={props.onCloseAutoFocus}
         onDestroyed={null}
       />
     </>

@@ -41,7 +41,10 @@ import {
   sandboxQueryKeys,
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  listedSandboxState,
+  recordSandboxRowAnswer,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
@@ -77,6 +80,8 @@ interface SandboxVerbContext {
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
+  /** The state it was listed in when the verb was pressed; `null` if unlisted. */
+  readonly pressedFrom: HostSandboxState | null;
 }
 
 /**
@@ -113,10 +118,19 @@ export function useSandboxVerb(
     SandboxVerbContext
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    onMutate: (): SandboxVerbContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: signedInUserId(),
-    }),
+    onMutate: (): SandboxVerbContext => {
+      const userId = signedInUserId();
+      return {
+        directory: binding === null ? null : binding.directory,
+        userId,
+        pressedFrom: listedSandboxState(
+          queryClient,
+          binding,
+          sandboxId,
+          userId,
+        ),
+      };
+    },
     mutationFn: (action, write) =>
       onWritePress(
         write,

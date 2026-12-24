@@ -11,6 +11,7 @@ import {
   type UseMutationOptions,
   type QueryClient,
 } from "@tanstack/react-query";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
@@ -33,7 +34,10 @@ import {
   sandboxQueryKeys,
 } from "@/lib/query-keys";
 import { recordAnsweredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
-import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  listedSandboxState,
+  recordSandboxRowAnswer,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -50,6 +54,8 @@ interface SandboxDestroyContext {
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the destroy started. */
   readonly userId: string | null;
+  /** The state it was listed in when Destroy was pressed; `null` if unlisted. */
+  readonly pressedFrom: HostSandboxState | null;
 }
 
 interface SandboxDestroyOptions {
@@ -162,10 +168,20 @@ export function sandboxDestroyMutationOptions(
   const sandboxId = sandbox.id;
   return {
     mutationKey: sandboxMutationKeys.destroy(sandboxId),
-    onMutate: (request): SandboxDestroyContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: request === undefined ? signedInUserId() : request.startedBy,
-    }),
+    onMutate: (request): SandboxDestroyContext => {
+      const userId =
+        request === undefined ? signedInUserId() : request.startedBy;
+      return {
+        directory: binding === null ? null : binding.directory,
+        userId,
+        pressedFrom: listedSandboxState(
+          queryClient,
+          binding,
+          sandboxId,
+          userId,
+        ),
+      };
+    },
     mutationFn: (request, write) =>
       failedOnPress(
         write,
