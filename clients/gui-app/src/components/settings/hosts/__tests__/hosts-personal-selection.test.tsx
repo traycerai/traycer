@@ -655,7 +655,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     expectNoDeadEnd();
   });
 
-  it("opens the unreachable Mac from its Personal row while another computer is saved, then restores it on Retry", async () => {
+  it("opens the unreachable Mac from its Personal row while another computer is saved, keeps the row through Retry, then restores it", async () => {
     machine.place = { kind: "personal" };
     refuseInitialStatusReads();
     renderSavedPersonal(SAVED_OTHER, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
@@ -666,7 +666,28 @@ describe("Settings after the window's computer moved out of a team", () => {
     expect(shownHostName()).toBe(MAC_NAME);
     expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
     machine.failStatus = () => false;
+    const held = deferred();
+    machine.restart = held;
     fireEvent.click(retry);
+    // The page has rendered the retry in flight: Try again is busy or gone.
+    await waitFor(() =>
+      expect(
+        retry.isConnected && retry.getAttribute("aria-busy") !== "true",
+      ).toBe(false),
+    );
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .compareDocumentPosition(
+          within(screen.getByTestId("hosts-list-pane")).getByText(
+            "Still local",
+          ),
+        ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
     await showsMac("restored after retrying from its unreachable row");
     await findSettingsElement("host-settings-source");
     expectNoDeadEnd();

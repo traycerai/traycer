@@ -226,12 +226,7 @@ export function useHostsRunningConfigurationRead(
       unreadHostIds,
       localHostIds,
     });
-    return (
-      listed === hostId &&
-      queryClient.getQueryState(
-        environmentStatusQueryOptions(null, hostId, false).queryKey,
-      )?.status === "error"
-    );
+    return listed === hostId && statusReadStandsFailed(queryClient, hostId);
   };
   return {
     membership: {
@@ -257,6 +252,25 @@ export function useHostsRunningConfigurationRead(
  */
 function awaitsOwnStatus(host: HostScopeOption, answered: boolean): boolean {
   return host.isLocalMachine && !answered && host.connectable;
+}
+
+/**
+ * `hostId`'s status read failed and nothing has answered since. Try again on a
+ * read that never answered returns its entry to pending, where the error it
+ * recorded still stands until that retry answers.
+ */
+export function statusReadStandsFailed(
+  client: QueryClient,
+  hostId: string,
+): boolean {
+  const state = client.getQueryState(
+    environmentStatusQueryOptions(null, hostId, false).queryKey,
+  );
+  return (
+    state !== undefined &&
+    (state.status === "error" ||
+      (state.status === "pending" && state.errorUpdateCount > 0))
+  );
 }
 
 /** Personal lists this computer while its first status still gates membership. */

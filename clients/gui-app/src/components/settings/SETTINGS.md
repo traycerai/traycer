@@ -1606,8 +1606,9 @@ as it does for every other computer that is away. A status read that failed
 moves nothing either. While the list names the computer it keeps its Personal
 row wherever Personal's hosts are listed (`useListedHosts`: the Hosts page,
 its sidebar count, the Environments page), marked "Can't reach", and has no
-Local row in the Environment dropdown. Choosing it shows its account row with
-Try again; a pending entry's request is never displaced by that choice.
+Local row in the Environment dropdown. The row stays through a Try again
+(`statusReadStandsFailed`). Choosing it shows its account row with Try
+again; a pending entry's request is never displaced by that choice.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while

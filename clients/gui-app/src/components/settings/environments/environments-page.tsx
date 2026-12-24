@@ -24,7 +24,10 @@ import {
   useHostsRunningPersonal,
   type LiveConfigurationMembership,
 } from "@/components/settings/environment/use-hosts-running-configuration";
-import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
+import {
+  useListedHosts,
+  type ListedHost,
+} from "@/components/settings/environment/use-listed-hosts";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import {
   formatPlatform,
@@ -130,9 +133,11 @@ function isScopeHostOnline(host: HostScopeOption): boolean {
 
 function previewStatus(
   row: HostListRowItem,
+  statusUnavailable: boolean,
 ): EnvironmentHostPreviewItem["status"] {
   if (row.sandboxBucket === "suspended") return "suspended";
   if (!row.isOnline) return "offline";
+  if (statusUnavailable) return "unreachable";
   return row.kind === "sandbox" ? "awake" : "online";
 }
 
@@ -200,6 +205,7 @@ function previewDotClass(status: EnvironmentHostPreviewItem["status"]): string {
 function previewTrailingStateText(
   host: EnvironmentHostPreviewItem,
 ): string | null {
+  if (host.status === "unreachable") return "Can't reach";
   if (host.isThisMac) return "This Mac";
   if (host.kind === "sandbox") return host.statusLabel;
   if (host.status === "offline") return "Offline";
@@ -327,18 +333,24 @@ function useEnvironmentsFleetData(input: {
       environmentLabel: string,
       envRecords: BuildHostsPageRowsInput["envRecords"],
     ): readonly EnvironmentHostPreviewItem[] {
+      const fallbackMembers: readonly ListedHost[] =
+        environmentPick.kind === "personal" ? personalRunningHosts : [];
       const { envHosts } = buildHostsPageRows({
         isTeamEnvironment: environmentPick.kind === "team",
         envRecords,
-        fallbackMembers:
-          environmentPick.kind === "personal" ? personalRunningHosts : [],
+        fallbackMembers,
         stillLocalRows: [],
         scopeHosts: globalScope.hosts,
         listedSandboxes,
         summaryByHostId: null,
       });
+      const unavailableIds = new Set(
+        fallbackMembers
+          .filter((member) => member.statusUnavailable === true)
+          .map((member) => member.hostId),
+      );
       return envHosts.map((row) => {
-        const status = previewStatus(row);
+        const status = previewStatus(row, unavailableIds.has(row.hostId));
         const id = shortIds.get(row.hostId) ?? row;
         return {
           hostId: row.hostId,

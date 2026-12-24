@@ -1,7 +1,10 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RunningHost } from "@/components/settings/environment/hosts-running-configuration-model";
-import type { LiveConfigurationMembership } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  statusReadStandsFailed,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
@@ -19,7 +22,8 @@ export type ListedHost = RunningHost & {
  * A configuration's hosts as a list shows them: its members, and the computer
  * Personal's list names (`unreadListedHostId`) once its own status read has
  * failed. A failed read moves nothing, so that computer keeps its Personal
- * row, marked unavailable; while the read is outstanding it has none.
+ * row, marked unavailable, through a Try again of it; while its first read is
+ * outstanding it has none.
  *
  * Reads the cache entry and never the host: another observer on a failed read
  * would start it again.
@@ -33,16 +37,17 @@ export function useListedHosts(
     (entry) => entry.hostId === unreadListedHostId,
   );
   const queryClient = useQueryClient();
-  const queryKey =
-    unread === undefined
+  const unreadHostId = unread?.hostId ?? null;
+  const subscribe = useQueryEntrySubscribe(
+    unreadHostId === null
       ? null
-      : environmentStatusQueryOptions(null, unread.hostId, false).queryKey;
-  const subscribe = useQueryEntrySubscribe(queryKey);
+      : environmentStatusQueryOptions(null, unreadHostId, false).queryKey,
+  );
   const readFailed = useSyncExternalStore(
     subscribe,
     () =>
-      queryKey !== null &&
-      queryClient.getQueryState(queryKey)?.status === "error",
+      unreadHostId !== null &&
+      statusReadStandsFailed(queryClient, unreadHostId),
   );
   return useMemo(
     () =>

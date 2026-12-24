@@ -217,7 +217,10 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/environment/use-hosts-running-configuration")
+    >()),
     useHostsRunningPersonal: () => mockState.getState().personalRunning,
   }),
 );
@@ -539,11 +542,11 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       ),
     ).rejects.toThrow("status read failed");
     renderWithQueryClient(<EnvironmentsPage />, queryClient);
-    expect(
-      within(screen.getByTestId("environments-hosts-preview")).getByTestId(
-        "environments-preview-host-host-mac",
-      ).textContent,
-    ).toContain("MacBook Pro");
+    const row = within(
+      screen.getByTestId("environments-hosts-preview"),
+    ).getByTestId("environments-preview-host-host-mac");
+    expect(row.textContent).toContain("MacBook Pro");
+    expect(row.textContent).toContain("Can't reach");
     queryClient.clear();
   });
 
