@@ -702,7 +702,10 @@ async function openSurfaces(
         asked = served.answer();
       }
       await settle();
-      if (waiting.hasAttribute("title")) pages.set(pageKey(tile, path), loaded);
+      if (!waiting.hasAttribute("title")) return;
+      // The page it replaced covers it until then.
+      served.painted();
+      pages.set(pageKey(tile, path), loaded);
     };
     return {
       pointAt,
