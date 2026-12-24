@@ -21,7 +21,22 @@ interface DashboardAgentNameProps {
 export function DashboardAgentName(props: DashboardAgentNameProps): ReactNode {
   return (
     <AgentName {...props}>
-      {(name) => <OpenChatButton agentId={props.agentId} name={name} />}
+      {(name) => (
+        <OpenChatButton agentId={props.agentId} name={name} size="inline" />
+      )}
+    </AgentName>
+  );
+}
+
+/** {@link DashboardAgentName} in a line of small print. */
+export function DashboardAgentCaption(
+  props: DashboardAgentNameProps,
+): ReactNode {
+  return (
+    <AgentName {...props}>
+      {(name) => (
+        <OpenChatButton agentId={props.agentId} name={name} size="inline-xs" />
+      )}
     </AgentName>
   );
 }
@@ -61,6 +76,7 @@ function ReadAgentName(
 function OpenChatButton(props: {
   readonly agentId: string;
   readonly name: string;
+  readonly size: "inline" | "inline-xs";
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const held = useHoldsDashboardChat(props.agentId);
@@ -69,7 +85,7 @@ function OpenChatButton(props: {
     <Button
       type="button"
       variant="name-link"
-      size="inline"
+      size={props.size}
       className="max-w-full min-w-0"
       data-testid={`dashboard-agent-${props.agentId}`}
       onClick={() => openChat(props.agentId)}

@@ -15,7 +15,6 @@ import {
   type FactoryWorkLabel,
   type HostWorkItemsListResponseV20,
 } from "@traycer/protocol/host/factory-dashboard";
-import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useWorkItemsCounted } from "@/hooks/factory-dashboard/use-work-items-list-query";
@@ -99,7 +98,7 @@ export function useWorkListQuery(input: {
     checkPage: () => undefined,
     select: joinedPages,
     preflight: () => undefined,
-    responseTimeoutMs: UNARY_RESPONSE_TIMEOUT_MS,
+    responseTimeoutMs: null,
     enabled: input.enabled,
     freshness: {},
   });

@@ -6,7 +6,10 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { DashboardAgentName } from "@/components/factory-dashboard/dashboard-agent-name";
+import {
+  DashboardAgentCaption,
+  DashboardAgentName,
+} from "@/components/factory-dashboard/dashboard-agent-name";
 import {
   LIST_CELL,
   LIST_HEAD,
@@ -44,7 +47,7 @@ const COLUMN_LABELS: Readonly<Record<FactoryItemsWidgetColumn, string>> = {
 };
 
 const COLUMN_WIDTHS: Readonly<Record<FactoryItemsWidgetColumn, string>> = {
-  agent: "w-1/4",
+  agent: "w-1/5",
   revisions: "w-20",
   openDefects: "w-28",
   delivered: "w-20",
@@ -194,10 +197,18 @@ function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
   const { item } = props;
   const { onAddLabel } = useDashboardTabScope();
   return (
-    <span className={cn(CAPTION, "hidden flex-wrap gap-x-1 @min-[36rem]:flex")}>
+    <span
+      className={cn(
+        CAPTION,
+        "hidden flex-wrap items-baseline gap-x-1 @min-[36rem]:flex",
+      )}
+    >
       <span>{workItemSubtitle(item)}</span>
       {item.labels.map((label) => (
-        <span key={workLabelKey(label)} className="flex min-w-0 gap-x-1">
+        <span
+          key={workLabelKey(label)}
+          className="flex min-w-0 items-baseline gap-x-1"
+        >
           <span aria-hidden>·</span>
           {onAddLabel === null ? (
             <span className="truncate">{workLabelDisplay(label)}</span>
@@ -239,7 +250,7 @@ function NarrowItemCaption(props: {
       {columns.includes("agent") ? (
         <>
           {" by "}
-          <ItemAgent item={item} />
+          <ItemAgent item={item} small />
         </>
       ) : null}
       {columns.includes("revisions") && revisions > 0
@@ -249,13 +260,17 @@ function NarrowItemCaption(props: {
   );
 }
 
-function ItemAgent(props: { readonly item: WorkItemSummary }): ReactNode {
-  const { item } = props;
+function ItemAgent(props: {
+  readonly item: WorkItemSummary;
+  readonly small: boolean;
+}): ReactNode {
+  const { item, small } = props;
   const { epicId } = useDashboardTabScope();
   const { agentId, epicId: producerEpicId } = item.producer;
   const fallback = producerFallback(item, epicId);
   if (agentId === null || producerEpicId !== epicId) return fallback;
-  return <DashboardAgentName agentId={agentId} fallback={fallback} />;
+  const Name = small ? DashboardAgentCaption : DashboardAgentName;
+  return <Name agentId={agentId} fallback={fallback} />;
 }
 
 function DeliveredDay(props: { readonly item: WorkItemSummary }): ReactNode {
@@ -277,7 +292,7 @@ function ItemCell(props: {
   const { column, item } = props;
   switch (column) {
     case "agent":
-      return <ItemAgent item={item} />;
+      return <ItemAgent item={item} small={false} />;
     case "revisions":
       return <Count value={item.iterationCount} />;
     case "openDefects":

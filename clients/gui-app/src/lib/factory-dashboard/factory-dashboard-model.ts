@@ -227,12 +227,24 @@ export interface FactoryMetricsPlan {
   readonly hiddenByLabels: ReadonlySet<string>;
 }
 
-const COMPANION_METRIC: Readonly<
-  Partial<Record<FactoryMetric, FactoryMetric>>
-> = {
-  "work.iterations": "work.iteratedItems",
-  "work.defectRate": "work.openDefects",
-};
+type CompanionQuery = Pick<FactoryMetricQuery, "metric" | "groupBy">;
+
+/** What a stat asks besides its figure, for the line under it. */
+function companionOf(query: FactoryWorkWidget["query"]): CompanionQuery | null {
+  if (query.per !== null) return null;
+  switch (query.metric) {
+    case "work.iterations":
+      return { metric: "work.iteratedItems", groupBy: null };
+    case "work.defectRate":
+      return { metric: "work.openDefects", groupBy: null };
+    case "work.firstDeliveries":
+      return query.groupBy === null
+        ? { metric: "work.firstDeliveries", groupBy: "kind" }
+        : null;
+    default:
+      return null;
+  }
+}
 
 export function planFactoryMetrics(
   widgets: readonly FactoryWidgetV2[],
@@ -274,19 +286,15 @@ export function planFactoryMetrics(
     }
     const filters = { ...query.filters, labels };
     primaryQueryIds.set(widget.widgetId, add({ ...query, filters }));
-    const companion = ownValue(COMPANION_METRIC, query.metric);
-    if (
-      widget.visualization === "stat" &&
-      query.per === null &&
-      companion !== undefined
-    ) {
+    const companion =
+      widget.visualization === "stat" ? companionOf(query) : null;
+    if (companion !== null) {
       companionQueryIds.set(
         widget.widgetId,
         add({
-          metric: companion,
+          ...companion,
           per: null,
           bucket: "total",
-          groupBy: null,
           filters: { ...filters, traffic: "all" },
         }),
       );
@@ -484,8 +492,13 @@ function countStatDetail(
       return companion === null
         ? breakdown
         : `Across ${formatCount(companion.total.count)} work ${companion.total.count === 1 ? "item" : "items"}`;
-    case "work.firstDeliveries":
-      return breakdown ?? "Distinct work items";
+    case "work.firstDeliveries": {
+      const kinds =
+        companion === null
+          ? null
+          : breakdownDetail(groupTotals(companion, "kind", "all"), "kind");
+      return breakdown ?? kinds ?? "Distinct work items";
+    }
     case "work.openDefects":
       return breakdown ?? "Confirmed and not yet resolved";
     default:

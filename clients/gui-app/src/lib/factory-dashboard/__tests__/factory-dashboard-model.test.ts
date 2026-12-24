@@ -101,7 +101,7 @@ describe("planFactoryMetrics", () => {
       [
         hidden,
         usage,
-        workMetric("shown", "work.firstDeliveries", "stat", null),
+        workMetric("shown", "work.firstDeliveries", "bars", null),
       ],
       [],
     );
@@ -140,7 +140,7 @@ describe("planFactoryMetrics", () => {
     expect(plan.batches.flat()[0]?.filters.traffic).toBe("internal");
   });
 
-  it("adds a companion total query only for a stat of iterations or defect rate", () => {
+  it("asks a stat what the line under it needs", () => {
     const plan = planFactoryMetrics(
       [
         workMetric("iterStat", "work.iterations", "stat", null),
@@ -155,6 +155,7 @@ describe("planFactoryMetrics", () => {
     expect([...plan.companionQueryIds.keys()]).toEqual([
       "iterStat",
       "rateStat",
+      "deliveries",
     ]);
     expect(
       byId.get(plan.companionQueryIds.get("iterStat") ?? ""),
@@ -170,7 +171,14 @@ describe("planFactoryMetrics", () => {
       bucket: "total",
       groupBy: null,
     });
-    expect(queries).toHaveLength(6);
+    expect(
+      byId.get(plan.companionQueryIds.get("deliveries") ?? ""),
+    ).toMatchObject({
+      metric: "work.firstDeliveries",
+      bucket: "total",
+      groupBy: "kind",
+    });
+    expect(queries).toHaveLength(7);
   });
 
   it("merges the label filter into work widgets once, ignoring case", () => {
@@ -237,7 +245,7 @@ describe("planFactoryMetrics for usage and ratios", () => {
       workMetric("costEach", "usage.cost", "stat", null),
       "work.firstDeliveries",
     ),
-    workMetric("deliveries", "work.firstDeliveries", "stat", null),
+    workMetric("deliveries", "work.firstDeliveries", "bars", null),
     dividedBy(
       workMetric("inputsEach", "messages.received", "stat", null),
       "work.firstDeliveries",
@@ -488,27 +496,19 @@ describe("factoryStatFigure", () => {
   });
 
   it("names the largest kind of the deliveries and adds up the rest", () => {
-    const deliveries = workWidget({
-      widgetId: "deliveries",
-      metric: "work.firstDeliveries",
-      groupBy: "kind",
-      visualization: "stat",
-      traffic: "all",
-      labels: null,
-      hidden: false,
-    });
+    const total = { count: 14, denominator: null };
     const detailsOf = (counts: Partial<Record<FactoryWorkItemKind, number>>) =>
       factoryStatFigure({
-        widget: deliveries,
-        result: okResult({
+        widget: workMetric("d", "work.firstDeliveries", "stat", null),
+        result: okResult({ rows: [], total }),
+        companion: okResult({
           rows: Object.entries(counts).map(([group, count]) => ({
             group,
             count,
             denominator: null,
           })),
-          total: { count: 14, denominator: null },
+          total,
         }),
-        companion: null,
         traffic: "all",
       }).details;
     expect(
