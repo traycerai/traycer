@@ -79,6 +79,29 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
+  it("takes a link id only on a GitHub events selection", () => {
+    const github = {
+      catalogueId: "github",
+      part: "events",
+      offer: { tools: null, events: "connected" },
+      actionSnapshot: SNAPSHOT,
+      serverId: null,
+      selectionVersion: SELECTION_VERSION,
+      githubLinkId: LINK_ID,
+    } as const;
+
+    expect(connectorReturnSelectionSchema.parse(github)).toEqual(github);
+    for (const refused of [
+      { ...github, part: "person" },
+      { ...github, githubLinkId: "not-a-link" },
+      { ...baseSelection, githubLinkId: LINK_ID },
+    ]) {
+      expect(connectorReturnSelectionSchema.safeParse(refused).success).toBe(
+        false,
+      );
+    }
+  });
+
   it("requires GitHub selections to be exactly events or person with a lowercase version, an events offer and no tools or install", () => {
     const valid = {
       catalogueId: "github",
@@ -656,6 +679,35 @@ describe("connector return GitHub refusal labels", () => {
         connectorReturnEnvelopeSchema.safeParse(refusal(refused)).success,
       ).toBe(false);
     }
+  });
+
+  it.each([
+    ["github_linked_not_owner", ["linkedLogin", "accountLogin"]],
+    ["github_linked_other_account", ["linkedLogin", "accountLogin"]],
+    ["github_linked_no_access", ["linkedLogin", "accountLogin"]],
+    ["github_no_access", ["signedInLogin", "accountLogin"]],
+  ])("lets %s carry only its own names", (code, carried) => {
+    const names = {
+      linkedLogin: "main-user",
+      signedInLogin: "other-user",
+      accountLogin: "traycerai",
+    };
+    const own = Object.fromEntries(
+      Object.entries(names).filter(([name]) => carried.includes(name)),
+    );
+
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(refusal({ code, ...own }))
+        .success,
+    ).toBe(true);
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(refusal({ code, ...names }))
+        .success,
+    ).toBe(false);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(refusal({ code, ...names }))
+        .result,
+    ).toEqual({ kind: "refused", code, reason: null, ...own });
   });
 
   it("accepts only a GitHub login as a label", () => {

@@ -7,6 +7,7 @@ import {
   connectorServiceConnection,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
   type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -296,10 +297,12 @@ export function githubChoiceMatches(
   );
 }
 
+/** `account` is the one on whose own line somebody pressed, null for any. */
 export function githubSelection(
   row: GithubConnectorSummary,
   fresh: EnvironmentConnectorSummary | undefined,
   purpose: "install" | "person-link",
+  account: Pick<GithubConnectorAccount, "linkId"> | null,
 ): ConnectorReturnSelection {
   if (!fresh || !("github" in fresh))
     throw new SetupRefusal("connector_return_unavailable", null);
@@ -316,5 +319,7 @@ export function githubSelection(
     serverId: null,
     offer: { tools: null, events: fresh.events.status },
     actionSnapshot: fresh.actionSnapshot,
+    ...(account !== null &&
+      fresh.github.connectsAccount && { githubLinkId: account.linkId }),
   };
 }
