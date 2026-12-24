@@ -196,6 +196,28 @@ class Writer {
     for (const key of keys) this.edit(() => appendAt(this.doc, path, key));
   }
 
+  /** Types `keys` one by one from `at` in a paragraph's text. */
+  typeAt(path: readonly number[], at: number, keys: string): void {
+    for (const [index, key] of Array.from(keys).entries())
+      this.edit(() =>
+        withParagraph(this.doc, path, (paragraph) => {
+          const leaf = paragraph.get(0);
+          if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+          leaf.insert(at + index, key);
+        }),
+      );
+  }
+
+  deleteAt(path: readonly number[], at: number): void {
+    this.edit(() =>
+      withParagraph(this.doc, path, (paragraph) => {
+        const leaf = paragraph.get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+        leaf.delete(at, 1);
+      }),
+    );
+  }
+
   backspace(path: readonly number[]): void {
     this.edit(() => {
       withParagraph(this.doc, path, (paragraph) => {
@@ -1210,14 +1232,14 @@ describe.each(paths)(
       );
     });
 
-    it("put typing inside a line into a line of the writer's own", () => {
+    it("type inside a line as the writer knew it", () => {
       const writer = writerOf([P("ship it"), P("Last")]);
       for (const [index, key] of [..."all "].entries())
         writer.edit(() =>
           withLeaf(writer.doc, [0], (leaf) => leaf.insert(5 + index, key)),
         );
       expect(place(writer, [P("ship it"), P("Last")])).toEqual(
-        [P("ship it"), P("ship all it"), P("Last")].map(html),
+        [P("ship all it"), P("Last")].map(html),
       );
     });
 
@@ -1556,5 +1578,171 @@ describe.each(paths)(
         expect(shape(after)).toEqual(nodes.map(html));
       });
     });
+  },
+);
+
+describe.each(paths)(
+  "a word typed in the middle of a line as the document moves (%s)",
+  (path) => {
+    const word = "Zug ";
+    const line = "alpha zwei one";
+
+    function writer(): Writer {
+      const typing = new Writer(replica(101, [P(line)]), 1);
+      typing.typeAt([0], "alpha zwei ".length, word);
+      return typing;
+    }
+
+    it("stands in the line where the server cannot say what arrived", () => {
+      const { after, update } = stage(
+        path,
+        replica(301, [P(line)]),
+        writer().held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+      expect(update && Y.decodeUpdate(update).ds.clients.size).toBe(0);
+    });
+
+    it("stands in the line someone else types in at that moment", () => {
+      const head = replica(301, [P(line)]);
+      const theirs = copy(head, 302);
+      const { after } = stage(path, head, writer().held, new OwedBodyWork());
+      appendAt(theirs, [0], " ALSO");
+      Y.applyUpdate(after, Y.encodeStateAsUpdate(theirs));
+      expect(shape(after)).toEqual([html(P("alpha zwei Zug one ALSO"))]);
+    });
+
+    it("stands in the line with a second word typed in it", () => {
+      const typing = writer();
+      typing.typeAt([0], "alpha ".length, "neu ");
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P("alpha neu zwei Zug one"))]);
+    });
+
+    it("stands in the line without the letter the writer took back", () => {
+      const typing = writer();
+      typing.deleteAt([0], "alpha zwei Zu".length);
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P("alpha zwei Zu one"))]);
+    });
+
+    it("stands in the line where a letter deleted after it stays", () => {
+      const typing = writer();
+      typing.deleteAt([0], 0);
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+    });
+
+    it("is there once where one of two equal lines is gone", () => {
+      const typing = new Writer(replica(101, [P(line), P(line)]), 1);
+      typing.typeAt([1], "alpha zwei ".length, word);
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after).join().split("Zug")).toHaveLength(2);
+      expect(shape(after).join()).toContain(line);
+    });
+
+    it("stands in the line where the app was closed in between", () => {
+      const { after } = stage(
+        path,
+        replica(301, [P(line)]),
+        readBack(writer().held),
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+    });
+
+    it("stands in the line where its letters are placed one after another", () => {
+      const { held } = writer();
+      const work = new OwedBodyWork();
+      let head = replica(301, [P(line)]);
+      for (const count of held.keys()) {
+        const staged = stage(path, head, held.slice(0, count + 1), work);
+        staged.attempt?.offered();
+        head = staged.after;
+      }
+      expect(shape(head)).toEqual([html(P("alpha zwei Zug one"))]);
+    });
+
+    const heads = [
+      { name: "the line as it was", text: line, also: [] },
+      { name: "an older version of the line", text: "alpha one", also: [] },
+      {
+        name: "someone else's word at the end of the line",
+        text: "alpha zwei one ALSO",
+        also: ["ALSO"],
+      },
+      {
+        name: "someone else's word at the same place",
+        text: "alpha zwei ALSO one",
+        also: ["ALSO"],
+      },
+      {
+        name: "someone else's word at the start of the line",
+        text: "ALSO alpha zwei one",
+        also: ["ALSO"],
+      },
+      { name: "no such line any more", text: "other", also: ["other"] },
+    ];
+    const answers = [
+      { answer: "cannot say", read: (held: readonly Held[]) => held },
+      {
+        answer: "says that nothing arrived",
+        read: (held: readonly Held[]) => named(held, 0),
+      },
+    ];
+    it.each(
+      answers.flatMap((answer) =>
+        heads.map((head) => ({ ...answer, ...head })),
+      ),
+    )(
+      "is there once where the server $answer and has $name",
+      ({ read, text, also }) => {
+        const { after } = stage(
+          path,
+          replica(301, [P(text)]),
+          read(writer().held),
+          new OwedBodyWork(),
+        );
+        const body = shape(after).join("\n");
+        expect(body.split("Zug")).toHaveLength(2);
+        for (const theirs of also) expect(body).toContain(theirs);
+      },
+    );
+
+    it.each([1, 2, 3, 4])(
+      "is there once where the server names its first %i letters",
+      (arrived) => {
+        const typing = writer();
+        const saved = `alpha zwei ${word.slice(0, arrived)}one`;
+        const { after } = stage(
+          path,
+          replica(301, [P(saved)]),
+          named(typing.held, arrived),
+          new OwedBodyWork(),
+        );
+        expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+      },
+    );
   },
 );

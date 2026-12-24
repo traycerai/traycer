@@ -87,12 +87,12 @@ function documentWith(content: readonly Json[]): Y.Doc {
   return doc;
 }
 
-/** The body after `edit` of `base` was placed in the server's `served`. */
-function placed(
+/** What placing `edit` of `base` in the server's `served` writes, and the body. */
+function place(
   base: readonly Json[],
   edit: Edit,
   served: readonly Json[],
-): string {
+): { readonly body: string; readonly update: Uint8Array | null } {
   const local = documentWith(base);
   const baseUpdate = Y.encodeStateAsUpdate(local);
   if (typeof edit === "function")
@@ -116,8 +116,22 @@ function placed(
       served: undefined,
     },
   );
-  expect(result.kind).toBe("placed");
-  return server.getXmlFragment(BODY).toJSON();
+  if (result.kind !== "placed") throw new Error("expected it to be placed");
+  return {
+    body: server.getXmlFragment(BODY).toJSON(),
+    update: result.update,
+  };
+}
+
+/** The body after `edit` of `base` was placed in the server's `served`. */
+const placed = (
+  base: readonly Json[],
+  edit: Edit,
+  served: readonly Json[],
+): string => place(base, edit, served).body;
+
+function deletesNothing(update: Uint8Array | null): boolean {
+  return update !== null && Y.decodeUpdate(update).ds.clients.size === 0;
 }
 
 /** How a document of `content` reads. */
@@ -136,6 +150,17 @@ const replaceInline =
       item.setAttribute(key, String(value));
     paragraph.delete(1, 1);
     paragraph.insert(1, [item]);
+  };
+
+/** Deletes `count` characters of the first line's text and types `text` there. */
+const typeOver =
+  (at: number, count: number, text: string) =>
+  (body: Y.XmlFragment): void => {
+    const paragraph = body.get(0);
+    const leaf = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+    if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
+    leaf.delete(at, count);
+    leaf.insert(at, text);
   };
 
 const A = mention("A");
@@ -338,4 +363,182 @@ it("places a typed letter although the server's line reads the same", () => {
   expect(placed([line("one two three")], edit, edit)).toBe(
     reads(...edit, ...edit),
   );
+});
+
+const known = line("alpha zwei one");
+
+it.each<{ name: string; base: Json[]; edit: Json[] }>([
+  {
+    name: "in the middle",
+    base: [known],
+    edit: [line("alpha zwei Zug one")],
+  },
+  {
+    name: "at the start",
+    base: [known],
+    edit: [line("Zug alpha zwei one")],
+  },
+  {
+    name: "at the end",
+    base: [known],
+    edit: [line("alpha zwei one Zug")],
+  },
+  {
+    name: "in the middle of another word",
+    base: [known],
+    edit: [line("alpha zwZugei one")],
+  },
+  {
+    name: "in the second of two equal lines",
+    base: [known, known],
+    edit: [known, line("alpha zwei Zug one")],
+  },
+  {
+    name: "in the first of two equal lines",
+    base: [known, known],
+    edit: [line("alpha zwei Zug one"), known],
+  },
+  {
+    name: "in an empty line",
+    base: [line("above"), line(), line("below")],
+    edit: [line("above"), line("Zug"), line("below")],
+  },
+  {
+    name: "before a bold word",
+    base: [line("alpha ", bold("zwei"), " one")],
+    edit: [line("alpha Zug ", bold("zwei"), " one")],
+  },
+  {
+    name: "in a bold word",
+    base: [line("alpha ", bold("zwei"), " one")],
+    edit: [line("alpha ", bold("zwZugei"), " one")],
+  },
+  {
+    name: "in bold in the middle",
+    base: [known],
+    edit: [line("alpha zwei ", bold("Zug"), " one")],
+  },
+  {
+    name: "before a mention",
+    base: [line("see it ", A, " ok")],
+    edit: [line("see Zug it ", A, " ok")],
+  },
+  {
+    name: "after a mention",
+    base: [line("see it ", A, " all ok")],
+    edit: [line("see it ", A, " all Zug ok")],
+  },
+  {
+    name: "in the middle of a heading",
+    base: [heading(1, "alpha one")],
+    edit: [heading(1, "alpha Zug one")],
+  },
+  {
+    name: "in the middle of code",
+    base: [code("js", "let a;\nlet b;")],
+    edit: [code("js", "let a;\nlet Zug;\nlet b;")],
+  },
+  {
+    name: "in the middle of a task",
+    base: [tasks(task(false, "buy milk now"), task(false, "rest"))],
+    edit: [tasks(task(false, "buy Zug milk now"), task(false, "rest"))],
+  },
+])("puts a word typed $name in the line", ({ base, edit }) => {
+  const { body, update } = place(base, edit, base);
+  expect(body).toBe(reads(...edit));
+  expect(deletesNothing(update)).toBe(true);
+});
+
+it.each([
+  { name: "before it", at: 6, text: "neu ", reads: "alpha neu zwei Zug one" },
+  { name: "at the end", at: 18, text: " neu", reads: "alpha zwei Zug one neu" },
+])(
+  "puts a word in the middle and another one $name in the line",
+  ({ at, text, reads: both }) => {
+    const { body, update } = place(
+      [known],
+      (written) => {
+        typeOver(11, 0, "Zug ")(written);
+        typeOver(at, 0, text)(written);
+      },
+      [known],
+    );
+    expect(body).toBe(reads(line(both)));
+    expect(deletesNothing(update)).toBe(true);
+  },
+);
+
+it.each<{ name: string; edit: Edit; served: Json[]; body: Json[] }>([
+  {
+    name: "a line someone else typed in",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha zwei one more")],
+    body: [line("alpha zwei one more"), line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line someone else deleted a word in",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha one")],
+    body: [line("alpha one"), line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line that has such a word already",
+    edit: [line("alpha zwei Zug one")],
+    served: [line("alpha zwei Zug one")],
+    body: [line("alpha zwei Zug one"), line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line the writer deleted another word in",
+    edit: [line("alpha Zug one")],
+    served: [known],
+    body: [known, line("alpha Zug one")],
+  },
+  {
+    name: "a line a word of which the writer deleted and typed again",
+    edit: typeOver(6, 4, "zwei Zug"),
+    served: [known],
+    body: [known, line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line the writer typed two words in, and what is between them again",
+    edit: [line("alpha neu zwei Zug one")],
+    served: [known],
+    body: [known, line("alpha neu zwei Zug one")],
+  },
+  {
+    name: "a line whose text the writer's editor wrote anew",
+    edit: (body) => {
+      const paragraph = body.get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("expected a line");
+      paragraph.delete(0, 1);
+      paragraph.insert(0, [new Y.XmlText("alpha zwei Zug one")]);
+    },
+    served: [known],
+    body: [known, line("alpha zwei Zug one")],
+  },
+  {
+    name: "a line the writer put a mention in the middle of",
+    edit: [line("alpha zwei ", A, " one")],
+    served: [known],
+    body: [known, line("alpha zwei ", A, " one")],
+  },
+  {
+    name: "a line the writer broke in the middle",
+    edit: [line("alpha zwei", br, " one")],
+    served: [known],
+    body: [known, line("alpha zwei", br, " one")],
+  },
+])("keeps $name and the writer's below it", ({ edit, served, body }) => {
+  expect(placed([known], edit, served)).toBe(reads(...body));
+});
+
+it("keeps a word typed in the middle of a line someone else deleted", () => {
+  expect(
+    placed(
+      [line("above"), known, line("below")],
+      [line("above"), line("alpha zwei Zug one"), line("below")],
+      [line("above"), line("below")],
+    ),
+  ).toBe(reads(line("above"), line("alpha zwei Zug one"), line("below")));
 });

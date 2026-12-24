@@ -634,11 +634,40 @@ function typesOn(base: Block, authored: Block): boolean {
   );
 }
 
+/** The texts and every letter in them, by the edit that brought each in. */
+function textIds(texts: readonly Y.XmlText[]): string[] {
+  const letters = texts
+    .flatMap((text) => Y.getTypeChildren(text))
+    .filter(
+      ({ deleted, content }) => !deleted && content instanceof Y.ContentString,
+    )
+    .flatMap(({ id, length }) =>
+      Array.from(
+        { length },
+        (_, index) => `${String(id.client)}:${String(id.clock + index)}`,
+      ),
+    );
+  return [...texts.map(bodyChildIdentity), ...letters];
+}
+
+/**
+ * Whether the writer only typed in the text, wherever in it. A letter they
+ * deleted and typed again counts as deleted, although the text reads the same.
+ */
+function onlyAddsTo(base: Block, authored: Block): boolean {
+  const before = textblock(base);
+  const after = textblock(authored);
+  if (before === null || after === null || deletesIn(base, authored))
+    return false;
+  const left = new Set(textIds(after.runs.flat()));
+  return textIds(before.runs.flat()).every((id) => left.has(id));
+}
+
 /**
  * The seed's block as it is, where the server does not say what arrived. What
- * the writer typed goes to its end if the block is as they knew it, and else
- * into a block of their own below it, and so does what they formatted. What
- * they deleted stays.
+ * the writer typed goes into it if the block is as they knew it and they took
+ * nothing out, and else into a block of their own below it, and so does what
+ * they formatted. What they deleted stays.
  * Null where that is no question: the block is theirs, or keeps its text.
  */
 function keepUnanswered(
@@ -675,7 +704,8 @@ function keepUnmerged(
     if (seed.key === authored.key || onlyDeletesIn(base, authored))
       return [seed];
   }
-  return seed.key === base.key && typesOn(base, authored)
+  return seed.key === base.key &&
+    (typesOn(base, authored) || onlyAddsTo(base, authored))
     ? null
     : [seed, authored];
 }
