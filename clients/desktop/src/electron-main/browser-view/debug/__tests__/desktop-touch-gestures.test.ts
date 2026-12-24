@@ -3259,6 +3259,30 @@ describe("DesktopTouchGestures", () => {
         expected: handles(36, 100, 44, 100),
       },
       {
+        name: "run a fraction between Hebrew words as they do",
+        value: "\u05d0 \u00bd \u05d1",
+        rightToLeft: true,
+        selected: [2, 3],
+        drawing: [[4, 3, 2, 1, 0]],
+        expected: handles(44, 100, 36, 100),
+      },
+      {
+        name: "run a circled number between Hebrew words as they do",
+        value: "\u05d0 \u2460 \u05d1",
+        rightToLeft: true,
+        selected: [2, 3],
+        drawing: [[4, 3, 2, 1, 0]],
+        expected: handles(44, 100, 36, 100),
+      },
+      {
+        name: "run left to right over a circled letter between Hebrew words",
+        value: "\u05d0 \u24b6 \u05d1",
+        rightToLeft: true,
+        selected: [2, 3],
+        drawing: [[4, 3, 2, 1, 0]],
+        expected: handles(36, 100, 44, 100),
+      },
+      {
         name: "run an emoji with a variation mark as the Hebrew words beside it",
         value: "\u05d0 \u2764\ufe0f \u05d1",
         rightToLeft: true,
@@ -3553,6 +3577,24 @@ describe("DesktopTouchGestures", () => {
       // handle's one letter is among those counted.
       expect(letters.askedFor(0)).toBeGreaterThan(0);
       expect(letters.asked()).toBeLessThanOrEqual(15 * letters.askedFor(0));
+      release();
+    });
+
+    it("asks once for a start that the browser can't tell, and again for another selection", async () => {
+      vi.useFakeTimers();
+      const value = `${"\u200F".repeat(60)}\u05d0\u05d1`;
+      const { harness, box, press } = textBox(value, true, [0, 62]);
+      const letters = drawLetters(box, [[61, 60]]);
+      const release = await pressSelection(harness, [0, 62], press);
+      const asked = { start: letters.askedFor(0), end: letters.askedFor(61) };
+
+      await readAgain(harness);
+      expect(letters.askedFor(61)).toBeGreaterThan(asked.end);
+      expect(letters.askedFor(0)).toBe(asked.start);
+
+      box.setSelectionRange(60, 62, "forward");
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(36, 100, 20, 100));
       release();
     });
 
