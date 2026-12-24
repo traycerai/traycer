@@ -48,12 +48,9 @@ vi.mock("sonner", () => ({ toast: { info: toasts.info } }));
 vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/settings-navigation")>()),
   navigateToSettingsSection: navigation.navigateToSettingsSection,
-  // Mocked alongside its sibling rather than spied on separately: the door
-  // calls it by its own name, but `navigateToLayoutArea`'s own body calls
-  // `navigateToSettingsSection` through the SAME module's closure, not
-  // through this mocked export object. Overriding only the section
-  // navigator would leave the area navigator on its real implementation,
-  // which writes the reveal store the exit tests do not assert.
+  // The area navigator reaches Settings inside its own module, which the
+  // section navigator's mock does not replace: left real, it writes the
+  // reveal store the exit tests do not assert.
   navigateToLayoutArea: navigation.navigateToLayoutArea,
 }));
 

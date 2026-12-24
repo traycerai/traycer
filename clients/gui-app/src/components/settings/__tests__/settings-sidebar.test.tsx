@@ -583,6 +583,10 @@ describe("<SettingsSidebar /> leader hints", () => {
 // the user-observable anchor is where back() lands - rather than through the
 // Link's props.
 describe("<SettingsSidebar /> section navigation history", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   function buildVariantRouter(
     initialEntries: Array<string>,
     variant: SettingsSidebarVariant,
@@ -657,14 +661,8 @@ describe("<SettingsSidebar /> section navigation history", () => {
       </KeybindingProvider>,
     );
 
-    // Clicked through a fresh query on every poll: the rail re-renders its
-    // rows as it settles (an exiting copy can coexist with the live one for
-    // a frame), so a node captured once can be detached by the time the
-    // click lands. Clicking the LAST currently-rendered instance until the
-    // navigation commits keeps the test on the real Link.
+    fireEvent.click(await screen.findByTestId("settings-sidebar-item-general"));
     await waitFor(() => {
-      const links = screen.getAllByTestId("settings-sidebar-item-general");
-      fireEvent.click(links[links.length - 1]);
       expect(router.state.location.pathname).toBe("/settings/general");
     });
 
@@ -676,11 +674,6 @@ describe("<SettingsSidebar /> section navigation history", () => {
 });
 
 describe("<SettingsSidebar /> search", () => {
-  // The navigation-history cases above leave their trees mounted.
-  beforeEach(() => {
-    cleanup();
-  });
-
   afterEach(() => {
     cleanup();
     useSettingsSearchStore.setState({ query: "" });

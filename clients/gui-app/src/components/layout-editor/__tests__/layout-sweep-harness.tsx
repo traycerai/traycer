@@ -158,9 +158,14 @@ async function mountSweepTree(
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
   }
   const container = view.container;
+  // Only Layout's controls are the panel's to list: Look's stay mounted beside.
+  const layoutTab =
+    windowKind === "panel"
+      ? screen.getByRole("tabpanel", { name: "Layout" })
+      : null;
 
   const mount: SweepMount = {
-    root: () => sweepRoot(container),
+    root: () => layoutTab ?? sweepRoot(container),
     rawHtml: () => sweepRoot(container).innerHTML,
     signature: () => normalisedMintedIds(sweepRoot(container).innerHTML),
     apply: async (write) => {

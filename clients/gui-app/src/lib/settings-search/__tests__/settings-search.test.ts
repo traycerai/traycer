@@ -384,7 +384,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -427,8 +427,8 @@ describe("settings search", () => {
 
   describe("Layout", () => {
     it("reaches a region by its own name and by the words the old rows owned", () => {
-      // A region result carries the region rather than an element: the page
-      // draws every region section, so there is nothing on it to scroll to.
+      // A region result carries the region rather than an element's anchor:
+      // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
       expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
@@ -453,13 +453,13 @@ describe("settings search", () => {
       ).toEqual([]);
     });
 
-    it("offers every region but the microphone and the minimap in the installed mobile app too", () => {
+    it("withholds only the microphone, the minimap and Access in the installed mobile app", () => {
       // A region the strip does not host is hosted by the header instead, so
       // no shell withholds one for that reason - the switch that used to gate
-      // the whole page is gone with the page. Two regions follow their own
+      // the whole page is gone with the page. Three regions follow their own
       // row's availability, which the mobile app lacks: the mic (it refuses
-      // dictation) and the minimap (its edge rail is never drawn there, so it
-      // has no row and no search entry).
+      // dictation), the minimap (its edge rail is never drawn there) and
+      // Access (a desktop-layout row).
       const cases: ReadonlyArray<readonly [string, string]> = [
         ["usage limits", "usageLimits"],
         ["resource monitor", "resourceMonitor"],
@@ -469,6 +469,7 @@ describe("settings search", () => {
       }
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
     it("finds the page by appearance, a word its name does not carry", () => {

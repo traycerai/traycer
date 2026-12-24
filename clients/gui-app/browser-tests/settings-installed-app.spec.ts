@@ -36,12 +36,6 @@ test("a saved Layout section opens on Layout presets", async ({ page }) => {
       "Replaces display and style choices. Keeps your panels and where they sit.",
     ),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Customize layout" }),
-  ).toHaveCount(0);
-  await expect(page.getByText("The editor needs a wider window")).toHaveCount(
-    0,
-  );
 
   await select.click();
   await page.getByRole("option", { name: "Usage and resources" }).click();

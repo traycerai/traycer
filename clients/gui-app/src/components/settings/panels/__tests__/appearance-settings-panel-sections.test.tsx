@@ -14,7 +14,7 @@ import {
   within,
 } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
@@ -22,6 +22,12 @@ import {
   LAYOUT_PRESETS,
   useSettingsSearchStore,
 } from "@/stores/settings/settings-search-store";
+
+// The Layout tab's door to the editor navigates; no router is mounted here.
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => vi.fn(),
+}));
 
 function Page(): ReactNode {
   const [queryClient] = useState(
@@ -41,13 +47,13 @@ function renderPage(): void {
 }
 
 function topTab(name: string): HTMLElement {
-  return within(
-    screen.getByRole("tablist", { name: "Customization" }),
-  ).getByRole("tab", { name });
+  return within(sectionList("Customization")).getByRole("tab", { name });
 }
 
 function sectionList(name: string): HTMLElement {
-  return screen.getByRole("tablist", { name });
+  const list = document.querySelector(`[role="tablist"][aria-label="${name}"]`);
+  if (!(list instanceof HTMLElement)) throw new Error(`no tab list ${name}`);
+  return list;
 }
 
 function pickSection(tab: string, name: string): void {
@@ -94,18 +100,16 @@ function areaBody(label: string): Element {
   return body;
 }
 
-function labeled(scope: HTMLElement, label: string): HTMLElement {
-  return (
-    within(scope).queryByRole("button", { name: label }) ??
-    within(scope).getAllByText(label)[0]
-  );
-}
-
 function expectDocumentOrder(
   scope: HTMLElement,
   labels: ReadonlyArray<string>,
 ): void {
-  const nodes = labels.map((label) => labeled(scope, label));
+  // A theme picker's name is on its button, not in its words.
+  const nodes = labels.map(
+    (label) =>
+      within(scope).queryAllByText(label).at(0) ??
+      within(scope).getByLabelText(label, { selector: "button" }),
+  );
   for (let index = 1; index < nodes.length; index += 1) {
     const earlier = nodes[index - 1];
     const later = nodes[index];
@@ -115,6 +119,82 @@ function expectDocumentOrder(
     ).not.toBe(0);
   }
 }
+
+/** Each section's rows in order, and the line above them where it has one. */
+const SECTION_ROWS = [
+  {
+    tab: "Look",
+    section: "Theme",
+    description: "Light and dark themes, and which one is in use.",
+    rows: [
+      "Follow device",
+      "Light theme",
+      "Dark theme",
+      "Create theme",
+      "Import theme",
+      "Manage themes",
+      "Text and border contrast",
+    ],
+  },
+  {
+    tab: "Look",
+    section: "Text and size",
+    description: "Fonts and sizes for the interface, code and prompts.",
+    rows: ["Interface font", "Code font", "Prompt font", "Use font ligatures"],
+  },
+  {
+    tab: "Look",
+    section: "Motion and pointer",
+    description: null,
+    rows: [
+      "Panel animations",
+      "Animation duration",
+      "Show a hand cursor over clickable controls",
+    ],
+  },
+  {
+    tab: "Look",
+    section: "Icon colors",
+    description: "Icon colors for agents, terminals and artifacts.",
+    rows: ["Color icons by type"],
+  },
+  {
+    tab: "Start page & tools",
+    section: "Start page",
+    description: "The start page's wallpaper, greeting and tasks.",
+    rows: [
+      "Wallpaper",
+      "Traycer team curated wallpapers",
+      "Show greeting",
+      "Show tasks on the start page",
+    ],
+  },
+  {
+    tab: "Start page & tools",
+    section: "Terminal",
+    description: null,
+    rows: ["Terminal font", "Terminal cursor", "Blink cursor"],
+  },
+  {
+    tab: "Start page & tools",
+    section: "Diff viewer",
+    description: null,
+    rows: [
+      "Diff layout",
+      "Line numbers",
+      "Backgrounds",
+      "Gutter marks",
+      "Word wrap",
+      "Ignore whitespace",
+    ],
+  },
+  {
+    tab: "Start page & tools",
+    section: "Worker office",
+    description: "The view a task's worker office opens in.",
+    rows: ["Worker office default view"],
+  },
+];
 
 /** Every tab with the line under it, and its sections with theirs. */
 const TABS = [
@@ -181,98 +261,19 @@ describe("Customization sections", () => {
     expect(layoutList.closest("[hidden]")).not.toBeNull();
   });
 
-  it.each([
-    {
-      tab: "Look",
-      section: "Theme",
-      description: "Light and dark themes, and which one is in use.",
-      rows: [
-        "Follow device",
-        "Light theme",
-        "Dark theme",
-        "Create theme",
-        "Import theme",
-        "Manage themes",
-        "Text and border contrast",
-      ],
-    },
-    {
-      tab: "Look",
-      section: "Text and size",
-      description: "Fonts and sizes for the interface, code and prompts.",
-      rows: [
-        "Interface font",
-        "Code font",
-        "Prompt font",
-        "Use font ligatures",
-      ],
-    },
-    {
-      tab: "Look",
-      section: "Motion and pointer",
-      description: null,
-      rows: [
-        "Panel animations",
-        "Animation duration",
-        "Show a hand cursor over clickable controls",
-      ],
-    },
-    {
-      tab: "Look",
-      section: "Icon colors",
-      description: "Icon colors for agents, terminals and artifacts.",
-      rows: ["Color icons by type"],
-    },
-    {
-      tab: "Start page & tools",
-      section: "Start page",
-      description: "The start page's wallpaper, greeting and tasks.",
-      rows: [
-        "Wallpaper",
-        "Traycer team curated wallpapers",
-        "Show greeting",
-        "Show tasks on the start page",
-      ],
-    },
-    {
-      tab: "Start page & tools",
-      section: "Terminal",
-      description: null,
-      rows: ["Terminal font", "Terminal cursor", "Blink cursor"],
-    },
-    {
-      tab: "Start page & tools",
-      section: "Diff viewer",
-      description: null,
-      rows: [
-        "Diff layout",
-        "Line numbers",
-        "Backgrounds",
-        "Gutter marks",
-        "Word wrap",
-        "Ignore whitespace",
-      ],
-    },
-    {
-      tab: "Start page & tools",
-      section: "Worker office",
-      description: "The view a task's worker office opens in.",
-      rows: ["Worker office default view"],
-    },
-  ])(
-    "lists the rows of $tab, $section in order",
-    ({ tab, section, description, rows }) => {
-      renderPage();
+  it("lists every section's rows in order", () => {
+    renderPage();
+    for (const { tab, section, description, rows } of SECTION_ROWS) {
       fireEvent.mouseDown(topTab(tab));
       pickSection(tab, section);
       const panel = sectionPanel(section);
       expectDocumentOrder(panel, rows);
-      expect(within(panel).queryByRole("heading", { level: 2 })).toBeNull();
+      expect(panel.querySelector("h2"), section).toBeNull();
       if (description !== null) {
         expect(within(panel).getByText(description)).toBeTruthy();
       }
-    },
-  );
+    }
+  });
 
   it("names every tab and section by its label, and describes it by its line", () => {
     renderPage();

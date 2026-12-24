@@ -245,7 +245,7 @@ describe("Customize start page", () => {
     useSettingsSearchStore.setState({ pendingReveal: null });
   });
 
-  it("opens Appearance on the start page's settings", () => {
+  it("opens Customization on the start page's settings", () => {
     const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
     publishOpener(openSettings);
     renderIn(makeDraft("none"));

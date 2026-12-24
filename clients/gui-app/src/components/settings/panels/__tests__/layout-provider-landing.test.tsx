@@ -38,6 +38,7 @@ describe("an Open Usage and resources link that waits for the watched host", () 
     await waitFor(() => {
       expect(litRows()).toEqual([providerRow()]);
     });
+    expect(providerRow()?.contains(document.activeElement)).toBe(true);
     expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 

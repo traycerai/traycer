@@ -15,6 +15,7 @@ import {
   openAppearanceSection,
 } from "@/components/settings/__tests__/settings-surface-fixture";
 import {
+  HOST,
   holdList,
   PROVIDER,
   watchedHostClient,
@@ -24,6 +25,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -109,9 +111,10 @@ export async function expectLandedOnShow(): Promise<void> {
 export function listReadStatus(): string | undefined {
   return run.queryClient
     .getQueryCache()
-    .getAll()
-    .find((query) => JSON.stringify(query.queryKey).includes("providers.list"))
-    ?.state.status;
+    .findAll({
+      queryKey: hostQueryKeys.methodScope(HOST.hostId, "providers.list"),
+    })
+    .at(0)?.state.status;
 }
 
 /** Starts each case of a suite on a host that has not answered yet. */

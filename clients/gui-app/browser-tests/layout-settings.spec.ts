@@ -556,6 +556,8 @@ for (const { tab, from, to } of PHONE_PICKS) {
     settingsPage,
   }) => {
     const { page, setWindow } = settingsPage;
+    // The page is one worker's: an earlier test's picks and rows go first.
+    await prepareSettings(settingsPage, "Layout presets");
     await setWindow(PHONE.width, LANDING_WINDOW.height, 1);
     await page
       .locator(PANE)

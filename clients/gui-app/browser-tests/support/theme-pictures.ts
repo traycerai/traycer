@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 export type Mode = "light" | "dark";
 
 /** The fill of each part of an app window that shows a theme. */
-export interface WindowColors {
+interface WindowColors {
   readonly canvas: string;
   readonly sidebar: string;
   readonly ground: string;
@@ -13,7 +13,7 @@ export interface WindowColors {
 }
 
 /** What the app's own window paints those parts in now. */
-export function windowColors(page: Page): Promise<WindowColors> {
+function windowColors(page: Page): Promise<WindowColors> {
   return page.evaluate(() => {
     const probe = document.body.appendChild(document.createElement("div"));
     const fill = (): string => getComputedStyle(probe).backgroundColor;
@@ -28,8 +28,10 @@ export function windowColors(page: Page): Promise<WindowColors> {
       text: token("--canvas-foreground"),
       primary: token("--primary"),
     };
-    probe.removeAttribute("style");
-    probe.className = "bg-usage-track";
+    // Worked out apart from the track's own token, which the picture reads
+    // too: without it both would paint nothing and still agree.
+    const share = document.documentElement.classList.contains("dark") ? 40 : 35;
+    probe.style.backgroundColor = `color-mix(in oklab, var(--muted-foreground) ${String(share)}%, transparent)`;
     const usageTrack = fill();
     probe.remove();
     return { ...colors, usageTrack };

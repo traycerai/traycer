@@ -368,6 +368,24 @@ describe("the retired Layout page", () => {
     },
   );
 
+  it("moves nothing when the retired link is only preloaded", async () => {
+    setWindowWidth(PHONE_WIDTH);
+    const router = openRouter(historyAt(["/settings/appearance"]));
+    await sectionIsOpen("Theme");
+    act(() => {
+      useAppearancePageStore.getState().setSection("diffViewer");
+    });
+    const pending = useSettingsSearchStore.getState().pendingReveal;
+
+    await act(async () => {
+      await router.preloadRoute({ to: "/settings/layout" });
+    });
+
+    expect(openAppearanceSection()).toBe("Diff viewer");
+    expect(useSettingsSearchStore.getState().pendingReveal).toBe(pending);
+    expect(router.state.location.pathname).toBe("/settings/appearance");
+  });
+
   it("keeps a section picked by hand on the phone's page across Back and Forward", async () => {
     setWindowWidth(PHONE_WIDTH);
     const task = addTask("epic-a");

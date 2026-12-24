@@ -496,7 +496,7 @@ function heading(why: string): Heading {
 type LayoutDefinitionKey = keyof typeof LAYOUT_MEMBERS;
 
 /**
- * Every row and card of the Layout page's own definitions: swept, a heading
+ * Every row and card of the Layout tab's own definitions: swept, a heading
  * (a card's name, whose rows are the settings and are swept as themselves), or
  * not swept with the reason. A `Record`, so a definition added to the page is a
  * compile error here until someone decides which of the three it is; the
@@ -617,24 +617,6 @@ const NOT_SWEPT_REGION_CONTROLS: ReadonlyArray<{
   },
 ];
 
-/**
- * Controls on the real page the plan has no entry for, each with the reason.
- * Look's switches share the page and do not write the layout this sweep watches.
- */
-const NOT_SWEPT_PAGE_CONTROLS: ReadonlyArray<{
-  readonly matches: (key: string) => boolean;
-  readonly why: string;
-}> = [
-  {
-    matches: (key) =>
-      key === "switch|-|Color icons by type" ||
-      key === "switch|-|Panel animations" ||
-      key === "switch|-|Show a hand cursor over clickable controls" ||
-      key === "switch|-|Use font ligatures",
-    why: "Look settings on this page. They do not write the layout the sweep watches.",
-  },
-];
-
 function coveredIdentities(
   plan: ReadonlyArray<SweepEntry>,
 ): ReadonlySet<string> {
@@ -747,7 +729,7 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Appearance page,
+ * Every control a person can operate on the mounted Layout tab of Customization,
  * named as the plan names them: the driver's own inventory - each unchecked
  * option of each radio group, each switch, each checkbox, and the first movable
  * row of each ordered list moved down one and the second moved up one - plus
@@ -1076,8 +1058,6 @@ describe("the plan is held to the registries and to the real page", () => {
       for (const [key, control] of page) {
         if (!control.live || stoodFor.has(key)) continue;
         if (state !== "" && startingValues.has(key)) continue;
-        if (NOT_SWEPT_PAGE_CONTROLS.some((entry) => entry.matches(key)))
-          continue;
         unswept.push(key);
       }
     }

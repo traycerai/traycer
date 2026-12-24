@@ -17,6 +17,7 @@ import {
 } from "@/components/settings/__tests__/settings-surface-fixture";
 import type { AppearanceSectionId } from "@/components/settings/appearance/appearance-sections";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
 import { EMPTY_THEME_LIBRARY } from "@/lib/themes/theme-library-operations";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
@@ -119,6 +120,7 @@ describe("changed marks on Look and Start page & tools", () => {
 
   afterEach(() => {
     cleanup();
+    setPhoneLayoutOnly(false);
     setSystemTabModalApi(null);
     Reflect.deleteProperty(Element.prototype, "checkVisibility");
     ship();
@@ -229,6 +231,30 @@ describe("changed marks on Look and Start page & tools", () => {
       expect(line?.contains(document.activeElement)).toBe(true);
     },
   );
+
+  it("marks a saved Diff layout change only where its row is drawn", async () => {
+    const { setDiffViewerPreferences, diffViewerPreferences } =
+      useSettingsStore.getState();
+    setDiffViewerPreferences({ ...diffViewerPreferences, mode: "unified" });
+    setPhoneLayoutOnly(true);
+    renderBothTabs(AppearanceSettingsPanel);
+    openSection("diffViewer");
+    expect(marks()).toEqual({ sections: [], arrows: [] });
+
+    // The shell is settled at boot, so the desktop page is a fresh one.
+    cleanup();
+    setPhoneLayoutOnly(false);
+    renderBothTabs(AppearanceSettingsPanel);
+    openSection("diffViewer");
+    expect(marks()).toEqual({
+      sections: ["Diff viewer"],
+      arrows: ["Revert Diff layout"],
+    });
+    press("Revert Diff layout");
+    await waitFor(() => {
+      expect(marks()).toEqual({ sections: [], arrows: [] });
+    });
+  });
 
   it("follows the link to the terminal font, in its own section", async () => {
     publishSettingsSurface(() => undefined);

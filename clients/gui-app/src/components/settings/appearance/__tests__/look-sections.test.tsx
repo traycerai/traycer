@@ -11,19 +11,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 function resetThemeLibrary(): void {
   window.localStorage.clear();
-  useThemeLibraryStore.setState({
-    version: 2,
-    themes: [],
-    selected: { light: null, dark: null },
-    promptFontFamily: null,
-    promptFontSize: 14,
-    fontLigatures: true,
-    panelAnimations: true,
-    panelAnimationDuration: 100,
-    contrast: 100,
-    draft: null,
-    error: null,
-  });
+  useThemeLibraryStore.setState(useThemeLibraryStore.getInitialState(), true);
 }
 
 beforeEach(resetThemeLibrary);

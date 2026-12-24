@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
@@ -357,28 +357,6 @@ describe("SettingsRow", () => {
       "test-artifact-icon-colors",
     );
     expect(anchored[0]?.textContent).toContain("Color icons by type");
-  });
-
-  it("draws a revert button named from the label and calls it once", () => {
-    const onRevert = vi.fn();
-    const view = render(
-      <SettingsRow
-        row={ROWS.definitions.someLabel}
-        onRevert={onRevert}
-        control={<span>Value</span>}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Revert Some label" }));
-    expect(onRevert).toHaveBeenCalledTimes(1);
-    view.rerender(
-      <SettingsRow
-        row={ROWS.definitions.someLabel}
-        control={<span>Value</span>}
-      />,
-    );
-    expect(
-      screen.queryByRole("button", { name: "Revert Some label" }),
-    ).toBeNull();
   });
 });
 

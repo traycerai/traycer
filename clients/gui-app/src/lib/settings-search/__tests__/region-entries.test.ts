@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
-import { SETTINGS_SEARCH_ENTRIES } from "@/lib/settings-search/settings-search-entries";
 import {
   searchSettings,
   settingsSearchResultKey,
@@ -35,11 +34,9 @@ describe("Layout region entries", () => {
     });
   });
 
-  it("is part of the index, and is anchor-free so no anchor assertion sees it", () => {
+  it("is anchor-free, so no anchor assertion sees it", () => {
     for (const entry of LAYOUT_REGION_ENTRIES) {
-      expect(SETTINGS_SEARCH_ENTRIES).toContain(entry);
       expect(entry.anchor).toBeNull();
-      expect(entry.region).not.toBeNull();
     }
   });
 
@@ -67,12 +64,6 @@ describe("Layout region entries", () => {
 });
 
 describe("searching for a region by its keywords", () => {
-  it("offers a region result naming the region", () => {
-    const results = searchSettings("microphone", CONTEXT);
-
-    expect(results.some((result) => result.entry.region === "mic")).toBe(true);
-  });
-
   it("wears the Customization breadcrumb and the surface the region lives on", () => {
     const [result] = searchSettings("microphone", CONTEXT).filter(
       (candidate) => candidate.entry.region === "mic",

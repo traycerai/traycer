@@ -1171,7 +1171,7 @@ beforeEach(() => {
   useProvidersFocusStore.getState().clearFocusHarnessId();
   useProvidersFocusStore.getState().clearFocusTab();
   // Both are written by the popover's Settings jumps - the reveal request the
-  // rail gear arms for Layout's Status bar group, and the viewed host the
+  // rail gear arms for Customization's Usage and resources group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
   // leftover from the previous case would let an assertion pass on it.
   useSettingsSearchStore.setState({ pendingReveal: null });
@@ -4174,7 +4174,7 @@ describe("<RateLimitPopover /> rail settings", () => {
     setSystemTabModalApi(null);
   });
 
-  it("opens Layout on the status-bar group and closes the popover from the rail gear", () => {
+  it("opens Customization on Usage and resources and closes the popover from the rail gear", () => {
     const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
     publishOpener(openSettings);
 
@@ -4184,8 +4184,8 @@ describe("<RateLimitPopover /> rail settings", () => {
       expect.objectContaining({ section: "appearance" }),
     );
     // The anchor cannot ride on `openSettings`, which carries a section and
-    // nothing finer - it travels in the reveal store the Layout panel's
-    // watcher polls, exactly as a settings search result's does.
+    // nothing finer - it travels in the reveal store the Settings
+    // surface's watcher polls, exactly as a settings search result's does.
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
       section: "appearance",
       anchor: "layout-surface-status-bar",

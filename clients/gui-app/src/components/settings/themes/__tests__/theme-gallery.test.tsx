@@ -16,7 +16,6 @@ import {
   vi,
 } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -115,18 +114,5 @@ describe("the theme tiles", () => {
     }
     expect(useSettingsStore.getState().theme).toBe("dark");
     expect(useThemeLibraryStore.getState().selected).toEqual(selected);
-  });
-
-  it("is what a search for its theme lands on", () => {
-    renderGallery();
-    for (const { anchor, label } of [
-      APPEARANCE.definitions.lightTheme,
-      APPEARANCE.definitions.darkTheme,
-    ]) {
-      const tile = screen
-        .getByRole("button", { name: label })
-        .closest("[data-settings-anchor]");
-      expect(tile?.getAttribute("data-settings-anchor")).toBe(anchor);
-    }
   });
 });

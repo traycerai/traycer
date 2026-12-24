@@ -355,7 +355,7 @@ describe("useSettingsAnchorReveal", () => {
 
   describe("a waiting place, when its page is left for another", () => {
     function Watching(props: {
-      readonly section: "layout" | "general";
+      readonly section: "appearance" | "general";
     }): ReactNode {
       const paneRef = useRef<HTMLDivElement | null>(null);
       useSettingsAnchorReveal(props.section, paneRef);
@@ -363,11 +363,11 @@ describe("useSettingsAnchorReveal", () => {
     }
 
     it("is dropped", () => {
-      const view = render(<Watching section="layout" />);
+      const view = render(<Watching section="appearance" />);
       act(() => {
         useSettingsSearchStore
           .getState()
-          .requestPlace("layout", { kind: "area", area: "chat" });
+          .requestPlace("appearance", { kind: "area", area: "chat" });
       });
       expect(pending()).not.toBeNull();
 
@@ -377,18 +377,18 @@ describe("useSettingsAnchorReveal", () => {
     });
 
     it("takes no newer request with it", () => {
-      const view = render(<Watching section="layout" />);
+      const view = render(<Watching section="appearance" />);
       act(() => {
         useSettingsSearchStore
           .getState()
-          .requestPlace("layout", { kind: "area", area: "chat" });
+          .requestPlace("appearance", { kind: "area", area: "chat" });
       });
 
       act(() => {
         view.rerender(<Watching section="general" />);
         useSettingsSearchStore
           .getState()
-          .requestPlace("layout", { kind: "area", area: "composer" });
+          .requestPlace("appearance", { kind: "area", area: "composer" });
       });
 
       expect(pending()).toMatchObject({ place: { area: "composer" } });

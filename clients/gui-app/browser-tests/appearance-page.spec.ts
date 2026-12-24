@@ -46,6 +46,31 @@ interface TabRow {
   readonly doorOffset: number;
 }
 
+const WRITTEN_STORES = `[
+  (await import("/src/stores/layout/layout-store.ts")).useLayoutStore,
+  (await import("/src/stores/layout/layout-editor-store.ts")).useLayoutEditorStore,
+  (await import("/src/stores/settings/appearance-page-store.ts")).useAppearancePageStore,
+  (await import("/src/stores/settings/theme-library-store.ts")).useThemeLibraryStore,
+  (await import("/src/stores/settings/settings-store.ts")).useSettingsStore,
+  (await import("/src/stores/settings/settings-search-store.ts")).useSettingsSearchStore,
+]`;
+
+/** Remembers a freshly opened page's state, for `resetPage` to put back. */
+async function keepState(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const stores = ${WRITTEN_STORES};
+    const kept = stores.map((store) => store.getState());
+    window.__putBack = () =>
+      stores.forEach((store, index) => store.setState(kept[index], true));
+  })()`);
+}
+
+/** What a test changes goes back, so none starts where the last one ended. */
+async function resetPage(page: Page): Promise<void> {
+  await page.mouse.move(0, 0);
+  await page.evaluate("window.__putBack()");
+}
+
 /** One page for a group's tests, opened at `width`. */
 function sharedPage(query: string, width: number): () => Page {
   test.describe.configure({ mode: "default" });
@@ -60,19 +85,10 @@ function sharedPage(query: string, width: number): () => Page {
     await shared.waitForFunction(
       () => window.__settingsModalOnly?.ready === true,
     );
+    await keepState(shared);
   });
-  // What a test changes goes back, so none starts where the last one ended.
   test.afterEach(async () => {
-    await shared?.mouse.move(0, 0);
-    await shared?.evaluate(`(async () => {
-      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
-      const { useLayoutEditorStore } = await import("/src/stores/layout/layout-editor-store.ts");
-      const { useAppearancePageStore } = await import("/src/stores/settings/appearance-page-store.ts");
-      const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
-      for (const store of [useLayoutStore, useLayoutEditorStore, useAppearancePageStore, useThemeLibraryStore]) {
-        store.setState(store.getInitialState(), true);
-      }
-    })()`);
+    if (shared !== null) await resetPage(shared);
   });
   test.afterAll(async () => {
     await shared?.close();
@@ -120,15 +136,38 @@ async function useDraculaDark(page: Page): Promise<void> {
     const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
     useThemeLibraryStore.setState({ selected: { light: null, dark: "dracula" } });
   })()`);
+  await expect(
+    page.getByRole("button", { name: "Dark theme", exact: true }),
+  ).toHaveText("Dracula");
 }
 
+const SECTION_LABELS = {
+  themes: "Theme",
+  typography: "Text and size",
+  motion: "Motion and pointer",
+  iconColors: "Icon colors",
+  presets: "Layout presets",
+  topBar: "Task tabs",
+  sidebar: "Sidebar",
+  chat: "Conversation",
+  composer: "Composer",
+  statusBar: "Usage and resources",
+  startPage: "Start page",
+  workerOffice: "Worker office",
+} as const;
+type SectionId = keyof typeof SECTION_LABELS;
+
 /** Opens a section by its id, whichever control the card shows for it. */
-async function openSection(page: Page, id: string): Promise<void> {
+async function openSection(page: Page, id: SectionId): Promise<void> {
   await page.evaluate(`(async () => {
     const { useAppearancePageStore } = await import("/src/stores/settings/appearance-page-store.ts");
     useAppearancePageStore.getState().setSection(${JSON.stringify(id)});
   })()`);
-  await nextFrames(page, 2);
+  await expect(
+    page.locator(
+      `[role="tabpanel"][aria-label="${SECTION_LABELS[id]}"]:not([hidden], [hidden] *)`,
+    ),
+  ).toBeVisible();
 }
 
 /**
@@ -167,31 +206,40 @@ async function settled(element: Locator): Promise<void> {
   });
 }
 
-/** The contrast of an item's second line on the item's own, opaque fill. */
+/**
+ * The contrast of a line of a list item on what is painted behind it: every
+ * fill from the page down to the line, translucent ones included.
+ */
 async function lineContrast(item: Locator, line: string): Promise<number> {
   await settled(item);
-  const words = item.getByText(line, { exact: true });
-  const [ink, fill] = await Promise.all([
-    painted(words, "color"),
-    painted(item, "backgroundColor"),
-  ]);
+  const { ink, fill } = await item
+    .getByText(line, { exact: true })
+    .evaluate((words): { readonly ink: Rgb; readonly fill: Rgb } => {
+      const canvas = document.createElement("canvas").getContext("2d");
+      if (canvas === null) throw new Error("no canvas to paint a colour on");
+      const paint = (color: string): void => {
+        canvas.fillStyle = color;
+        canvas.fillRect(0, 0, 1, 1);
+      };
+      const read = (): Rgb => {
+        const [r, g, b, alpha] = canvas.getImageData(0, 0, 1, 1).data;
+        if (alpha !== 255) throw new Error("nothing opaque behind the words");
+        return [r, g, b];
+      };
+      const behind: string[] = [];
+      for (
+        let box: Element | null = words;
+        box !== null;
+        box = box.parentElement
+      ) {
+        behind.unshift(getComputedStyle(box).backgroundColor);
+      }
+      behind.forEach(paint);
+      const fill = read();
+      paint(getComputedStyle(words).color);
+      return { ink: read(), fill };
+    });
   return contrastRatio(ink, fill);
-}
-
-/** A computed colour as the rgb a canvas paints it, whatever its notation. */
-function painted(
-  node: Locator,
-  property: "color" | "backgroundColor",
-): Promise<Rgb> {
-  return node.evaluate((element, key): Rgb => {
-    const canvas = document.createElement("canvas").getContext("2d");
-    if (canvas === null) throw new Error("no canvas to paint a colour on");
-    canvas.fillStyle = getComputedStyle(element)[key];
-    canvas.fillRect(0, 0, 1, 1);
-    const [r, g, b, alpha] = canvas.getImageData(0, 0, 1, 1).data;
-    if (alpha !== 255) throw new Error(`the ${key} is not opaque`);
-    return [r, g, b];
-  }, property);
 }
 
 /** Which of the boxes around a section's rows scroll them. */
@@ -424,7 +472,7 @@ test.describe("in the dialog", () => {
         "chat",
         "composer",
         "statusBar",
-      ]) {
+      ] as const) {
         await openSection(page, section);
         expect
           .soft(
@@ -448,7 +496,7 @@ test.describe("in the dialog", () => {
       for (const { id, label } of [
         { id: "presets", label: "Layout presets" },
         { id: "sidebar", label: "Sidebar" },
-      ]) {
+      ] as const) {
         await openSection(page, id);
         const section = page.getByRole("tabpanel", {
           name: label,
@@ -509,6 +557,9 @@ test.describe("in the dialog", () => {
       );
     expect(inks).toHaveLength(2);
     expect(inks[1]).toBe(inks[0]);
+    expect(
+      await lineContrast(pointedAt, "Colors for agents, files, terminals"),
+    ).toBeGreaterThanOrEqual(4.5);
   });
 });
 
@@ -595,6 +646,10 @@ test.describe("the theme tiles", () => {
     });
   const list = (page: Page): Locator =>
     page.locator('[data-slot="popover-content"]');
+  const BUILT_IN_NAMES: Readonly<Record<string, string>> = {
+    "traycer-green": "Traycer Green",
+    github: "GitHub",
+  };
 
   /** Saves `themes` and picks one for each mode, by a saved or built-in id. */
   async function setThemes(
@@ -606,7 +661,12 @@ test.describe("the theme tiles", () => {
       const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
       useThemeLibraryStore.setState(${JSON.stringify({ themes, selected })});
     })()`);
-    await nextFrames(page, 2);
+    for (const mode of MODES) {
+      const id = selected[mode];
+      await expect(select(page, mode)).toHaveText(
+        themes.find((theme) => theme.id === id)?.name ?? BUILT_IN_NAMES[id],
+      );
+    }
   }
 
   function savedTheme(
@@ -636,7 +696,9 @@ test.describe("the theme tiles", () => {
       const { arrangement, setArrangement } = useLayoutStore.getState();
       setArrangement({ ...arrangement, ...${JSON.stringify({ tabStripPlacement, usageHost })} });
     })()`);
-    await nextFrames(page, 2);
+    await expect(
+      page.locator("[data-theme-scope]").getByTestId("app-frame-side-strip"),
+    ).toHaveCount(tabStripPlacement === "left" ? 2 : 0);
   }
 
   /** Every colour in both pictures, a line for each element and pseudo-element. */
@@ -716,7 +778,6 @@ test.describe("the theme tiles", () => {
     );
     for (const { id, name } of themes) {
       await setThemes(page, themes, { light: id, dark: "github" });
-      await expect(select(page, "light")).toHaveText(name);
       expect(await nameFaults(page, name)).toEqual([[]]);
       expect((await boxOf(tile(page, "light"))).width).toBeCloseTo(width, 0);
     }
@@ -808,8 +869,21 @@ test.describe("the theme tiles", () => {
       }
     });
 
-    test("a picture follows the layout and the theme picked for it", async () => {
-      const page = dialog();
+    test("a picture follows the layout and the theme picked for it", async ({
+      browser,
+    }) => {
+      // The pick is saved, which putting the stores back would not undo.
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+        viewport: { width: 1280, height: 864 },
+        reducedMotion: "reduce",
+      });
+      await page.goto(
+        `${fixture("settings-modal-only")}?kind=settings&section=appearance&theme=dark`,
+      );
+      await page.waitForFunction(
+        () => window.__settingsModalOnly?.ready === true,
+      );
       await openSection(page, "themes");
       const strip = tile(page, "light").getByTestId("app-frame-side-strip");
       await arrange(page, "top", "status-bar");
@@ -826,6 +900,23 @@ test.describe("the theme tiles", () => {
         before.primary,
       );
       expect(await pictureColors(page, "dark")).toEqual(other);
+
+      // A part switched off leaves both pictures, not only the live window.
+      for (const mode of MODES) {
+        await expect(
+          tile(page, mode).getByTestId("status-bar-provider-mini-bar").first(),
+        ).toBeAttached();
+      }
+      await page.evaluate(`(async () => {
+        const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+        useLayoutStore.getState().setRegionValues("usageLimits", { shown: "hidden" });
+      })()`);
+      await expect(
+        page
+          .locator("[data-theme-scope]")
+          .getByTestId("status-bar-provider-mini-bar"),
+      ).toHaveCount(0);
+      await page.close();
     });
 
     test("a long theme name is never split and widens nothing", async () => {
@@ -931,6 +1022,15 @@ test.describe("the theme tiles", () => {
     );
     await setWindow(page, 393, 852, 15);
     await expectStacked(page);
+    for (const mode of MODES) {
+      await expect(select(page, mode)).toHaveText("Traycer Green");
+      expect(
+        await select(page, mode)
+          .getByText("Traycer Green", { exact: true })
+          .evaluate((name) => name.scrollWidth - name.clientWidth),
+        mode,
+      ).toBeLessThanOrEqual(0);
+    }
     await expectNamesWhole(page);
     await page.close();
   });
@@ -985,6 +1085,10 @@ test.describe("a settings row's control", () => {
     await phonePage.waitForFunction(
       () => window.__settingsModalOnly?.ready === true,
     );
+    await keepState(phonePage);
+  });
+  test.afterEach(async () => {
+    if (phonePage !== null) await resetPage(phonePage);
   });
   test.afterAll(async () => {
     await phonePage?.close();
@@ -992,7 +1096,7 @@ test.describe("a settings row's control", () => {
 
   /** The dialog at its three sizes, then the phone's page, at `section`. */
   async function atEachSize(
-    section: string,
+    section: SectionId,
     check: (page: Page, width: number) => Promise<void>,
   ): Promise<void> {
     if (phonePage === null) throw new Error("the phone page did not open");
@@ -1037,7 +1141,7 @@ test.describe("a settings row's control", () => {
   for (const { name, section, item, columns } of [
     {
       name: "the wallpapers",
-      section: "startPage",
+      section: "startPage" as const,
       item: "Paper 0",
       columns: new Map([
         [1500, 3],
@@ -1048,7 +1152,7 @@ test.describe("a settings row's control", () => {
     },
     {
       name: "the icon colors",
-      section: "iconColors",
+      section: "iconColors" as const,
       item: "Agent icon color",
       columns: new Map([
         [1500, 3],
@@ -1102,8 +1206,6 @@ test.describe("a settings row's control", () => {
           middle: (last.top + last.bottom) / 2,
         };
       });
-    await arrow.click();
-    await expect(arrow).toBeHidden();
 
     expect(words.lines).toBe(2);
     expect(button.x - words.end).toBeCloseTo(0.25 * 15, 0);
@@ -1203,7 +1305,9 @@ test.describe("landing, focus and fit", () => {
         selected: { light: "see-through", dark: null },
       });
     })()`);
-    await nextFrames(page, 2);
+    await expect(
+      page.getByRole("button", { name: "Light theme", exact: true }),
+    ).toHaveText("See through");
     const scope = page.locator('[data-theme-scope="light"]');
     await scope.scrollIntoViewIfNeeded();
     const box = await scope.boundingBox();
@@ -1314,7 +1418,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
         button: "Revert Resource monitor",
         lines: 2,
       },
-    ]) {
+    ] as const) {
       await openSection(page, section);
       const arrow = await boxOf(page.getByRole("button", { name: button }));
       const words = await page

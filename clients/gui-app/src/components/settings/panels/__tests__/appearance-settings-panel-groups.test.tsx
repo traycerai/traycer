@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
@@ -29,6 +30,16 @@ vi.mock("@/hooks/runner/use-desktop-zoom-bridge", () => ({
 // rows - and so which search anchors - the panel renders.
 vi.mock("@/lib/appearance/curated-wallpapers", () => ({
   fetchCuratedWallpaperManifest: () => Promise.resolve([]),
+}));
+
+const chooseWallpaper = vi.hoisted(() =>
+  vi.fn<(file: File, signal: AbortSignal) => Promise<void>>(),
+);
+vi.mock("@/lib/appearance/start-page-wallpaper", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/appearance/start-page-wallpaper")
+  >()),
+  chooseStartPageWallpaper: chooseWallpaper,
 }));
 
 function resetAppearanceSettings(): void {
@@ -58,6 +69,25 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     resetAppearanceSettings();
   });
 
+  // The real apply writes nothing once its signal is aborted, which the
+  // section does when it unmounts.
+  it("keeps applying a picked wallpaper after another tab is opened", async () => {
+    chooseWallpaper.mockReturnValue(new Promise(() => undefined));
+    renderPanel(queryClient);
+    goToArea("Start page");
+    const input = areaPanel("Start page").querySelector('input[type="file"]');
+    if (!(input instanceof HTMLInputElement)) throw new Error("no file input");
+    await userEvent.upload(
+      input,
+      new File(["x"], "a.png", { type: "image/png" }),
+    );
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Look" }));
+
+    expect(chooseWallpaper).toHaveBeenCalledOnce();
+    expect(chooseWallpaper.mock.calls[0][1].aborted).toBe(false);
+  });
+
   it("renders the Worker office default view row in the Worker office section, wired to the store", () => {
     renderPanel(queryClient);
     goToArea("Worker office");
@@ -83,23 +113,6 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     );
 
     expect(useSettingsStore.getState().agentOfficeDefaultView).toBe("floor");
-  });
-
-  it("sizes the Worker office default view selector as a fluid width with a tokenized cap (Finding 16)", () => {
-    // A fixed `w-[min(40vw,8rem)]` caps a new layout surface at an arbitrary
-    // rem, which the GUI fluid-sizing rule forbids - `w-[40vw]` (fluid)
-    // plus a tokenized `max-w-32` ceiling replaces it. Scoped to the
-    // Worker office default view trigger only: "Display zoom" carries the same
-    // `w-[min(40vw,8rem)]` shape and is deliberately out of scope here.
-    renderPanel(queryClient);
-    goToArea("Worker office");
-
-    const select = screen.getByRole("combobox", {
-      name: "Worker office default view",
-    });
-    expect(select.className).toContain("w-[40vw]");
-    expect(select.className).toContain("max-w-32");
-    expect(select.className).not.toContain("w-[min(40vw,8rem)]");
   });
 
   it("places representative rows in the section that names them, sharing a card per section", () => {

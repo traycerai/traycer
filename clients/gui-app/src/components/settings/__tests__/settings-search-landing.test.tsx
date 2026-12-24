@@ -2,6 +2,7 @@ import {
   resetSettingsPage,
   restoreSettingsPage,
 } from "@/components/settings/__tests__/settings-page-test-mocks";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -169,6 +170,30 @@ describe("a settings search result on the mounted modal", () => {
         expect(lit()?.getAttribute("data-settings-anchor")).toBe(lands);
       });
       expect(isSelected("Diff viewer")).toBe(true);
+    },
+  );
+
+  // The result is named after the editor, and must still only show the door.
+  it.each([
+    { width: DESKTOP_WIDTH, shown: "Customize layout" },
+    { width: PHONE_WIDTH, shown: "The editor needs a wider window" },
+  ])(
+    "Enter on Customize layout at width $width lights $shown and opens no editor",
+    async ({ width, shown }) => {
+      setWindowWidth(width);
+      await renderModal();
+      typeQuery("customize layout");
+      fireEvent.keyDown(searchBox(), { key: "Enter" });
+
+      await waitFor(() => {
+        expect(lit()?.getAttribute("data-settings-anchor")).toBe(
+          APPEARANCE.definitions.customizeEntry.anchor,
+        );
+      });
+      expect(lit()?.textContent).toContain(shown);
+      expect(lit()?.closest("[hidden]")).toBeNull();
+      expect(isSelected("Layout")).toBe(true);
+      expect(useLayoutEditorStore.getState().session).toBeNull();
     },
   );
 

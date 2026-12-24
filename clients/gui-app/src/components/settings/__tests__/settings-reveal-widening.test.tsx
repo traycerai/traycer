@@ -257,6 +257,7 @@ afterEach(() => {
   watched.scope = null;
   clearModalApi();
   restoreWindowWidth();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   Reflect.deleteProperty(Element.prototype, "checkVisibility");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -271,13 +272,19 @@ afterEach(() => {
 });
 
 /**
- * A closed page puts its own cleanup on a timer, which the one here is queued
- * behind.
+ * A closed page puts its own cleanup on a timer. Holds the clock from before
+ * the close, and runs it on until `closed` passes and that timer is due.
  */
-async function closeTimersDue(): Promise<void> {
+function holdCloseTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+async function runCloseTimers(closed: () => void): Promise<void> {
   await act(async () => {
-    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    await vi.waitFor(closed);
+    await vi.advanceTimersByTimeAsync(1);
   });
+  vi.useRealTimers();
 }
 
 describe("a pending reveal across the phone page becoming the modal", () => {
@@ -356,15 +363,15 @@ describe("a pending reveal across the phone page becoming the modal", () => {
           .getAttribute("aria-selected"),
       ).toBe("true");
 
+      holdCloseTimers();
       act(() => {
         setWindowWidth(DESKTOP_WIDTH);
         window.dispatchEvent(new Event("resize"));
       });
-      await waitFor(() => {
+      await runCloseTimers(() => {
         expect(router.state.location.pathname).toBe(epicPath);
         expect(screen.queryByTestId("page")).toBeNull();
       });
-      await closeTimersDue();
       act(() => {
         useModalHost.setState({ ready: true });
       });
@@ -432,6 +439,7 @@ describe("a pending reveal across the phone page becoming the modal", () => {
       navigateToSettingsAnchor("permissions", "older-anchor");
     });
 
+    holdCloseTimers();
     act(() => {
       setWindowWidth(DESKTOP_WIDTH);
       window.dispatchEvent(new Event("resize"));
@@ -439,11 +447,10 @@ describe("a pending reveal across the phone page becoming the modal", () => {
     act(() => {
       navigateToSettingsAnchor("permissions", ANCHOR);
     });
-    await waitFor(() => {
+    await runCloseTimers(() => {
       expect(router.state.location.pathname).toBe(epicPath);
       expect(screen.queryByTestId("page")).toBeNull();
     });
-    await closeTimersDue();
     act(() => {
       useModalHost.setState({ ready: true });
     });

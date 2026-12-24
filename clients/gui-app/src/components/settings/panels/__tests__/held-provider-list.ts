@@ -21,7 +21,7 @@ import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 
 export const PROVIDER: RateLimitProviderId = "claude-code";
 
-const HOST: HostDirectoryEntry = {
+export const HOST: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "host-a",
   websocketUrl: "ws://127.0.0.1:59001/stream",
