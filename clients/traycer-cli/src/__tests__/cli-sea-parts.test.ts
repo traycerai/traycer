@@ -103,13 +103,15 @@ describe("the parts of the `host start` supervisor", () => {
   }, 180_000);
 
   it("refuses the host contract at start, and names who imports it", async () => {
-    const contract = join(SRC, "../../../protocol/src/host/registry.ts");
+    const contract = JSON.stringify(
+      join(SRC, "../../../protocol/src/host/registry.ts"),
+    );
 
-    await expect(build("contract", `import "${contract}";`)).rejects.toThrow(
+    await expect(build("contract", `import ${contract};`)).rejects.toThrow(
       /host\/registry\.ts at start[^]*contract\.ts/,
     );
     await expect(
-      build("late-contract", `void import("${contract}");`),
+      build("late-contract", `void import(${contract});`),
     ).resolves.toContain("late-contract.js");
   }, 180_000);
 

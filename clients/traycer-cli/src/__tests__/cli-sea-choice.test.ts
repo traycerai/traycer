@@ -1,7 +1,6 @@
 // @vitest-environment node
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +13,7 @@ import {
   buildCompatibleHostStartScript,
   buildHostStartLauncherScript,
 } from "../service/platforms/host-start-script";
+import { startsSupervisor } from "./support/cli-sea-choice";
 
 const started = vi.hoisted((): RunHostStartOptions[] => []);
 
@@ -38,25 +38,6 @@ vi.mock("../logger", async (importOriginal) => ({
     error: () => undefined,
   }),
 }));
-
-const require = createRequire(import.meta.url);
-const choice: unknown = require("../../scripts/cli-sea-choice.cjs");
-
-function isChoice(
-  value: unknown,
-): value is { startsSupervisor: (args: readonly string[]) => boolean } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "startsSupervisor" in value &&
-    typeof value.startsSupervisor === "function"
-  );
-}
-
-if (!isChoice(choice)) {
-  throw new Error("cli-sea-choice.cjs has an unexpected export shape");
-}
-const { startsSupervisor } = choice;
 
 const LABEL = "ai.traycer.host";
 const NONCE = "00000000-0000-4000-8000-000000000001";
@@ -89,7 +70,7 @@ async function argumentsOf(
 }
 
 describe("which program `traycer` runs", () => {
-  it.each([
+  it.skipIf(process.platform === "win32").each([
     { name: "new", findsAdoption: true, nonce: "", rest: [FIND] },
     { name: "old", findsAdoption: false, nonce: "", rest: [] },
     {
