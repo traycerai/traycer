@@ -1046,7 +1046,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow("linear-dup"));
 
-    expect(offeredBy(row)).toEqual([]);
+    expect(offeredBy(row)).toEqual(["Tools"]);
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
@@ -1102,7 +1102,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     // An unfenced write sent here is resolved by address, so it would reach
     // the row the combined read still calls canonical.
-    expect(offeredBy(row)).toEqual([]);
+    expect(offeredBy(row)).toEqual(["Tools"]);
     expect(
       harness.cloudRequests.filter((request) => request.method === "POST"),
     ).toEqual([]);
@@ -1151,7 +1151,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     const row = await waitFor(() => serverRow("linear-dup"));
 
     await waitForOffer(() =>
-      expect(offeredBy(row)).toEqual(["Connect", "Edit", "Remove"]),
+      expect(offeredBy(row)).toEqual(["Connect", "Edit", "Tools", "Remove"]),
     );
     expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
       "disabled",
