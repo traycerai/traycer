@@ -9,6 +9,8 @@ export interface SandboxRowFacts {
   readonly nothingRunning: boolean;
   /** One of its dialogs is open. */
   readonly dialogOpen: boolean;
+  /** Its menu is open. */
+  readonly menuOpen: boolean;
   /** Something the person sent from it has not settled. */
   readonly inFlight: boolean;
 }
@@ -22,6 +24,7 @@ const NOTHING_KNOWN: SandboxRowFacts = {
   awake: false,
   nothingRunning: false,
   dialogOpen: false,
+  menuOpen: false,
   inFlight: false,
 };
 
@@ -73,4 +76,19 @@ export function usePublishSandboxRowUse(
   useLayoutEffect(() => {
     publish(store, sandboxId, { dialogOpen, inFlight });
   }, [store, sandboxId, dialogOpen, inFlight]);
+}
+
+/** Publishes that a row's menu is open, from inside the open menu. */
+export function usePublishSandboxRowMenuOpen(
+  store: SandboxRowFactsStore,
+  sandboxId: string,
+): void {
+  useLayoutEffect(() => {
+    publish(store, sandboxId, { menuOpen: true });
+    return () => {
+      // A row that goes with its menu is already forgotten.
+      if (store.getState().has(sandboxId))
+        publish(store, sandboxId, { menuOpen: false });
+    };
+  }, [store, sandboxId]);
 }

@@ -14,85 +14,133 @@ async function box(locator: Locator) {
   return result;
 }
 
-async function expectNoOverflow(locator: Locator): Promise<void> {
-  expect(
-    await locator.evaluate(
-      (element) => element.scrollWidth <= element.clientWidth,
-    ),
-  ).toBe(true);
+/** Where an element's words are drawn, which its own box need not show. */
+async function textBox(locator: Locator) {
+  return locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const { left, right } = range.getBoundingClientRect();
+    return { left, right };
+  });
 }
 
-async function measureRow(row: Locator) {
-  const identity = row.locator(":scope > div").first();
-  const facts = identity.locator(":scope > div").last();
-  const actions = row.locator(":scope > div").last();
-  for (const element of [
-    identity,
-    facts,
-    actions,
-    ...(await facts.locator("p, span, div").all()),
-    ...(await actions.getByRole("button").all()),
-  ]) {
-    await expectNoOverflow(element);
-  }
-  return {
-    identity: await box(identity),
-    facts: await box(facts),
-    actions: await box(actions),
-    row: await box(row),
-  };
-}
-
-test("at 1280px failure remedies wrap beside a readable sandbox identity", async ({
+test("at 1280px the sandbox rows share their columns and each keeps its actions behind one menu", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openPanel(page);
+  const columns = [];
+  for (const row of await page.getByTestId("sandboxes-row").all()) {
+    const name = await box(row.getByTestId("sandboxes-row-name"));
+    const state = await box(row.getByTestId("sandboxes-row-state"));
+    const cost = row.getByTestId("sandboxes-row-cost");
+    const costText = await textBox(cost);
+    for (const line of await row
+      .locator(
+        '[data-testid="sandboxes-row-state"], [data-testid="sandboxes-row-next"]',
+      )
+      .all()) {
+      const drawn = await box(line);
+      expect(drawn.x).toBeGreaterThanOrEqual(name.x + name.width);
+      expect(drawn.x + drawn.width).toBeLessThanOrEqual((await box(cost)).x);
+    }
+    expect(
+      await row.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    columns.push({
+      name: name.x,
+      state: state.x,
+      costEnd: costText.right,
+      costWidth: costText.right - costText.left,
+      menu: (await box(row.getByTestId("sandbox-row-menu"))).x,
+    });
+  }
+  const [first, second] = columns;
+  // The two costs differ in width, so a shared end is the column's doing.
+  expect(Math.abs(first.costWidth - second.costWidth)).toBeGreaterThan(8);
+  expect(second.name).toBeCloseTo(first.name, 0);
+  expect(second.state).toBeCloseTo(first.state, 0);
+  expect(second.costEnd).toBeCloseTo(first.costEnd, 0);
+  expect(second.menu).toBeCloseTo(first.menu, 0);
+
   const failed = page.locator('[data-sandbox-row="settings-failure"]');
-  for (const name of [
+  const trigger = failed.getByRole("button");
+  await expect(trigger).toHaveCount(1);
+  await expect(trigger).toHaveAccessibleName(
+    "Actions for Sandbox — environment settings could not be applied",
+  );
+  await trigger.click();
+  const menu = page.getByTestId("sandbox-row-menu-content");
+  await expect(menu.getByRole("menuitem")).toHaveText([
     "Retry applying",
     "Open terminal",
     "Stop",
     "Choose another host",
+    "Rename",
     "Details",
-    "More actions for Sandbox — environment settings could not be applied",
-  ]) {
-    await expect(
-      failed.getByRole("button", { name, exact: true }),
-    ).toBeVisible();
-  }
-  for (const row of await page.getByTestId("sandboxes-row").all()) {
-    const measured = await measureRow(row);
-    expect(measured.identity.width).toBeGreaterThanOrEqual(20 * 16);
-    expect(measured.actions.x).toBeGreaterThanOrEqual(
-      measured.identity.x + measured.identity.width,
-    );
-    expect(measured.actions.y).toBeLessThan(
-      measured.identity.y + measured.identity.height,
-    );
-  }
-  const buttons = await failed.getByRole("button").all();
-  const lines = new Set(
-    await Promise.all(buttons.map(async (button) => (await box(button)).y)),
-  );
-  expect(lines.size).toBe(2);
+    "Destroy",
+  ]);
+  await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
-test("at 390px sandbox controls stay stacked inside the viewport", async ({
+test("at 390px a sandbox row puts its status under the name and cuts a long name short", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openPanel(page);
   for (const row of await page.getByTestId("sandboxes-row").all()) {
-    const measured = await measureRow(row);
-    expect(measured.actions.y).toBeGreaterThanOrEqual(
-      measured.identity.y + measured.identity.height,
-    );
-    for (const button of await row.getByRole("button").all()) {
-      await expect(button).toBeVisible();
-      const control = await box(button);
-      expect(control.x).toBeGreaterThanOrEqual(0);
-      expect(control.x + control.width).toBeLessThanOrEqual(390);
+    const bounds = await box(row);
+    const name = await box(row.getByTestId("sandboxes-row-name"));
+    for (const line of await row
+      .locator(
+        '[data-testid="sandboxes-row-state"], [data-testid="sandboxes-row-next"]',
+      )
+      .all()) {
+      const drawn = await box(line);
+      expect(drawn.y).toBeGreaterThanOrEqual(name.y + name.height);
+      expect(drawn.y + drawn.height).toBeLessThanOrEqual(
+        bounds.y + bounds.height,
+      );
+      expect(drawn.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(drawn.x + drawn.width).toBeLessThanOrEqual(
+        bounds.x + bounds.width,
+      );
+    }
+    for (const beside of [
+      row.getByTestId("sandboxes-row-cost"),
+      row.getByTestId("sandbox-row-menu"),
+    ]) {
+      await expect(beside).toBeInViewport({ ratio: 1 });
+      const drawn = await box(beside);
+      const middle = drawn.y + drawn.height / 2;
+      expect(middle).toBeGreaterThan(name.y);
+      expect(middle).toBeLessThan(name.y + name.height);
     }
   }
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    ),
+  ).toBe(true);
+  const longName = page
+    .locator('[data-sandbox-row="settings-failure"]')
+    .getByTestId("sandboxes-row-name")
+    .locator("span");
+  expect(
+    await longName.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        overflows: element.scrollWidth > element.clientWidth,
+        textOverflow: style.textOverflow,
+        lines: Math.round(
+          element.getBoundingClientRect().height /
+            Number.parseFloat(style.lineHeight),
+        ),
+      };
+    }),
+  ).toEqual({ overflows: true, textOverflow: "ellipsis", lines: 1 });
 });

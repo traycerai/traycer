@@ -325,28 +325,20 @@ function ConfirmBusySuspend({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <SuspendAnywayButton onClick={() => setOpen(true)} />
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        onClick={() => setOpen(true)}
+      >
+        Suspend anyway
+      </Button>
       <SandboxSuspendAnywayDialog
         sandbox={sandbox}
         open={open}
         onOpenChange={setOpen}
       />
     </>
-  );
-}
-
-export function SuspendAnywayButton(props: {
-  readonly onClick: () => void;
-}): ReactNode {
-  return (
-    <Button
-      type="button"
-      variant="link"
-      size="inline-xs"
-      onClick={props.onClick}
-    >
-      Suspend anyway
-    </Button>
   );
 }
 
