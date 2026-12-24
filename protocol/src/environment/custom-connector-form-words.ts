@@ -149,7 +149,11 @@ export function signInStatus(
   if (form.target?.kind !== "web" || !fieldsOpen(form)) return null;
   const { check } = form.target;
   const detected = check.kind === "answered" ? check.signIn : null;
-  if (form.signIn === "none" && detected !== "browser" && keyInAddress(form))
+  if (
+    form.signIn === "none" &&
+    (detected === null || detected === "none") &&
+    keyInAddress(form)
+  )
     return { tone: "good", text: "Key is in the address" };
   if (
     form.signIn === "key" &&

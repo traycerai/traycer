@@ -69,6 +69,7 @@ import {
   ADDRESS,
   BASIC_LOGIN,
   DOTTED_KEY,
+  HEX_ID,
   JWT,
   KEY,
   LIVE_KEY,
@@ -78,8 +79,10 @@ import {
   SECRET_ID,
   SERVICES,
   SLASHED_KEY,
+  SLASH_KEY,
   TEST_KEY,
   TOKEN,
+  UUID,
   answered,
   paste,
   pasted,
@@ -1050,6 +1053,17 @@ describe("a move to another site, whatever the box held in between", () => {
     expect(moved.keys).toEqual([]);
   });
 
+  it("clears a key that was chosen between two", () => {
+    const two = answered(
+      pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),
+      "key",
+    );
+    const chosen = chooseKey(two, 1);
+    expect(chosen.key).toMatchObject({ value: TEST_KEY });
+    const moved = answered(typed(chosen, NEW_SITE), "key");
+    expect(moved.key).toMatchObject({ value: "" });
+  });
+
   it("keeps everything when the box is emptied and the same site pasted", () => {
     const back = paste(typed(edit(), ""), `${ADDRESS}/v2`);
     expect(savedValues(back)).toEqual(savedValues(edit()));
@@ -1125,10 +1139,72 @@ describe("what hiding does not change", () => {
   });
 });
 
-function typedByLetter(text: string): CustomConnectorForm {
+describe("a program's path", () => {
+  const PATHS = [
+    "/home/sam1234/bin/acme-mcp",
+    "/opt/acme/server2024",
+    "~/bin/acme2024",
+    "C:/Users/sam1234/acme.exe",
+    `/srv/${HEX_ID.slice(0, 12)}/acme-mcp`,
+  ];
+
+  it.each(PATHS)("is a command on a new form: %s", (path) => {
+    for (const form of [pasted(path), typed(openAddForm(SERVICES), path)]) {
+      expect(form.box).toBe(path);
+      expect(form.target).toEqual({ kind: "command" });
+      expect(form.key).toMatchObject({ value: "" });
+    }
+  });
+
+  it.each(PATHS)("takes the place of a saved command: %s", (path) => {
+    const edit = openEditForm({
+      ...savedConnector({ url: null, command: "npx", args: ["acme-mcp"] }, {}),
+      signIn: null,
+    });
+    const form = typed(edit, path);
+    expect(form.box).toBe(path);
+    const { step, form: sent } = submit(form);
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent)).toMatchObject({
+      command: path,
+      args: [],
+    });
+  });
+
+  it("is not a key that starts with a slash", () => {
+    for (const form of [
+      pasted(SLASH_KEY),
+      typed(openAddForm(SERVICES), SLASH_KEY),
+    ])
+      expect(form.key).toMatchObject({ value: SLASH_KEY });
+  });
+});
+
+describe("a UUID", () => {
+  it("is hidden in an address and saved whole", () => {
+    const address = `https://eu2.acme.example/mcp/api/v1/u/${UUID}/sse`;
+    const form = answered(pasted(address), "none");
+    expect(form.box).not.toContain(UUID.slice(0, -4));
+    const { step, form: sent } = submit(form);
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent).url).toBe(address);
+  });
+
+  it("stays readable in a command", () => {
+    const command = `npx acme-mcp --id ${UUID}`;
+    expect(pasted(command).box).toBe(command);
+  });
+});
+
+/** Before the pause that settles the box. */
+function lettersOf(text: string): CustomConnectorForm {
   let form = openAddForm(SERVICES);
   for (const letter of text) form = typeInBox(form, form.box + letter);
-  return settleBox(form);
+  return form;
+}
+
+function typedByLetter(text: string): CustomConnectorForm {
+  return settleBox(lettersOf(text));
 }
 
 describe("a key that came before its address", () => {
@@ -1231,19 +1307,22 @@ describe("text typed letter by letter", () => {
       ["docker", "run", "-i", "-e", "ACME_TOKEN", "acme/mcp"],
     ],
   ])(
-    "stays in the box, and Add says what it drops before saving %s",
+    "is saved once the form has said what it drops: %s",
     (text, line, words) => {
-      const form = typedByLetter(text);
-      expect(boxText(form)).toBe(text);
-      expect(form.box).not.toContain(KEY);
-      const told = lineTexts(form).includes(line);
-      const first = submit(form);
-      expect(first.step).toBe(told ? "save" : "stopped");
-      expect(lineTexts(first.form)).toContain(line);
-      const second = submit(first.form);
-      expect(second.step).toBe("save");
-      const definition = customConnectorDefinition(second.form);
-      expect([definition.command, ...definition.args]).toEqual(words);
+      const early = submit(lettersOf(text));
+      expect(early.step).toBe("stopped");
+      expect(lineTexts(early.form)).toContain(line);
+
+      const settled = typedByLetter(text);
+      expect(boxText(settled)).toBe(text);
+      expect(settled.box).not.toContain(KEY);
+      expect(lineTexts(settled)).toContain(line);
+
+      for (const { step, form } of [submit(early.form), submit(settled)]) {
+        expect(step).toBe("save");
+        const { command, args } = customConnectorDefinition(form);
+        expect([command, ...args]).toEqual(words);
+      }
     },
   );
 
@@ -1286,11 +1365,6 @@ describe("nothing secret in a paste is dropped silently", () => {
 
   it.each<[string, readonly string[], RegExp]>([
     [
-      `curl ${ADDRESS} -H "apikey: ${TOKEN}" -H "Authorization: Bearer ${KEY}"`,
-      both,
-      KEY_NOT_USED,
-    ],
-    [
       `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"apikey":"${TOKEN}","Authorization":"Bearer ${KEY}"}}}}`,
       both,
       KEY_NOT_USED,
@@ -1323,11 +1397,6 @@ describe("nothing secret in a paste is dropped silently", () => {
     ],
     [
       `{"mcpServers":{"acme":{"url":"${ADDRESS}","env":{"ACME_TOKEN":"${KEY}"}}}}`,
-      [KEY],
-      KEY_NOT_USED,
-    ],
-    [
-      `npx -y supergateway --streamableHttp ${ADDRESS} --oauth2Bearer ${KEY}`,
       [KEY],
       KEY_NOT_USED,
     ],
@@ -1440,15 +1509,38 @@ describe("a connector signed in through the browser", () => {
 });
 
 describe("the sign-in an address answers", () => {
-  it("is browser login even when the address holds something hidden", () => {
-    const form = answered(
-      pasted(
-        "https://acme.example/api/2.0/mcp/genie/01f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4",
-      ),
-      "browser",
+  const withId = (signIn: "browser" | "key" | "none" | null) =>
+    answered(
+      pasted(`https://acme.example/api/2.0/mcp/genie/${HEX_ID}`),
+      signIn,
     );
-    expect(form.signIn).toBe("browser");
+
+  it("is browser login even when the address holds something hidden", () => {
+    expect(withId("browser").signIn).toBe("browser");
   });
+
+  it("is an API key even when the address holds something hidden", () => {
+    const form = withId("key");
+    expect(form.signIn).toBe("key");
+    expect(signInStatus(form)?.text).toBe("API key detected");
+    const { step, form: stopped } = submit(form);
+    expect(step).toBe("stopped");
+    expect(stopped.errors).toEqual({ key: "Paste the key" });
+  });
+
+  it("does not say the key is in an address that asks for one", () => {
+    const form = chooseSignIn(withId("key"), "none");
+    expect(signInStatus(form)?.text).toBe("API key detected");
+  });
+
+  it.each(["none", null] as const)(
+    "is none when the address holds the key and the check says %s",
+    (signIn) => {
+      const form = withId(signIn);
+      expect(form.signIn).toBe("none");
+      expect(signInStatus(form)?.text).toBe("Key is in the address");
+    },
+  );
 
   it.each(["browser", "key"] as const)(
     "is selected when a command is edited into an address that asks for %s",

@@ -23,6 +23,17 @@ export const TEST_KEY = ["sk", "test", "11ab22cd33"].join("-");
 export const TOKEN = ["7Hq2ZpXw", "9LmT4vR8"].join("");
 export const DOTTED_KEY = ["ab12cd", "ef34gh", "ij56kl"].join(".");
 export const SLASHED_KEY = ["aB3+dE9", "fG12hJ=="].join("/");
+/** Forty characters of base64 that start as a path does. */
+export const SLASH_KEY = [
+  "",
+  "aB3dE9fG12hJ4kLm",
+  "N7pQ8rS5tUvWx2yZ6bCdEf",
+].join("/");
+/** Ids that may be an address's own key. */
+export const HEX_ID = ["01f0a1b2c3d4", "e5f6a7b8c9d0", "e1f2a3b4"].join("");
+export const UUID = ["3f2a91c4", "7b1e", "4d05", "9c6a", "52e8b0d7f416"].join(
+  "-",
+);
 export const JWT = [
   "eyJhbGciOiJIUzI1NiJ9",
   "eyJzdWIiOiIxMjM0In0",
@@ -285,6 +296,16 @@ export const READ_CASES: readonly ReadCase[] = [
     "curl with a basic login",
     `curl ${A} -H "Authorization: Basic ${BASIC_LOGIN}"`,
     { key: "", headers: [["Authorization", `Basic ${BASIC_LOGIN}`]] },
+  ),
+  read(
+    "curl with another key before the bearer key",
+    `curl ${A} -H "apikey: ${TOKEN}" -H "Authorization: Bearer ${K}"`,
+    { key: K, keyHeader: "Authorization", headers: [["apikey", TOKEN]] },
+  ),
+  read(
+    "a forwarder's own option for the key",
+    `npx -y supergateway --streamableHttp ${A} --oauth2Bearer ${K}`,
+    { kind: "web", address: A, key: K },
   ),
   read("an npx command", "npx -y @playwright/mcp", {
     kind: "command",
