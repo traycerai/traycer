@@ -358,7 +358,7 @@ describe("connectorAddress", () => {
   it.each([
     [["srv", "--api-key", KEY], "npx srv --api-key ••••ks91"],
     [["srv", `--token=${KEY}`], "npx srv --token=••••ks91"],
-    [[`API_KEY=${KEY}`, "srv"], "npx ••••ks91 srv"],
+    [[`API_KEY=${KEY}`, "srv"], "npx API_KEY=••••ks91 srv"],
     [
       ["srv", "--header", `Authorization: Bearer ${TOKEN}`],
       'npx srv --header "Authorization: Bearer ••••4vR8"',
@@ -367,7 +367,7 @@ describe("connectorAddress", () => {
       ["srv", "--password", `${PASSWORD} with spaces`],
       'npx srv --password "••••aces"',
     ],
-    [["srv", `API_KEY=${PASSWORD} two words`], 'npx srv "••••ords"'],
+    [["srv", `API_KEY=${PASSWORD} two words`], 'npx srv "API_KEY=••••ords"'],
   ])("hides the key in the command %j", (args, shown) => {
     expect(command(args)).toBe(shown);
   });

@@ -193,6 +193,15 @@ function isSecretLabel(label: string): boolean {
   return SECRET_LABEL.test(label.replace(/^[^A-Za-z]+/, ""));
 }
 
+/**
+ * A name that says by itself that a short value under it is a secret:
+ * `--password`, `DB_PASSWORD`, `--api-key`, but not `--max-tokens`.
+ */
+const SHORT_SECRET_LABEL =
+  /(?:(?:api|access|secret|private|auth)[-_]?key|access[-_]?code|token|secret|passw(?:or)?d|passcode|passphrase|credential|authorization|(?:^|[-_])(?:pass|pwd|pw|pat))$/i;
+/** A setting, never a secret: `--require-token true`. */
+const PLAIN_SETTING = /^(?:true|false|none|null|on|off|yes|no)$/i;
+
 const AUTH_SCHEME = /^(?:bearer|basic|token)\s+/i;
 
 /** A word as any sentence has it, without a digit, a symbol or a hyphen. */
@@ -269,12 +278,14 @@ function secretsAndPlaces(text: string): {
     )
       found.add(value);
   };
-  // A value under a secret's name is one whatever its length, `$NAME` aside.
-  const addAt = (value: string, from: number): void => {
+  // A short value is one under a name that says so, `$NAME` and settings aside.
+  const addAt = (value: string, from: number, label: string): void => {
     if (value.length >= 6) add(value);
     else if (
       value !== "" &&
       from >= 0 &&
+      SHORT_SECRET_LABEL.test(label) &&
+      !PLAIN_SETTING.test(value) &&
       !value.includes(MARK) &&
       !/^\$\{?\w+\}?$/.test(value)
     )
@@ -295,7 +306,7 @@ function secretsAndPlaces(text: string): {
       const value = valueAt(text, match.index, at);
       read = at + value.length;
       const taken = take(value);
-      addAt(taken, text.indexOf(taken, at));
+      addAt(taken, text.indexOf(taken, at), label);
     }
   };
   addLabelled(
@@ -327,9 +338,17 @@ function secretsAndPlaces(text: string): {
   }
   for (const chunk of text.split(/[\s"'`<>,]+/)) {
     const word = chunk.replace(/[.,;!?)]+$/, "");
-    if (isSurelyKey(word)) add(word);
+    // `--env=NAME=value`: the value is judged, not the name with it, unless
+    // the name is a key itself.
+    const [name = ""] =
+      /^(?:--?[A-Za-z][\w-]*=)?(?:[A-Za-z_]\w*=)?(?=[^=])/.exec(word) ?? [];
+    const value =
+      digitCount(name) < 3 && !name.split("=").some(isSurelyKey)
+        ? word.slice(name.length)
+        : word;
+    if (isSurelyKey(value)) add(value);
     else
-      for (const part of word.split(/[=/&?#:@]+/))
+      for (const part of value.split(/[=/&?#:@]+/))
         if (isSurelyKey(part)) add(part);
   }
   for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
@@ -460,11 +479,28 @@ export function webAddress(text: string): string | null {
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
 export function commandWords(line: string): readonly string[] {
-  const text = line.replace(/\\\r\n/g, "\\\n");
-  const words: string[] = [];
+  return commandWordsAt(line.replace(/\\\r\n/g, "\\\n")).map(
+    ({ value }) => value,
+  );
+}
+
+/** Each word `commandWords` reads, and where it is written in the line. */
+function commandWordsAt(text: string): readonly {
+  readonly value: string;
+  readonly from: number;
+  readonly to: number;
+}[] {
+  const words: { value: string; from: number; to: number }[] = [];
   let word = "";
   let quote = "";
   let open = false;
+  let from = -1;
+  const end = (to: number): void => {
+    if (open || word !== "") words.push({ value: word, from, to });
+    word = "";
+    open = false;
+    from = -1;
+  };
   for (let i = 0; i < text.length; i += 1) {
     const char = text.charAt(i);
     const next = text.charAt(i + 1);
@@ -474,20 +510,20 @@ export function commandWords(line: string): readonly string[] {
         if (next !== "\n") word += next;
         i += 1;
       } else word += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-      open = true;
-    } else if (char === "\\" && /[^\S\n]|["'$&|;]/.test(next)) {
-      word += next;
-      i += 1;
-      open = true;
-    } else if (/\s/.test(char) || (char === "\\" && next === "\n")) {
-      if (open || word !== "") words.push(word);
-      word = "";
-      open = false;
-    } else word += char;
+    } else if (/\s/.test(char) || (char === "\\" && next === "\n")) end(i);
+    else {
+      if (from < 0) from = i;
+      if (char === '"' || char === "'") {
+        quote = char;
+        open = true;
+      } else if (char === "\\" && /[^\S\n]|["'$&|;]/.test(next)) {
+        word += next;
+        i += 1;
+        open = true;
+      } else word += char;
+    }
   }
-  if (open || word !== "") words.push(word);
+  end(text.length);
   return words;
 }
 
@@ -581,7 +617,7 @@ function commandName(words: readonly string[]): string {
     .split(/[/\\]/)
     .filter((part) => part !== "");
   let name = (parts.pop() ?? "").replace(
-    /\.(?:m?js|ts|py|sh|exe|cmd|jar|git|tgz)$/,
+    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|jar|git|tgz)$/,
     "",
   );
   if (/^(?:mcp|server|mcp-server|index|main|cli)$/.test(name))
@@ -726,54 +762,66 @@ function variablesOf(line: readonly string[]): Variables {
 }
 
 /**
- * A command line without the variables named, as a pasted command is read: one
- * set in front of the program goes, and a container's `-e NAME=value` keeps
- * only the name.
+ * A command line without the variables named, as a pasted command leaves them
+ * out: one set in front of the program, a container's `-e NAME=value` and
+ * `--env=NAME=value`, and either inside a shell's `-c` script. Only their own
+ * characters go; the rest stays as written, quotes and all. A container's
+ * variable in `bare` keeps its `-e NAME`, which was there before its value.
  */
 export function withoutVariables(
   line: string,
   names: readonly string[],
+  bare: readonly string[],
 ): string {
-  return commandLine(withoutNamed(commandWords(line), names));
-}
-
-function withoutNamed(
-  line: readonly string[],
-  names: readonly string[],
-): readonly string[] {
-  const lead = line.length - withoutAssignments(line).length;
-  const front = line
-    .slice(0, lead)
-    .filter((word) => !names.includes(assignment(word)[0]));
-  const words = line.slice(lead);
-  const [program = "", flag = "", script = ""] = words;
+  const text = line.replace(/\\\r\n/g, "\\\n");
+  const words = commandWordsAt(text);
+  const values = words.map(({ value }) => value);
+  const lead = values.length - withoutAssignments(values).length;
+  const edits: (readonly [number, number, string])[] = [];
+  let last = false;
+  // A word goes with the space after it, and the last one with the line's end.
+  const cut = (first: number, to: number): void => {
+    const next = words[to + 1];
+    last ||= next === undefined;
+    edits.push([words[first]?.from ?? 0, next?.from ?? text.length, ""]);
+  };
+  values.slice(0, lead).forEach((value, at) => {
+    if (names.includes(assignment(value)[0])) cut(at, at);
+  });
+  const [program = "", flag = "", script = ""] = values.slice(lead);
+  const scriptWord = words[lead + 2];
   if (
     /^(?:sh|bash|zsh)$/.test(program) &&
     /^-l?c$/.test(flag) &&
     script !== "" &&
+    scriptWord !== undefined &&
     !hasShellOperators(script)
-  )
-    return [
-      ...front,
-      program,
-      flag,
-      commandLine(withoutNamed(commandWords(script), names)),
-      ...words.slice(3),
-    ];
-  if (!/^(?:docker|podman)$/.test(program)) return [...front, ...words];
-  const kept = [...words];
-  for (let i = 1; i < kept.length; i += 1) {
-    const word = kept[i] ?? "";
-    const joined = word.startsWith("--env=");
-    if (!joined && word !== "-e" && word !== "--env") continue;
-    const at = joined ? i : i + 1;
-    const [name] = assignment(
-      joined ? word.slice("--env=".length) : (kept[at] ?? ""),
-    );
-    if (names.includes(name)) kept[at] = joined ? `--env=${name}` : name;
-    i = at;
-  }
-  return [...front, ...kept];
+  ) {
+    // The script is cut as the shell reads it, then quoted again as one word.
+    edits.push([
+      scriptWord.from,
+      scriptWord.to,
+      commandLine([withoutVariables(script, names, bare)]),
+    ]);
+  } else if (/^(?:docker|podman)$/.test(program))
+    for (let at = lead + 1; at < values.length; at += 1) {
+      const word = values[at] ?? "";
+      const joined = word.startsWith("--env=");
+      if (!joined && word !== "-e" && word !== "--env") continue;
+      const value = joined ? at : at + 1;
+      const [name] = assignment(
+        joined ? word.slice("--env=".length) : (values[value] ?? ""),
+      );
+      const written = words[value];
+      if (names.includes(name) && bare.includes(name) && written)
+        edits.push([written.from, written.to, joined ? `--env=${name}` : name]);
+      else if (names.includes(name)) cut(at, value);
+      at = value;
+    }
+  let kept = text;
+  for (const [from, to, written] of edits.sort(([a], [b]) => b - a))
+    kept = kept.slice(0, from) + written + kept.slice(to);
+  return last ? kept.trimEnd() : kept;
 }
 
 /** A login this form can't use, and the text without it. */
@@ -1016,10 +1064,15 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   let words: readonly string[];
   if (Array.isArray(command)) words = command.map(String);
   else if (typeof command !== "string" || command === "") return null;
-  // Beside its arguments, a command is one program, spaces in its path and all.
+  // Beside its arguments, a path is one program, spaces and all.
   else
     words =
-      /\s/.test(command) && !(Array.isArray(args) && args.length > 0)
+      /\s/.test(command) &&
+      !(
+        Array.isArray(args) &&
+        args.length > 0 &&
+        /^(?:[/~]|\.\.?[\\/]|\\\\|[A-Za-z]:[\\/])/.test(command)
+      )
         ? commandWords(command)
         : [command];
   return commandServer(

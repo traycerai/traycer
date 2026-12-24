@@ -66,6 +66,7 @@ import {
 } from "../custom-connector-form-words";
 import { GITHUB_ACCOUNT_COPY } from "../connector-installs";
 import { shownCommandLine } from "../connector-list";
+import { commandWords } from "../custom-connector-paste";
 import {
   ADDRESS,
   BASIC_LOGIN,
@@ -983,6 +984,14 @@ describe("a saved command", () => {
 });
 
 describe("a command's password, in the list and in Edit", () => {
+  /** A key that stands where a variable's name does. */
+  const NAMED_KEY = [
+    "ghp_",
+    "aB3dE9fG12hJ",
+    "4kLmN7pQ8rS5",
+    "tUvWx2yZ6bCd",
+  ].join("");
+
   function shownIn(command: string, args: readonly string[]) {
     const form = editCommand(command, args);
     expect(savedAtOnce(form)).toMatchObject({ command, args });
@@ -1012,6 +1021,38 @@ describe("a command's password, in the list and in Edit", () => {
     ],
   ])("after its own name, hides %s", (_name, args, line) => {
     expect(shownIn("node", args)).toEqual([line, line]);
+  });
+
+  it.each([
+    "npx -y acme-mcp --max-tokens 4096 --auth none",
+    "npx acme-mcp --token-limit 500",
+    "npx acme-mcp --token-type jwt",
+    "npx acme-mcp --sort-key name",
+    "npx acme-mcp --require-token true",
+    "npx acme-mcp --secret-store aws",
+    "docker run -e MAX_TOKENS=4096 acme/mcp",
+    "docker run -e PLAYWRIGHT_BROWSER=chromium acme/mcp",
+    "docker run -e API_TIMEOUT=30000 acme/mcp",
+    "docker run --env=NODE_ENV=production acme/mcp",
+    "npx acme-mcp --viewportSize=1280x720",
+  ])("leaves a plain setting readable: %s", (line) => {
+    const [command = "", ...args] = commandWords(line);
+    expect(shownIn(command, args)).toEqual([line, line]);
+  });
+
+  it.each<[readonly string[], string]>([
+    [["--password", "abc"], "--password ••••"],
+    [["DB_PASSWORD=abc"], "DB_PASSWORD=••••"],
+    [["--api-key", "abc"], "--api-key ••••"],
+    [["--secret-key", "ab"], "--secret-key ••••"],
+    [["--header", "X-Api-Key: a"], '--header "X-Api-Key: ••••"'],
+    [["--json", '{"token":"q"}'], `--json '{"token":"••••"}'`],
+    [["-e", "API_KEY=zq7x"], "-e API_KEY=••••"],
+    [["--env=DB_PASSWORD=hunter22"], "--env=DB_PASSWORD=••••"],
+    [["-e", `${NAMED_KEY}=x`], "-e ••••Cd=x"],
+  ])("hides only the secret of %j", (args, shown) => {
+    const line = `acme-mcp ${shown}`;
+    expect(shownIn("acme-mcp", args)).toEqual([line, line]);
   });
 
   it.each<[string, readonly string[], string]>([
@@ -1056,25 +1097,25 @@ describe("a variable in a saved command", () => {
       ["-y", "acme-mcp"],
     ],
     [
-      "of a container, which keeps its name",
+      "of a container",
       "docker",
       ["run", "-i", "--rm", "acme/mcp"],
       `docker run -i --rm -e ACME_TOKEN=${KEY} acme/mcp`,
-      ["run", "-i", "--rm", "-e", "ACME_TOKEN", "acme/mcp"],
+      ["run", "-i", "--rm", "acme/mcp"],
     ],
     [
       "of a container, in one word",
       "docker",
       ["run", "acme/mcp"],
       `docker run --env=ACME_TOKEN=${KEY} acme/mcp`,
-      ["run", "--env=ACME_TOKEN", "acme/mcp"],
+      ["run", "acme/mcp"],
     ],
     [
       "beside one that was saved",
       "docker",
       ["run", "-e", "MODE=fast", "acme/mcp"],
       `docker run -e MODE=fast -e ACME_TOKEN=${KEY} acme/mcp`,
-      ["run", "-e", "MODE=fast", "-e", "ACME_TOKEN", "acme/mcp"],
+      ["run", "-e", "MODE=fast", "acme/mcp"],
     ],
     [
       "in a shell's script",
@@ -1109,7 +1150,7 @@ describe("a variable in a saved command", () => {
       "docker",
       ["run", "mcp-remote", ADDRESS],
       `docker run -e ACME_TOKEN=${KEY} mcp-remote ${ADDRESS}`,
-      ["run", "-e", "ACME_TOKEN", "mcp-remote", ADDRESS],
+      ["run", "mcp-remote", ADDRESS],
     ],
   ])(
     "is left out when it was typed in, and named: %s",
@@ -1127,6 +1168,45 @@ describe("a variable in a saved command", () => {
         args: sent,
       });
       expect(boxText(ready)).not.toContain(KEY);
+    },
+  );
+
+  it.each<[string, string, string]>([
+    [
+      "in single quotes",
+      `docker run -i --rm -v "$(pwd)":/w acme/mcp`,
+      `sh -c 'docker run -i --rm -e ACME_TOKEN=${KEY} -v "$(pwd)":/w acme/mcp'`,
+    ],
+    [
+      "in double quotes",
+      `docker run --rm -v "$HOME/my files":/w acme/mcp`,
+      `sh -c "docker run --rm -e ACME_TOKEN=${KEY} -v \\"\\$HOME/my files\\":/w acme/mcp"`,
+    ],
+    [
+      "in double quotes, in one word",
+      `docker run --rm acme/mcp "*.ts"`,
+      `sh -c "docker run --rm --env=ACME_TOKEN=${KEY} acme/mcp \\"*.ts\\""`,
+    ],
+    [
+      "quoted with its name",
+      "docker run --rm acme/mcp",
+      `sh -c "docker run --rm -e \\"ACME_TOKEN=${KEY}\\" acme/mcp"`,
+    ],
+    [
+      "whose value has a space",
+      "docker run --rm acme/mcp",
+      `sh -c "docker run --rm -e ACME_TOKEN=\\"${KEY} two\\" acme/mcp"`,
+    ],
+  ])(
+    "goes alone from a script, whose rest stays as written: %s",
+    (_where, script, text) => {
+      const form = typed(editCommand("sh", ["-c", script]), text);
+      expect(form.box).not.toContain(KEY);
+      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(savedAtOnce(form)).toMatchObject({
+        command: "sh",
+        args: ["-c", script],
+      });
     },
   );
 

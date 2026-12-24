@@ -137,6 +137,11 @@ export const READ_CASES: readonly ReadCase[] = [
   read("localhost without a scheme", "localhost:3000/mcp", {
     address: "http://localhost:3000/mcp",
   }),
+  read("a script's file name", "node /x/stdio-notes-mcp.cjs", {
+    kind: "command",
+    address: "node /x/stdio-notes-mcp.cjs",
+    name: "Stdio notes",
+  }),
   read("an email", `Hi! Here is the server:\n${A}\nYour API key: ${K}`, {
     count: 1,
     address: A,

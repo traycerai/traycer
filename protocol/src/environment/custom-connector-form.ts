@@ -1537,7 +1537,8 @@ function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
     // A variable typed in goes, as in Add. One the saved command had stays.
     const added = addedVariables(mode.saved, text);
     if (added.length === 0) return form;
-    const kept = withoutVariables(text, added);
+    const bare = Object.keys(commandVariables(savedText(mode.saved)));
+    const kept = withoutVariables(text, added, bare);
     return { ...showText(form, kept, false), read: kept };
   }
   if (

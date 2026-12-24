@@ -68,11 +68,27 @@ describe("reading a settings file", () => {
     expect(read).toEqual([ADDRESS, ["npx", "-y", "acme-mcp"]]);
   });
 
-  it.each([
+  it.each<[string, object, readonly string[]]>([
     [
       "a program's path with spaces, beside its arguments",
       { command: "C:\\Program Files\\nodejs\\node.exe", args: ["s.js"] },
       ["C:\\Program Files\\nodejs\\node.exe", "s.js"],
+    ],
+    ...[
+      "/opt/my tools/acme",
+      "~/my tools/acme",
+      "./my tools/acme",
+      "../my tools/acme",
+      "\\\\nas\\my tools\\acme.exe",
+    ].map((command): [string, object, readonly string[]] => [
+      `${command}, a path with spaces, beside its arguments`,
+      { command, args: ["--x"] },
+      [command, "--x"],
+    ]),
+    [
+      "a command line beside more arguments",
+      { command: "npx -y acme-mcp", args: ["--x"] },
+      ["npx", "-y", "acme-mcp", "--x"],
     ],
     [
       "a whole command line",
