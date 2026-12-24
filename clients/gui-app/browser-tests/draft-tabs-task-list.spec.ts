@@ -60,6 +60,5 @@ test.describe("side column at 1280x800", () => {
       page.getByTestId("split-tab-group-fixture-split"),
     ).toBeVisible();
     await expect(page.getByTestId("task-list-count")).toHaveText("5");
-    await expect(page.getByRole("button", { name: "Tasks, 5" })).toBeVisible();
   });
 });

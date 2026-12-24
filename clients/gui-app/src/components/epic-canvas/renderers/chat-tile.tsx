@@ -3675,7 +3675,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   ref={transcriptPaneRef}
                   data-chat-pane=""
                   className={cn(
-                    "relative flex min-h-0 flex-1 flex-col [container-type:size]",
+                    "relative flex min-h-0 flex-1 flex-col overflow-y-clip [container-type:size]",
                     { "[anchor-name:--restored-chat-pane]": hasRestoredDock },
                   )}
                 >
