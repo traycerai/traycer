@@ -15,10 +15,10 @@ import {
   resetTabStores,
   RESTORED_ACCOUNT,
   RESTORED_WINDOW,
-  SignedInShell,
   type MainAnswers,
   type RestoredWindow,
 } from "@/providers/__tests__/restored-window-test-support";
+import { SignedInShell } from "@/providers/__tests__/signed-in-shell-test-support";
 import {
   projectCanvasByTabIdForDesktop,
   projectTabsForDesktop,
@@ -30,7 +30,6 @@ import {
 
 export {
   openTasks,
-  RESTORED_ACCOUNT,
   signIn,
   signOut,
 } from "@/providers/__tests__/restored-window-test-support";
