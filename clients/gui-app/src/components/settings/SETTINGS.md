@@ -2186,7 +2186,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     on its scheme's page colour, so a theme with see-through colours shows
     nothing of the window. `layout-editor/inspector/app-miniature.tsx`
     shares the drawing with preset cards. A picture toggles its theme picker;
-    it does not change the mode.
+    it does not change the mode. The picker's list opens below its select and
+    never above it, over the picture: the section scrolls up to make room, and
+    the list takes what there is.
   - **Changed marks.** `appearance/appearance-changes.ts` compares Look and
     tools values with the settings store's initial state and the empty theme
     library; layout sections use `layoutAreaChanged` against the applied preset

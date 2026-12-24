@@ -345,7 +345,7 @@ export function isVisible(element: Element): boolean {
  * that merely permits scrolling but has nothing to scroll would swallow the
  * request and leave the real pane above it untouched.
  */
-function nearestScrollingAncestor(element: Element): HTMLElement | null {
+export function nearestScrollingAncestor(element: Element): HTMLElement | null {
   let current = element.parentElement;
   while (current !== null) {
     const { overflowY } = getComputedStyle(current);

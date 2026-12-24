@@ -797,6 +797,17 @@ test.describe("the theme tiles", () => {
     );
   }
 
+  /** An open list hangs under its select, clear of the picture it changes. */
+  async function expectListBelow(page: Page, mode: Mode): Promise<void> {
+    await settled(list(page));
+    const box = await boxOf(list(page));
+    const from = await boxOf(select(page, mode));
+    expect(box.y).toBeGreaterThanOrEqual(from.y + from.height);
+    const shown = await boxOf(picture(page, mode));
+    expect(shown.y + shown.height).toBeLessThanOrEqual(box.y);
+    await expect(picture(page, mode)).toBeInViewport({ ratio: 0.99 });
+  }
+
   async function expectNamesWhole(page: Page): Promise<void> {
     await openSection(page, "themes");
     const { width } = await boxOf(tile(page, "light"));
@@ -809,7 +820,7 @@ test.describe("the theme tiles", () => {
       expect((await boxOf(tile(page, "light"))).width).toBeCloseTo(width, 0);
     }
     await select(page, "light").click();
-    await settled(list(page));
+    await expectListBelow(page, "light");
     const [first, last] = LONG_NAMES;
     expect(await nameFaults(page, first)).toEqual([[]]);
     // The one in use, on its tile and in the list.
@@ -952,7 +963,7 @@ test.describe("the theme tiles", () => {
       await expectNamesWhole(page);
     });
 
-    test("the list stays in the dialog and gives the select its focus back", async () => {
+    test("the list hangs under its select, in the dialog, and gives it the focus back", async () => {
       const page = dialog();
       await openSection(page, "themes");
       for (const [width, height] of [
@@ -969,7 +980,7 @@ test.describe("the theme tiles", () => {
               node.scrollIntoView({ block: "end" }),
             );
             await door.click();
-            await settled(list(page));
+            await expectListBelow(page, mode);
             const box = await boxOf(list(page));
             const where = `${mode} at ${String(width)}`;
             expect(box.x, where).toBeGreaterThanOrEqual(frame.x);
@@ -1057,6 +1068,10 @@ test.describe("the theme tiles", () => {
           .evaluate((name) => name.scrollWidth - name.clientWidth),
         mode,
       ).toBeLessThanOrEqual(0);
+      await picture(page, mode).click();
+      await expectListBelow(page, mode);
+      await page.keyboard.press("Escape");
+      await expect(select(page, mode)).toBeFocused();
     }
     await expectNamesWhole(page);
     await page.close();

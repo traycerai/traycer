@@ -34,6 +34,7 @@ import { APPEARANCE } from "@/components/settings/panels/appearance-settings.def
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { ThemeScope } from "@/components/settings/themes/theme-scope";
+import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -435,16 +436,16 @@ function ThemePicker({
       if (saved) setOpen(false);
     });
   };
-  // Both ways in, so the list keeps to its dialog's edges from either.
+  // Both ways in, so the list has its room and keeps to its dialog's edges from
+  // either.
   const changeOpen = (next: boolean) => {
-    if (next) {
-      // The list hangs from the select, which can be scrolled out of sight
-      // under the picture that was pressed.
-      trigger.current?.scrollIntoView({ block: "nearest" });
-      setDialogContainer(
-        trigger.current?.closest<HTMLElement>('[data-slot="dialog-content"]') ??
-          null,
+    const select = trigger.current;
+    if (next && select !== null) {
+      const dialog = select.closest<HTMLElement>(
+        '[data-slot="dialog-content"]',
       );
+      makeRoomBelow(select, pictureButton.current ?? select, dialog);
+      setDialogContainer(dialog);
     }
     setOpen(next);
   };
@@ -502,6 +503,10 @@ function ThemePicker({
         layout="bare"
         ref={contentRef}
         align="end"
+        // Never above the select, where it would cover the picture it changes:
+        // it takes the room there is below, down to its dialog's foot.
+        side="bottom"
+        avoidCollisions={false}
         collisionBoundary={dialogContainer ?? undefined}
         onOpenAutoFocus={onOpenAutoFocus}
         onInteractOutside={(event) => {
@@ -513,7 +518,7 @@ function ThemePicker({
           )
             event.preventDefault();
         }}
-        className="w-[min(85vw,var(--container-sm))] max-h-(--radix-popover-content-available-height) overflow-hidden"
+        className="max-h-[calc(var(--radix-popover-content-available-height)-0.5rem)] w-[min(85vw,var(--container-sm),calc(var(--radix-popover-content-available-width,100vw)-0.5rem))] overflow-hidden"
       >
         <Command
           label={`Search ${appearance} themes`}
@@ -585,6 +590,38 @@ function ThemePicker({
       </PopoverContent>
     </Popover>
   );
+}
+
+/** A whole theme list and the gaps around it, in rem. */
+const LIST_ROOM = 23.5;
+/** Its search field and a few themes: the least a person can pick from. */
+const LEAST_LIST_ROOM = 11;
+
+/**
+ * Scrolls a tile up until a theme list fits under its select, inside `dialog`
+ * or the window. The tile's picture stays in view, unless that leaves too
+ * little of the list to pick from, and the select always does.
+ */
+function makeRoomBelow(
+  select: HTMLElement,
+  picture: HTMLElement,
+  dialog: HTMLElement | null,
+): void {
+  const pane = nearestScrollingAncestor(select);
+  if (pane === null) return;
+  const { fontSize } = getComputedStyle(document.documentElement);
+  const foot = dialog?.getBoundingClientRect().bottom ?? window.innerHeight;
+  const paneBox = pane.getBoundingClientRect();
+  const selectBox = select.getBoundingClientRect();
+  const upFor = (room: number): number =>
+    selectBox.bottom + room * parseFloat(fontSize) - foot;
+  const pictureStays = picture.getBoundingClientRect().top - paneBox.top;
+  const up = Math.max(
+    Math.min(Math.max(upFor(LIST_ROOM), 0), pictureStays),
+    upFor(LEAST_LIST_ROOM),
+    selectBox.bottom - paneBox.bottom,
+  );
+  pane.scrollTop += Math.min(up, selectBox.top - paneBox.top);
 }
 
 function PaletteSwatch({ colors }: { colors: ThemeColors }) {
