@@ -40,13 +40,14 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
   toastError: vi.fn<(message: string) => void>(),
+  toastSuccess: vi.fn<(message: string) => void>(),
 }));
 
 vi.mock("sonner", () => ({
   toast: {
     error: mocks.toastError,
     info: vi.fn(),
-    success: vi.fn(),
+    success: mocks.toastSuccess,
   },
 }));
 const TEAM_CONFIGURATION: SandboxPageConfiguration = {
@@ -341,6 +342,7 @@ afterEach(() => {
   mocks.binding = null;
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();
+  mocks.toastSuccess.mockReset();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
@@ -394,6 +396,62 @@ describe("SandboxFailedRowActions Retry", () => {
         expected,
         retryAgain: false,
       });
+    },
+  );
+
+  it.each([
+    {
+      state: "creating" as const,
+      said: ["Starting sandbox · build-box"],
+      refused: [],
+    },
+    {
+      state: "failed" as const,
+      said: [],
+      refused: [
+        "Couldn't start build-box at 11:01 · The sandbox took too long to start. · SBX-0414",
+      ],
+    },
+  ])(
+    "says how a Retry answered with a $state sandbox stands",
+    async ({ state, said, refused }) => {
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "ok",
+        accepted: {
+          sandboxId: "created-sandbox",
+          hostId: "created-host",
+          sandbox: sandboxSummaryFixture({
+            id: "created-sandbox",
+            hostId: "created-host",
+            state,
+            failureCode: state === "failed" ? "boot-timeout" : null,
+            lastTransitionAt: new Date(2026, 9, 25, 11, 1).getTime(),
+          }),
+        },
+      });
+      signInAs("viewer");
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Retry" }),
+      );
+
+      await waitFor(() =>
+        expect(
+          mocks.toastSuccess.mock.calls.length +
+            mocks.toastError.mock.calls.length,
+        ).toBe(1),
+      );
+      expect(mocks.toastSuccess.mock.calls).toEqual(said.map((line) => [line]));
+      expect(mocks.toastError.mock.calls).toEqual(
+        refused.map((line) => [line]),
+      );
     },
   );
 

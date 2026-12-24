@@ -27,6 +27,8 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
+import { STARTING_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -77,12 +79,11 @@ interface SandboxCreateContext {
 export type SandboxCreateRefusals = "toast" | "inline";
 
 /**
- * `POST /api/sandboxes` for a failed row's Retry and a team's Enable cloud.
- * The server answers `202` once the sandbox is created and its host is
- * enrolling (the request can take minutes: provider capacity, boot,
- * boot-token delivery); the sandbox then appears in the host list and the
- * sandbox list, so the end of the request refreshes both (one prefix covers
- * both, see `sandboxQueryKeys.list`) and the directory.
+ * `POST /api/sandboxes` for a failed row's Retry. The server can answer `202`
+ * while the sandbox is still being created: its row says how that ends. The
+ * sandbox then appears in the host list and the sandbox list, so the end of
+ * the request refreshes both (one prefix covers both, see
+ * `sandboxQueryKeys.list`) and the directory.
  */
 export function useSandboxCreate(
   refusals: SandboxCreateRefusals,
@@ -142,9 +143,12 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: (_accepted, { request }, context) => {
+    onSuccess: ({ sandbox }, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      toast.success(`Created ${request.displayName}`);
+      // A repeated request can return a sandbox that failed since.
+      if (sandbox.state === "failed")
+        toast.error(sandboxFailedChatLine(sandbox));
+      else toast.success(`${STARTING_SANDBOX} · ${sandbox.displayName}`);
     },
     // Settled, not only success: a `502 provider_failed` leaves a `failed`
     // row behind, which the lists must show so it can be destroyed.

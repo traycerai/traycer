@@ -37,7 +37,10 @@ import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
-import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListQueryOptions,
+  sandboxListReadBoundary,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
@@ -368,6 +371,18 @@ function StartSandbox(props: {
 
       await finishPoolSandboxStart({
         accepted: result.accepted,
+        readRow: async () => {
+          const list = await queryClient
+            .fetchQuery({
+              ...sandboxListQueryOptions(auth, userId, true),
+              staleTime: 0,
+              retry: false,
+            })
+            .catch(() => null);
+          return list?.sandboxes.find(
+            (sandbox) => sandbox.id === result.accepted.sandboxId,
+          );
+        },
         current,
         directory,
         openTransport,

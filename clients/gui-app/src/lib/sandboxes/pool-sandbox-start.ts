@@ -1,5 +1,10 @@
-import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-control";
+import { toast } from "sonner";
+import type {
+  SandboxCreateAccepted,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryService } from "@/lib/host";
+import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   toastWakeFailed,
   wakeBudgetMs,
@@ -10,8 +15,12 @@ import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
+const CREATING_POLL_INTERVAL_MS = 2_000;
+
 interface PoolSandboxStart {
   readonly accepted: SandboxCreateAccepted;
+  /** Reads the created sandbox's row; `undefined` when no answer holds it. */
+  readonly readRow: () => Promise<SandboxSummary | undefined>;
   readonly directory: Pick<HostDirectoryService, "findById" | "onChange">;
   readonly current: () => boolean;
   readonly openTransport: (
@@ -44,6 +53,32 @@ function watch<T>(
   return { answer, stop };
 }
 
+/** The answer can come while the sandbox is still being created. */
+function watchFailedCreate(
+  answered: SandboxSummary,
+  readRow: () => Promise<SandboxSummary | undefined>,
+): { readonly answer: Promise<SandboxSummary>; readonly stop: () => void } {
+  const failed = Promise.withResolvers<SandboxSummary>();
+  let stopped = false;
+  let timer: number | undefined;
+  const check = (row: SandboxSummary | undefined): void => {
+    if (stopped) return;
+    if (row?.state === "failed") failed.resolve(row);
+    else if (row === undefined || row.state === "creating")
+      timer = window.setTimeout(() => {
+        void readRow().then(check);
+      }, CREATING_POLL_INTERVAL_MS);
+  };
+  check(answered);
+  return {
+    answer: failed.promise,
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 export async function finishPoolSandboxStart(
   input: PoolSandboxStart,
 ): Promise<void> {
@@ -55,6 +90,11 @@ export async function finishPoolSandboxStart(
   const startTimer = () =>
     window.setTimeout(() => failure.resolve(toastWakeFailed), budgetMs);
   let timer = startTimer();
+  // A failed create never gets a route, so only its row can end this wait.
+  const failedCreate = watchFailedCreate(sandbox, input.readRow);
+  void failedCreate.answer.then((row) => {
+    failure.resolve(() => toast.error(sandboxFailedChatLine(row)));
+  });
   const signInEnded = watch<"sign-in-ended">(
     () => (current() ? null : "sign-in-ended"),
     useAuthStore.subscribe,
@@ -134,6 +174,7 @@ export async function finishPoolSandboxStart(
     else outcome();
   } finally {
     signInEnded.stop();
+    failedCreate.stop();
     clearTimeout(timer);
     transport?.close();
   }
