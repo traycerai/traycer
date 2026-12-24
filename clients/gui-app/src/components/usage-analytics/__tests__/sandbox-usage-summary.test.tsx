@@ -6,6 +6,7 @@ import {
   hostBucket,
   response,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
@@ -33,10 +34,29 @@ function summary(
   return {
     window: { fromAtMs: 100, toAtMs: 200 },
     coverage: "complete",
+    totals: null,
+    nextCursor: null,
     sandboxes: [],
     ...overrides,
   };
 }
+
+/** A task's first page of these rows, as the server answers it. */
+function taskPage(
+  report: Pick<HostSandboxUsageSummaryResponse, "coverage" | "sandboxes">,
+): HostSandboxUsageSummaryResponse {
+  return taskSandboxUsageAnswer(
+    { page: { limit: 10, cursor: null }, sandboxId: null },
+    summary(report),
+  );
+}
+
+const ONE_PAGE = {
+  hasMore: false,
+  loadingMore: false,
+  failed: false,
+  onMore: () => undefined,
+};
 
 const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
   sandboxId: "sandbox-a",
@@ -395,10 +415,9 @@ describe("SandboxUsageSummary", () => {
     const { rerender } = render(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
-        summary={summary({ sandboxes: [smaller, row] })}
+        summary={taskPage({ coverage: "complete", sandboxes: [smaller, row] })}
         onSelect={null}
       />,
     );
@@ -415,8 +434,7 @@ describe("SandboxUsageSummary", () => {
     rerender(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading
         summary={null}
         onSelect={null}
@@ -430,10 +448,9 @@ describe("SandboxUsageSummary", () => {
     rerender(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
-        summary={summary({ sandboxes: [smaller] })}
+        summary={taskPage({ coverage: "complete", sandboxes: [smaller] })}
         onSelect={null}
       />,
     );
@@ -445,10 +462,9 @@ describe("SandboxUsageSummary", () => {
     const { rerender } = render(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
-        summary={summary({ coverage: "partial", sandboxes: [uncharged] })}
+        summary={taskPage({ coverage: "partial", sandboxes: [uncharged] })}
         onSelect={null}
       />,
     );
@@ -463,10 +479,9 @@ describe("SandboxUsageSummary", () => {
     rerender(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
-        summary={summary({ coverage: "complete", sandboxes: [uncharged] })}
+        summary={taskPage({ coverage: "complete", sandboxes: [uncharged] })}
         onSelect={null}
       />,
     );
@@ -477,12 +492,11 @@ describe("SandboxUsageSummary", () => {
     data.sandboxes = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
-    const answered = summary({ sandboxes: [row] });
+    const answered = taskPage({ coverage: "complete", sandboxes: [row] });
     const { rerender } = render(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
         summary={answered}
         onSelect={null}
@@ -495,8 +509,7 @@ describe("SandboxUsageSummary", () => {
     rerender(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading={false}
         summary={answered}
         onSelect={null}
@@ -506,8 +519,7 @@ describe("SandboxUsageSummary", () => {
     rerender(
       <SandboxUsageSummary
         scope="task"
-        expanded={false}
-        onExpand={() => undefined}
+        paging={ONE_PAGE}
         loading
         summary={null}
         onSelect={null}

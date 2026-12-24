@@ -28,22 +28,36 @@ import { formatUsd } from "@/lib/usage-analytics/cost-format";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
 
-type SandboxUsageSummaryProps = (
-  | { readonly scope: "account"; readonly model: UsageSummaryResponse | null }
-  | {
-      readonly scope: "task";
-      /** Whether the list shows every charged sandbox or its first ten. */
-      readonly expanded: boolean;
-      readonly onExpand: () => void;
-    }
-) & {
+interface SandboxUsageReportProps {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly loading?: boolean;
   readonly onSelect: ((sandboxId: string, name: string) => void) | null;
+}
+
+interface AccountSandboxUsageProps extends SandboxUsageReportProps {
+  readonly scope: "account";
+  readonly model: UsageSummaryResponse | null;
+}
+
+interface TaskSandboxUsageProps extends SandboxUsageReportProps {
+  readonly scope: "task";
+  readonly paging: SandboxUsagePaging;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
   readonly sandboxRows?: readonly SandboxSummary[];
-};
+}
+
+/** The rest of a task's sandboxes, after the rows its report holds. */
+export interface SandboxUsagePaging {
+  readonly hasMore: boolean;
+  readonly loadingMore: boolean;
+  readonly failed: boolean;
+  readonly onMore: () => void;
+}
+
+type SandboxUsageSummaryProps =
+  | AccountSandboxUsageProps
+  | TaskSandboxUsageProps;
 
 /**
  * The account report leads with its total. A task's report draws only the
@@ -54,88 +68,63 @@ type SandboxUsageSummaryProps = (
 export function SandboxUsageSummary(
   props: SandboxUsageSummaryProps,
 ): ReactNode {
-  return props.taskRows === undefined ? (
-    <ReportSandboxUsageSummary {...props} />
+  return props.scope === "task" && props.taskRows !== undefined ? (
+    <TaskSandboxUsage
+      {...props}
+      sandboxes={props.sandboxRows ?? NO_SANDBOXES}
+    />
   ) : (
-    <SandboxUsageSummaryContent {...props} />
+    <ReportSandboxUsageSummary {...props} />
   );
 }
 
-const NO_ROWS: readonly SandboxSummary[] = [];
+const NO_SANDBOXES: readonly SandboxSummary[] = [];
 
 // Account Usage and tasks without navigation both resolve names from the list.
 function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   const list = useSandboxList();
   const data = list.data;
-  const rows = useMemo(
+  const sandboxes = useMemo(
     () =>
-      data === undefined || data === null ? undefined : listedSandboxRows(data),
+      data === undefined || data === null
+        ? NO_SANDBOXES
+        : listedSandboxRows(data),
     [data],
   );
-  return (
-    <SandboxUsageSummaryContent {...props} sandboxRows={rows ?? NO_ROWS} />
+  return props.scope === "task" ? (
+    <TaskSandboxUsage {...props} sandboxes={sandboxes} />
+  ) : (
+    <AccountSandboxUsage {...props} sandboxes={sandboxes} />
   );
 }
 
-function SandboxUsageSummaryContent(
-  props: SandboxUsageSummaryProps,
-): ReactNode {
-  const sandboxes = props.sandboxRows ?? [];
-  const summary =
-    props.summary?.coverage === "unavailable" ? null : props.summary;
-  if (props.scope === "task") {
-    return (
-      <TaskSandboxUsage
-        listed={summaryRows(props, summary, sandboxes)}
-        summary={summary}
-        loading={props.loading === true}
-        membershipKnown={props.taskRows !== null}
-        reportOnly={props.taskRows === undefined}
-        expanded={props.expanded}
-        onExpand={props.onExpand}
-        onSelect={props.onSelect}
-      />
-    );
-  }
-  return (
-    <AccountSandboxUsage {...props} sandboxes={sandboxes} summary={summary} />
-  );
+function readableSummary(
+  summary: HostSandboxUsageSummaryResponse | null,
+): HostSandboxUsageSummaryResponse | null {
+  return summary?.coverage === "unavailable" ? null : summary;
 }
 
 function AccountSandboxUsage(
-  props: Extract<SandboxUsageSummaryProps, { scope: "account" }> & {
+  props: AccountSandboxUsageProps & {
     readonly sandboxes: readonly SandboxSummary[];
   },
 ): ReactNode {
-  const { sandboxes, summary } = props;
+  const summary = readableSummary(props.summary);
+  if (summary === null)
+    return (
+      <section className="space-y-2">
+        <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
+        <SandboxUsageStatus loading={props.loading === true} unavailable />
+      </section>
+    );
   // A destroyed sandbox can leave the account list while its charges remain,
   // so only the report itself says there was no usage.
   const empty =
     !props.loading &&
-    summary?.coverage === "complete" &&
+    summary.coverage === "complete" &&
     summary.sandboxes.length === 0;
-  const emptyStatus = (
-    <p className="text-ui-sm text-muted-foreground">
-      No sandbox usage in this period.
-    </p>
-  );
-  if (summary === null && props.taskRows === undefined)
-    return (
-      <section className="space-y-2">
-        <h3 className="text-ui-sm font-semibold">Sandboxes</h3>
-        {empty ? (
-          emptyStatus
-        ) : (
-          <SandboxUsageStatus loading={props.loading === true} unavailable />
-        )}
-      </section>
-    );
-  const rows = summaryRows(props, summary, sandboxes);
-  const { total, available, sandboxTotal } = sandboxTotals(
-    rows,
-    summary,
-    props.taskRows !== null,
-  );
+  const rows = accountSummaryRows(summary, props.sandboxes);
+  const { total, available, sandboxTotal } = sandboxTotals(rows, summary);
   const model = props.model;
   return (
     <section className="space-y-2">
@@ -152,14 +141,16 @@ function AccountSandboxUsage(
         {sandboxHeading(empty, props.loading === true, sandboxTotal)}
       </h3>
       {empty ? (
-        emptyStatus
+        <p className="text-ui-sm text-muted-foreground">
+          No sandbox usage in this period.
+        </p>
       ) : (
         <SandboxUsageStatus
           loading={props.loading === true}
-          unavailable={summary === null || props.taskRows === null}
+          unavailable={false}
         />
       )}
-      {!empty && summary?.coverage === "partial" ? (
+      {!empty && summary.coverage === "partial" ? (
         <SandboxChargesCatchingUp />
       ) : null}
       {empty ? null : (
@@ -173,52 +164,37 @@ function AccountSandboxUsage(
   );
 }
 
-const TASK_SANDBOX_ROWS = 10;
-
-/** What a retained row draws while its report reloads: its id and name. */
-function rowsKey(rows: readonly SummaryRow[]): string {
-  return JSON.stringify(
-    rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
-  );
+interface NamedTaskSandboxUsageProps extends TaskSandboxUsageProps {
+  readonly sandboxes: readonly SandboxSummary[];
 }
 
-function chargedMc(row: SummaryRow): number {
-  return row.report?.settledAmountMc ?? 0;
+interface DrawnRows {
+  readonly rows: readonly SummaryRow[];
+  readonly hostIds: readonly string[];
+}
+
+const NOTHING_DRAWN: DrawnRows = { rows: [], hostIds: [] };
+
+/** What retained rows draw while their report reloads, and the hosts they were read for. */
+function drawnKey(drawn: DrawnRows): string {
+  return JSON.stringify([
+    drawn.rows.map((row) => [row.sandboxId, row.name ?? null, row.selectable]),
+    drawn.hostIds,
+  ]);
 }
 
 /**
- * A task's sandboxes that were charged in the period, largest first. A task
- * can outlive hundreds of sandboxes, so idle ones are left out and the list
- * opens on its first ten.
+ * A task's sandboxes that were charged in the period, largest first. The
+ * heading's amount covers all of them, not only the rows read so far.
  */
-function TaskSandboxUsage(props: {
-  readonly listed: readonly SummaryRow[];
-  readonly summary: HostSandboxUsageSummaryResponse | null;
-  readonly loading: boolean;
-  readonly membershipKnown: boolean;
-  readonly reportOnly: boolean;
-  readonly expanded: boolean;
-  readonly onExpand: () => void;
-  readonly onSelect: SandboxUsageSummaryProps["onSelect"];
-}): ReactNode {
-  // The rows last drawn stay while the report reloads, so a focused row and
-  // the list's order survive a change of period. A sandbox that left the task
-  // meanwhile is dropped at once.
-  const [drawn, setDrawn] = useState<readonly SummaryRow[]>([]);
-  const { listed, summary, loading } = props;
-  const charged =
-    loading || summary === null
-      ? null
-      : listed
-          .filter((row) => chargedMc(row) > 0)
-          .sort((a, b) => chargedMc(b) - chargedMc(a));
-  if (charged !== null && rowsKey(charged) !== rowsKey(drawn))
-    setDrawn(charged);
-  const reloading = loading ? stillListed(drawn, listed, props.reportOnly) : [];
-  const rows = charged ?? reloading;
+function TaskSandboxUsage(props: NamedTaskSandboxUsageProps): ReactNode {
+  const loading = props.loading === true;
+  const summary = loading ? null : readableSummary(props.summary);
+  const rows = useTaskRows(props, summary, loading);
+  if (!hostsKnown(props)) return null;
   // Charges still arriving are said even before the first one settles.
-  const catchingUp = summary?.coverage === "partial" && listed.length > 0;
-  const awaited = charged === null && listed.length > 0;
+  const catchingUp = summary?.coverage === "partial";
+  const awaited = summary === null && (props.taskRows ?? []).length > 0;
   if (rows.length === 0 && !catchingUp && !awaited) return null;
   return (
     <TaskSandboxSection
@@ -226,26 +202,61 @@ function TaskSandboxUsage(props: {
       heading={sandboxHeading(
         !loading && rows.length === 0,
         loading,
-        sandboxTotals(listed, summary, props.membershipKnown).sandboxTotal,
+        formatCharge(summary?.totals?.settledAmountMc),
       )}
       loading={loading}
-      unavailable={summary === null || !props.membershipKnown}
+      unavailable={summary === null}
       catchingUp={catchingUp}
-      expanded={props.expanded}
-      onExpand={props.onExpand}
+      paging={props.paging}
       onSelect={props.onSelect}
     />
   );
 }
 
-function stillListed(
-  drawn: readonly SummaryRow[],
-  listed: readonly SummaryRow[],
-  reportOnly: boolean,
+/**
+ * The rows last drawn stay while the report reloads, so a focused row and the
+ * list's order survive a change of period. A sandbox that left the task
+ * meanwhile is dropped at once.
+ */
+function useTaskRows(
+  props: NamedTaskSandboxUsageProps,
+  summary: HostSandboxUsageSummaryResponse | null,
+  loading: boolean,
 ): readonly SummaryRow[] {
-  if (reportOnly) return drawn;
-  const ids = new Set(listed.map((row) => row.sandboxId));
-  return drawn.filter((row) => ids.has(row.sandboxId));
+  const [drawn, setDrawn] = useState<DrawnRows>(NOTHING_DRAWN);
+  if (summary === null) return loading ? stillInTask(drawn, props) : [];
+  const rows = taskSummaryRows(props, summary);
+  const next = { rows, hostIds: attachedHostIds(props.taskHosts) };
+  if (drawnKey(next) !== drawnKey(drawn)) setDrawn(next);
+  return rows;
+}
+
+/** Whether the task's hosts are known, and it has any to charge for. */
+function hostsKnown(props: NamedTaskSandboxUsageProps): boolean {
+  const { taskRows, taskHosts } = props;
+  if (taskRows === null) return false;
+  return !(taskHosts?.kind === "none" && taskHosts.resolved === true);
+}
+
+function attachedHostIds(hosts: TaskHostsView | undefined): readonly string[] {
+  return hosts?.kind === "hosts"
+    ? hosts.hosts.map((host) => host.hostId).sort()
+    : [];
+}
+
+function stillInTask(
+  drawn: DrawnRows,
+  props: NamedTaskSandboxUsageProps,
+): readonly SummaryRow[] {
+  if (props.taskRows === undefined) return drawn.rows;
+  const attached = new Set(attachedHostIds(props.taskHosts));
+  if (drawn.hostIds.every((hostId) => attached.has(hostId))) return drawn.rows;
+  // A host left, and a sandbox missing from the list may have been on it.
+  const byId = sandboxesById(props.sandboxes);
+  return drawn.rows.filter((row) => {
+    const sandbox = byId.get(row.sandboxId);
+    return sandbox !== undefined && attached.has(sandbox.hostId);
+  });
 }
 
 function TaskSandboxSection(props: {
@@ -254,12 +265,10 @@ function TaskSandboxSection(props: {
   readonly loading: boolean;
   readonly unavailable: boolean;
   readonly catchingUp: boolean;
-  readonly expanded: boolean;
-  readonly onExpand: () => void;
+  readonly paging: SandboxUsagePaging;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
-  const { rows } = props;
-  const shown = props.expanded ? rows : rows.slice(0, TASK_SANDBOX_ROWS);
+  const { rows, paging } = props;
   return (
     <section className="space-y-2" data-testid="task-sandbox-usage">
       <h3 className="text-ui-sm font-semibold">{props.heading}</h3>
@@ -271,21 +280,34 @@ function TaskSandboxSection(props: {
         unavailable={props.unavailable}
       />
       {props.catchingUp ? <SandboxChargesCatchingUp /> : null}
-      {shown.length === 0 ? null : (
+      {rows.length === 0 ? null : (
         <SandboxSummaryTable
-          rows={shown}
+          rows={rows}
           loading={props.loading}
           onSelect={props.onSelect}
         />
       )}
-      {shown.length < rows.length ? (
+      {paging.failed && !paging.loadingMore ? (
+        <p role="alert" className="text-ui-sm text-muted-foreground">
+          Couldn&apos;t load more sandboxes.
+        </p>
+      ) : null}
+      {paging.hasMore && rows.length > 0 ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
+          disabled={props.loading || paging.loadingMore}
           data-testid="task-sandbox-usage-show-more"
-          onClick={props.onExpand}
+          onClick={paging.onMore}
         >
+          {paging.loadingMore ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
           Show more
         </Button>
       ) : null}
@@ -436,8 +458,7 @@ function formatCharge(value: number | null | undefined): string {
 
 function sandboxTotals(
   rows: readonly SummaryRow[],
-  summary: HostSandboxUsageSummaryResponse | null,
-  membershipKnown: boolean,
+  summary: HostSandboxUsageSummaryResponse,
 ): {
   total: number;
   available: boolean;
@@ -451,8 +472,6 @@ function sandboxTotals(
     0,
   );
   const rowsReadable =
-    summary !== null &&
-    membershipKnown &&
     (rows.length > 0 ||
       (summary.coverage === "complete" && summary.sandboxes.length === 0)) &&
     rows.every(
@@ -465,9 +484,8 @@ function sandboxTotals(
       row.report?.settledAmountMc !== null &&
       row.report?.settledAmountMc !== undefined,
   );
-  const catchingUpWithAmount = summary?.coverage === "partial" && hasAmount;
+  const catchingUpWithAmount = summary.coverage === "partial" && hasAmount;
   const available =
-    summary !== null &&
     reports.length === summary.sandboxes.length &&
     (rowsReadable || catchingUpWithAmount);
   const sandboxTotal =
@@ -477,62 +495,51 @@ function sandboxTotals(
   return { total, available, sandboxTotal };
 }
 
-function summaryRows(
-  props: SandboxUsageSummaryProps,
-  summary: HostSandboxUsageSummaryResponse | null,
+function accountSummaryRows(
+  summary: HostSandboxUsageSummaryResponse,
   sandboxes: readonly SandboxSummary[],
-): SummaryRow[] {
-  if (props.taskRows === undefined) {
-    return (summary?.sandboxes ?? []).map((report) => ({
-      sandboxId: report.sandboxId,
-      name: sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
-        ?.displayName,
-      report,
-      selectable: true,
-    }));
-  }
-  if (props.taskRows === null) return [];
-  if (props.taskHosts?.kind === "none" && props.taskHosts.resolved === true)
-    return [];
-  const current = props.taskRows;
-  const hostIds = new Set(
-    props.taskHosts?.kind === "hosts"
-      ? props.taskHosts.hosts.map((host) => host.hostId)
-      : [],
-  );
-  const allSandboxes = props.sandboxRows ?? current;
-  const sandboxesById = new Map(
-    [...allSandboxes].reverse().map((sandbox) => [sandbox.id, sandbox]),
-  );
-  const currentIds = new Set(current.map((sandbox) => sandbox.id));
-  const reports = (summary?.sandboxes ?? []).filter((report) => {
-    const sandbox = sandboxesById.get(report.sandboxId);
-    return (
-      props.taskHosts === undefined ||
-      sandbox === undefined ||
-      hostIds.has(sandbox.hostId)
-    );
-  });
-  const reportsBySandbox = new Map(
-    [...reports].reverse().map((report) => [report.sandboxId, report]),
-  );
-  const result: SummaryRow[] = current.map((sandbox) => ({
-    sandboxId: sandbox.id,
-    name: sandbox.displayName,
-    report: reportsBySandbox.get(sandbox.id),
+): readonly SummaryRow[] {
+  return summary.sandboxes.map((report) => ({
+    sandboxId: report.sandboxId,
+    name: sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
+      ?.displayName,
+    report,
     selectable: true,
   }));
-  for (const report of reports) {
-    if (!currentIds.has(report.sandboxId)) {
-      result.push({
+}
+
+function sandboxesById(
+  sandboxes: readonly SandboxSummary[],
+): ReadonlyMap<string, SandboxSummary> {
+  return new Map(
+    [...sandboxes].reverse().map((sandbox) => [sandbox.id, sandbox]),
+  );
+}
+
+function taskSummaryRows(
+  props: NamedTaskSandboxUsageProps,
+  summary: HostSandboxUsageSummaryResponse,
+): readonly SummaryRow[] {
+  const { taskRows, taskHosts } = props;
+  const byId = sandboxesById(props.sandboxes);
+  const attached = new Set(attachedHostIds(taskHosts));
+  const current = new Set(taskRows?.map((sandbox) => sandbox.id));
+  return summary.sandboxes.flatMap((report) => {
+    const sandbox = byId.get(report.sandboxId);
+    const left =
+      taskHosts !== undefined &&
+      sandbox !== undefined &&
+      !attached.has(sandbox.hostId);
+    if (left) return [];
+    return [
+      {
         sandboxId: report.sandboxId,
-        name: sandboxesById.get(report.sandboxId)?.displayName,
+        name: sandbox?.displayName,
         report,
-        selectable: false,
-      });
-    }
-  }
-  return result;
+        selectable: taskRows === undefined || current.has(report.sandboxId),
+      },
+    ];
+  });
 }
 
 function modelHasCompleteCost(
