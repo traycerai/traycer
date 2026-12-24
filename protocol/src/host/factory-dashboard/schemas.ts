@@ -3,7 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { usageSummaryWindowBoundsSchema } from "@traycer/protocol/host/usage-analytics/schemas";
 
 /**
- * The Task and Factory dashboard's work and message metrics.
+ * The Task and Factory dashboard's work, message and usage metrics.
  *
  * Every request object here is `.strict()`, nested filters included. A
  * filter an older peer stripped would answer an unfiltered count under the
@@ -75,6 +75,13 @@ export const factoryWorkLabelSchema = lazySchema(() =>
 );
 export type FactoryWorkLabel = z.infer<typeof factoryWorkLabelSchema>;
 
+/**
+ * `usage.*` counts the turns of the task the viewer may read, whole: no turn
+ * belongs to a work item. `usage.cost` is model cost alone, in millionths of
+ * a dollar so a count stays an integer, and never includes a sandbox charge:
+ * a sandbox can serve several tasks. `usage.tokens` is uncached input, cache
+ * read, cache creation and output.
+ */
 export const FACTORY_METRICS = [
   "messages.received",
   "work.firstDeliveries",
@@ -82,9 +89,35 @@ export const FACTORY_METRICS = [
   "work.iteratedItems",
   "work.defectRate",
   "work.openDefects",
+  "usage.cost",
+  "usage.tokens",
+  "usage.turns",
 ] as const;
 export const factoryMetricSchema = lazySchema(() => z.enum(FACTORY_METRICS));
 export type FactoryMetric = z.infer<typeof factoryMetricSchema>;
+
+/** `usage.cost` counts per dollar. */
+export const FACTORY_COST_UNITS_PER_USD = 1_000_000;
+
+/** Which of the three sources a metric counts. */
+export function factoryMetricDomain(
+  metric: FactoryMetric,
+): "messages" | "work" | "usage" {
+  switch (metric) {
+    case "messages.received":
+      return "messages";
+    case "work.firstDeliveries":
+    case "work.iterations":
+    case "work.iteratedItems":
+    case "work.defectRate":
+    case "work.openDefects":
+      return "work";
+    case "usage.cost":
+    case "usage.tokens":
+    case "usage.turns":
+      return "usage";
+  }
+}
 
 export const factoryMetricBucketSchema = lazySchema(() =>
   z.enum(["total", "day"]),
@@ -120,6 +153,11 @@ export type FactoryMetricFilters = z.infer<typeof factoryMetricFiltersSchema>;
 function factoryMetricQueryFields() {
   return {
     metric: factoryMetricSchema,
+    /**
+     * The metric `metric` is divided by; null counts `metric` alone. A widget
+     * saved before ratios names no `per`, and reads as null.
+     */
+    per: factoryMetricSchema.nullable().default(null),
     bucket: factoryMetricBucketSchema,
     groupBy: z.enum(["origin", "kind"]).nullable(),
     filters: factoryMetricFiltersSchema,
@@ -128,34 +166,73 @@ function factoryMetricQueryFields() {
 
 interface FactoryMetricQueryShape {
   readonly metric: FactoryMetric;
+  readonly per: FactoryMetric | null;
   readonly groupBy: "origin" | "kind" | null;
   readonly filters: FactoryMetricFilters;
 }
 
+/** The metrics a query counts: its own, and the one it is divided by. */
+export function factoryMetricSides(
+  query: Pick<FactoryMetricQueryShape, "metric" | "per">,
+): readonly FactoryMetric[] {
+  return query.per === null ? [query.metric] : [query.metric, query.per];
+}
+
+function groupByIssue(query: FactoryMetricQueryShape): string | null {
+  if (query.groupBy === null) return null;
+  if (query.per !== null) return "a ratio takes no grouping";
+  switch (factoryMetricDomain(query.metric)) {
+    case "messages":
+      return query.groupBy === "origin"
+        ? null
+        : "messages group by origin only";
+    case "work":
+      return query.groupBy === "kind"
+        ? null
+        : "work metrics group by kind only";
+    case "usage":
+      return "usage metrics take no grouping";
+  }
+}
+
 /**
  * Why a metric query cannot be answered as asked, or null. Messages group
- * and filter by origin and traffic, work by kind and label; a filter that
- * does not apply would otherwise be ignored and its widget would show an
- * unfiltered number. Shared with the ledger's validation of saved widgets.
+ * and filter by origin and traffic, work by kind and label, usage by none of
+ * them; a filter that does not apply would otherwise be ignored and its
+ * widget would show an unfiltered number. In a ratio each filter applies to
+ * the side it names, and a usage side refuses the work filters outright: they
+ * would narrow the work and not the usage it is set against. Shared with the
+ * ledger's validation of saved widgets.
  */
 export function factoryMetricQueryIssue(
   query: FactoryMetricQueryShape,
 ): string | null {
   const { filters } = query;
-  if (query.metric === "messages.received") {
-    if (query.groupBy === "kind") return "messages group by origin only";
-    if (filters.kinds !== null || filters.labels !== null) {
+  if (query.per !== null) {
+    if (query.per === query.metric) return "a ratio needs two metrics";
+    if (factoryMetricSides(query).includes("work.defectRate")) {
+      return "the defect rate is already a ratio";
+    }
+  }
+  const grouping = groupByIssue(query);
+  if (grouping !== null) return grouping;
+  const domains = factoryMetricSides(query).map(factoryMetricDomain);
+  if (filters.kinds !== null || filters.labels !== null) {
+    if (domains.includes("usage")) {
+      return "usage metrics take no kind or label filter";
+    }
+    if (!domains.includes("work")) {
       return "messages take no kind or label filter";
     }
-    const admitted = FACTORY_TRAFFIC_ORIGINS[filters.traffic];
-    if (filters.origins?.some((origin) => !admitted.includes(origin))) {
-      return `an origin outside ${filters.traffic} traffic`;
-    }
-    return null;
   }
-  if (query.groupBy === "origin") return "work metrics group by kind only";
-  if (filters.traffic !== "all" || filters.origins !== null) {
-    return "work metrics take no traffic or origin filter";
+  if (!domains.includes("messages")) {
+    return filters.traffic === "all" && filters.origins === null
+      ? null
+      : `${domains.includes("work") ? "work" : "usage"} metrics take no traffic or origin filter`;
+  }
+  const admitted = FACTORY_TRAFFIC_ORIGINS[filters.traffic];
+  if (filters.origins?.some((origin) => !admitted.includes(origin))) {
+    return `an origin outside ${filters.traffic} traffic`;
   }
   return null;
 }
@@ -226,7 +303,11 @@ export const factoryMetricRowSchema = lazySchema(() =>
     /** The origin or kind when the query groups; null otherwise. */
     group: z.string().min(1).max(64).nullable(),
     count: nonNegativeIntSchema,
-    /** `work.defectRate` only: the first deliveries of the same cohort. */
+    /**
+     * What `count` is divided by: the `per` metric's count, or for
+     * `work.defectRate` the first deliveries of the same cohort. Null for a
+     * count alone.
+     */
     denominator: nonNegativeIntSchema.nullable(),
   }),
 );
@@ -284,6 +365,11 @@ export const factoryMetricResultSchema = lazySchema(() =>
       freshness: factoryMetricFreshnessSchema,
       /** Messages only: the earliest classified capture; older days are not covered. */
       captureFromAt: nonNegativeIntSchema.nullable(),
+      /**
+       * With a `usage.cost` side, the turns in the window that have no
+       * recorded cost and so are missing from it; null otherwise.
+       */
+      turnsWithoutCost: nonNegativeIntSchema.nullable(),
     }),
     z.object({
       queryId: z.string().min(1).max(64),

@@ -1,21 +1,31 @@
-import type {
-  FactoryMetric,
-  FactoryMetricResult,
-  FactoryTraffic,
-  HostFactoryMetricsResponse,
+import {
+  factoryMetricDomain,
+  factoryMetricSides,
+  type FactoryMetric,
+  type FactoryMetricResult,
+  type FactoryTraffic,
+  type HostFactoryMetricsResponse,
 } from "@traycer/protocol/host/factory-dashboard";
 import {
   factoryWidgetTitle,
-  formatCount,
-  formatPercent,
   groupLabel,
   groupTotals,
-  isRatioMetric,
+  labelFilterEffect,
   originInTraffic,
   totalInTraffic,
   type FactoryMetricsOkResult,
   type FactoryWorkWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
+import {
+  describeSide,
+  formatMetricCount,
+  formatPercent,
+  formatRatioParts,
+  isRatioQuery,
+  metricValue,
+  noDenominatorCopy,
+  type FactoryMetricPair,
+} from "@/lib/factory-dashboard/factory-metric-value";
 import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
 
 export type MetricsWindow = HostFactoryMetricsResponse["window"];
@@ -51,49 +61,34 @@ export function factoryOkResult(
 /** Whether a widget's groups may be shown as shares; a rate's may not. */
 export function offersShareSwitch(widget: FactoryWorkWidget): boolean {
   return (
-    !isRatioMetric(widget.query.metric) &&
+    !isRatioQuery(widget.query) &&
     widget.query.groupBy !== null &&
     (widget.visualization === "bars" || widget.visualization === "share")
   );
 }
 
 export function workEmptyCopy(widget: FactoryWorkWidget): string {
-  return widget.query.metric === "messages.received"
-    ? "No messages in this period."
-    : "No work in this period.";
+  const { query } = widget;
+  if (query.per !== null)
+    return `${noDenominatorCopy(query, query.filters.traffic)}.`;
+  switch (factoryMetricDomain(query.metric)) {
+    case "messages":
+      return "No messages in this period.";
+    case "work":
+      return "No work in this period.";
+    case "usage":
+      return "No usage in this period.";
+  }
 }
 
-/**
- * A rate with what it is made of, `2/10 · 20%`: items with a confirmed defect
- * over the items first delivered in the period. A group with no deliveries
- * has no rate.
- */
-function ratioValue(count: number, denominator: number | null): string {
-  if (denominator === null || denominator === 0) return "—";
-  return `${formatCount(count)}/${formatCount(denominator)} · ${formatPercent(count / denominator)}`;
-}
-
-function groupValue(input: {
-  readonly ratio: boolean;
-  readonly mode: BarsMode;
-  readonly count: number;
-  readonly denominator: number | null;
-  readonly share: number;
-}): string {
-  if (input.ratio) return ratioValue(input.count, input.denominator);
-  if (input.mode === "share") return formatPercent(input.share);
-  return formatCount(input.count);
-}
-
-/** A count's bar length is the count; a rate's is the rate, 0 when unknown. */
-function groupMagnitude(
-  ratio: boolean,
-  count: number,
-  denominator: number | null,
-): number {
-  if (!ratio) return count;
-  if (denominator === null || denominator === 0) return 0;
-  return count / denominator;
+/** A ratio with what it is made of, or a count in its own unit. */
+function figureText(
+  query: FactoryMetricPair,
+  counts: { readonly count: number; readonly denominator: number | null },
+): string {
+  return isRatioQuery(query)
+    ? formatRatioParts(query, counts)
+    : formatMetricCount(query.metric, counts.count);
 }
 
 function totalBarRow(
@@ -101,15 +96,12 @@ function totalBarRow(
   result: FactoryMetricsOkResult,
   traffic: FactoryTraffic,
 ): FactoryBarRow {
-  const ratio = isRatioMetric(widget.query.metric);
   const total = totalInTraffic(result, widget, traffic);
   return {
     key: "total",
     label: factoryWidgetTitle(widget, traffic),
-    magnitude: groupMagnitude(ratio, total.count, total.denominator),
-    value: ratio
-      ? ratioValue(total.count, total.denominator)
-      : formatCount(total.count),
+    magnitude: metricValue(widget.query, total) ?? 0,
+    value: figureText(widget.query, total),
     secondary: false,
   };
 }
@@ -121,25 +113,38 @@ export function workBarRows(
   traffic: FactoryTraffic,
   mode: BarsMode,
 ): readonly FactoryBarRow[] {
-  const { groupBy } = widget.query;
+  const { query } = widget;
+  const { groupBy } = query;
   if (groupBy === null) return [totalBarRow(widget, result, traffic)];
-  const ratio = isRatioMetric(widget.query.metric);
+  const showsShare = mode === "share" && !isRatioQuery(query);
   const totals = groupTotals(result, groupBy, traffic);
   const sum = totals.reduce((acc, entry) => acc + entry.count, 0);
   return totals.map((entry) => ({
     key: entry.group,
     label: groupLabel(groupBy, entry.group),
-    magnitude: groupMagnitude(ratio, entry.count, entry.denominator),
-    value: groupValue({
-      ratio,
-      mode,
-      count: entry.count,
-      denominator: entry.denominator,
-      share: sum === 0 ? 0 : entry.count / sum,
-    }),
+    magnitude: metricValue(query, entry) ?? 0,
+    value: showsShare
+      ? formatPercent(sum === 0 ? 0 : entry.count / sum)
+      : figureText(query, entry),
     secondary:
       groupBy === "origin" && !originInTraffic(entry.group, "external"),
   }));
+}
+
+function figureColumn(query: FactoryMetricPair): string {
+  if (query.per !== null) return "Ratio";
+  switch (query.metric) {
+    case "work.defectRate":
+      return "Rate";
+    case "usage.cost":
+      return "Cost";
+    case "usage.tokens":
+      return "Tokens";
+    case "usage.turns":
+      return "Turns";
+    default:
+      return "Count";
+  }
 }
 
 export function workTableColumns(widget: FactoryWorkWidget): readonly string[] {
@@ -148,7 +153,7 @@ export function workTableColumns(widget: FactoryWorkWidget): readonly string[] {
   return [
     ...(bucket === "day" ? ["Day"] : []),
     ...(groupBy === null ? [] : [groupColumn]),
-    isRatioMetric(widget.query.metric) ? "Rate" : "Count",
+    figureColumn(widget.query),
   ];
 }
 
@@ -157,9 +162,8 @@ export function workTableRows(
   result: FactoryMetricsOkResult,
   traffic: FactoryTraffic,
 ): readonly FactoryTableRow[] {
-  const { groupBy, metric } = widget.query;
+  const { groupBy } = widget.query;
   const columns = workTableColumns(widget);
-  const ratio = isRatioMetric(metric);
   return result.rows
     .filter(
       (row) =>
@@ -173,7 +177,7 @@ export function workTableRows(
         ...(groupBy === null || row.group === null
           ? []
           : [groupLabel(groupBy, row.group)]),
-        ratio ? ratioValue(row.count, row.denominator) : formatCount(row.count),
+        figureText(widget.query, row),
       ];
       return {
         key: `${row.day ?? ""}:${row.group ?? ""}`,
@@ -211,21 +215,14 @@ const COHORT_NOTES: Readonly<Partial<Record<FactoryMetric, string>>> = {
     "Confirmed, unresolved defects on items first delivered in this period.",
 };
 
-/**
- * What the figures do not cover. Messages carry no work labels, so a label
- * filter leaves them whole and says so; messages captured before
- * classification began are not in any count, so a window reaching further
- * back says where counting starts. Defect figures name their cohort.
- */
-export function workWidgetNotes(input: {
+interface WorkNotesInput {
   readonly widget: FactoryWorkWidget;
   readonly result: FactoryMetricsOkResult | null;
   readonly window: MetricsWindow | null;
   readonly labelFilterActive: boolean;
-}): readonly string[] {
-  const cohort = COHORT_NOTES[input.widget.query.metric];
-  if (cohort !== undefined) return [cohort];
-  if (input.widget.query.metric !== "messages.received") return [];
+}
+
+function messagesNotes(input: WorkNotesInput): readonly string[] {
   const notes: string[] = [];
   if (input.labelFilterActive) notes.push("Label filters don't apply here.");
   const from = input.result?.captureFromAt ?? null;
@@ -237,6 +234,48 @@ export function workWidgetNotes(input: {
     notes.push(
       `Counted from ${formatCaptureDate(from, input.window.timezone)}.`,
     );
+  }
+  return notes;
+}
+
+function costNotes(result: FactoryMetricsOkResult): readonly string[] {
+  const missing = result.turnsWithoutCost ?? 0;
+  return [
+    "If billed at full API rate.",
+    ...(missing === 0
+      ? []
+      : [
+          `Leaves out ${describeSide("usage.turns", missing, "all")} with no recorded cost.`,
+        ]),
+  ];
+}
+
+/**
+ * What the figures do not cover. Messages carry no work labels, so a label
+ * filter leaves them whole and says so; messages captured before
+ * classification began are not in any count, so a window reaching further
+ * back says where counting starts. Defect figures name their cohort. Cost is
+ * an estimate at list prices, and says how many turns it is missing. A pair
+ * with nothing to divide by says only that, where the figure itself does not.
+ */
+export function workWidgetNotes(input: WorkNotesInput): readonly string[] {
+  const { widget, result } = input;
+  const { query } = widget;
+  if (input.labelFilterActive && labelFilterEffect(query) === "hides")
+    return [];
+  const sides = factoryMetricSides(query);
+  const notes = sides.flatMap((metric) => COHORT_NOTES[metric] ?? []);
+  if (sides.includes("messages.received")) notes.push(...messagesNotes(input));
+  if (result === null) return notes;
+  if (metricValue(query, result.total) !== null) {
+    if (sides.includes("usage.cost")) notes.push(...costNotes(result));
+    return notes;
+  }
+  const saysSoItself =
+    widget.visualization === "stat" ||
+    (widget.visualization === "table" && result.rows.length === 0);
+  if (query.per !== null && !saysSoItself) {
+    notes.push(`${noDenominatorCopy(query, query.filters.traffic)}.`);
   }
   return notes;
 }

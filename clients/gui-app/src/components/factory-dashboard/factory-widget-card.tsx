@@ -98,7 +98,7 @@ export function FactoryStatBody(props: {
       </span>
       {props.detail === null ? null : (
         <span
-          className="truncate text-ui-xs text-muted-foreground"
+          className="text-pretty text-ui-xs text-muted-foreground"
           data-testid="factory-stat-detail"
         >
           {props.detail}
