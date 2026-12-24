@@ -1848,6 +1848,7 @@ function BotRowControl(props: {
           : "contents"
       }
       onPointerDown={stopRowDrag}
+      onTouchStart={stopRowDrag}
     >
       {setAside ? (
         <ReportIssueAction
@@ -2057,7 +2058,11 @@ function TaskThreadRow(props: {
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         {props.unread ? <UnreadWord /> : null}
-        <span className="contents" onPointerDown={stopRowDrag}>
+        <span
+          className="contents"
+          onPointerDown={stopRowDrag}
+          onTouchStart={stopRowDrag}
+        >
           <ReportIssueAction
             context={setAsideReportContext("thread")}
             presentation="icon"

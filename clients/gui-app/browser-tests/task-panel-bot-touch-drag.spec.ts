@@ -116,11 +116,12 @@ test("a swipe that moves at once neither drags the row nor opens its menu", asyn
   const cdp = await openList(page);
   const row = threadRow(page);
   const at = await centreOf(row);
+  await page.clock.install();
 
   await press(cdp, at);
   await slide(cdp, at, { x: at.x, y: at.y - 60 });
   // The finger stays down past the hold, which is the claim: it moved first.
-  await page.waitForTimeout(HOLD_MS + 200);
+  await page.clock.fastForward(HOLD_MS + 200);
 
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(row).not.toHaveClass(/opacity-60/);
@@ -185,7 +186,9 @@ test("a bot held, then dragged above another, saves the new order", async ({
   await lift(cdp);
   await expect.poll(() => savedOrders(page)).toHaveLength(1);
   const [entries] = await savedOrders(page);
-  expect(entries.indexOf(`me:${BOT_B}`)).toBeLessThan(
-    entries.indexOf(`me:${BOT_A}`),
-  );
+  expect(
+    entries.filter(
+      (entry) => entry === `me:${BOT_A}` || entry === `me:${BOT_B}`,
+    ),
+  ).toEqual([`me:${BOT_B}`, `me:${BOT_A}`]);
 });

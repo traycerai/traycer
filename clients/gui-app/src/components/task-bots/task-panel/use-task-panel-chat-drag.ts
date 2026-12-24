@@ -271,7 +271,10 @@ export function useTeammateBotOrderDrag(input: {
   return disabled && !isDragging ? null : source;
 }
 
-/** Keeps a control's press inside a draggable row from starting the drag. */
-export function stopRowDrag(event: ReactPointerEvent): void {
+/**
+ * Keeps a control's press inside a draggable row from starting the drag: a
+ * mouse's press, or the touch a finger's hold begins with.
+ */
+export function stopRowDrag(event: ReactPointerEvent | ReactTouchEvent): void {
   event.stopPropagation();
 }
