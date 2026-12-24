@@ -24,10 +24,14 @@ import {
   usePoolSandboxDefault,
   composerDraftReadyToSend,
 } from "@/components/composer/use-pool-sandbox-default";
-import { usePendingSandboxPlacement } from "@/components/composer/use-pending-sandbox-placement";
+import {
+  usePendingSandboxPlacement,
+  useTaskSandboxOnItsWay,
+} from "@/components/composer/use-pending-sandbox-placement";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import {
   readPoolComputerUnavailable,
+  useNewBotHostUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
@@ -172,8 +176,9 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   useEpicConversationPlacement,
-  type ComposerPlacement,
+  type EpicConversationPlacement,
 } from "@/hooks/host/use-composer-placement";
+import { useStagingResetOnMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useNewBotHandoffPending } from "@/hooks/sandboxes/use-new-bot-handoff-pending";
@@ -189,10 +194,16 @@ import {
   trackDesktopChatDraftSend,
 } from "@/lib/persist/landing-sends-port";
 import { resolveLandingPlacement } from "@/lib/composer/landing-placement";
-import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
+  capturedNewBotPin,
+  dropEmptyNewBotPick,
+  releaseNewBotHost,
+} from "@/lib/composer/new-bot-pick";
+import {
+  announceSurfaceHostPick,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
-  subscribeFollowingSurfaceReset,
+  useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
   ComposerHostNotice,
@@ -334,7 +345,6 @@ import {
   useWorkspaceFoldersStore,
 } from "@/stores/workspace/workspace-folders-store";
 import {
-  anyHostHasStagedWorktreeIntent,
   newConversationModalStagingKey,
   readStagedWorktreeIntent,
   applyWorktreeStagingWrite,
@@ -342,11 +352,6 @@ import {
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import {
-  restingTargetFor,
-  useStageTaskSandboxDefault,
-  useTaskSandboxHost,
-} from "@/hooks/sandboxes/use-task-sandbox-placement";
 import { useNewConversationReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 
 /** Nothing confirmed: below `epic.createChat@1.2`, or an upload that failed. */
@@ -836,11 +841,10 @@ export function NewConversationModalAction(
       tabId,
       placement: null,
       parentId,
-      // Names no host: the modal resolves its own per-EPIC placement (this
-      // Epic's last created chat's host, else the host the Epic is served
-      // from - `useEpicConversationPlacement`), with the picker live. Naming
-      // one here would freeze the picker (§55) for a trigger that has no
-      // machine in mind.
+      // Names no host: the modal resolves its own placement
+      // (`useEpicConversationPlacement`), with the picker live. Naming one
+      // here would freeze the picker for a trigger that has no machine in
+      // mind.
       hostId: null,
     });
   }, [disabled, epicId, openModal, parentId, tabId]);
@@ -896,6 +900,7 @@ function closeRequestOwnedBy(
   ) {
     if (dismiss) closeNewConversationSandboxStage(epicId, tabId);
     useNewConversationModalOpenStore.getState().close();
+    dropEmptyNewBotPick(epicId);
   }
 }
 
@@ -924,9 +929,15 @@ function releaseNamedHostFor(
 ): (() => boolean) | undefined {
   const { hostId, requiresNamedHost } = request;
   if (hostId === null || requiresNamedHost === true) return undefined;
-  return () =>
-    readPoolComputerUnavailable(hostId) &&
-    useNewConversationModalOpenStore.getState().releaseNamedHost(request);
+  return () => {
+    if (
+      !readPoolComputerUnavailable(hostId) ||
+      !useNewConversationModalOpenStore.getState().releaseNamedHost(request)
+    )
+      return false;
+    useNewConversationModalStore.getState().setPlacedHost(request.epicId, null);
+    return true;
+  };
 }
 
 export function NewConversationModalHost(props: {
@@ -1195,42 +1206,6 @@ function NewConversationModalHeader(props: { readonly inTile: boolean }) {
   );
 }
 
-/** The epic's placement, defaulted to the sandbox its only agents run on. */
-function useNewConversationSandboxPlacement(
-  epicId: string,
-  requestedHostId: string | null,
-  sessionHostId: string | null,
-): {
-  readonly placement: ComposerPlacement;
-  /** The composer's first send wakes the sandbox it is placed on. */
-  readonly wakesSandbox: boolean;
-} {
-  // The first agent may have been created from a staged send, away from the
-  // task session host and without a modal submit to record the placement.
-  const sandboxHost = useTaskSandboxHost(epicId);
-  const placement = useEpicConversationPlacement({
-    epicId,
-    overrideHostId: requestedHostId,
-    sessionHostId: sandboxHost?.hostId ?? sessionHostId,
-  });
-  const pin = placement.pin.honoredSelection;
-  const surfaceKey = newConversationSurfaceKey(epicId);
-  const defaultHost =
-    requestedHostId === null && (pin === null || pin === sandboxHost?.hostId)
-      ? sandboxHost
-      : null;
-  useStageTaskSandboxDefault(surfaceKey, defaultHost);
-  // The stage outlives the sandbox's resting state: it holds the composer in
-  // place from the wake until its computer is ready.
-  const stage = useStagedSandbox(surfaceKey);
-  return {
-    placement,
-    wakesSandbox:
-      (defaultHost !== null && restingTargetFor(defaultHost) !== null) ||
-      (requestedHostId === null && stage?.target.kind === "existing"),
-  };
-}
-
 interface SubmitReentry {
   readonly account: ComposerSubmitAccount;
   readonly draftId: string | null;
@@ -1272,15 +1247,22 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
   // A named request releases its host at the start of a manual choice.
   // That transition must not offer a second sandbox while the first starts.
   const [openedForHost] = useState(hostId);
-  const sessionHostId = useEpicSessionHostId();
-  const { placement: composerPlacement, wakesSandbox } =
-    useNewConversationSandboxPlacement(epicId, hostId, sessionHostId);
-  const unavailable = usePoolComputerUnavailable(
+  const composerPlacement = useEpicConversationPlacement({
+    epicId,
+    overrideHostId: hostId,
+  });
+  const namedUnavailable = usePoolComputerUnavailable(hostId);
+  const nothingTakesIt = useNewBotHostUnavailable(
     composerPlacement.target.resolvedHostId,
   );
+  // The stage outlives the sandbox's resting state: it holds the composer in
+  // place from the wake until its computer is ready.
+  const wakesSandbox =
+    useStagedSandbox(newConversationSurfaceKey(epicId))?.target.kind ===
+    "existing";
+  const sandboxOnItsWay = useTaskSandboxOnItsWay(epicId);
   if (
-    unavailable &&
-    !wakesSandbox &&
+    namedUnavailable &&
     hostId !== null &&
     props.releaseNamedHost !== undefined
   ) {
@@ -1299,7 +1281,9 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
               tabs.openTabOrder.includes(props.tabId) &&
               tabs.tabsById[props.tabId]?.epicId === epicId
             ) {
-              composerPlacement.pin.setSelection(selectedHostId);
+              useSurfaceHostSelectionStore
+                .getState()
+                .setSelection(newBotSurfaceKey(epicId), selectedHostId);
             }
           }}
           watchPlacement={(onSuperseded) =>
@@ -1318,14 +1302,17 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
       </>
     );
   }
-  const poolUnavailable = hostId === null && unavailable && !wakesSandbox;
+  const poolUnavailable = hostId === null && nothingTakesIt && !wakesSandbox;
+  const needsSandbox =
+    composerPlacement.nothingCanTake && !wakesSandbox && !sandboxOnItsWay;
   return (
     <ComputerNewConversationModalBody
       {...props}
       composerPlacement={composerPlacement}
       poolUnavailable={poolUnavailable}
+      sendHeld={poolUnavailable || composerPlacement.ownerPending}
       allowSandboxDefault={openedForHost === null}
-      sessionHostId={sessionHostId}
+      needsSandbox={needsSandbox}
     />
   );
 }
@@ -1337,10 +1324,13 @@ function newBotEditorClass(inTile: boolean): string {
 
 function ComputerNewConversationModalBody(
   props: NewConversationModalBodyProps & {
-    readonly composerPlacement: ComposerPlacement;
+    readonly composerPlacement: EpicConversationPlacement;
     readonly poolUnavailable: boolean;
+    /** No host can take the bot, or this machine's owner is still being read. */
+    readonly sendHeld: boolean;
     readonly allowSandboxDefault: boolean;
-    readonly sessionHostId: string | null;
+    /** Nothing can take the bot, and no sandbox is on its way to. */
+    readonly needsSandbox: boolean;
   },
 ) {
   const takeWritePress = useWritePress();
@@ -1410,7 +1400,8 @@ function ComputerNewConversationModalBody(
   }, [dismissPickerRef]);
   // Machine reads follow this epic's placement. Creates use the requester
   // captured for the same host, even if the window moves during a send.
-  const { composerPlacement, sessionHostId } = props;
+  const { composerPlacement } = props;
+  const sessionHostId = useEpicSessionHostId();
   const sessionHostClient = useEpicSessionHostClient();
   useNewChatDraftHost(epicId, sessionHostId);
   const resolvedHostId = composerPlacement.target.resolvedHostId;
@@ -1424,14 +1415,7 @@ function ComputerNewConversationModalBody(
   useLayoutEffect(() => {
     submitTargetRef.current = submitTarget;
   }, [submitTarget]);
-  const composerFollowsEffective = composerPlacement.followsEffective;
   const hostLabelFor = composerPlacement.hostLabelFor;
-  // "Last created chat's host": every create in this modal writes the Epic's
-  // placement memory with the host it resolved, at SUBMIT (beside the settings
-  // memory) rather than on the create's success - the model picker's memory
-  // is written the same way. A caller-named host is recorded too: the rule is
-  // the last CREATED chat's host, whoever named it.
-  const recordPlacement = composerPlacement.pin.setSelection;
   // A computer that runs an older Traycer takes no new chat from here: its
   // row needs an update, and a create aimed at it is refused before it is sent.
   const directoryList = useHostDirectoryList();
@@ -1510,11 +1494,6 @@ function ComputerNewConversationModalBody(
     if (draftId === null) return;
     setNewChatEpicTitle(epicId, epicTitle);
   }, [draftId, epicId, epicTitle, setNewChatEpicTitle]);
-  // The modal's host can change under an open session, so a SUBMIT consumes
-  // every host's copy of the slot - not just the one selected at submit.
-  const clearStagedIntent = useWorktreeIntentStagingStore(
-    (state) => state.clearForAllHosts,
-  );
   const rememberEpicIntent = useWorktreeIntentMemoryStore(
     (state) => state.setEpicIntent,
   );
@@ -1721,7 +1700,7 @@ function ComputerNewConversationModalBody(
   useNewConversationReturnedSandbox(epicId, hostId);
   const { hosts } = useHostOptions();
   const canSuggestSandbox = surfaceActive && props.allowSandboxDefault;
-  const pendingCreate = usePendingSandboxPlacement({
+  usePendingSandboxPlacement({
     epicId,
     hosts,
     active: canSuggestSandbox,
@@ -1734,12 +1713,13 @@ function ComputerNewConversationModalBody(
     landingDraftId: null,
     active: canSuggestSandbox,
     pinnedHostId: composerPlacement.pin.honoredSelection,
-    unavailable: props.poolUnavailable && !pendingCreate,
+    unavailable: props.needsSandbox,
+    task: { thisComputerAllowed: composerPlacement.thisComputerAllowed },
     hasDraft: hasSubmittableContent,
   });
   const prestart = useNewConversationPrestart({
     epicId,
-    hostId: props.poolUnavailable ? null : submitTarget.resolvedHostId,
+    hostId: props.sendHeld ? null : submitTarget.resolvedHostId,
     hasSubmittableContent,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     toolbarStore,
@@ -1946,7 +1926,7 @@ function ComputerNewConversationModalBody(
       isSubmitting,
       attachmentPending,
       workspaceGate,
-      poolUnavailable: props.poolUnavailable,
+      poolUnavailable: props.sendHeld,
       hasSubmittableContent,
     });
   // The staged sandbox's send (the sandboxes plan). Its phase 2 resubmits from
@@ -2036,20 +2016,19 @@ function ComputerNewConversationModalBody(
     isActive: true,
   });
   // The workspace picker browses the host the chat will be CREATED on - the
-  // placement's resolved host, whichever tier answered (a caller-named host,
-  // the Epic's pin, the session's host, or effective). Keying this on the raw
+  // placement's resolved host, whichever tier answered. Keying this on the raw
   // request field would leave every unnamed request on the app-wide host while
   // the create went to the Epic's: the user could pick a folder that does not
   // exist over there, and the latest-workspace seed below would be skipped.
   // Only a CALLER-NAMED host is fixed. An ordinary new-chat request owns its
-  // placement, so the selected scope keeps the picker live and records a pick
-  // in this Epic's last-created-host memory rather than moving the window.
+  // placement, so the selected scope keeps the picker live and keeps a pick
+  // for this task's draft rather than moving the window.
   const workspaceHostScope: HostWorkspaceControlsHostScope =
     modalWorkspaceHostScope({
       resolvedHostId,
       hostClient,
       callerNamedHost: hostId !== null,
-      onSelect: recordPlacement,
+      onSelect: composerPlacement.pin.setSelection,
       refusalByHostId: olderHostRefusals,
     });
   const workspaceControls = (
@@ -2082,27 +2061,14 @@ function ComputerNewConversationModalBody(
     dismissHostNotice,
     mirrorLine,
   );
-  // G4: this modal FOLLOWS the effective host only when nothing else answered
-  // its placement - no named host, no per-Epic pin in force, no session host
-  // in force - and only then does a derivation move re-point it. Its staged
-  // worktree/branch intent names refs on the machine the user picked them on
-  // and must not travel; the §51 folder set stays, per the orchestrator's
-  // ruling on the landing row. A modal resting on its pin or on the Epic's
-  // host is not moved by the derivation and must not narrate a move.
-  useEffect(() => {
-    return subscribeFollowingSurfaceReset(({ nextEffectiveHostId }) => {
-      if (!composerFollowsEffective) return;
-      // Asked at `clearForAllHosts`'s breadth, not the resolved bucket's: this
-      // modal's slot can hold an intent staged while it was pinned elsewhere,
-      // and the clear below deletes that too. A narrower check would report
-      // "nothing staged" for a choice the user just lost.
-      const hadStagedIntent = anyHostHasStagedWorktreeIntent(stagingKey);
-      clearStagedIntent(stagingKey);
-      if (hadStagedIntent) {
-        toastRepointedStagingReset(hostLabelFor(nextEffectiveHostId));
-      }
-    });
-  }, [clearStagedIntent, composerFollowsEffective, hostLabelFor, stagingKey]);
+  useStagingResetOnMove({
+    stagingKey,
+    hostLabelFor,
+    named: hostId !== null,
+    selection: composerPlacement.pin.selection,
+    resolvedHostId,
+    stagedAhead: workspaceGate.stagedAhead,
+  });
   const mirrorLineShown = mirrorLine.notice !== null;
   const markMirrorLineSeen = mirrorLine.markSeen;
   const clearSubmittedState = useCallback(
@@ -2334,7 +2300,10 @@ function ComputerNewConversationModalBody(
           });
           return;
         }
-        applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
+        // A sandbox start still running for this task must not move its next
+        // bot after this one.
+        announceSurfaceHostPick(newBotSurfaceKey(epicId));
+        const releasePin = capturedNewBotPin(epicId);
         // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
@@ -2436,6 +2405,7 @@ function ComputerNewConversationModalBody(
                 );
               return;
             }
+            applyAccountWrite(lifetime, releasePin);
             if (initialMessage !== null) {
               applyAccountWrite(lifetime, () => {
                 const current =
@@ -2513,7 +2483,6 @@ function ComputerNewConversationModalBody(
       queryClient,
       preparePlacedCapture,
       raiseHostNotice,
-      recordPlacement,
       rememberEpicIntent,
       setEpicRunSettings,
       setGlobalRunSettings,
@@ -2615,7 +2584,7 @@ function ComputerNewConversationModalBody(
             if (handed !== null) {
               // Sending to New replaces the previous placement. A pin set
               // after this handoff belongs to a later pick, even if it dies.
-              if (staged.target.kind === "new") recordPlacement(null);
+              if (staged.target.kind === "new") releaseNewBotHost(epicId);
               const sent = { kind: "held", sendId: handed } as const;
               if (delivery === null) cleanupAfterSubmit(lifetime, press, sent);
               else {
@@ -2644,7 +2613,6 @@ function ComputerNewConversationModalBody(
       pickerStore,
       placement,
       raiseSendRefusal,
-      recordPlacement,
       stagedSignInCheck,
       toolbarStore,
     ],

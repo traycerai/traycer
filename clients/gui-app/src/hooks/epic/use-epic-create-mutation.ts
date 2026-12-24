@@ -52,6 +52,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 import { cloudEpicTasksQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   hasOrganizationFilters,
@@ -422,8 +423,10 @@ export function useEpicCreateForClient(
           mode: "chat",
           workspace_count: variables.workspaces.length,
         });
+        const hostId = client?.getActiveHostId() ?? null;
+        markSentToSandbox(hostId);
         return {
-          hostId: client?.getActiveHostId() ?? null,
+          hostId,
           userId: client?.getRequestContextUserId() ?? null,
           teamSlug: teamSlugFor(variables.owner ?? null),
         };

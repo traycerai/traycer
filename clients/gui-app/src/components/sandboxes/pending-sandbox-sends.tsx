@@ -35,7 +35,8 @@ import {
   useComposerSurfaceHostPin,
 } from "@/hooks/host/use-composer-surface-host-pin";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
+import { useNewBotHostChoice } from "@/hooks/host/use-new-bot-host-pin";
+import { dropDeliveredNewBotPin } from "@/lib/composer/new-bot-pick";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useStageFallbackHostName } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import {
@@ -3679,6 +3680,8 @@ function settlePendingMessage(input: {
     finishSandboxDelivery(send.id, recorded ? "delivered" : "unrecorded");
     if (recorded) {
       useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
+      if (send.request.kind === "chat")
+        dropDeliveredNewBotPin(send.epicId, dispatch.delivery.hostId);
     }
     return true;
   }
@@ -5778,10 +5781,7 @@ function usePendingGiveBackHost(
 ): { readonly label: string; readonly hostId: string | null } {
   const taskKey = newConversationSurfaceKey(send.epicId);
   const startPageKey = useComposerSurfaceHostKey();
-  const taskPin = useSurfaceHostPinWithDefault(
-    taskKey,
-    useEpicSessionHostIdForEpic(send.epicId),
-  );
+  const taskPin = useNewBotHostChoice(send.epicId);
   const startPagePin = useComposerSurfaceHostPin();
   const toDrafts =
     !send.epicConfirmed || (send.request.kind === "chat" && taskDraftOccupied);

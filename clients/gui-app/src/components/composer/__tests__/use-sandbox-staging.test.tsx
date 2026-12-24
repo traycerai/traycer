@@ -541,6 +541,7 @@ function PoolPicker(props: {
     active: true,
     pinnedHostId: null,
     unavailable,
+    task: null,
     hasDraft: props.hasDraft,
   });
   return <StagingPickerHarness hosts={[]} />;
@@ -2328,6 +2329,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       active: props.active,
       pinnedHostId: null,
       unavailable,
+      task: null,
       hasDraft: props.hasDraft,
     });
     return null;

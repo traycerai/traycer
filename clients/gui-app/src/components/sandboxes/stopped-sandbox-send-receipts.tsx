@@ -461,7 +461,15 @@ function ReturnedSendReceipt(props: {
   const inUnseenBox =
     receipt.returned.kind === "task" && props.tabId !== null && !props.onBox;
   const inAddBot = useTaskHasNoChats(receipt.epicId) && inUnseenBox;
-  const currentPicks = stoppedReceiptPicks(receipt.epicId, pins, stages);
+  const placedHost = useNewConversationModalStore(
+    (state) => state.draftPatchesByEpicId[receipt.epicId]?.placedHost,
+  );
+  const currentPicks = stoppedReceiptPicks(
+    receipt.epicId,
+    pins,
+    stages,
+    placedHost,
+  );
   const readAt = sandboxListReadSentAt(sandboxList.data);
   const sandboxId =
     receipt.kind === "cancelled" || receipt.kind === "recovered"

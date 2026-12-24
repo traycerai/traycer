@@ -49,6 +49,8 @@ import {
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { hostNotConnectedLine } from "@/lib/composer/landing-placement";
 import { CHECKING_WORKSPACE_FOLDER_HINT } from "@/lib/composer/workspace-composer-availability";
 import {
   listedComputerEntry,
@@ -65,7 +67,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
@@ -108,6 +110,7 @@ vi.mock(
 
 const HOST_B = "host-draft-tile-b";
 const HOST_C = "host-draft-tile-c";
+const HOST_B_LABEL = mockRemoteHostEntry.label;
 
 function remoteHost(hostId: string): HostDirectoryEntry {
   return { ...mockRemoteHostEntry, hostId, version: MINIMUM_HOST_VERSION };
@@ -513,7 +516,11 @@ describe("ChatDraftTile New bot draft", () => {
       rows: [],
       prepareDraft: async (created) => {
         await editChatDraft(created, { content: doc("build it") });
-        await setChatDraftHost({ userId: USER, id: created.id }, HOST_B);
+        await setChatDraftHost(
+          { userId: USER, id: created.id },
+          HOST_B,
+          "person",
+        );
         useComposerRunSettingsStore
           .getState()
           .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
@@ -527,6 +534,47 @@ describe("ChatDraftTile New bot draft", () => {
     switchComputer(HOST);
     await untilClockless(() => composerBody().canSubmit);
     expect(screen.queryByText(OLD_MAC_NOTICE)).toBeNull();
+  });
+
+  it("holds Send with the host's own words, never Loading models, when the picked computer is not connected", async () => {
+    await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteHost(HOST_B)],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        await setChatDraftHost(
+          { userId: USER, id: created.id },
+          HOST_B,
+          "person",
+        );
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+    });
+    await untilClockless(() => composerBody().canSubmit);
+
+    act(() => {
+      const authority = mountTestSelectionAuthority({
+        accountId: USER,
+        hosts: [HOST, HOST_B].map((hostId) => ({
+          hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        })),
+        readyComputers: [HOST],
+      });
+      authority.goCold(HOST_B);
+    });
+
+    await untilClockless(() => !composerBody().canSubmit);
+    expect(composerBody().workspaceDisabledHint).toBe(
+      hostNotConnectedLine(HOST_B_LABEL),
+    );
+    expect(composerBody().workspaceDisabledHint).not.toBe("Loading models…");
   });
 
   it("holds Send while the picked agent downloads on the draft's computer, and sends once it is installed", async () => {
@@ -736,7 +784,7 @@ describe("ChatDraftTile New bot draft", () => {
       },
     });
     const { draft, messenger } = rig;
-    const pinKey = newConversationSurfaceKey(EPIC);
+    const pinKey = newBotSurfaceKey(EPIC);
 
     await untilClockless(() => runSettings().model === "model-a");
     expect(controls().disabled).toBe(false);
@@ -754,9 +802,11 @@ describe("ChatDraftTile New bot draft", () => {
     );
     expect((await readChatDraft(USER, draft.id))?.hostId).toBe(HOST_B);
     expect(tiles(rig)).toMatchObject([{ type: "chat-draft", hostId: HOST_B }]);
-    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
-      HOST_B,
-    );
+    // A pick stays on the draft: the task's next bot is not told.
+    expect((await readChatDraft(USER, draft.id))?.hostChosenBy).toBe("person");
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pinKey],
+    ).toBeUndefined();
     expect(bodySeam.mounts).toBe(1);
     expect(controls().stagingKey.hostId).toBe(HOST_B);
     expect(seedFolders()).toEqual(["/b/repo"]);
@@ -777,7 +827,7 @@ describe("ChatDraftTile New bot draft", () => {
         },
         primaryPath: "/b/repo",
       });
-      // Another create moved the task's pin after the switch.
+      // A host chosen for the task's next bot after the switch.
       useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST);
     });
     await untilClockless(() => composerBody().canSubmit);
@@ -824,8 +874,9 @@ describe("ChatDraftTile New bot draft", () => {
     expect(
       selectEpicRunSettingsEntry(runs, EPIC, HOST_B)?.updatedAt,
     ).toBeGreaterThan(1);
+    // The draft had a host of its own, so its create leaves that pin for the next bot.
     expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
-      HOST_B,
+      HOST,
     );
     expect(
       useWorktreeIntentMemoryStore.getState().getEpicIntent(EPIC, HOST_B),

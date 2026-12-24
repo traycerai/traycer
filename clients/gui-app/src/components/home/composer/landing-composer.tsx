@@ -1225,6 +1225,7 @@ function ComputerLandingComposer(
     active: activityEnabled && !readinessController.startPageAwaitingHost,
     pinnedHostId: placement.pin.honoredSelection,
     unavailable: canSuggest,
+    task: null,
     hasDraft: hasSubmittableContent,
   });
   // An idea fills the box only while it is empty and free to edit - no send

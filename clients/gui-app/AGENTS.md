@@ -245,22 +245,26 @@ placement", and the two surfaces that own one resolve it differently:
   dead, its own staging surface (`landingDraftSurfaceKey`), the landing
   terminal panel beside it on the same host and surface, and never adopted
   by the mirror, so it stays on the device that named it until it is sent;
-- the **in-Epic new-conversation modal** resolves its per-**EPIC** pin ?? the
-  Epic session's host ?? `effective` (`useEpicConversationPlacement`). The
-  per-Epic pin is that Epic's _last created chat's host_: the picker writes
-  it, and every create in the modal re-records it — the same memory shape as
-  the model picker's last-used settings. So a new agent in an Epic opens on
-  the host the last one was created on, or before any on the host the Epic is
-  served from — never on wherever the window's landing chip last pointed,
-  which is not a fact about the Epic. Every in-Epic trigger (the sidebar `+`,
-  a row's "new child", the palette's new-agent items) passes `hostId: null`
-  for that reason; only a trigger with a machine genuinely in mind (a terminal
-  quote, whose terminal exists on one host) names one, and naming freezes the
-  picker (§55).
+- a task's **New bot dialog** and **New bot tab** resolve the draft's own host
+  ?? the task's `new-bot` pin ?? the one order for a new bot, `newBotHost`
+  (`lib/composer/new-bot-host.ts`): the host the person last started a bot of
+  this task on, then a computer that can serve, then an awake sandbox, then
+  none, which suggests "New sandbox". The dialog reads it through
+  `useEpicConversationPlacement`, the tab through `useNewBotTabHost`, and a
+  press through `readNewBotHost`; nothing else may order hosts for a new bot.
+  The draft's own host is a person's pick, or the rule's answer HELD once the
+  draft has something in it (`placedHost` / `hostChosenBy`). The pin is only a
+  host chosen while no draft had taken it: a draft takes it over, and an
+  accepted create clears it. Where the last bot went is read from the task's
+  chats, never written as a pin. Every in-Epic trigger (the sidebar `+`, a
+  row's "new child", the palette's new-agent items) passes `hostId: null`;
+  only a trigger with a machine genuinely in mind (a terminal quote, whose
+  terminal exists on one host) names one, and naming freezes the picker (§55).
 
 Only a placement that `effective` answered FOLLOWS a derivation move
-(`ComposerPlacement.followsEffective`); one resting on a pin or on the Epic's
-host is not re-pointed by one and does not narrate one.
+(`ComposerPlacement.followsEffective`); one resting on a pin, on the draft's
+own host or on another tier of `newBotHost` is not re-pointed by one and does
+not narrate one.
 
 **The composer is PLACEMENT.** Its resolved host (the pin rule above, keyed per
 WINDOW) decides where a created epic/chat lives for life, so its picker writes

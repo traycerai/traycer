@@ -256,7 +256,7 @@ describe("useDraftInventoryActions", () => {
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       epicId: "epic-open-test",
       parentId: null,
-      hostId: row.ownerHostId,
+      hostId: null,
     });
     expect(
       useNewConversationModalOpenStore.getState().request?.requiresNamedHost,

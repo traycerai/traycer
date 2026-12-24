@@ -1,5 +1,5 @@
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   useMutation,
   useQueryClient,
@@ -19,6 +19,11 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
+import {
+  claimSandboxStart,
+  useSandboxStartRunning,
+  type SandboxStartAuth,
+} from "@/components/host/sandbox-starts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -109,6 +114,11 @@ export interface ComposerSandboxPlacement {
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
   /**
+   * The New bot tab the sandbox is for. It is placed on that draft alone, so
+   * a pick or a stage of the task's next bot supersedes nothing here.
+   */
+  readonly draftId?: string;
+  /**
    * Releases a caller-named placement as a sandbox start claims this surface,
    * only when that start can act.
    */
@@ -123,12 +133,10 @@ export interface ComposerSandboxPlacement {
   readonly afterSandboxReady: (() => void) | null;
 }
 
-type PoolSandboxAuth = HostRuntimeBinding<HostRpcRegistry>["auth"];
-
 function chatCreateAllowed(
   hostId: string | undefined,
   queryClient: QueryClient,
-  auth: PoolSandboxAuth,
+  auth: SandboxStartAuth,
 ): boolean {
   if (hostId === undefined) return true;
   // The list can publish before React commits the new composer slot.
@@ -150,17 +158,21 @@ function watchSandboxPlacement(
   placement: ComposerSandboxPlacement,
   windowId: string | undefined,
 ): PlacementWatch {
+  if (placement.draftId !== undefined) {
+    let gone = false;
+    const stop = placement.watchPlacement?.(() => {
+      gone = true;
+    });
+    return { canPlace: () => !gone, stop: () => stop?.() };
+  }
   const stageKey =
     placement.epicId === null
       ? placement.surfaceKey
       : newConversationSurfaceKey(placement.epicId);
-  const pinKey =
-    placement.epicId === null
-      ? stagedSandboxPinSurfaceKey(
-          stageKey,
-          composerSurfaceKey(windowId ?? browserTabId()),
-        )
-      : stageKey;
+  const pinKey = stagedSandboxPinSurfaceKey(
+    stageKey,
+    composerSurfaceKey(windowId ?? browserTabId()),
+  );
   let superseded = false;
   const supersede = (): void => {
     superseded = true;
@@ -196,49 +208,6 @@ interface PressGuard {
   readonly operation: EnvironmentCloud;
   /** The press's sign-in and account preferences are both still the live ones. */
   readonly current: () => boolean;
-}
-
-interface SandboxFlight {
-  readonly isCurrent: () => boolean;
-}
-
-// An accepted start can outlive its composer. Only the run that took this
-// slot can release it, and a sign-in change or a Clear leaves the slot free.
-const flights = new WeakMap<PoolSandboxAuth, Map<string, SandboxFlight>>();
-const flightListeners = new Set<() => void>();
-
-function subscribeFlights(onChange: () => void): () => void {
-  flightListeners.add(onChange);
-  const unsubscribeAuth = useAuthStore.subscribe(onChange);
-  return () => {
-    flightListeners.delete(onChange);
-    unsubscribeAuth();
-  };
-}
-
-function notifyFlights(): void {
-  for (const listener of flightListeners) listener();
-}
-
-function claimSandboxFlight(
-  auth: PoolSandboxAuth,
-  surfaceKey: string,
-  current: () => boolean,
-  releaseNamedHost: (() => boolean) | undefined,
-): (() => void) | null {
-  if (!current()) return null;
-  const active = flights.get(auth) ?? new Map<string, SandboxFlight>();
-  if (active.get(surfaceKey)?.isCurrent()) return null;
-  if (releaseNamedHost?.() === false) return null;
-  const flight = { isCurrent: current };
-  flights.set(auth, active);
-  active.set(surfaceKey, flight);
-  notifyFlights();
-  return () => {
-    if (active.get(surfaceKey) !== flight) return;
-    active.delete(surfaceKey);
-    notifyFlights();
-  };
 }
 
 export function ComputerNeededActions(props: {
@@ -288,10 +257,7 @@ function StartSandbox(props: {
     },
   });
   const openTransport = useDurableStreamTransportFactory();
-  const pending = useSyncExternalStore(
-    subscribeFlights,
-    () => flights.get(auth)?.get(surfaceKey)?.isCurrent() === true,
-  );
+  const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const rows = newRowFacts({ user, teamBalanceMc, catalogue, defaults });
   const personal = rows[0];
 
@@ -325,13 +291,14 @@ function StartSandbox(props: {
     const { configuration, shape } = row;
     if (shape === null) return;
     const { operation, current } = guard;
-    const release = claimSandboxFlight(
-      auth,
+    const running = claimSandboxStart(auth, {
       surfaceKey,
-      current,
-      placement?.releaseNamedHost,
-    );
-    if (release === null) return;
+      epicId,
+      draftId: placement?.draftId ?? null,
+      isCurrent: current,
+      releaseNamedHost: placement?.releaseNamedHost,
+    });
+    if (running === null) return;
     try {
       const environmentId =
         configuration.kind === "team"
@@ -371,6 +338,7 @@ function StartSandbox(props: {
         return;
       }
 
+      running.created(result.accepted.hostId);
       await finishPoolSandboxStart({
         accepted: result.accepted,
         readRow: () =>
@@ -407,7 +375,7 @@ function StartSandbox(props: {
     } catch {
       if (current()) toastWakeFailed();
     } finally {
-      release();
+      running.release();
     }
   };
 

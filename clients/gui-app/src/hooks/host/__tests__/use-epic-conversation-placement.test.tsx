@@ -2,28 +2,37 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEpicConversationPlacement } from "@/hooks/host/use-composer-placement";
 import {
+  newBotHost,
+  type NewBotHostAnswer,
+  type NewBotHostFacts,
+} from "@/lib/composer/new-bot-host";
+import {
+  computerRow,
+  leasesOf,
+  newBotFacts,
+} from "@/lib/composer/__tests__/new-bot-host-fixture";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
- * The in-Epic new-conversation modal's placement (user ruling 2026-08-18):
- * the landing composer's chip pattern, resolved per EPIC
- * with a memory tier -
+ * The placement of a task's New bot dialog:
  *
- *     override ?? pin(epic) ?? Epic session's host ?? effective
+ *     override ?? the draft's own host ?? pin(task) ?? newBotHost(task)
  *
- * where `pin(epic)` is that Epic's "last created chat's host" (written by the
- * picker, re-recorded by every create). These pin the TIERS and the KEY: which
- * host answers in each state, that the per-Epic pin is per Epic (two Epics,
- * two memories; the landing composer's window pin untouched), and that only
- * the `effective` tier reports itself as following a derivation move.
+ * These pin the TIERS and the KEYS: which host answers in each state, that the
+ * task pin is per task (two tasks, two memories; the landing composer's
+ * untouched; the pin of an earlier version unread), and that only the serving
+ * computer reports itself as following a derivation move.
  *
- * Same harness as `composer-placement-freeze.test.tsx`: the pin store and the
- * authority store are real; only the client resolver, the effective pointer
- * and the directory are stubbed at their hook seams.
+ * The pin store, the draft store and the authority store are real. The rule is
+ * the real `newBotHost` over facts the case states; only the hook that gathers
+ * them, the client resolver and the directory are stubbed at their seams.
  */
 
 vi.mock("@/lib/browser-tab-identity", () => ({
@@ -33,6 +42,12 @@ vi.mock("@/lib/browser-tab-identity", () => ({
 
 const mocks = vi.hoisted(() => ({
   effectiveHostId: { current: "host-effective" },
+  answer: { current: null as NewBotHostAnswer | null },
+}));
+
+vi.mock("@/hooks/host/use-new-bot-host", () => ({
+  useNewBotHost: () => requireAnswer(),
+  readNewBotHost: () => requireAnswer(),
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -62,6 +77,31 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
 const EPIC_A = "epic-a";
 const EPIC_B = "epic-b";
 
+function requireAnswer(): NewBotHostAnswer {
+  if (mocks.answer.current === null) throw new Error("no rule answer set");
+  return mocks.answer.current;
+}
+
+/** The rule's answer for an account whose computers are `ready` and serving `serving`. */
+function ruleAnswers(
+  ready: readonly string[],
+  facts: Partial<NewBotHostFacts>,
+): void {
+  mocks.answer.current = newBotHost(
+    newBotFacts({
+      hosts: ready.map((hostId) =>
+        computerRow(hostId, {
+          owner: { kind: "own" },
+          local: false,
+          offline: false,
+        }),
+      ),
+      leases: leasesOf("ready", ...ready),
+      ...facts,
+    }),
+  );
+}
+
 function publishFleet(
   leases: ReadonlyArray<{
     readonly hostId: string;
@@ -88,144 +128,132 @@ function publishFleet(
   mocks.effectiveHostId.current = effectiveHostId;
 }
 
+function placement(epicId: string, overrideHostId: string | null) {
+  return renderHook(() =>
+    useEpicConversationPlacement({ epicId, overrideHostId }),
+  );
+}
+
 beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
+  useNewConversationModalStore.getState().resetForTests();
   useSelectionAuthorityStore.getState().reset();
   mocks.effectiveHostId.current = "host-effective";
+  ruleAnswers(["host-effective", "host-last"], {
+    servingHostId: "host-effective",
+  });
 });
 
 afterEach(() => {
   cleanup();
   useSurfaceHostSelectionStore.getState().resetForTests();
+  useNewConversationModalStore.getState().resetForTests();
   useSelectionAuthorityStore.getState().reset();
+  mocks.answer.current = null;
 });
 
 describe("useEpicConversationPlacement", () => {
-  it("resolves the Epic session's host when nothing is pinned - not effective", () => {
-    // The default tier. Before this, the modal resolved `pin ?? effective`
-    // through the landing composer's window pin, so a new agent in an Epic
-    // served from host-session opened on host-effective.
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
-    );
-
-    expect(result.current.target.resolvedHostId).toBe("host-session");
-    expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
-      "host-session",
-    );
-    // The READ client too - not only the frozen submit client. The read
-    // client used to be keyed on `pin.honoredSelection`, which is null on the
-    // default tier as well as on the effective one, so every read (folder
-    // picker, harness/model catalog, workspace seed) went to the app-wide
-    // host while the chip, the staging key and the create all named the
-    // session host: a chat created on one machine carrying folders that exist
-    // only on the other. Under this file's mock the app-wide client answers
-    // "app-wide-mutable", which is what this arm rules out.
-    expect(result.current.target.client?.getActiveHostId()).toBe(
-      "host-session",
-    );
-    expect(result.current.pin.isPinned).toBe(false);
-    // Resting on the Epic's host: a derivation move does not re-point it.
-    expect(result.current.followsEffective).toBe(false);
-  });
-
-  it("falls through to effective, and FOLLOWS it, when there is no session host", () => {
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: null,
-      }),
-    );
+  it("resolves the serving computer when the rule has nothing better, and FOLLOWS it", () => {
+    const { result } = placement(EPIC_A, null);
 
     expect(result.current.target.resolvedHostId).toBe("host-effective");
     expect(result.current.followsEffective).toBe(true);
-  });
-
-  it("the per-Epic pin - the last created chat's host - outranks the session's host", () => {
-    // What a create records (`recordPlacement`) and what the picker writes:
-    // the same per-Epic key. Once written, the modal opens on it.
-    act(() => {
-      useSurfaceHostSelectionStore
-        .getState()
-        .setSelection(newConversationSurfaceKey(EPIC_A), "host-last-created");
-    });
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
+    expect(result.current.target.client?.getActiveHostId()).toBe(
+      "app-wide-mutable",
     );
-
-    expect(result.current.target.resolvedHostId).toBe("host-last-created");
-    expect(result.current.pin.isPinned).toBe(true);
-    expect(result.current.followsEffective).toBe(false);
   });
 
-  it("keys the memory per EPIC: another Epic's pin, and the window's landing pin, are not this task's", () => {
-    // The mechanism the whole change turns on. The modal used to share the
-    // landing composer's WINDOW-keyed pin, so a pick in one Epic moved every
-    // other Epic's default and the landing chip with it. Two Epics, one
-    // window: two memories, and the landing pin untouched by both.
+  it("resolves the host the person last started a bot on, which no derivation move re-points", () => {
+    ruleAnswers(["host-effective", "host-last"], {
+      servingHostId: "host-effective",
+      lastUsedHostId: "host-last",
+    });
+    const { result } = placement(EPIC_A, null);
+
+    expect(result.current.target.resolvedHostId).toBe("host-last");
+    expect(result.current.pin.isPinned).toBe(false);
+    expect(result.current.followsEffective).toBe(false);
+    // The READ client addresses the host the chip shows, not the ambient one:
+    // folders and models of one machine are not read from another.
+    expect(result.current.target.client?.getActiveHostId()).toBe("host-last");
+    expect(result.current.submitTarget.client?.getActiveHostId()).toBe(
+      "host-last",
+    );
+  });
+
+  it("the task's pin outranks the rule, and is per task", () => {
+    ruleAnswers(["host-effective", "host-last"], {
+      servingHostId: "host-effective",
+      lastUsedHostId: "host-last",
+    });
     act(() => {
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(newConversationSurfaceKey(EPIC_B), "host-b-memory");
+        .setSelection(newBotSurfaceKey(EPIC_B), "host-b-pick");
       useSurfaceHostSelectionStore
         .getState()
         .setSelection(composerSurfaceKey("tab-test"), "host-landing-pin");
     });
-    const { result: epicA } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
-    );
-    const { result: epicB } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_B,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
-    );
+    const epicA = placement(EPIC_A, null);
+    const epicB = placement(EPIC_B, null);
 
-    // Epic A has no memory of its own: the session's host, not B's memory and
-    // not the landing pin.
-    expect(epicA.current.target.resolvedHostId).toBe("host-session");
-    expect(epicA.current.pin.isPinned).toBe(false);
-    // Epic B opens on its own memory.
-    expect(epicB.current.target.resolvedHostId).toBe("host-b-memory");
+    expect(epicA.result.current.target.resolvedHostId).toBe("host-last");
+    expect(epicA.result.current.pin.isPinned).toBe(false);
+    expect(epicB.result.current.target.resolvedHostId).toBe("host-b-pick");
+    expect(epicB.result.current.pin.isPinned).toBe(true);
+    expect(epicB.result.current.followsEffective).toBe(false);
 
-    // Writing A's memory through the placement's own pin lands under A's key
-    // and nowhere else.
     act(() => {
-      epicA.current.pin.setSelection("host-a-memory");
+      epicA.result.current.pin.setSelection("host-a-pick");
     });
     const selections = useSurfaceHostSelectionStore.getState().selections;
-    expect(selections[newConversationSurfaceKey(EPIC_A)]).toBe("host-a-memory");
-    expect(selections[newConversationSurfaceKey(EPIC_B)]).toBe("host-b-memory");
+    expect(selections[newBotSurfaceKey(EPIC_A)]).toBe("host-a-pick");
+    expect(selections[newBotSurfaceKey(EPIC_B)]).toBe("host-b-pick");
     expect(selections[composerSurfaceKey("tab-test")]).toBe("host-landing-pin");
+  });
+
+  it("does not read the pin an earlier version kept for the task", () => {
+    act(() => {
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(newConversationSurfaceKey(EPIC_A), "host-old-pin");
+    });
+    const { result } = placement(EPIC_A, null);
+
+    expect(result.current.target.resolvedHostId).toBe("host-effective");
+    expect(result.current.pin.isPinned).toBe(false);
+  });
+
+  it("the draft's own host outranks the task's pin", () => {
+    act(() => {
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(newBotSurfaceKey(EPIC_A), "host-pin");
+      const drafts = useNewConversationModalStore.getState();
+      drafts.setContent(EPIC_A, {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+        ],
+      });
+      drafts.setPlacedHost(EPIC_A, {
+        hostId: "host-draft",
+        chosenBy: "person",
+      });
+    });
+    const { result } = placement(EPIC_A, null);
+
+    expect(result.current.target.resolvedHostId).toBe("host-draft");
+    expect(result.current.pin.isPinned).toBe(true);
   });
 
   it("a caller-NAMED host outranks every tier and freezes the picker (§55)", () => {
     act(() => {
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(newConversationSurfaceKey(EPIC_A), "host-last-created");
+        .setSelection(newBotSurfaceKey(EPIC_A), "host-pick");
     });
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: "host-named",
-        sessionHostId: "host-session",
-      }),
-    );
+    const { result } = placement(EPIC_A, "host-named");
 
     expect(result.current.target.resolvedHostId).toBe("host-named");
     expect(result.current.target.isPinned).toBe(true);
@@ -234,36 +262,24 @@ describe("useEpicConversationPlacement", () => {
 
   it("a caller-NAMED host whose lease is offline stays the destination and refuses, where a pin falls back", () => {
     // A stopped sandbox's give-back names its host: the message goes there or
-    // nowhere, never to the session's host.
+    // nowhere, never to the rule's answer.
     act(() => {
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(newConversationSurfaceKey(EPIC_A), "host-sandbox");
+        .setSelection(newBotSurfaceKey(EPIC_A), "host-sandbox");
       publishFleet(
         [
           { hostId: "host-sandbox", status: "dead" },
-          { hostId: "host-session", status: "ready" },
+          { hostId: "host-effective", status: "ready" },
         ],
-        "host-session",
+        "host-effective",
       );
     });
-    const pinned = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
-    );
-    const named = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: "host-sandbox",
-        sessionHostId: "host-session",
-      }),
-    );
+    const pinned = placement(EPIC_A, null);
+    const named = placement(EPIC_A, "host-sandbox");
 
     expect(pinned.result.current.submitTarget.resolvedHostId).toBe(
-      "host-session",
+      "host-effective",
     );
     expect(named.result.current.submitTarget.resolvedHostId).toBe(
       "host-sandbox",
@@ -274,72 +290,93 @@ describe("useEpicConversationPlacement", () => {
     expect(named.result.current.submitTarget.namedHostDead).toBe(true);
   });
 
-  it("a DEAD memory host auto-follows to the session's host, and returns when it is usable again", () => {
-    // The pin's death rule, one tier down and then one more: the memory
-    // survives the death (sticky return), the resolution moves to the next
-    // usable tier - the session's host, NOT straight to effective.
+  it("a DEAD pin auto-follows the rule, and returns when its host is usable again", () => {
+    ruleAnswers(["host-effective", "host-last"], {
+      servingHostId: "host-effective",
+      lastUsedHostId: "host-last",
+    });
     act(() => {
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(newConversationSurfaceKey(EPIC_A), "host-last-created");
+        .setSelection(newBotSurfaceKey(EPIC_A), "host-picked");
       publishFleet(
         [
-          { hostId: "host-last-created", status: "dead" },
-          { hostId: "host-session", status: "ready" },
+          { hostId: "host-picked", status: "dead" },
+          { hostId: "host-last", status: "ready" },
           { hostId: "host-effective", status: "ready" },
         ],
         "host-effective",
       );
     });
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
-      }),
-    );
+    const { result } = placement(EPIC_A, null);
 
-    expect(result.current.pin.selection).toBe("host-last-created");
+    expect(result.current.pin.selection).toBe("host-picked");
     expect(result.current.pin.honoredSelection).toBeNull();
-    expect(result.current.target.resolvedHostId).toBe("host-session");
+    expect(result.current.target.resolvedHostId).toBe("host-last");
     expect(result.current.followsEffective).toBe(false);
 
     act(() => {
       publishFleet(
         [
-          { hostId: "host-last-created", status: "ready" },
-          { hostId: "host-session", status: "ready" },
+          { hostId: "host-picked", status: "ready" },
+          { hostId: "host-last", status: "ready" },
           { hostId: "host-effective", status: "ready" },
         ],
         "host-effective",
       );
     });
-    expect(result.current.target.resolvedHostId).toBe("host-last-created");
+    expect(result.current.target.resolvedHostId).toBe("host-picked");
   });
 
-  it("a DEAD session host falls through to effective, and then FOLLOWS it", () => {
-    // Death is judged for the default tier on the pin's own rule
-    // (`isSurfacePinDeposed`), so "cannot serve" means one thing across all
-    // three tiers - and once effective is the answer, the modal is a
-    // following surface (G4 applies).
-    act(() => {
-      publishFleet(
-        [
-          { hostId: "host-session", status: "dead" },
-          { hostId: "host-effective", status: "ready" },
+  it("does not wait on the owner of a machine the rule shows when a caller named another host", () => {
+    mocks.answer.current = newBotHost(
+      newBotFacts({
+        hosts: [
+          {
+            ...computerRow("host-this", {
+              owner: { kind: "own" },
+              local: true,
+              offline: false,
+            }),
+            kind: null,
+          },
         ],
-        "host-effective",
-      );
-    });
-    const { result } = renderHook(() =>
-      useEpicConversationPlacement({
-        epicId: EPIC_A,
-        overrideHostId: null,
-        sessionHostId: "host-session",
+        leases: leasesOf("ready", "host-this"),
+        ownersRead: false,
       }),
     );
 
-    expect(result.current.target.resolvedHostId).toBe("host-effective");
-    expect(result.current.followsEffective).toBe(true);
+    expect(placement(EPIC_A, "host-named").result.current.ownerPending).toBe(
+      false,
+    );
+  });
+
+  it("reports this machine's owner still being read, and that it may not take the task's bots", () => {
+    const machine = computerRow("host-this", {
+      owner: { kind: "own" },
+      local: true,
+      offline: false,
+    });
+    mocks.answer.current = newBotHost(
+      newBotFacts({
+        hosts: [{ ...machine, kind: null }],
+        leases: leasesOf("ready", "host-this"),
+        ownersRead: false,
+      }),
+    );
+    const reading = placement(EPIC_A, null);
+    mocks.answer.current = newBotHost(
+      newBotFacts({
+        hosts: [{ ...machine, kind: "machine", item: null }],
+        leases: leasesOf("ready", "host-this"),
+        team: { kind: "read", teamId: null },
+      }),
+    );
+    const foreign = placement(EPIC_A, null);
+
+    expect(reading.result.current.ownerPending).toBe(true);
+    expect(reading.result.current.thisComputerAllowed).toBe(true);
+    expect(foreign.result.current.ownerPending).toBe(false);
+    expect(foreign.result.current.thisComputerAllowed).toBe(false);
   });
 });

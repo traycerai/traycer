@@ -376,6 +376,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: testState.placement.current,
     hostLabelFor: () => "Studio Mac",
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 

@@ -186,7 +186,7 @@ export function resolveLandingPlacement(
   if (target.client.getActiveHostId() !== target.resolvedHostId) {
     return {
       kind: "refused",
-      message: `${target.hostLabel} isn't connected yet. Wait for it to come up and send again.`,
+      message: hostNotConnectedLine(target.hostLabel),
     };
   }
   return {
@@ -194,6 +194,11 @@ export function resolveLandingPlacement(
     hostId: target.resolvedHostId,
     client: target.client,
   };
+}
+
+/** Why a composer holds Send while its host cannot be reached. */
+export function hostNotConnectedLine(hostLabel: string): string {
+  return `${hostLabel} isn't connected yet. Wait for it to come up and send again.`;
 }
 
 function unavailableLandingTargetMessage(
