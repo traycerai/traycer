@@ -429,7 +429,7 @@ export function activityChange(fields: {
  */
 export function skillDecision(fields: {
   readonly at: number;
-  readonly kind: "new" | "change" | "removal" | "update";
+  readonly kind: "new" | "change" | "removal" | "restore" | "update";
   readonly outcome: "accepted" | "declined";
   readonly skillId: string;
   readonly request?: string;

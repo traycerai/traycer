@@ -578,7 +578,7 @@ describe("the Activity tab", () => {
 
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
-        ["deploys", "Pull request #8 closed", "Proposed by A bot", "5m", true],
+        ["deploys", "Pull request #8 closed", "Proposed by a bot", "5m", true],
         [
           "deploys",
           "Pull request #7 merged",
@@ -636,7 +636,7 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await openActivity(user);
-    const view = screen.getByRole("button", { name: "Open pull request #7" });
+    const view = screen.getByRole("button", { name: "View pull request #7" });
     expect(view.querySelector(".lucide-external-link")).not.toBeNull();
     await user.click(view);
 
@@ -1478,7 +1478,15 @@ describe("Activity's rows for what admins decided", () => {
     expect(happenedIn(table)).toEqual(decided.map(([, , words]) => words));
   });
 
-  it("names the admin even when their agent carried the decision, and says on hover whose change it was", async () => {
+  it.each([
+    { from: "a bot they can open", askedBy: scout, asked: "Scout" },
+    { from: "a bot they cannot", askedBy: byBot(null), asked: "a bot" },
+    {
+      from: "a person without a name",
+      askedBy: { person: null, bot: null },
+      asked: "someone",
+    },
+  ])("names the admin even when their agent carried the decision, and says on hover whose change it was: $from", async ({ askedBy, asked }) => {
     const table = await openSeenActivity(new SkillStoreShell(), {
       skills: [],
       decisions: [
@@ -1488,7 +1496,7 @@ describe("Activity's rows for what admins decided", () => {
           outcome: "accepted",
           skillId: "notes",
           by: { ...byAgent({ name: "Reviewer" }), person: "Ada" },
-          askedBy: scout,
+          askedBy,
         }),
       ],
     });
@@ -1496,7 +1504,7 @@ describe("Activity's rows for what admins decided", () => {
 
     expect(readRow(row).who).toBe("Ada");
     expect(tooltipTextNear(within(row).getByText("Ada"))).toBe(
-      "Change from Scout · Accepted by Ada",
+      `Change from ${asked} · Accepted by Ada`,
     );
   });
 
