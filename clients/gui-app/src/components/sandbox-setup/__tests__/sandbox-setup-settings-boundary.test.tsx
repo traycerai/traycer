@@ -6163,6 +6163,53 @@ describe("the setup's repositories", () => {
     });
   });
 
+  /** The page's environment can be unread for a while, with no section drawn. */
+  function UnreadablePage(props: { readonly environmentId: string | null }) {
+    const setup = useSandboxSetupTab(props.environmentId);
+    return props.environmentId === null ? null : (
+      <SandboxSetupSettingsSection
+        environmentId={props.environmentId}
+        setup={setup}
+        onNewTask={{ linux: null, windows: null }}
+        beforeFixOpen={null}
+      />
+    );
+  }
+
+  it("keeps the script box locked through an unread environment until the settings have the change", async () => {
+    serveScripted(linux);
+    serveGithub([widget]);
+    serveApproval(4);
+    const client = queryClient();
+    const page = (id: string | null) => (
+      <QueryClientProvider client={client}>
+        <UnreadablePage environmentId={id} />
+      </QueryClientProvider>
+    );
+    const view = render(page(environmentId));
+    await openPicker();
+    fireEvent.click(await option(widget));
+    await writeSettles(client);
+
+    view.rerender(page(null));
+    view.rerender(page(environmentId));
+    await repositoryRow(both);
+    const editor = scriptEditor("Linux");
+    const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+    pressEnter();
+    expect(scriptText(editor)).toBe("npm ci");
+
+    serveScripted({
+      ...linux,
+      versionId: movedVersion,
+      approvalNumber: 4,
+      approved: [both, widget],
+    });
+    await rereadSettings(client);
+    pressEnter();
+    expect(scriptText(editor)).not.toBe("npm ci");
+  });
+
   it("cannot change repositories while a platform's settings could not be read, until Retry reads them", async () => {
     serveLinux(linux);
     state.accountResponses.set("windows-settings", {

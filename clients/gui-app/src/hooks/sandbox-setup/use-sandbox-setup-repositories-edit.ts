@@ -69,8 +69,10 @@ export function useSandboxSetupRepositoriesEdit(input: {
   const allowed =
     blocked === null && platforms.some(({ settings }) => settings.canEdit);
   if (surface !== null && !allowed) setSurface(null);
+  // An unread environment shows no settings, so the change waits for them.
   if (
     written !== null &&
+    environmentId !== null &&
     written.approvals.every((approval) => showsApproval(platforms, approval))
   ) {
     setWritten(null);
@@ -149,7 +151,11 @@ function showsApproval(
   platforms: readonly PlatformSetupSettings[],
   approval: SandboxSetupApprovedVersion,
 ): boolean {
-  const shown = platforms.find(({ target }) => target.os === approval.os);
+  const shown = platforms.find(
+    ({ target }) =>
+      target.environmentId === approval.environmentId &&
+      target.os === approval.os,
+  );
   if (shown === undefined) return true;
   const { approved, setup } = shown.settings;
   return (
