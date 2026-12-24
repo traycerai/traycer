@@ -90,6 +90,15 @@ async function chooseMenuItemWithKeyboard(
   await page.keyboard.press("Enter");
 }
 
+/** A menu or dialog grows as it opens, so its box is read only after that. */
+async function animationsEnded(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running"),
+  );
+}
+
 async function expectDialogSettled(page: Page): Promise<void> {
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -102,11 +111,7 @@ async function expectDialogSettled(page: Page): Promise<void> {
       ),
     );
   await expect.poll(focusIsInsideDialog).toBe(true);
-  await page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every((animation) => animation.playState !== "running"),
-  );
+  await animationsEnded(page);
   await nextFrames(page, 2);
   await expect.poll(focusIsInsideDialog).toBe(true);
 }
@@ -791,11 +796,7 @@ test.describe("column header menu and status dot", () => {
       await page.getByTestId("task-panel-more").click();
       const status = page.getByTestId("epic-connection-status");
       await expect(status).toHaveText("Saving changes");
-      await page.waitForFunction(() =>
-        document
-          .getAnimations()
-          .every((animation) => animation.playState !== "running"),
-      );
+      await animationsEnded(page);
 
       // Every frame from the save to the settled claim, which comes later.
       const seen = await page.evaluate(async () => {
@@ -1089,6 +1090,7 @@ test.describe("the buttons beside the task's title", () => {
       await page.keyboard.press("Enter");
       const menu = page.getByRole("menu");
       await expect(menu).toBeVisible();
+      await animationsEnded(page);
 
       const [menuBox, moreBox, headerBox] = await Promise.all([
         menu.boundingBox(),
