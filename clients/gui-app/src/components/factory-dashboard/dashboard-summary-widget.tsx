@@ -36,10 +36,12 @@ import {
 } from "@/lib/factory-dashboard/factory-dashboard-chart";
 import {
   factoryWidgetTitle,
+  freshnessNote,
   perWeekTitle,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
+import { cn } from "@/lib/utils";
 
 type SummaryWidget = DashboardWidgetOf<"summary">;
 
@@ -67,6 +69,7 @@ function OpenTabLink(props: {
       type="button"
       variant="muted"
       size="xs"
+      className="-mr-2"
       data-testid={`dashboard-open-${props.tabId}`}
       data-usage-export-exclude=""
       onClick={open}
@@ -101,11 +104,10 @@ function HeroFigure(props: {
 
 function SummaryLoading(): ReactNode {
   return (
-    <div role="status" aria-label="Loading" className="flex flex-col gap-2">
+    <div role="status" aria-label="Loading" className="flex flex-col gap-1.5">
       <Skeleton className="h-9 w-1/2" />
-      <Skeleton className="h-4 w-1/3" />
+      <Skeleton className="my-1 h-4 w-1/3" />
       <Skeleton className={dashboardChartHeight("half")} />
-      <Skeleton className="h-4 w-2/3" />
     </div>
   );
 }
@@ -125,9 +127,10 @@ function WorkSummaryCard(props: { readonly widget: SummaryWidget }): ReactNode {
       controls={
         delivered === null || nothingYet ? null : <OpenTabLink tabId="work" />
       }
-      notes={
-        scope.range.workCapped && delivered !== null ? ["Last 366 days"] : []
-      }
+      notes={[
+        scope.range.workCapped && delivered !== null ? "Last 366 days" : null,
+        freshnessNote(work.freshness),
+      ].filter((note) => note !== null)}
     >
       <WorkSummaryState work={work} nothingYet={nothingYet} />
     </FactoryWidgetCard>
@@ -140,7 +143,9 @@ function WorkSummaryState(props: {
 }): ReactNode {
   const { work, nothingYet } = props;
   const { range, labelFilter } = useDashboardTabScope();
-  if (work.failed) return <FactoryWidgetFailed onRetry={work.retry} />;
+  if (work.failed) {
+    return <FactoryWidgetFailed height="h-48" onRetry={work.retry} />;
+  }
   if (work.deliveries === null) return <SummaryLoading />;
   if (nothingYet) {
     return labelFilter.length > 0 ? (
@@ -278,6 +283,7 @@ function UsageSummaryCard(props: {
     if (usage.error !== null)
       return (
         <FactoryWidgetFailed
+          height="h-48"
           onRetry={() => retryDashboardRead(scope.hostId, usage.refetch)}
         />
       );
@@ -332,7 +338,7 @@ function UsageSummaryFigures(props: {
   return (
     <>
       <HeroFigure value={usageCostFigure(usage)} before={before} />
-      <p className={CAPTION}>
+      <p className={cn(CAPTION, "flex min-h-6 items-center")}>
         * Estimated model cost, if billed at full API rate
       </p>
       {usageCostGaps(usage).map((note) => (

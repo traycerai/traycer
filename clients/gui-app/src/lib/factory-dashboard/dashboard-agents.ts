@@ -152,25 +152,48 @@ export interface AgentCell {
   readonly text: string;
   /** Nothing to report: a zero, or a figure there is none of. */
   readonly quiet: boolean;
+  /** `text` in words, where it reads as nothing. */
+  readonly spoken: string | null;
 }
 
 function isCost(column: FactoryAgentsWidgetColumn): boolean {
   return column === "cost" || column === "costPerDelivery";
 }
 
+/**
+ * An agent's cost can be missing because it did not run in the period or
+ * because the viewer may not read it, and the answer does not say which.
+ */
+const MISSING_FIGURES: Readonly<
+  Record<Exclude<FactoryAgentsWidgetColumn, "costByDay">, string>
+> = {
+  delivered: "Not known",
+  revised: "Not known",
+  openDefects: "Not known",
+  turns: "Not known",
+  tokens: "Not known",
+  cost: "No cost to show for this period",
+  costPerDelivery: "No cost per delivery to show for this period",
+};
+
 export function agentCell(
   figures: AgentFigures,
   column: Exclude<FactoryAgentsWidgetColumn, "costByDay">,
 ): AgentCell {
   const value = columnValue(figures, column);
-  if (value === null) return { text: NO_FIGURE, quiet: true };
-  if (isCost(column)) return { text: `${formatUsd(value)}*`, quiet: false };
+  if (value === null) {
+    return { text: NO_FIGURE, quiet: true, spoken: MISSING_FIGURES[column] };
+  }
+  if (isCost(column)) {
+    return { text: `${formatUsd(value)}*`, quiet: false, spoken: null };
+  }
   return {
     text:
       column === "tokens"
         ? formatMetricValue(value, "tokens")
         : formatCount(value),
     quiet: value === 0,
+    spoken: null,
   };
 }
 

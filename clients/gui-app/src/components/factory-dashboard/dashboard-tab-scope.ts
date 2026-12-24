@@ -24,6 +24,8 @@ export interface DashboardTabScope {
   readonly open: boolean;
   readonly range: DashboardPeriodRange;
   readonly labelFilter: readonly FactoryWorkLabel[];
+  /** Shows the filter from the work list; `null` where the list has no link. */
+  readonly onFilterByLabel: (() => void) | null;
   /** `null` once the filter holds as many labels as the host takes. */
   readonly onAddLabel: ((label: FactoryWorkLabel) => void) | null;
   /** The answers for the tab's `work` widgets, asked for together. */

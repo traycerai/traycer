@@ -21,6 +21,7 @@ import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { formatMetricValue } from "@/lib/usage-analytics/format-metric-value";
 import {
   buildUsageSeriesScaleForBuckets,
+  seriesKeysByTotalCost,
   totalTokensForBucket,
   type UsageBucket,
   type UsageChartColumn,
@@ -93,6 +94,12 @@ export function formatUsageMetric(
 
 const TOTAL_SERIES_KEY = "total";
 
+/** What is folded together comes last, however much it adds up to. */
+function rankOf(rank: readonly string[], seriesKey: string): number {
+  const at = rank.indexOf(seriesKey);
+  return at === -1 ? rank.length : at;
+}
+
 function usageScale(
   buckets: readonly UsageBucket[],
   metric: UsageWidgetMetric,
@@ -105,7 +112,13 @@ function usageScale(
       labelFor: () => USAGE_METRIC_TITLES[metric],
     };
   }
-  const scale = buildUsageSeriesScaleForBuckets(buckets, groupBy);
+  const named = buildUsageSeriesScaleForBuckets(buckets, groupBy);
+  // The largest stacks lowest and is named first; each keeps its colour.
+  const rank = seriesKeysByTotalCost(buckets, groupBy);
+  const scale: UsageSeriesScale = {
+    ...named,
+    order: [...named.order].sort((a, b) => rankOf(rank, a) - rankOf(rank, b)),
+  };
   if (groupBy === "model") return scale;
   return {
     ...scale,

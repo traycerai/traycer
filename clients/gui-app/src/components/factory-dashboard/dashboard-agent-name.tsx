@@ -7,27 +7,29 @@ import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { HostRpcRegistry } from "@/lib/host";
 
+interface AgentNameProps {
+  readonly agentId: string;
+  readonly fallback: string;
+  /** `inline-xs` inside a caption, whose text is smaller. */
+  readonly size: "inline" | "inline-xs";
+}
+
 /**
  * An agent of this task by the name its viewer may read, opening its chat.
  * Without one it keeps `fallback`: a bot or thread by kind, never an id.
  */
-export function DashboardAgentName(props: {
-  readonly agentId: string;
-  readonly fallback: string;
-}): ReactNode {
+export function DashboardAgentName(props: AgentNameProps): ReactNode {
   const { client } = useDashboardTabScope();
   return client === null ? (
-    <OpenChatButton agentId={props.agentId} name={props.fallback} />
+    <OpenChatButton {...props} name={props.fallback} />
   ) : (
     <ReadAgentName {...props} client={client} />
   );
 }
 
-function ReadAgentName(props: {
-  readonly agentId: string;
-  readonly fallback: string;
-  readonly client: HostClient<HostRpcRegistry>;
-}): ReactNode {
+function ReadAgentName(
+  props: AgentNameProps & { readonly client: HostClient<HostRpcRegistry> },
+): ReactNode {
   const { epicId } = useDashboardTabScope();
   const { data } = useEpicChatTitleQuery({
     client: props.client,
@@ -37,7 +39,7 @@ function ReadAgentName(props: {
   const title = data?.chat?.title ?? "";
   return (
     <OpenChatButton
-      agentId={props.agentId}
+      {...props}
       name={title.length === 0 ? props.fallback : title}
     />
   );
@@ -47,6 +49,7 @@ function ReadAgentName(props: {
 function OpenChatButton(props: {
   readonly agentId: string;
   readonly name: string;
+  readonly size: AgentNameProps["size"];
 }): ReactNode {
   const openChat = useOpenDashboardChat();
   const held = useMaybeEpicStore(
@@ -58,7 +61,7 @@ function OpenChatButton(props: {
     <Button
       type="button"
       variant="name-link"
-      size="inline"
+      size={props.size}
       className="max-w-full min-w-0"
       data-testid={`dashboard-agent-${props.agentId}`}
       onClick={() => openChat(props.agentId)}

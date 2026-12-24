@@ -16,6 +16,7 @@ import {
   LIST_CELL,
   LIST_HEAD,
   LIST_HEAD_CELL,
+  LIST_HEIGHT,
   LIST_ONLY_NARROW,
   LIST_ONLY_WIDE,
   LIST_ROW,
@@ -38,6 +39,7 @@ import {
 } from "@/hooks/factory-dashboard/use-work-items-list-query";
 import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { STAT_HEIGHT } from "@/lib/factory-dashboard/dashboard-bar-chart";
 import { retryDashboardRead } from "@/lib/factory-dashboard/dashboard-retry";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
@@ -98,10 +100,6 @@ export function FactoryItemsWidget(props: {
   const nothingYet =
     data?.items.length === 0 && range.coversTask && labels === null;
   if (nothingYet && table) return null;
-  const showsMore =
-    table &&
-    limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX &&
-    typeof data?.nextCursor === "string";
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
@@ -109,10 +107,12 @@ export function FactoryItemsWidget(props: {
       span={widget.layout.span}
       frame={table ? "list" : "card"}
       controls={
-        showsMore ? (
-          <ShowAllItems
-            total={itemsCount(data, config.state)}
-            onShow={() => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}
+        table ? (
+          <ItemsControls
+            data={data}
+            state={config.state}
+            limit={limit}
+            onShowAll={() => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}
           />
         ) : null
       }
@@ -131,22 +131,46 @@ export function FactoryItemsWidget(props: {
   );
 }
 
-function ShowAllItems(props: {
-  readonly total: number | null;
-  readonly onShow: () => void;
+function ItemsControls(props: {
+  readonly data: HostWorkItemsListResponseV20 | undefined;
+  readonly state: FactoryWorkItemState | null;
+  readonly limit: number;
+  readonly onShowAll: () => void;
 }): ReactNode {
-  const { total } = props;
+  const { data, limit, onShowAll } = props;
+  const { onFilterByLabel } = useDashboardTabScope();
+  const showsMore =
+    limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX &&
+    typeof data?.nextCursor === "string";
+  const total = itemsCount(data, props.state);
   return (
-    <Button
-      type="button"
-      variant="underlined"
-      size="inline-xs"
-      data-testid="factory-recent-work-more"
+    <div
+      className="flex shrink-0 items-center gap-2 pt-1"
       data-usage-export-exclude=""
-      onClick={props.onShow}
     >
-      {total === null ? "Show all" : `Show all ${formatCount(total)}`}
-    </Button>
+      {onFilterByLabel === null ? null : (
+        <Button
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          data-testid="factory-recent-work-filter"
+          onClick={onFilterByLabel}
+        >
+          Filter by label
+        </Button>
+      )}
+      {showsMore ? (
+        <Button
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          data-testid="factory-recent-work-more"
+          onClick={onShowAll}
+        >
+          {total === null ? "Show all" : `Show all ${formatCount(total)}`}
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -206,13 +230,18 @@ function ItemsState(props: {
   const { data } = query;
   const stat = widget.visualization === "stat";
   if (query.error !== null) {
-    return <FactoryWidgetFailed onRetry={props.onRetry} />;
+    return (
+      <FactoryWidgetFailed
+        height={stat ? STAT_HEIGHT : LIST_HEIGHT}
+        onRetry={props.onRetry}
+      />
+    );
   }
   if (data === undefined) {
     return stat ? (
-      <Skeleton className="h-13 w-full" />
+      <Skeleton className={STAT_HEIGHT} />
     ) : (
-      <DashboardListLoading rows={3} />
+      <DashboardListLoading lines="two" />
     );
   }
   if (stat) {
@@ -352,7 +381,12 @@ function ItemCaption(props: { readonly item: WorkItemSummary }): ReactNode {
   const { item } = props;
   const { onAddLabel } = useDashboardTabScope();
   return (
-    <span className={cn(CAPTION, "hidden flex-wrap gap-x-1 @min-[36rem]:flex")}>
+    <span
+      className={cn(
+        CAPTION,
+        "hidden flex-wrap items-baseline gap-x-1 @min-[36rem]:flex",
+      )}
+    >
       <span>{workItemSubtitle(item)}</span>
       {item.labels.map((label) => (
         <span key={workLabelTitle(label)} className="flex gap-x-1">
@@ -395,7 +429,7 @@ function NarrowItemCaption(props: {
       {columns.includes("agent") ? (
         <>
           {" by "}
-          <ItemAgent item={item} />
+          <ItemAgent item={item} size="inline-xs" />
         </>
       ) : null}
       {columns.includes("revisions") && revisions > 0
@@ -405,13 +439,22 @@ function NarrowItemCaption(props: {
   );
 }
 
-function ItemAgent(props: { readonly item: WorkItemSummary }): ReactNode {
+function ItemAgent(props: {
+  readonly item: WorkItemSummary;
+  readonly size: "inline" | "inline-xs";
+}): ReactNode {
   const { item } = props;
   const { epicId } = useDashboardTabScope();
   const { agentId, epicId: producerEpicId } = item.producer;
   const fallback = producerFallback(item, epicId);
   if (agentId === null || producerEpicId !== epicId) return fallback;
-  return <DashboardAgentName agentId={agentId} fallback={fallback} />;
+  return (
+    <DashboardAgentName
+      agentId={agentId}
+      fallback={fallback}
+      size={props.size}
+    />
+  );
 }
 
 function DeliveredDay(props: { readonly item: WorkItemSummary }): ReactNode {
@@ -433,7 +476,7 @@ function ItemCell(props: {
   const { column, item } = props;
   switch (column) {
     case "agent":
-      return <ItemAgent item={item} />;
+      return <ItemAgent item={item} size="inline" />;
     case "revisions":
       return <Count value={item.iterationCount} />;
     case "openDefects": {

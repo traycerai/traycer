@@ -116,9 +116,10 @@ const ICON_TRIGGER_CLASS = `relative inline-flex h-9 min-w-6 flex-[0_1_2.25rem] 
 /**
  * A tab in a `row` list: its underline lies on the rule of the row around it.
  * Chosen is read off `aria-selected`, not `data-state`, which a tooltip around
- * the trigger overwrites with its own.
+ * the trigger overwrites with its own. The underline is `::before`: on a phone
+ * `::after` is the tab's touch area.
  */
-const ROW_TRIGGER_CLASS = `relative inline-flex h-full max-w-48 min-w-0 shrink-0 items-center rounded-sm text-ui-sm font-medium whitespace-nowrap text-muted-foreground ${CONTROL_TRANSITION} after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-foreground after:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-selected:font-semibold aria-selected:text-foreground aria-selected:after:opacity-100`;
+const ROW_TRIGGER_CLASS = `relative inline-flex h-full max-w-48 min-w-0 shrink-0 items-center rounded-sm text-ui-sm font-medium whitespace-nowrap text-muted-foreground ${CONTROL_TRANSITION} before:absolute before:inset-x-0 before:-bottom-px before:h-0.5 before:bg-foreground before:opacity-0 hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-selected:font-semibold aria-selected:text-foreground aria-selected:before:opacity-100`;
 
 function TabsTrigger({
   className,
