@@ -10,6 +10,7 @@ import type {
 } from "./sandbox-setup-account";
 import {
   sandboxSetupFailingLabel,
+  sandboxSetupNotRunLabel,
   sandboxSetupRepositoryWords,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupChecksRow } from "./sandbox-setup-checks-row";
@@ -41,6 +42,12 @@ export function SandboxSetupFailingBadge(props: { readonly count: number }) {
   );
 }
 
+export function SandboxSetupNotRunBadge(props: { readonly count: number }) {
+  return (
+    <Badge variant="warning">{sandboxSetupNotRunLabel(props.count)}</Badge>
+  );
+}
+
 export function SandboxSetupWorking() {
   return (
     <AgentSpinningDots
@@ -67,7 +74,7 @@ export function SandboxSetupVersionCard(props: {
 }) {
   const { version } = props;
   const environment = useSandboxSetupEnvironment(props.environmentId);
-  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories)}`;
+  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version?.content.repositories ?? [])}`;
   const about = [
     environment.name,
     props.note ?? version?.content.card.summary ?? null,
@@ -95,7 +102,10 @@ export function SandboxSetupVersionCard(props: {
         // The chevron says a row opens, so it shows at rest: a finger has no
         // hover to bring it up.
         <div className="-mx-1 flex min-w-0 flex-col [&_[data-row-caret]]:translate-x-0 [&_[data-row-caret]]:opacity-100">
-          <SandboxSetupInstallsRow content={version.content} />
+          <SandboxSetupInstallsRow
+            environmentId={props.environmentId}
+            version={version}
+          />
           <SandboxSetupChecksRow content={version.content} />
           <SandboxSetupScriptRow version={version} />
         </div>

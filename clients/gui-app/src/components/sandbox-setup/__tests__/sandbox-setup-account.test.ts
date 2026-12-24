@@ -209,6 +209,54 @@ describe("readSandboxSetupVersion reads fields it does not know", () => {
     ]);
   });
 
+  it("keeps what a proposal says of its tools, packages and checks", async () => {
+    const installed = [
+      {
+        tool: "node",
+        version: "24.20.0",
+        repositories: ["org/first"],
+        unpinned: false,
+        versionFrom: ".nvmrc",
+        onSandbox: null,
+      },
+      // Its host could not tell what the sandbox had.
+      { tool: "jq", version: "1.7.1", unpinned: true, versionFrom: null },
+    ];
+    const checks = [
+      {
+        name: "unit",
+        outcome: "passed",
+        detail: null,
+        ranBy: "a later runner",
+        command: "bun test",
+        output: "12 passed",
+        earlierFailure: "A port was taken; freed it.",
+      },
+    ];
+    const answer = await read({
+      setup: { enabled: true, turnOnCount: 2 },
+      version: {
+        ...view,
+        content: {
+          ...view.content,
+          card: {
+            ...view.content.card,
+            installed,
+            systemPackages: ["jq"],
+            checks,
+          },
+        },
+      },
+    });
+
+    const version = answer?.version;
+    if (version === undefined || !("content" in version))
+      throw new Error("expected a version view");
+    expect(version.content.card.installed).toStrictEqual(installed);
+    expect(version.content.card.systemPackages).toStrictEqual(["jq"]);
+    expect(version.content.card.checks).toStrictEqual(checks);
+  });
+
   it("refuses a view whose content does not parse rather than reading it as a status", async () => {
     await expect(
       read({

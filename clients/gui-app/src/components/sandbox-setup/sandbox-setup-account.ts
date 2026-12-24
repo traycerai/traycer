@@ -76,13 +76,36 @@ const versionViewSchema = z.object({
     ),
     card: z.object({
       summary: z.string(),
-      installed: z.array(z.object({ tool: z.string(), version: z.string() })),
+      // A proposal written before the optional fields below carries none.
+      installed: z.array(
+        z.object({
+          tool: z.string(),
+          version: z.string(),
+          /** As `owner/repo`: whose checkouts resolve this tool. */
+          repositories: z.array(z.string()).optional(),
+          unpinned: z.boolean().optional(),
+          versionFrom: z.string().nullable().optional(),
+          /**
+           * The version the proposing sandbox had: `null` for none, absent
+           * where its host could not tell.
+           */
+          onSandbox: z.string().nullable().optional(),
+        }),
+      ),
+      /** Absent where the host could not read the sandbox's packages. */
+      systemPackages: z.array(z.string()).optional(),
       checks: z.array(
         z.object({
           name: z.string(),
           // Shown as written, so a value a later service adds reads as itself.
           outcome: z.string(),
           detail: z.string().nullable(),
+          /** `agent`, `host`, or a value a later service adds. */
+          ranBy: z.string().optional(),
+          command: z.string().nullable().optional(),
+          output: z.string().nullable().optional(),
+          /** What failed, and what fixed it, for a check that passes now. */
+          earlierFailure: z.string().nullable().optional(),
         }),
       ),
       toCommit: z.array(z.string()),

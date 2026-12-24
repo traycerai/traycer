@@ -5256,11 +5256,7 @@ describe("sandbox setup Settings through failed checks", () => {
 describe("the compact proposal card's decision", () => {
   function readyProposal(
     current: boolean,
-    checks: ReadonlyArray<{
-      readonly name: string;
-      readonly outcome: string;
-      readonly detail: string | null;
-    }>,
+    checks: ReadonlyArray<Readonly<Record<string, string | null>>>,
   ) {
     const proposal = contentProposal("ready");
     const { content } = proposal.version;
@@ -5315,6 +5311,130 @@ describe("the compact proposal card's decision", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
     await act(() => approved);
+  });
+
+  it("says a check was not run, and keeps Save the main button", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, [
+        { name: "e2e", outcome: "skipped", detail: null, ranBy: "agent" },
+      ]),
+    });
+    renderStampedProposal(queryClient());
+
+    const save = await screen.findByRole("button", { name: "Save" });
+
+    expect(screen.getByText("1 check not run")).toBeTruthy();
+    expect(save.getAttribute("data-variant")).toBe("default");
+  });
+
+  /**
+   * A ready proposal of node, which the saved setup has, and jq, which it does
+   * not. The read of that setup's version answers when `baseReply` does.
+   */
+  function renderAgainstSaved(
+    client: QueryClient,
+    baseReply: Promise<{ readonly status: number; readonly text: string }>,
+  ) {
+    const baseVersionId = "33333333-3333-4333-8333-333333333333";
+    const proposal = contentProposal("ready");
+    const { content } = proposal.version;
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: {
+          ...proposal.version,
+          baseVersionId,
+          content: {
+            ...content,
+            card: {
+              ...content.card,
+              installed: [
+                { tool: "node", version: "22", unpinned: false },
+                { tool: "jq", version: "1.7.1", unpinned: false },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const cloud = makeCloud();
+    state.auth = makeAuth({
+      ...cloud,
+      transport: (request) =>
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "versionId" in request.body &&
+        request.body.versionId === baseVersionId
+          ? baseReply
+          : cloud.transport(request),
+    });
+    renderStampedProposal(client);
+    const saved = approvedVersionRead();
+    return {
+      status: 200,
+      text: JSON.stringify({
+        ...saved,
+        version: { ...saved.version, versionId: baseVersionId },
+      }),
+    };
+  }
+
+  it("draws the card before the saved setup is read, and marks new tools once it is", async () => {
+    let answer: (reply: { status: number; text: string }) => void = () => {};
+    const reply = renderAgainstSaved(
+      queryClient(),
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const installs = await screen.findByRole("button", { name: /^Installs/ });
+    expect(installs.textContent).toBe("Installs2 tools");
+    fireEvent.click(installs);
+
+    answer(reply);
+
+    expect(await screen.findByText("+ new")).toBeTruthy();
+    expect(installs.textContent).toBe("Installs2 tools: 1 new");
+  });
+
+  it("leaves the marks and any error out when the saved setup cannot be read", async () => {
+    const client = queryClient();
+    renderAgainstSaved(client, Promise.resolve({ status: 500, text: "{}" }));
+    const installs = await screen.findByRole("button", { name: /^Installs/ });
+
+    await act(() =>
+      cacheReaches(client, () =>
+        client
+          .getQueryCache()
+          .getAll()
+          .some((query) => query.state.status === "error"),
+      ),
+    );
+
+    expect(installs.textContent).toBe("Installs2 tools");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("never reads the saved setup for a card that records no changes", async () => {
+    const baseVersionId = "33333333-3333-4333-8333-333333333333";
+    const proposal = contentProposal("ready");
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...proposal,
+        version: { ...proposal.version, baseVersionId },
+      },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Installs/ }));
+    expect(screen.getByRole("table")).toBeTruthy();
+    await act(() => cacheReaches(client, () => client.isFetching() === 0));
+
+    expect(JSON.stringify(state.accountCalls)).not.toContain(baseVersionId);
   });
 
   it("says a stale proposal's setup changed, offers no Save, and opens what was saved", async () => {
