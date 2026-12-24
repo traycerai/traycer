@@ -153,7 +153,7 @@ describe("a removed skill opened from a chat's skill card", () => {
     ).toBeTruthy();
   });
 
-  it("lists every version in History with the removal chosen, never Current, and Restore this version on none", async () => {
+  it("lists every version in History with the removal chosen and its text under it, never Current, and Restore this version on none", async () => {
     const user = userEvent.setup();
     const dialog = await openRemovedNotes(shellWithNotesRemoved("v1"));
     const restoreThisVersion = (): HTMLElement | null =>
@@ -168,6 +168,10 @@ describe("a removed skill opened from a chat's skill card", () => {
         "Removed. Agents stopped using it, and it went under Deleted.",
       ),
     ).toBeTruthy();
+    expect(
+      await within(dialog).findByText("what the removal kept"),
+    ).toBeTruthy();
+    expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
     expect(within(dialog).getAllByRole("listitem")).toHaveLength(2);
     expect(within(dialog).queryByText("Current")).toBeNull();
     expect(restoreThisVersion()).toBeNull();
