@@ -7,12 +7,12 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 
 /**
  * The Skills entry's number in the settings sidebar: changes waiting for this
- * person to decide in the active environment only (and none on a Local pick).
+ * person to decide in the environment the page shows, which is Personal on a
+ * Local pick.
  */
 export function SkillsSidebarCount(): ReactNode {
   const sidebarPick = useEnvironmentPick();
-  const needsPersonal =
-    sidebarPick.kind === "personal" || sidebarPick.kind === "unresolved";
+  const needsPersonal = sidebarPick.kind !== "team";
   const personal = usePersonalEnvironment(needsPersonal);
   const waitingCounts = useSkillsWaitingCounts();
 
