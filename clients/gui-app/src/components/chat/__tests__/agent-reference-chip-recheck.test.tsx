@@ -52,6 +52,10 @@ import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import { mountCopySurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const BELOW_EXPECTATION = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
@@ -773,6 +777,37 @@ function ownerAway(listed: ListedForAway): OpenEpicStoreHandle {
   return handle;
 }
 
+/** Chat A's tab in the open task, reading a copy its older list does not state. */
+function openCopyTabOfChatA(): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+  store.openTileInTab(
+    "tab-open",
+    makeOpenableNodeRef({
+      id: CHAT_A_ID,
+      instanceId: "inst-copy",
+      type: "chat",
+      name: "Fix the build",
+      hostId: HOST_ID,
+    }),
+  );
+  mountCopySurface({
+    epicId: OPEN_TASK_ID,
+    chatId: CHAT_A_ID,
+    hostId: HOST_ID,
+    instanceId: "inst-copy",
+    ownerTag: undefined,
+    ref: makePublishedChatTileRef({
+      taskId: OPEN_TASK_ID,
+      chatId: CHAT_A_ID,
+      ownerUserId: OWNER_KEY,
+      ownerHostId: HOST_ID,
+      hostId: HOST_ID,
+      name: "Fix the build",
+    }),
+  });
+}
+
 async function clickChipOfChatA(handle: OpenEpicStoreHandle): Promise<void> {
   answerWithPublicId();
   renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
@@ -799,6 +834,27 @@ describe("a chip for a chat whose computer is offline", () => {
       expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
         node: { id: CHAT_A_ID, hostId: HOST_ID },
       });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["timeout", "unauthorized"] as const)(
+    "goes to the open tab that reads the chat's copy when the lookup cannot answer: %s",
+    async (failure) => {
+      const handle = ownerAway(NO_COPY);
+      openCopyTabOfChatA();
+      answerWithPublicId();
+      renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+      const chip = await chipOfChatA();
+      reference.current = failure;
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-copy"]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
       expect(toastError).not.toHaveBeenCalled();
     },

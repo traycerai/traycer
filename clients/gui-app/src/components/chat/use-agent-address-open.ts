@@ -624,6 +624,13 @@ export function useAgentAddressOpen(args: {
           servingChatSubscribeVersion: null,
         });
       };
+      // An open tile of the drawn chat is focused without a peer or a lookup.
+      const decideWithoutPeer = (lookup: AddressLookup): AgentOpenVerdict => {
+        const drawn = lookup.kind === "answered" ? null : decideDrawnOnPool();
+        return drawn?.kind === "open-here" && drawn.focusOnly === true
+          ? drawn
+          : { kind: "not-checked" };
+      };
       // What a click does when no lookup answered and a computer serves the
       // chat: the committed rule for each.
       const actWithoutLookup = (lookup: WithoutLookup): void => {
@@ -671,7 +678,7 @@ export function useAgentAddressOpen(args: {
       ): Promise<void> => {
         const peer = servingNow();
         if (peer?.kind !== "served") {
-          act({ kind: "not-checked" });
+          act(decideWithoutPeer(lookup));
           return;
         }
         if (peer.hostId === POOL_HOST_ID) {
