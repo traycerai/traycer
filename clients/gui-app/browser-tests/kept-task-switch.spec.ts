@@ -308,31 +308,6 @@ test("keys pressed right behind a switch land in the arriving task's message box
   await expect(second.box).toHaveText("abc");
 });
 
-test("keys pressed right behind a switch to a task in which something still fades land in its message box", async () => {
-  await first.record
-    .locator("[data-row-key]")
-    .last()
-    .evaluate((row) => {
-      const fading = document.createElement("p");
-      fading.dataset.testid = "fading";
-      fading.textContent = "Fading";
-      fading.style.transition = "opacity 60s";
-      row.append(fading);
-    });
-  const fading = first.record.getByTestId("fading");
-  await show(second);
-  await fading.evaluate((line) => {
-    line.style.opacity = "0.5";
-  });
-  // Nothing in it can be reached while it is hidden.
-  await expect(first.record).toHaveAttribute("inert");
-  await switchAndTypeAtOnce(first, "abc");
-  await expect(first.box).toHaveText("abc");
-  await expectFocusIn(first);
-  expect(await fading.evaluate((line) => line.getAnimations().length)).toBe(1);
-  await fading.evaluate((line) => line.parentNode?.removeChild(line));
-});
-
 test("keys pressed while passing through a task land in the one the person ends on", async () => {
   await Promise.all([
     switchAndTypeAtOnce(second, ""),
@@ -553,6 +528,30 @@ test("a switch between two tasks made on the Start Page restyles next to nothing
   // enters or leaves it, also without a switch.
   await page.mouse.move(0, 0);
   await nextFrames(page, 20);
+  const [inSecond, inFirst] = await restyledInChats();
+  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS);
+  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS);
+});
+
+test("with the pointer on a bubble a switch restyles that bubble, and next to nothing else in the chats", async () => {
+  const { x, y, width, height } = await boxOf(first.scroller);
+  await page.mouse.move(x + width / 3, y + height / 2);
+  await nextFrames(page, 20);
+  const underPointer = async (task: Task): Promise<number> => {
+    await show(task);
+    const bubble = task.record.locator("[data-courier-bubble]:hover");
+    await expect(bubble).toHaveCount(1);
+    return bubble.locator("*").count();
+  };
+  const bubbleInSecond = await underPointer(second);
+  const bubbleInFirst = await underPointer(first);
+  const [inSecond, inFirst] = await restyledInChats();
+  expect(inSecond).toBeLessThan(bubbleInSecond + RESTYLED_IN_CHATS);
+  expect(inFirst).toBeLessThan(bubbleInFirst + RESTYLED_IN_CHATS);
+});
+
+/** What a switch to the second task and one back restyle inside the two chats. */
+async function restyledInChats(): Promise<readonly [number, number]> {
   const roundTrip = async (): Promise<readonly [number, number]> => {
     await show(second);
     await show(first);
@@ -563,7 +562,5 @@ test("a switch between two tasks made on the Start Page restyles next to nothing
   const empty = await page.addStyleTag({ content: NOTHING_IN_CHATS });
   const around = await roundTrip();
   await empty.evaluate((style) => style.parentNode?.removeChild(style));
-  const counts = JSON.stringify({ whole, around });
-  expect(whole[0] - around[0], counts).toBeLessThan(RESTYLED_IN_CHATS);
-  expect(whole[1] - around[1], counts).toBeLessThan(RESTYLED_IN_CHATS);
-});
+  return [whole[0] - around[0], whole[1] - around[1]];
+}

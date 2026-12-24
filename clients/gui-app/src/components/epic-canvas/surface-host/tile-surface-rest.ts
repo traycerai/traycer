@@ -1,5 +1,3 @@
-import { holdTileSurfaceFade } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-
 /**
  * Keeps a hidden record's layout up to date while the record rests.
  *
@@ -10,12 +8,12 @@ import { holdTileSurfaceFade } from "@/components/epic-canvas/surface-host/tile-
  * before the frame is painted. Its size observers hear the new sizes there, as
  * those of a chat on screen do, so it returns with its first frame right.
  *
- * An engine ends no fade in content it skips, and the record would return in
- * its old colours. A record with fades in it therefore stays laid out until
- * they are over, and is measured once more. Laid out, what is in it could take
- * the focus or a find hit, so it holds a fade for that time, which makes it
- * `inert`. An animation without an end (a spinner) does not count, and goes on
- * from where it is.
+ * An engine draws no fade on in content it skips, so the record would return
+ * with one frame in its old colours, and a change that comes during a fade
+ * would start from there. Each fade is therefore noted before the record
+ * rests, set on by the time gone since whenever it is laid out again, and the
+ * record is laid out once more at the end of the last. An animation without an
+ * end (a spinner) goes on from where it is.
  *
  * Only changes ask, so a record in which nothing changes is measured once,
  * after the switch that hid it is on screen.
@@ -34,12 +32,21 @@ const PAGE_CHANGES: MutationObserverInit = {
   attributeFilter: ["class", "style", "data-theme"],
 };
 
+/** An animation with an end, as it stood when the record last came to rest. */
+interface NotedFade {
+  readonly animation: Animation;
+  readonly time: number;
+  readonly endTime: number;
+  readonly notedAt: number;
+}
+
 interface RestingRecord {
   readonly element: HTMLElement;
   /** Those in the record, which its own observer and animations leave out. */
   readonly shadowRoots: Set<ShadowRoot>;
-  /** Set while it stays laid out for its fades. */
-  releaseFade: (() => void) | null;
+  fades: ReadonlyArray<NotedFade>;
+  /** Runs at the end of the last of `fades`. */
+  fadesOver: number | undefined;
 }
 
 const restingRecords = new Map<Element, RestingRecord>();
@@ -81,20 +88,11 @@ function measureInThisFrame(): void {
 
 function layOutAsked(): void {
   for (const record of asked) {
+    setFadesOn(record);
     record.element.style.contentVisibility = "visible";
     laidOut.add(record);
-    // Here and not once it rests: what is skipped is styled only when it is
-    // shown, and the switch would pay for it.
-    if (record.releaseFade !== null && fadesIn(record).length === 0) {
-      releaseFade(record);
-    }
   }
   asked.clear();
-}
-
-function releaseFade(record: RestingRecord): void {
-  record.releaseFade?.();
-  record.releaseFade = null;
 }
 
 /**
@@ -113,32 +111,53 @@ function returnFocus(focused: Element | null): void {
 
 function restAgain(): void {
   for (const record of laidOut) {
-    const fades = fadesIn(record);
-    if (fades.length === 0) {
-      record.element.style.removeProperty("content-visibility");
-    } else {
-      void staysLaidOutFor(record, fades);
-    }
+    // Before it rests: Chrome ends every fade that is looked up in content it
+    // skips.
+    noteFades(record);
+    record.element.style.removeProperty("content-visibility");
   }
   laidOut.clear();
 }
 
-async function staysLaidOutFor(
-  record: RestingRecord,
-  fades: ReadonlyArray<Animation>,
-): Promise<void> {
-  record.releaseFade ??= holdTileSurfaceFade(record.element);
-  await Promise.allSettled(fades.map(({ finished }) => finished));
-  if (restingRecords.get(record.element) === record) {
-    askForMeasuringFrame(record);
-  }
+function noteFades(record: RestingRecord): void {
+  record.fades = [record.element, ...record.shadowRoots]
+    .flatMap(runningToAnEnd)
+    .map((animation) => ({
+      animation,
+      time: Number(animation.currentTime),
+      endTime: Number(animation.effect?.getComputedTiming().endTime),
+      notedAt: pageTime(),
+    }));
+  window.clearTimeout(record.fadesOver);
+  if (record.fades.length === 0) return;
+  record.fadesOver = window.setTimeout(
+    () => askForMeasuringFrame(record),
+    Math.max(...record.fades.map(({ time, endTime }) => endTime - time)),
+  );
 }
 
-function fadesIn({
-  element,
-  shadowRoots,
-}: RestingRecord): ReadonlyArray<Animation> {
-  return [element, ...shadowRoots].flatMap(runningToAnEnd);
+/** Sets each noted fade to where it would be had the record been drawn. */
+function setFadesOn(record: RestingRecord): void {
+  for (const { animation, time, endTime, notedAt } of record.fades) {
+    // A fade that was dropped since has no time, and stays dropped.
+    if (animation.currentTime === null) continue;
+    const reached = time + pageTime() - notedAt;
+    if (reached >= endTime) {
+      animation.finish();
+      continue;
+    }
+    // Chrome counts a fade on that it does not draw, and draws nothing new for
+    // the time it counts already. So the fade is first set to another time, and
+    // asked for its timing, which makes the engine work that out.
+    animation.currentTime = reached - 1;
+    animation.effect?.getComputedTiming();
+    animation.currentTime = reached;
+  }
+  record.fades = [];
+}
+
+function pageTime(): number {
+  return Number(document.timeline.currentTime);
 }
 
 /** Typed as always present in `lib.dom.d.ts`, but jsdom has no animations. */
@@ -153,6 +172,7 @@ function runningToAnEnd(tree: MaybeAnimated): ReadonlyArray<Animation> {
   return animations.filter(
     (animation) =>
       animation.playState === "running" &&
+      animation.timeline === document.timeline &&
       Number.isFinite(animation.effect?.getComputedTiming().endTime),
   );
 }
@@ -165,12 +185,10 @@ function watchRestingRecord(record: RestingRecord): () => void {
   const { signal } = stopped;
   const contentChanges = new MutationObserver((mutations) => {
     // The record's own style holds its place, whose writer asks for itself
-    // (`measureRestingTileSurface`), and what this module writes. Its `inert`
-    // changes no size.
+    // (`measureRestingTileSurface`), and what this module writes.
     const inside = mutations.filter(
       ({ target, attributeName }) =>
-        target !== element ||
-        (attributeName !== "style" && attributeName !== "inert"),
+        target !== element || attributeName !== "style",
     );
     if (inside.length === 0) return;
     for (const { addedNodes } of inside) {
@@ -223,7 +241,8 @@ export function restTileSurface(element: HTMLElement): () => void {
   const record: RestingRecord = {
     element,
     shadowRoots: new Set(),
-    releaseFade: null,
+    fades: [],
+    fadesOver: undefined,
   };
   let stopWatching = (): void => undefined;
   let frame = requestAnimationFrame(() => {
@@ -240,7 +259,8 @@ export function restTileSurface(element: HTMLElement): () => void {
     restingRecords.delete(element);
     asked.delete(record);
     laidOut.delete(record);
-    releaseFade(record);
+    window.clearTimeout(record.fadesOver);
+    setFadesOn(record);
     element.style.removeProperty("content-visibility");
   };
 }

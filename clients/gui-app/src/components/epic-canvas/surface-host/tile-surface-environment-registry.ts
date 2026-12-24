@@ -388,7 +388,6 @@ function createTileSurfaceHolds(): TileSurfaceHolds {
 
 const paintHolds = createTileSurfaceHolds();
 const liveFrames = createTileSurfaceHolds();
-const fades = createTileSurfaceHolds();
 
 /**
  * Keeps a presented record from painting until the returned release runs
@@ -420,18 +419,11 @@ export function subscribeTileSurfacePaintHold(
  * every record counts for none.
  */
 export function holdTileSurfaceLiveFrame(frame: Element): () => void {
-  return holdForRecordOf(frame, liveFrames);
-}
-
-function holdForRecordOf(
-  element: Element,
-  holds: TileSurfaceHolds,
-): () => void {
-  const instanceId = element
+  const instanceId = frame
     .closest(HOSTED_TILE_RECORD_SELECTOR)
     ?.getAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE);
   if (instanceId === null || instanceId === undefined) return () => undefined;
-  return holds.hold(instanceId);
+  return liveFrames.hold(instanceId);
 }
 
 export function hasTileSurfaceLiveFrame(instanceId: string): boolean {
@@ -443,25 +435,6 @@ export function subscribeTileSurfaceLiveFrames(
   listener: () => void,
 ): () => void {
   return liveFrames.subscribe(instanceId, listener);
-}
-
-/**
- * Says that `record`, which rests, stays laid out for the fades in it until
- * the returned release runs (`tile-surface-rest.ts`).
- */
-export function holdTileSurfaceFade(record: Element): () => void {
-  return holdForRecordOf(record, fades);
-}
-
-export function hasTileSurfaceFade(instanceId: string): boolean {
-  return fades.isHeld(instanceId);
-}
-
-export function subscribeTileSurfaceFades(
-  instanceId: string,
-  listener: () => void,
-): () => void {
-  return fades.subscribe(instanceId, listener);
 }
 
 function reconcileAgainstMembership(): void {
@@ -478,7 +451,6 @@ export function resetTileSurfaceEnvironmentRegistryForTesting(): void {
   listenersByInstance.clear();
   paintHolds.clear();
   liveFrames.clear();
-  fades.clear();
   previousMembers = getTileSurfaceMembership();
 }
 

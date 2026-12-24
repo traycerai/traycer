@@ -34,9 +34,8 @@
  *
  * - It RESTS (`data-resting`): `content-visibility:hidden` takes its content
  *   out of drawing, focus, find and the accessibility tree, and an empty clip
- *   and `opacity:0` cover it whenever it is laid out: in a measuring frame,
- *   and, `inert` then, while a fade runs in it (`tile-surface-rest.ts`). A
- *   descendant inherits none of the three, so a
+ *   and `opacity:0` cover it in the frames it is laid out in
+ *   (`tile-surface-rest.ts`). A descendant inherits none of the three, so a
  *   switch restyles the record and nothing in it. For the same reason no
  *   class changes on a record that goes to rest or returns: a rule that names
  *   an ancestor's class would restyle the transcript under it.
@@ -89,12 +88,10 @@ import {
 import {
   getTileSurfaceEnvironment,
   hasLiveTileEnvironment,
-  hasTileSurfaceFade,
   hasTileSurfaceLiveFrame,
   isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
-  subscribeTileSurfaceFades,
   subscribeTileSurfaceLiveFrames,
   subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
@@ -325,7 +322,6 @@ function viewTabIdOf(environment: TileSurfaceEnvironment): string | null {
 interface RecordHiding {
   readonly resting: boolean;
   readonly unpainted: boolean;
-  readonly inert: boolean;
 }
 
 /** Which of the two ways, named at the top of this module, hides the record. */
@@ -335,14 +331,12 @@ function useRecordHiding(
   elementRef: RefObject<HTMLElement | null>,
 ): RecordHiding {
   const resting = useRecordRests(instanceId, hidden);
-  const fadesAtRest = useFadesAtRest(instanceId, resting);
   useLayoutEffect(() => {
     const element = elementRef.current;
     if (element === null || !resting) return undefined;
     return restTileSurface(element);
   }, [elementRef, resting]);
-  const unpainted = hidden && !resting;
-  return { resting, unpainted, inert: unpainted || fadesAtRest };
+  return { resting, unpainted: hidden && !resting };
 }
 
 function useRecordRests(instanceId: string, hidden: boolean): boolean {
@@ -357,16 +351,6 @@ function useRecordRests(instanceId: string, hidden: boolean): boolean {
     hidden && hasTileSurfaceLiveFrame(instanceId);
   const live = useSyncExternalStore(subscribe, holdsLiveFrame, holdsLiveFrame);
   return hidden && !live && !isMobileApp();
-}
-
-/** Whether a record that rests is laid out at the moment, for a fade in it. */
-function useFadesAtRest(instanceId: string, resting: boolean): boolean {
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeTileSurfaceFades(instanceId, listener),
-    [instanceId],
-  );
-  const fades = (): boolean => resting && hasTileSurfaceFade(instanceId);
-  return useSyncExternalStore(subscribe, fades, fades);
 }
 
 const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
@@ -497,7 +481,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       aria-hidden={!visible}
       data-resting={hiding.resting || undefined}
       inert={
-        hiding.inert ||
+        hiding.unpainted ||
         heldReadOnly(
           environment,
           restored === null && opening === null,

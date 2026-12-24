@@ -619,7 +619,7 @@ async function putLateContent(
   }, kind);
 }
 
-test("nothing in a hidden thread takes the focus, a click or a find hit while a fade runs in it", async ({
+test("nothing in a hidden thread takes the focus, a click or a find hit while it changes", async ({
   page,
 }) => {
   await open(page, false);
@@ -628,24 +628,22 @@ test("nothing in a hidden thread takes the focus, a click or a find hit while a 
     const row = document.querySelector('[data-thread="long"] [data-row-key]');
     if (row === null) throw new Error("the long thread has no row");
     const button = document.createElement("button");
-    button.dataset.testid = "fading-button";
-    button.textContent = "Fading";
-    // Over the thread's whole box, for as long as this test looks at it.
-    button.style.cssText =
-      "position:fixed;inset:0;z-index:50;transition:opacity 60s";
+    button.dataset.testid = "changing-button";
+    button.textContent = "Changing";
+    // Over the thread's whole box.
+    button.style.cssText = "position:fixed;inset:0;z-index:50";
     row.append(button);
   });
   await clickSwitch(page, "short");
   await nextFrames(page, STILL_FRAMES);
   const reached = await page.evaluate(async (count) => {
     const button = document.querySelector<HTMLElement>(
-      '[data-testid="fading-button"]',
+      '[data-testid="changing-button"]',
     );
     const shown = document.querySelector(
       '[data-testid="stable-tile-surface-record-tile-short"]',
     );
-    if (button === null || shown === null) throw new Error("no fade to watch");
-    button.style.opacity = "0.5";
+    if (button === null || shown === null) throw new Error("nothing to reach");
     const { left, top, width, height } = shown.getBoundingClientRect();
     const taken = new Set<string>();
     const reach = (from: string): void => {
@@ -653,21 +651,24 @@ test("nothing in a hidden thread takes the focus, a click or a find hit while a 
       if (document.activeElement === button) taken.add(`focus, ${from}`);
       const hit = document.elementFromPoint(left + width / 2, top + height / 2);
       if (hit === button) taken.add(`click, ${from}`);
-      if (window.find("Fading")) taken.add(`find, ${from}`);
+      if (window.find("Changing")) taken.add(`find, ${from}`);
     };
     const channel = new MessageChannel();
     channel.port1.onmessage = () => reach("between frames");
     for (let i = 0; i < count; i += 1) {
       await new Promise(requestAnimationFrame);
       reach("in a frame");
+      // Each frame changes it, so it is laid out in the next one.
+      button.style.paddingTop = `${String(i)}px`;
       channel.port2.postMessage(null);
     }
-    return {
-      taken: [...taken],
-      fading: button.getAnimations().length,
-    };
+    return [...taken];
   }, STILL_FRAMES);
-  expect(reached).toEqual({ taken: [], fading: 1 });
+  expect(reached).toEqual([]);
+  await expect(page.getByTestId("changing-button")).toHaveCSS(
+    "padding-top",
+    `${String(STILL_FRAMES - 1)}px`,
+  );
 });
 
 test("content arriving while hidden: a following thread shown again is at the new strict bottom", async ({

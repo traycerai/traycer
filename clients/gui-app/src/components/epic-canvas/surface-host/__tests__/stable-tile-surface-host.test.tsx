@@ -1,10 +1,4 @@
-import {
-  StrictMode,
-  use,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+import { StrictMode, use, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -36,7 +30,6 @@ import {
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import {
-  holdTileSurfaceFade,
   holdTileSurfaceLiveFrame,
   holdTileSurfacePaint,
   publishTileSurfaceEnvironment,
@@ -44,7 +37,6 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
-import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -662,33 +654,6 @@ describe("StableTileSurfaceHost presentation contract (design-review F1)", () =>
     publishChat(true, false);
     expect(record.hasAttribute("data-resting")).toBe(false);
     expect(record.className).toBe(shown);
-  });
-
-  it("is inert while it rests with a fade in it, and no more in the commit that shows it", () => {
-    const inertWhenShown: boolean[] = [];
-    function MessageBox(): ReactNode {
-      const box = useRef<HTMLTextAreaElement>(null);
-      const resting = use(RecordRestsContext);
-      // Where a message box takes the focus of the task that is shown.
-      useLayoutEffect(() => {
-        if (!resting)
-          inertWhenShown.push(box.current?.closest("[inert]") !== null);
-      }, [resting]);
-      return <textarea ref={box} />;
-    }
-    seedOneChat();
-    render(<StableTileSurfaceHost renderRecordBody={() => <MessageBox />} />);
-    publishChat(true, false);
-    const record = screen.getByTestId("stable-tile-surface-record-chat-1");
-    publishChat(false, false);
-    expect(record.hasAttribute("inert")).toBe(false);
-    act(() => {
-      onTestFinished(holdTileSurfaceFade(record));
-    });
-    expect(record.hasAttribute("inert")).toBe(true);
-
-    publishChat(true, false);
-    expect(inertWhenShown).toEqual([false, false]);
   });
 
   it("keeps a read-only record inert while it rests", () => {

@@ -134,53 +134,87 @@ it("measures it for a font that arrives", () => {
   expect([frame(), frame()]).toEqual([true, false]);
 });
 
-/** Says that an animation runs in `tree` until `end`, as an engine says it. */
-function animate(
-  tree: Element | ShadowRoot,
-  endTime: number,
-): { readonly end: () => Promise<unknown> } {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const running = new Set([
-    {
-      playState: "running",
-      finished: promise,
-      effect: { getComputedTiming: () => ({ endTime }) },
-    },
-  ]);
-  Object.defineProperty(tree, "getAnimations", { value: () => [...running] });
-  return {
-    end: () => {
-      running.clear();
-      resolve();
-      return Promise.allSettled([promise]);
+interface Fade {
+  currentTime: number | null;
+  playState: AnimationPlayState;
+  timeline: unknown;
+}
+
+/** An animation in `tree`, 100 ms in, as an engine that draws it no further says it. */
+function animate(tree: Element | ShadowRoot, endTime: number): Fade {
+  const timeline = {
+    get currentTime(): number {
+      return performance.now();
     },
   };
+  Object.defineProperty(document, "timeline", {
+    configurable: true,
+    value: timeline,
+  });
+  onTestFinished(() => {
+    Reflect.deleteProperty(document, "timeline");
+  });
+  const fade: Fade = { currentTime: 100, playState: "running", timeline };
+  const animation = Object.assign(fade, {
+    effect: { getComputedTiming: () => ({ endTime }) },
+    finish: () => {
+      fade.currentTime = endTime;
+      fade.playState = "finished";
+    },
+  });
+  Object.defineProperty(tree, "getAnimations", { value: () => [animation] });
+  return fade;
 }
 
 it.each(["the record", "a shadow root in it"])(
-  "keeps a record laid out until a fade in %s is over, and measures it once more",
-  async (place) => {
+  "sets a fade in %s on by the time the record rested, and measures it once more at the end",
+  (place) => {
     const comparison = record.appendChild(document.createElement("div"));
     const drawn = comparison.attachShadow({ mode: "open" });
     const fade = animate(place === "the record" ? record : drawn, 300);
-    expect(frame()).toBe(false);
-    vi.advanceTimersToNextFrame();
-    DeliverableResizeObserver.deliver();
-    DeliverableResizeObserver.deliver();
-    expect(record.style.contentVisibility).toBe("visible");
+    expect([frame(), frame()]).toEqual([false, true]);
+    const rested = performance.now();
+    vi.advanceTimersByTime(80);
+    measureRestingTileSurface(record);
+    expect(frame()).toBe(true);
+    expect(fade.currentTime).toBe(100 + performance.now() - rested);
 
-    await fade.end();
-    vi.advanceTimersToNextFrame();
-    DeliverableResizeObserver.deliver();
-    DeliverableResizeObserver.deliver();
-    expect(record.style.contentVisibility).toBe("");
-    expect(frame()).toBe(false);
+    vi.advanceTimersByTime(200);
+    expect([frame(), frame(), frame()]).toEqual([true, false, false]);
+    expect(fade).toMatchObject({ currentTime: 300, playState: "finished" });
   },
 );
 
-it("does not wait for an animation without an end", () => {
-  animate(record, Infinity);
+it("sets a fade on when the record is shown, and asks for no frame at its end", () => {
+  const fade = animate(record, 300);
+  expect([frame(), frame()]).toEqual([false, true]);
+  vi.advanceTimersByTime(80);
+  stop();
+  expect(fade).toMatchObject({ currentTime: 180, playState: "running" });
+  vi.advanceTimersByTime(200);
+  expect(frame()).toBe(false);
+  expect(fade.playState).toBe("running");
+});
+
+it("leaves a fade alone that was dropped while the record rested", () => {
+  const fade = animate(record, 300);
   settle();
+  fade.currentTime = null;
+  stop();
+  expect(fade).toMatchObject({ currentTime: null, playState: "running" });
+});
+
+it.each<{ which: string; endTime: number; change: Partial<Fade> }>([
+  { which: "without an end", endTime: Infinity, change: {} },
+  { which: "that is paused", endTime: 300, change: { playState: "paused" } },
+  { which: "on another timeline", endTime: 300, change: { timeline: null } },
+])("leaves an animation $which where it is", ({ endTime, change }) => {
+  const animation = Object.assign(animate(record, endTime), change);
+  settle();
+  vi.advanceTimersByTime(400);
+  expect(frame()).toBe(false);
+  stop();
+  expect(animation).toMatchObject({ currentTime: 100, ...change });
 });
 
 it("gives the focus back that a part of the record takes in the size step", () => {

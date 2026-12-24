@@ -48,10 +48,6 @@ interface PaintedFrame {
   readonly textSize: number;
   /** What the elements that fade show (`putFades`); null while there are none. */
   readonly fades: Fades | null;
-  /** The browser's own animation clock in this frame. */
-  readonly at: number;
-  /** The opacity of each line that fades evenly (`putEvenFades`). */
-  readonly evenFades: readonly number[];
 }
 
 interface Fades {
@@ -70,7 +66,8 @@ declare global {
       running: boolean;
     };
     /** One line in the transcript, and one in a shadow root there. */
-    __evenFades: HTMLElement[] | undefined;
+    __evenFades: HTMLElement[];
+    __evenFrames: Promise<readonly EvenFrame[]>;
   }
 }
 
@@ -208,10 +205,6 @@ async function framesOfReturn(
               ? 0
               : Number.parseFloat(getComputedStyle(text).fontSize),
           fades: readFades(),
-          at: Number(document.timeline.currentTime),
-          evenFades: (window.__evenFades ?? []).map((line) =>
-            Number(getComputedStyle(line).opacity),
-          ),
         });
       };
       const tick = (): void => {
@@ -264,6 +257,13 @@ function expectReadingHeld(
 interface EvenFade {
   readonly begun: number;
   readonly turned: number | null;
+}
+
+/** What one painted frame showed of the two lines (`putEvenFades`). */
+interface EvenFrame {
+  /** The browser's own animation clock in this frame. */
+  readonly at: number;
+  readonly opacities: readonly number[];
 }
 
 const EVEN_FADES: ReadonlyArray<{
@@ -476,11 +476,11 @@ for (const device of DEVICES) {
         await open(page, device, "");
         await putEvenFades(page, ms);
         const fade = await run(page);
-        const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
+        const frames = await evenFramesOfReturn(page);
         const wrong = frames.filter(
-          ({ at, evenFades }) =>
-            evenFades.length !== 2 ||
-            evenFades.some(
+          ({ at, opacities }) =>
+            opacities.length !== 2 ||
+            opacities.some(
               (opacity) =>
                 Math.abs(opacity - evenOpacity(fade, ms, at)) >
                 (at - fade.begun > ms + LATE_MS ? 0 : LATE_MS / ms),
@@ -526,10 +526,40 @@ async function putEvenFades(page: Page, ms: number): Promise<void> {
 async function fadeEvenlyTo(page: Page, opacity: number): Promise<number> {
   return page.evaluate(async (to) => {
     await new Promise(requestAnimationFrame);
-    for (const line of window.__evenFades ?? [])
-      line.style.opacity = String(to);
+    for (const line of window.__evenFades) line.style.opacity = String(to);
     return Number(document.timeline.currentTime);
   }, opacity);
+}
+
+/**
+ * Switches to the long thread and returns its first painted frames. Nothing in
+ * it is asked before it is shown: the question alone makes the browser style
+ * what it leaves alone while hidden, and a late first frame would go unseen.
+ */
+async function evenFramesOfReturn(page: Page): Promise<readonly EvenFrame[]> {
+  await page.evaluate((count) => {
+    window.__evenFrames = new Promise((resolve) => {
+      const frames: EvenFrame[] = [];
+      const channel = new MessageChannel();
+      const tick = (): void => channel.port2.postMessage(null);
+      channel.port1.onmessage = () => {
+        const probe = window.__switchProbe;
+        if (probe.shown() === "long" && probe.paint("long")?.held === false) {
+          frames.push({
+            at: Number(document.timeline.currentTime),
+            opacities: window.__evenFades.map((line) =>
+              Number(getComputedStyle(line).opacity),
+            ),
+          });
+        }
+        if (frames.length === count) resolve(frames);
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }, WATCHED_FRAMES);
+  await show(page, "long");
+  return page.evaluate(() => window.__evenFrames);
 }
 
 async function animationClockReaches(page: Page, time: number): Promise<void> {
