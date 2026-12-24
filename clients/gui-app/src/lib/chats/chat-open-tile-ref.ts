@@ -1,4 +1,5 @@
 import {
+  isPersonalSandboxOwner,
   isTeamSandboxOwner,
   teamSandboxOwnerIdentity,
 } from "./team-sandbox-owner-identity";
@@ -75,15 +76,19 @@ export function chatOpensPublishedCopy(
 export function makeChatOpenTileRef(
   input: ChatOpenTileInput,
 ): EpicArtifactRef | PublishedChatTileRef {
+  const { ownerPoolState = "legacy" } = input;
   const opensInPool =
-    input.ownerPoolState === "offline" || input.ownerPoolState === "connecting";
+    ownerPoolState === "offline" || ownerPoolState === "connecting";
+  // Just after a wake the host list can still call a sandbox unreachable.
+  const stateDecides =
+    ownerPoolState === "ready" ||
+    (ownerPoolState === "holding" && isPersonalSandboxOwner(input.ownerHostId));
   if (
     !opensInPool &&
     chatOpensPublishedCopy({
       ...input,
       isChat: true,
-      ownerIsUnreachable:
-        input.ownerPoolState !== "ready" && input.ownerIsUnreachable,
+      ownerIsUnreachable: !stateDecides && input.ownerIsUnreachable,
     }) &&
     input.ownerHostId !== null &&
     input.ownerUserId !== null
@@ -106,8 +111,7 @@ export function makeChatOpenTileRef(
     hostId: input.ownerHostId ?? input.sessionHostId,
     ...(input.ownerHostId !== null &&
     input.ownerUserId !== null &&
-    ((input.ownerPoolState !== undefined &&
-      input.ownerPoolState !== "legacy") ||
+    (ownerPoolState !== "legacy" ||
       (input.ownerUserId.startsWith("env_") &&
         isTeamSandboxOwner(input.ownerHostId)))
       ? { ownerUserId: input.ownerUserId }
