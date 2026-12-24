@@ -1,5 +1,4 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
-import { ThreadMovePending } from "./inline-thread-move";
 import { useThreadDrop } from "./use-thread-drop";
 import { useMissingBotPicture } from "./use-missing-bot-picture";
 import {
@@ -219,6 +218,7 @@ import {
   BotOrderAnnouncer,
   BotOrderDropLine,
   BotOrderDropZone,
+  ThreadMovePending,
 } from "./task-bots-order-parts";
 
 /**
@@ -1668,6 +1668,8 @@ function TaskBotRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -1707,6 +1709,8 @@ function TaskBotRow(props: {
         <div
           ref={dragRef}
           onPointerDown={onPointerDown}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
           data-testid="task-panel-bot-row"
           data-chat-id={bot.chat.id}
           data-chat-powers={powers}
@@ -1844,6 +1848,7 @@ function BotRowControl(props: {
           : "contents"
       }
       onPointerDown={stopRowDrag}
+      onTouchStart={stopRowDrag}
     >
       {setAside ? (
         <ReportIssueAction
@@ -2017,6 +2022,8 @@ function TaskThreadRow(props: {
   const {
     setNodeRef: dragRef,
     onPointerDown,
+    onTouchStart,
+    onTouchMove,
     isDragging,
     cursorClass,
   } = useTaskPanelChatDrag({
@@ -2034,6 +2041,8 @@ function TaskThreadRow(props: {
       <div
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
@@ -2049,7 +2058,11 @@ function TaskThreadRow(props: {
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         {props.unread ? <UnreadWord /> : null}
-        <span className="contents" onPointerDown={stopRowDrag}>
+        <span
+          className="contents"
+          onPointerDown={stopRowDrag}
+          onTouchStart={stopRowDrag}
+        >
           <ReportIssueAction
             context={setAsideReportContext("thread")}
             presentation="icon"
@@ -2072,6 +2085,8 @@ function TaskThreadRow(props: {
       <button
         ref={dragRef}
         onPointerDown={onPointerDown}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
         type="button"
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}

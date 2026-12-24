@@ -90,6 +90,35 @@ export function connectRefusalLine(code: string): string {
   return connectRefusals.get(code) ?? CONNECT_FAILED;
 }
 
+const teamsConsentRefusals = new Map([
+  [
+    "delegated_grant",
+    "Microsoft no longer allows this connection. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "client_not_in_directory",
+    "Traycer’s app is missing from your Microsoft organization. Ask a Microsoft 365 admin to approve it again.",
+  ],
+  [
+    "graph_access",
+    "Microsoft Teams denied access to the team. Ask a Microsoft 365 admin to review Traycer’s access, then reconnect.",
+  ],
+  [
+    "team_tenant",
+    "The team belongs to a different Microsoft organization. Sign in with an admin account for that organization and try again.",
+  ],
+]);
+
+export function teamsRefusalLine(
+  refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
+): string {
+  const line =
+    refusal.code === "connector_consent_changed" && refusal.reason !== null
+      ? teamsConsentRefusals.get(refusal.reason)
+      : undefined;
+  return line ?? connectRefusalLine(refusal.code);
+}
+
 const accessDenials = new Set([
   "connector_authority_changed",
   "environment_action_forbidden",

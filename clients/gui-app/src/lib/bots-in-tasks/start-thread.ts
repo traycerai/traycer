@@ -57,7 +57,10 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
-import { olderComputerCreateRefusal } from "./older-computer";
+import {
+  hostNeedsUpdateToStart,
+  olderComputerCreateRefusal,
+} from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -253,7 +256,8 @@ const openingDrafts = new Set<string>();
 /**
  * The computer a new draft starts on: for a top-level bot, this task's
  * placement memory, else its sole existing bot host, else the task's session
- * host / effective computer; for a thread, its bot's computer.
+ * host / effective computer, passing over one that needs an update while
+ * another of them does not; for a thread, its bot's computer.
  * `null`, having said why, when the bot cannot take a thread.
  */
 function draftHostOf(
@@ -331,16 +335,16 @@ function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
     soleAnyHostId,
     handle.hostId,
     effectiveHostId,
-  ];
-  for (const candidate of candidates) {
-    if (
+  ].filter(
+    (candidate): candidate is string =>
       candidate !== null &&
       candidate !== POOL_HOST_ID &&
-      !isSurfacePinDeposed(candidate, fleet)
-    ) {
-      return candidate;
-    }
-  }
+      !isSurfacePinDeposed(candidate, fleet),
+  );
+  const chosen =
+    candidates.find((candidate) => !hostNeedsUpdateToStart(candidate)) ??
+    candidates.at(0);
+  if (chosen !== undefined) return chosen;
   if (handle.hostId !== POOL_HOST_ID) return handle.hostId;
   return effectiveHostId ?? handle.hostId;
 }

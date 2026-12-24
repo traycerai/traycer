@@ -31,10 +31,15 @@ import {
 
 const PERSONAL_TARGET = { kind: "personal" } as const;
 
-interface LiveConfigurationMembership extends HostsRunningConfiguration {
+export interface LiveConfigurationMembership extends HostsRunningConfiguration {
   /** Personal lists this computer, but its first status still gates membership. */
   readonly unreadListedHostId: string | null;
   readonly isMemberAtDispatch: (hostId: string) => boolean;
+  /**
+   * `hostId` is `unreadListedHostId`, the list still names it, and its status
+   * read stands failed: nothing has answered since this render.
+   */
+  readonly isUnreachableListedAtDispatch: (hostId: string) => boolean;
 }
 
 function firsthandHost(host: HostScopeOption): FirsthandHost {
@@ -210,10 +215,24 @@ export function useHostsRunningConfigurationRead(
       return false;
     return personalComputerStillIncluded(computers, hostId, queryClient);
   };
+  const isUnreachableListedAtDispatch = (hostId: string): boolean => {
+    if (hostId !== unreadListedHostId || listEntryHash === null) return false;
+    const latest = queryClient
+      .getQueryCache()
+      .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
+    const listed = unreadPersonalListedHostId({
+      personal: personalTarget,
+      data: latest === undefined ? undefined : environmentReadData(latest),
+      unreadHostIds,
+      localHostIds,
+    });
+    return listed === hostId && statusReadStandsFailed(queryClient, hostId);
+  };
   return {
     membership: {
       hosts: model.hosts,
       isMemberAtDispatch,
+      isUnreachableListedAtDispatch,
       unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
       state,
@@ -233,6 +252,27 @@ export function useHostsRunningConfigurationRead(
  */
 function awaitsOwnStatus(host: HostScopeOption, answered: boolean): boolean {
   return host.isLocalMachine && !answered && host.connectable;
+}
+
+/**
+ * `hostId`'s status has never answered and its read failed. Try again returns
+ * such an entry to pending, where the error it recorded still stands until
+ * that retry answers. A refetch that fails after an answer keeps the answer,
+ * which decides instead.
+ */
+export function statusReadStandsFailed(
+  client: QueryClient,
+  hostId: string,
+): boolean {
+  const state = client.getQueryState(
+    environmentStatusQueryOptions(null, hostId, false).queryKey,
+  );
+  return (
+    state !== undefined &&
+    state.data === undefined &&
+    (state.status === "error" ||
+      (state.status === "pending" && state.errorUpdateCount > 0))
+  );
 }
 
 /** Personal lists this computer while its first status still gates membership. */
@@ -308,6 +348,6 @@ function listRefusals(
  */
 export function useHostsRunningPersonal(
   enabled: boolean,
-): HostsRunningConfiguration {
+): LiveConfigurationMembership {
   return useHostsRunningConfiguration(PERSONAL_TARGET, enabled);
 }
