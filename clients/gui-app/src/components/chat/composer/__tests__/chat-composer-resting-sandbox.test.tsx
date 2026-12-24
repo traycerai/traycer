@@ -8,14 +8,13 @@
  *
  * The real `ChatComposer`, toolbar store and run gates; only the host and
  * cloud reads are answered, and the submit hook records what the composer
- * hands it. The last case is the same chat while its sandbox is awake and
- * serves it: the refusal offers the same remedies.
+ * hands it. One case is the same chat while its sandbox is awake and serves
+ * it: nothing there holds the send.
  */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
-  waitFor,
   fireEvent,
   render,
   screen,
@@ -51,11 +50,6 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 
-import { sandboxReplyProbe } from "@/hooks/sandboxes/__tests__/sandbox-list-reply";
-import {
-  createFakeSandboxBinding,
-  type FakeSandboxBinding,
-} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const answers = vi.hoisted(() => ({
@@ -64,7 +58,6 @@ const answers = vi.hoisted(() => ({
   catalogue: undefined as SandboxCatalogue | undefined,
   catalogueFetching: false,
   refetchCatalogue: vi.fn(),
-  binding: null as FakeSandboxBinding | null,
   /** Whether the tab host answers its model lists; a resting sandbox doesn't. */
   tabHostAnswersModels: true,
   /** The cloud catalog's Traycer models, `undefined` while unread. */
@@ -151,7 +144,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => answers.binding,
+  useHostBinding: () => null,
   useHostClient: () => null,
 }));
 vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
@@ -336,7 +329,10 @@ import {
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { ChatComposer } from "../chat-composer";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
@@ -397,7 +393,6 @@ beforeEach(() => {
   answers.catalogue = OFFERS_TRAYCER;
   answers.catalogueFetching = false;
   answers.refetchCatalogue.mockClear();
-  answers.binding = null;
   answers.tabHostAnswersModels = true;
   answers.cloudTraycerModels = CLOUD_TRAYCER_MODELS;
   answers.openedTiles = [];
@@ -408,7 +403,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useComposerDraftStore.getState().clearDraft(epic1Chat("chat-p3"));
   resetHostDirectoryRows();
 });
@@ -473,12 +468,6 @@ function mountComposerOn(
   onSubmitMessage: () => boolean,
   inertForHostChange: boolean,
 ) {
-  const probe =
-    answers.binding === null
-      ? null
-      : sandboxReplyProbe(answers.binding.auth.listSandboxes, [
-          sandboxSummaryFixture({ id: "sbx-awake", hostId: answers.tabHostId }),
-        ]);
   const composer = (
     <ChatComposer
       taskId="chat-p3"
@@ -518,11 +507,8 @@ function mountComposerOn(
     />
   );
   render(
-    <QueryClientProvider client={queryClient}>
-      {probe === null ? composer : probe.measure(composer)}
-    </QueryClientProvider>,
+    <QueryClientProvider client={queryClient}>{composer}</QueryClientProvider>,
   );
-  return probe;
 }
 
 const TRAYCER_OFF_LINE = "Traycer Inference is off on this sandbox.";
@@ -603,6 +589,25 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it("opens the resting sandbox's details and terminal from the refusal", () => {
+    queryClient.setQueryData(RESTING_PROVIDERS_KEY, {
+      providers: TRAYCER_OFF_PROVIDERS,
+    });
+    mountChatTileCloneFlow();
+    mountComposer(seed("traycer"));
+
+    clickNoticeButton("Details");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-p3",
+      created: null,
+      returnTo: null,
+    });
+    clickNoticeButton("Open terminal instead");
+    expect(answers.openedTiles[0]).toMatchObject({
+      node: { type: "terminal", hostId: "p3-host" },
+    });
+  });
+
   it("lets Traycer send when nothing is known of the sandbox's switch, and asks the sandbox nothing", () => {
     mountComposer(seed("traycer"));
 
@@ -674,56 +679,19 @@ describe("the composer of a resting sandbox's chat, on a tab bound to that sandb
 });
 
 describe("the composer of an awake sandbox's chat, served by the sandbox", () => {
-  it("keeps bound remedies quiet on equal replies and opens the current sandbox", async () => {
+  it("sends while the sandbox still probes the agent, as on a computer", () => {
     answers.tabHostId = "sbx-awake-host";
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId: "u1", username: "ada" },
-    });
-    answers.binding = createFakeSandboxBinding();
-    answers.harnesses = [harnessRow("codex", { available: false })];
+    answers.harnesses = [harnessRow("codex", { availabilityPending: true })];
     answers.providers = [providerRow("codex", null)];
     installHostDirectoryRows([sandboxHostEntry("sbx-awake-host", null)]);
-    mountChatTileCloneFlow();
 
-    const probe = mountComposerOn(seed("codex"), null, () => true, false);
-    if (!probe) throw new Error("missing sandbox binding");
-    await waitFor(() => expect(noticeButtons()).toEqual(REFUSAL_LIST));
-    await probe.equalReply();
-    await probe.changeRows([
-      sandboxSummaryFixture({ id: "replacement", hostId: answers.tabHostId }),
-    ]);
-    clickNoticeButton("Details");
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("replacement");
-    clickNoticeButton("Open terminal instead");
-    expect(answers.openedTiles[0]).toMatchObject({
-      node: { type: "terminal", hostId: "sbx-awake-host" },
-    });
-  });
+    mountComposerOn(seed("codex"), null, () => true, false);
 
-  it("refuses at Send when the sandbox's own providers list shows Traycer off, with the full list", async () => {
-    answers.tabHostId = "sbx-awake-host";
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId: "u1", username: "ada" },
-    });
-    answers.binding = createFakeSandboxBinding();
-    answers.harnesses = [harnessRow("traycer", { enabled: false })];
-    answers.providers = TRAYCER_OFF_PROVIDERS;
-    installHostDirectoryRows([sandboxHostEntry("sbx-awake-host", null)]);
-    mountChatTileCloneFlow();
-    const openForHarness = mountModelPicker();
-
-    mountComposerOn(seed("traycer"), null, () => true, false);
-
-    await waitFor(() => expect(noticeButtons()).toEqual(REFUSAL_LIST));
-    expect(screen.getByText(TRAYCER_OFF_LINE)).toBeTruthy();
+    expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     expect(submitted()).toMatchObject({
-      sendDisabled: true,
-      sendDisabledHint: TRAYCER_OFF_LINE,
+      sendDisabled: false,
+      sendDisabledHint: null,
     });
-    clickNoticeButton("Choose a model");
-    expect(openForHarness).toHaveBeenCalledWith("traycer");
   });
 });
 

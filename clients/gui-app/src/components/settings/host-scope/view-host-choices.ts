@@ -8,12 +8,9 @@ import type { HostScopeOption } from "./host-scope-model";
 export function viewPickerHosts(
   hosts: readonly HostScopeOption[],
   selectedId: string | null,
-  listsAgentSandboxes: boolean,
 ): readonly HostScopeOption[] {
-  const visible = hosts.filter(
-    (host) => hostOptionPickerGroup(host, true) !== "hidden",
+  return pickableHostOptions(
+    hosts.filter((host) => hostOptionPickerGroup(host, true) !== "hidden"),
+    selectedId,
   );
-  return listsAgentSandboxes
-    ? visible
-    : pickableHostOptions(visible, selectedId);
 }

@@ -27,8 +27,8 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 
 /**
- * Carries the Hosts tab a retired section id (`worktrees` or `diagnostics`)
- * mapped onto when `SettingsPanelForSection` rendered it directly.
+ * Carries the Hosts tab a retired section id (`diagnostics`) mapped onto when
+ * `SettingsPanelForSection` rendered it directly.
  */
 export const SettingsRetiredHostTabContext =
   createContext<HostOverviewTab | null>(null);
@@ -49,7 +49,6 @@ export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
   updates: null,
   providers: null,
   variables: null,
-  worktrees: null,
   ports: null,
   simulators: null,
   data: null,

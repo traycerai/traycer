@@ -108,20 +108,15 @@ export function assertSettingsSearchTargets(
 
 /**
  * The DOM half of the contract for a section whose anchors are not all
- * visible from one static mount - Layout shows only one tab's rows at a
- * time, behind a sticky tab bar. `assertSettingsSearchTargets` would find
- * every anchor outside the default tab concealed and call that a bug, when it
- * is exactly what the tab bar promises.
+ * visible from one static mount. Customization mounts a tab on its
+ * first visit and then keeps it, so a row on a tab that has not been opened
+ * is not in the document yet.
  *
- * So each anchor is judged after driving the same navigation a real search
- * result click does - `requestReveal(section, anchor)`, which the panel's own
- * tab-switching effect (`useLayoutAnchorTab`) answers by switching to that
- * anchor's tab - rather than expecting every anchor to already be on screen
- * at once. An anchor `context` marks unavailable must still resolve to zero
- * targets even after that navigation: switching to its tab does not conjure a
- * gated row. The membership check runs unchanged, because every row - visible
- * tab or not - stays mounted (`forceMount`), so a foreign anchor is exactly as
- * findable here as in the static contract.
+ * Each anchor is judged after `requestReveal(section, anchor)`, which the
+ * page answers by opening that anchor's tab and section. An anchor `context`
+ * marks unavailable must still resolve to zero targets after that navigation.
+ * The membership check runs after every reveal, once each anchored tab has
+ * been visited and stayed mounted.
  */
 export function assertSettingsSearchTargetsByNavigation(
   section: SettingsSectionId,

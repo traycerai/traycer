@@ -179,6 +179,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
+  // ArrowRight moves from a task menu's row to its pin: a named key.
+  "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
@@ -239,9 +241,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   // The open menu keeps its own navigation keys, R refreshes the previewed
   // row's usage, ArrowRight moves from a row to its switch or sign-in button,
-  // and that button hands Left, Up, Down, Home and End back to its row. Named
-  // keys and a visible label's accelerator, not registered chords.
-  "gui-app/src/components/providers/profile-dropdown.tsx": 5,
+  // and ArrowLeft goes back. Named keys and a visible label's accelerator, not
+  // registered chords.
+  "gui-app/src/components/providers/profile-dropdown.tsx": 4,
   "gui-app/src/components/providers/profile-picker-list.tsx": 7,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,

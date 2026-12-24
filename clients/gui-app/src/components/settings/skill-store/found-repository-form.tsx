@@ -9,12 +9,17 @@ import {
 } from "@/components/ui/choice-tile";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
+import {
+  newSkillAppliesTo,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
+import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import {
   skillSettingFields,
   type NewSkillsMode,
   type ScannedRepositorySkill,
   type SkillMode,
+  type SkillRepositoryEmpty,
   type SkillRepositoryFound,
   type SkillRepositorySource,
   type SkillSetting,
@@ -44,7 +49,7 @@ export interface AddRefusal {
   readonly follow: boolean;
 }
 
-interface FollowChoice {
+export interface FollowChoice {
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
   /** New skills made in the environment become pull requests in the repository. */
@@ -72,6 +77,8 @@ interface StartSettings {
 export function FoundRepositoryForm(props: {
   readonly found: SkillRepositoryFound;
   readonly environment: SkillsPickEnvironment;
+  /** The bot whose table Add skill was opened from; null from anywhere else. */
+  readonly bot: BotPlace | null;
   readonly reviewer: boolean;
   readonly starts: StartSettings;
   /** The environment follows this branch and folder already. */
@@ -88,21 +95,19 @@ export function FoundRepositoryForm(props: {
 }): ReactNode {
   const { found, environment, reviewer, followedAlready, pending } = props;
   const { source, skills, mayPropose } = found;
-  const appliesToLabel = useId();
   const [pickedHow, setPickedHow] = useState<HowTaken>(
     mayPropose ? "follow" : "import",
   );
-  // What the person set; null while it is what `startsOn` says.
+  // What the person set; null while it is what `startsOn` and `appliesAtFirst` say.
   const [pickedSetting, setPickedSetting] = useState<SkillSetting | null>(null);
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
-    kind: "environment",
-  });
+  const [pickedPlaces, setPickedPlaces] = useState<AppliesTo | null>(null);
   const [ticked, setTicked] = useState(() => tickedAtFirst(skills));
   const [newSkillsHere, setNewSkillsHere] = useState(false);
 
   const choosesHow = source.refKind === "branch" && !props.importsMore;
   const mayFollow = choosesHow && reviewer && !followedAlready;
   const follows = mayFollow && pickedHow === "follow";
+  const appliesTo = pickedPlaces ?? appliesAtFirst(follows, props.bot);
   const count = follows ? skills.filter(comes).length : ticked.size;
   const setting =
     pickedSetting ?? startsOn(found, follows, reviewer, props.starts);
@@ -158,29 +163,22 @@ export function FoundRepositoryForm(props: {
           disabled={pending}
           onTicked={setTicked}
         />
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4">
-          <dt id={appliesToLabel} className="text-muted-foreground">
-            Applies to
-          </dt>
-          <dd className="flex min-w-0 flex-wrap items-center gap-2">
-            <NewSkillAppliesTo
-              environment={environment}
-              labelledBy={appliesToLabel}
-              appliesTo={appliesTo}
-              disabled={pending}
-              onApply={setAppliesTo}
-            />
-            <SkillModeSelect<SkillSetting>
-              value={setting}
-              options={settingOptions(found, follows, environment.personal)}
-              disabled={pending}
-              memberReadOnly={!reviewer}
-              pending={false}
-              ariaLabel="Skill setting"
-              onChange={setPickedSetting}
-            />
-          </dd>
-        </dl>
+        <AppliesToLine
+          environment={environment}
+          appliesTo={appliesTo}
+          disabled={pending}
+          onApply={setPickedPlaces}
+        >
+          <SkillModeSelect<SkillSetting>
+            value={setting}
+            options={settingOptions(found, follows, environment.personal)}
+            disabled={pending}
+            memberReadOnly={!reviewer}
+            pending={false}
+            ariaLabel="Skill setting"
+            onChange={setPickedSetting}
+          />
+        </AppliesToLine>
         {follows && mayPropose ? (
           <NewSkillsHereTick
             isPublic={found.isPublic === true}
@@ -199,6 +197,125 @@ export function FoundRepositoryForm(props: {
         onSubmit={submit}
       />
     </>
+  );
+}
+
+/**
+ * Add skill once a repository is found that has no skills yet. There is nothing
+ * to import, so it can only be followed, for the skills it gets later.
+ */
+export function EmptyRepositoryForm(props: {
+  readonly found: SkillRepositoryEmpty;
+  readonly environment: SkillsPickEnvironment;
+  readonly starts: StartSettings;
+  /** The environment's new skills go to a repository already, or nobody knows yet whether they do. */
+  readonly newSkillsGoElsewhere: boolean;
+  /** The environment follows this branch and folder already. */
+  readonly followedAlready: boolean;
+  readonly pending: boolean;
+  readonly refusal: AddRefusal | null;
+  readonly onChangeSource: () => void;
+  readonly onCancel: () => void;
+  readonly onFollow: (choice: FollowChoice) => void;
+}): ReactNode {
+  const { found, followedAlready, pending } = props;
+  const { source, mayPropose, isPublic, unreadable } = found;
+  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
+    kind: "environment",
+  });
+  // What the person set. Until then it is ticked, since following brings nothing
+  // to see without it, but not where a box left as it is would do what nobody
+  // asked for: take new skills from the repository they go to now, or publish
+  // them.
+  const [pickedNewSkillsHere, setPickedNewSkillsHere] = useState<
+    boolean | null
+  >(null);
+  const newSkillsHere =
+    pickedNewSkillsHere ?? (isPublic === false && !props.newSkillsGoElsewhere);
+  return (
+    <>
+      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <FoundLine
+            source={source}
+            disabled={pending}
+            onChange={props.onChangeSource}
+          />
+          <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+            {followedAlready
+              ? followedAlreadyWords(source)
+              : "No skills here yet. They come by themselves once the repository has some."}
+          </p>
+        </div>
+        {unreadable.length === 0 ? null : (
+          <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60">
+            <UnreadableSkills unreadable={unreadable} />
+          </div>
+        )}
+        {followedAlready ? null : (
+          <AppliesToLine
+            environment={props.environment}
+            appliesTo={appliesTo}
+            disabled={pending}
+            onApply={setAppliesTo}
+          >
+            {null}
+          </AppliesToLine>
+        )}
+        {followedAlready || !mayPropose ? null : (
+          <NewSkillsHereTick
+            isPublic={isPublic === true}
+            checked={newSkillsHere}
+            disabled={pending}
+            onChange={setPickedNewSkillsHere}
+          />
+        )}
+      </div>
+      <AddSkillFooter
+        refusal={props.refusal?.words ?? null}
+        label="Follow"
+        ready={!followedAlready}
+        pending={pending}
+        onCancel={props.onCancel}
+        onSubmit={() => {
+          // Followed, new skills go here, which would take the tick off again.
+          setPickedNewSkillsHere(newSkillsHere);
+          props.onFollow({
+            appliesTo,
+            setting: startsOn(found, true, true, props.starts),
+            newSkillsHere: mayPropose && newSkillsHere,
+          });
+        }}
+      />
+    </>
+  );
+}
+
+/** Who gets the skills, with what else is chosen for them beside it. */
+function AppliesToLine(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly appliesTo: AppliesTo;
+  readonly disabled: boolean;
+  readonly onApply: (appliesTo: AppliesTo) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const labelId = useId();
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4">
+      <dt id={labelId} className="text-muted-foreground">
+        Applies to
+      </dt>
+      <dd className="flex min-w-0 flex-wrap items-center gap-2">
+        <NewSkillAppliesTo
+          environment={props.environment}
+          labelledBy={labelId}
+          appliesTo={props.appliesTo}
+          disabled={props.disabled}
+          onApply={props.onApply}
+        />
+        {props.children}
+      </dd>
+    </dl>
   );
 }
 
@@ -259,7 +376,7 @@ function importIsFull(
  * so it starts Frozen.
  */
 function startsOn(
-  { source, mayPropose }: SkillRepositoryFound,
+  { source, mayPropose }: Pick<SkillRepositoryFound, "source" | "mayPropose">,
   follows: boolean,
   reviewer: boolean,
   { newSkillsMode, followedSkillsPropose }: StartSettings,
@@ -269,6 +386,14 @@ function startsOn(
   return follows && mayPropose && followedSkillsPropose
     ? "auto_update_proposing"
     : "auto_update";
+}
+
+/**
+ * Following also decides who gets what the repository adds later, so it starts
+ * on the whole environment, from a bot's table too.
+ */
+function appliesAtFirst(follows: boolean, bot: BotPlace | null): AppliesTo {
+  return newSkillAppliesTo(follows ? null : bot);
 }
 
 /** One taken at a commit or tag has no repository to update from. */
@@ -333,7 +458,7 @@ function RepositoryNotes(props: {
       ) : null}
       {props.followedAlready ? (
         <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-          {source.label} is followed already. Its new skills come by themselves.
+          {followedAlreadyWords(source)}
         </p>
       ) : null}
       {noneComes ? (
@@ -355,6 +480,10 @@ function RepositoryNotes(props: {
       ) : null}
     </>
   );
+}
+
+function followedAlreadyWords({ label }: SkillRepositorySource): string {
+  return `${label} is followed already. Its new skills come by themselves.`;
 }
 
 function whyNoneComes(
@@ -573,17 +702,24 @@ function SkillsFound(props: {
             </label>
           );
         })}
-        {props.unreadable.map(({ file, message }) => (
-          <p
-            key={file}
-            className="px-3 py-2.5 text-ui-xs text-muted-foreground wrap-anywhere"
-          >
-            {message}
-          </p>
-        ))}
+        <UnreadableSkills unreadable={props.unreadable} />
       </div>
     </div>
   );
+}
+
+/** Why each skill that can't be read can't, a line each. */
+function UnreadableSkills(props: {
+  readonly unreadable: readonly UnreadableSkill[];
+}): ReactNode {
+  return props.unreadable.map(({ file, message }) => (
+    <p
+      key={file}
+      className="px-3 py-2.5 text-ui-xs text-muted-foreground wrap-anywhere"
+    >
+      {message}
+    </p>
+  ));
 }
 
 /** Ticks as many skills as one import takes, or none once some are. */

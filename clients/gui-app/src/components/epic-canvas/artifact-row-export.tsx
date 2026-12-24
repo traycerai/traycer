@@ -44,11 +44,18 @@ function IndexedArtifactRowExport({
   return children({
     isPending: indexed.isPending,
     mutate: ({
+      artifacts,
       format,
       archive,
       archiveTitle,
       includeNested,
     }: EpicExportArtifactsInput) => {
+      if (epicId !== session.epicId) return;
+      if (!includeNested && !archive) {
+        if (artifacts.length === 1 && artifacts[0].id === artifactId)
+          indexed.startSingle(artifactId, format);
+        return;
+      }
       indexed.start(
         {
           request: {

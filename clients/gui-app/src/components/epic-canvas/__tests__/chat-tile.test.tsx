@@ -1,3 +1,8 @@
+import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
+import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
+import { REVEAL_PAINT_HOLD_CAP_MS } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
@@ -106,6 +111,7 @@ import {
   within,
 } from "@testing-library/react";
 import {
+  advanceLegendListFrames,
   advanceLegendListTime,
   installLegendListTestClock,
   installLegendListViewportMetrics,
@@ -114,6 +120,7 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
+import { appLogger } from "@/lib/logger";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
@@ -1386,7 +1393,10 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 });
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  PaneSurfaceActivityContext,
+  PaneVisibilityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
 import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
@@ -1440,7 +1450,10 @@ import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProviderManagedInstallState,
+} from "@traycer/protocol/host/provider-schemas";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import {
@@ -1452,6 +1465,8 @@ import {
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -1580,6 +1595,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -1625,8 +1641,10 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
+  isTileSurfacePaintHeld,
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
+  subscribeTileSurfacePaintHold,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -4199,6 +4217,14 @@ function getButtonContainingText(text: string): HTMLButtonElement {
   return button;
 }
 
+function toastTexts(): string[] {
+  return toast
+    .getToasts()
+    .flatMap((entry) =>
+      "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
+    );
+}
+
 /**
  * The toolbar's left group (`ComposerToolbarLeft`) has no test id of its own,
  * so this locates it structurally: the smallest ancestor containing both the
@@ -5003,6 +5029,8 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    resetReadingPositionServiceForTests();
+    resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
     reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
@@ -11684,7 +11712,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "offline",
     });
+    // A failure's Details is drawn only while Settings can open.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     onTestFinished(() => {
+      setSystemTabModalApi(null);
       listSandboxes.mockReset();
       runSandboxVerb.mockReset();
     });
@@ -14085,16 +14116,6 @@ describe("<ChatTile />", () => {
       expect(screen.getByTestId("chat-tile")).toBe(tile);
     });
 
-    function toastTexts(): string[] {
-      return toast
-        .getToasts()
-        .flatMap((entry) =>
-          "title" in entry && typeof entry.title === "string"
-            ? [entry.title]
-            : [],
-        );
-    }
-
     it.each([
       ["a next-step suggestion", "/implementation-validation all"],
       ["Implement", "Implement"],
@@ -15102,6 +15123,164 @@ describe("<ChatTile />", () => {
         },
       ],
     });
+  });
+
+  /** What the tab's computer says about installing the chat's Claude Code. */
+  function publishClaudeInstall(pack: ProviderManagedInstallState): void {
+    act(() =>
+      composerProvidersTestState.publish([providerRow("claude-code", pack)]),
+    );
+  }
+
+  it.each([
+    ["a next-step suggestion", "/implementation-validation all"],
+    ["Implement", "Implement"],
+    ["an edit's Send", "Send edit"],
+  ] as const)(
+    "holds %s until the chat's agent is installed",
+    async (_name, label) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      publishClaudeInstall({ status: "downloading", percent: 40 });
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [
+            hostUserMessage(),
+            ...(label === "Implement" ? [planAssistantMessage()] : []),
+            ...(label === "/implementation-validation all"
+              ? [nextStepsAssistantMessage()]
+              : []),
+          ],
+          activeTurn: null,
+        });
+      });
+      if (label === "Send edit") {
+        await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+      }
+      const button = (): HTMLButtonElement => {
+        if (label === "Send edit") return getButtonByAriaLabel(label);
+        if (label === "Implement") {
+          return screen.getByRole<HTMLButtonElement>("button", { name: label });
+        }
+        return getButtonContainingText(label);
+      };
+      const held = button();
+      const toastsBefore = toastTexts().length;
+
+      expect(held.disabled).toBe(false);
+      expect(held.getAttribute("aria-disabled")).toBe("true");
+      act(() => held.focus());
+      fireEvent.click(held);
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(toastTexts().slice(toastsBefore)).toEqual([
+        "Preparing Claude Code… 40%",
+      ]);
+
+      publishClaudeInstall({ status: "installed" });
+
+      expect(document.activeElement).toBe(held);
+      expect(button()).toBe(held);
+      expect(held.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(held);
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        label === "Send edit" ? "editUserMessage" : "send",
+      ]);
+    },
+  );
+
+  it("says how to go on when the chat's agent failed to install", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({
+      status: "error",
+      reason: "network",
+      message: "Download failed",
+      retryAtMs: null,
+    });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(toastTexts().slice(toastsBefore)).toEqual([
+      "Claude Code setup failed - the download could not be reached. Retry when you're back online. In the agent picker, click Claude Code to retry or pick another agent.",
+    ]);
+  });
+
+  it("gives no install reason to a person who may only read the chat", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "viewer",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+      });
+    });
+    const step = getButtonContainingText("/implementation-validation all");
+    const toastsBefore = toastTexts().length;
+
+    expect(step.disabled).toBe(true);
+    expect(step.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(step);
+    expect(toastTexts().slice(toastsBefore)).toEqual([]);
+  });
+
+  it("sends nothing from a folder dialog once the chat's agent starts installing, and says why", async () => {
+    stageChatWorktreeDraft("/wt/a");
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    publishClaudeInstall({ status: "installed" });
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage(), nextStepsAssistantMessage()],
+        activeTurn: null,
+        managedCommands: [runningShellOnProject()],
+      });
+    });
+    fireEvent.click(getButtonContainingText("/implementation-validation all"));
+    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const toastsBefore = toastTexts().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTexts().slice(toastsBefore)).toContain(
+      "Preparing Claude Code… 40%",
+    );
+
+    publishClaudeInstall({ status: "installed" });
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
   });
 
   it("sends the file a step carries after its prompt", async () => {
@@ -20891,6 +21070,201 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
+
+    it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await mountHiddenStreamingTile();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      await screen.findByText("Weighing the options.", { exact: false });
+      const instanceId = CHAT_ARTIFACT.instanceId;
+      const holds: boolean[] = [];
+      onTestFinished(
+        subscribeTileSurfacePaintHold(instanceId, () => {
+          holds.push(isTileSurfacePaintHeld(instanceId));
+        }),
+      );
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (!handle) throw new Error("missing streaming session");
+      const visibility = vi.spyOn(handle, "setSurfaceVisibility");
+      const body = vi.spyOn(courierChatModule, "useDrawnOldHistory");
+      const debug = vi.spyOn(appLogger, "debug");
+      tile.setPaneVisible(false);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Comparing costs.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Comparing costs.", { exact: false }),
+      ).toBeNull();
+      expect(
+        screen.getByText("Weighing the options.", { exact: false }),
+      ).toBeTruthy();
+      visibility.mockClear();
+      body.mockClear();
+      tile.setPaneVisible(true);
+      expect(
+        body.mock.invocationCallOrder.filter(
+          (call) => call < visibility.mock.invocationCallOrder[0],
+        ),
+      ).toHaveLength(1);
+      expect(holds).toEqual([true]);
+      await screen.findByText("Comparing costs.", { exact: false });
+      let heldMs = 0;
+      while (isTileSurfacePaintHeld(instanceId)) {
+        if (heldMs >= REVEAL_PAINT_HOLD_CAP_MS) {
+          throw new Error("the hold was never released by the transcript");
+        }
+        await advanceLegendListFrames(1);
+        heldMs += 16;
+      }
+      expect(heldMs).toBeLessThan(REVEAL_PAINT_HOLD_CAP_MS / 2);
+      // The wait above can outlast the cap before `heldMs` starts counting.
+      expect(debug).not.toHaveBeenCalledWith(
+        "[chat-tile] revealed transcript painted before laid out",
+        expect.anything(),
+      );
+      expect(holds).toEqual([true, false]);
+      // Unchanged hide + reveal takes no paint hold.
+      tile.setPaneVisible(false);
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+      // Streaming delta followed by turn end catches up at idle, so a later
+      // reveal is already current and takes no paint hold.
+      tile.setPaneVisible(false);
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 5,
+        delta: " Settled at rest.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        screen.queryByText("Settled at rest.", { exact: false }),
+      ).toBeNull();
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "idle",
+          activeTurn: null,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByText("Settled at rest.", { exact: false }),
+        ).toBeTruthy();
+      });
+      await settleLegendList();
+      tile.setPaneVisible(true);
+      expect(holds).toEqual([true, false]);
+    });
+
+    it("keeps a visible unfocused split partner following live rows while a hidden tab on the same handle stays frozen", async () => {
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const twin = { ...CHAT_ARTIFACT, instanceId: "inst-split-partner" };
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      onTestFinished(() => queryClient.clear());
+      const splitTree = (secondSelected: boolean) =>
+        chatTileProviders(
+          queryClient,
+          <>
+            <div data-testid="visible-unfocused-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value>
+                  <ChatTile
+                    node={CHAT_ARTIFACT}
+                    viewTabId="tab-split-visible"
+                    tileId="pane-visible"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+            <div data-testid="hidden-background-partner">
+              <PaneSurfaceActivityContext
+                value={{ visible: true, focused: false }}
+              >
+                <TabBodySelectedContext value={secondSelected}>
+                  <ChatTile
+                    node={twin}
+                    viewTabId="tab-split-hidden"
+                    tileId="pane-hidden"
+                    isActive={false}
+                  />
+                </TabBodySelectedContext>
+              </PaneSurfaceActivityContext>
+            </div>
+          </>,
+          HOST_ID,
+        );
+      const mounted = render(splitTree(true));
+      onTestFinished(() => mounted.unmount());
+      await waitFor(() => {
+        expect(
+          screen.queryAllByTestId("chat-tile-pre-content-chat-1"),
+        ).toHaveLength(0);
+      });
+      await settleLegendList();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      const visiblePartner = screen.getByTestId("visible-unfocused-partner");
+      const hiddenPartner = screen.getByTestId("hidden-background-partner");
+      await within(visiblePartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      await within(hiddenPartner).findByText("Weighing the options.", {
+        exact: false,
+      });
+      // Hide only the second view on the shared handle, then stream.
+      mounted.rerender(splitTree(false));
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Unfocused split keeps up.",
+      });
+      await within(visiblePartner).findByText("Unfocused split keeps up.", {
+        exact: false,
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(
+        within(hiddenPartner).getByText("Weighing the options.", {
+          exact: false,
+        }),
+      ).toBeTruthy();
+      expect(
+        within(hiddenPartner).queryByText("Unfocused split keeps up.", {
+          exact: false,
+        }),
+      ).toBeNull();
+    });
 
     it("B1 - an approval answered elsewhere releases the fullscreen blocker while hidden", async () => {
       const tile = await mountHiddenStreamingTile();

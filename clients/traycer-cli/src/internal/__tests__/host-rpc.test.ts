@@ -9,11 +9,13 @@ import {
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
-  canonicalResponseSchemaFor,
-  parseCanonicalHostResponse,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import {
+  canonicalResponseSchemaFor,
+  parseCanonicalHostResponse,
+} from "../canonical-host-response";
 import { buildAgentSendCommand } from "../../commands/agent-send";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
@@ -78,7 +80,7 @@ import {
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV113,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
   hostNotificationsSubscribeServerFrameSchemaV111,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -2870,11 +2872,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV113 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV114 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV113);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV114);
   });
 });

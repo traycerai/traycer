@@ -180,7 +180,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useOpenLink } from "@/lib/links/open-link";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   isNewConversationDraftOccupied,
   useNewConversationModalStore,
@@ -4792,7 +4792,7 @@ function PendingDispatchRemedy(props: {
           return;
         if (addCredits && configuration !== null)
           void openLink(billingUrlOf(configuration), "account", null);
-        else openSandboxDetails(props.id);
+        else requestSandboxPage(props.id, null);
       }}
     >
       {addCredits ? "Add credits" : "Details"}
@@ -4950,19 +4950,19 @@ function cancelMarkedPendingSend(
 ): void {
   const accountId = send.userId;
   noteOpeningPressed(send, tabId, null);
-  void returnMarkedPendingSandboxSend(
+  void endMarkedPendingSandboxSend(
     send.id,
     { ended: null },
     () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
   ).then(
-    (returned) => {
-      if (returned && readPendingSandboxSend(send.id) === null)
+    (end) => {
+      if (end === "returned" && readPendingSandboxSend(send.id) === null)
         recordCancelledSandboxSend(send, {
           kind: "landing-draft",
           draftId: pendingSandboxRecoveryDraftId(send.id),
         });
       // Main kept the message here: the row and its Cancel stay.
-      else if (!returned && pressEndedNothing(send.id))
+      else if (end === "held" && pressEndedNothing(send.id))
         toast.error("Couldn't cancel this message.");
     },
     () => undefined,
@@ -5121,13 +5121,13 @@ function markedGiveBackActions(input: {
     opened: () => void,
   ): void => {
     const inOpening = noteOpeningPressed(send, tabId, choice);
-    void returnMarkedPendingSandboxSend(
+    void endMarkedPendingSandboxSend(
       send.id,
       { ended: null, destination },
       current,
     ).then(
-      (returned) => {
-        if (!returned) {
+      (end) => {
+        if (end === "held") {
           pressEndedNothing(send.id);
           if (
             Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
@@ -5135,7 +5135,9 @@ function markedGiveBackActions(input: {
             toast.error("Couldn't give this message back.");
           return;
         }
-        if (inOpening) return;
+        // Recorded: the return's driver finishes it, and no draft holds the
+        // message yet.
+        if (end === "recorded" || inOpening) return;
         openMarkedReturnedDraft(send.id, router);
         opened();
       },
@@ -5661,6 +5663,7 @@ function PendingStopLine(props: {
               configuration={props.configuration}
               operation={failure}
               busy={props.pending}
+              onDetails={() => requestSandboxPage(props.sandboxId, null)}
               onRetry={props.canWithdraw ? props.stop : null}
             />
           ) : (
@@ -5716,7 +5719,7 @@ function PendingStopFallback(props: {
           type="button"
           variant="link"
           size="inline-xs"
-          onClick={() => openSandboxDetails(props.sandboxId)}
+          onClick={() => requestSandboxPage(props.sandboxId, null)}
         >
           {DETAILS}
         </Button>

@@ -31,6 +31,7 @@ import type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
 import type {
   HostConnectivity,
   HostListItem,
+  HostOwnerPrincipal,
   HostSandboxState,
 } from "@traycer/protocol/host/host-status";
 import type {
@@ -4671,66 +4672,109 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     identity.dispose();
   });
 
-  it("reports a changed personal key on the joined sign-in read without publishing it to the fleet", async () => {
-    const authSession = new DesktopAuthSession();
-    authSession.set(signedInSnapshot("user-a", "token-1"));
-    const identity = new DesktopAuthorityIdentitySource(authSession);
-    const registry = recordingRegistryFetch();
-    const { fleet, published } = buildFleetSourceWithPublisher({
-      identity,
-      authSession,
-      host: new FakeHostLifecycle(),
-      listRegisteredHosts: registry.fetch,
-    });
-    installHostKeyPinStore({
-      store: {
-        read: async () => staticKeyHex("original"),
-        pin: async (_hostId, key) => key,
-        readAllPq: () => Promise.reject(new Error("no shared reading")),
-        readPq: async () => null,
-        pinPq: async (_hostId, _publicKey, key) => key,
-        describeLocation: () => "test host-key pins",
-      },
-      onMismatch: () => undefined,
-      onPinWriteFailed: () => undefined,
-    });
-    try {
-      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
-      const session = authSession.get();
-      if (!session.verified) throw new Error("expected verified");
-      await registry.started(0);
-      const joined = fleet.joinPendingVerificationRead(session);
-      const remote = {
-        ...buildHostListItem("replaced"),
-        publicKey: staticKeyHex("new"),
-        owner: { kind: "user" as const, id: "user-a" },
-      };
-      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [remote] } });
-      await expect(joined).resolves.toEqual({
-        kind: "result",
-        result: {
-          kind: "ok",
-          response: {
-            hosts: [],
-            blockedHosts: [
-              {
-                hostId: "replaced",
-                displayName: null,
-                staging: false,
-                canVerify: true,
-              },
-            ],
-          },
-        },
-        adoptedInFleetRevision: 1,
+  it.each<{
+    readonly name: string;
+    readonly kind: HostListItem["kind"];
+    readonly owner: HostOwnerPrincipal | null;
+    readonly canVerify: boolean;
+  }>([
+    {
+      name: "the person's own personal host",
+      kind: "personal",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "the person's own sandbox host",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-a" },
+      canVerify: true,
+    },
+    {
+      name: "a team's sandbox",
+      kind: "sandbox",
+      owner: { kind: "team", id: "team-1", name: "Platform" },
+      canVerify: false,
+    },
+    {
+      name: "another person's sandbox",
+      kind: "sandbox",
+      owner: { kind: "user", id: "user-b" },
+      canVerify: false,
+    },
+    {
+      name: "a sandbox with no owner",
+      kind: "sandbox",
+      owner: null,
+      canVerify: false,
+    },
+  ])(
+    "reports a changed key of $name on the joined sign-in read without publishing it to the fleet",
+    async ({ kind, owner, canVerify }) => {
+      const authSession = new DesktopAuthSession();
+      authSession.set(signedInSnapshot("user-a", "token-1"));
+      const identity = new DesktopAuthorityIdentitySource(authSession);
+      const registry = recordingRegistryFetch();
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host: new FakeHostLifecycle(),
+        listRegisteredHosts: registry.fetch,
       });
-      expect(published.at(-1)?.response).toEqual({ hosts: [] });
-    } finally {
-      fleet.dispose();
-      identity.dispose();
-      clearHostKeyPinStore();
-    }
-  });
+      installHostKeyPinStore({
+        store: {
+          read: async () => staticKeyHex("original"),
+          pin: async (_hostId, key) => key,
+          readAllPq: () => Promise.reject(new Error("no shared reading")),
+          readPq: async () => null,
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test host-key pins",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      try {
+        setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+        const session = authSession.get();
+        if (!session.verified) throw new Error("expected verified");
+        await registry.started(0);
+        const joined = fleet.joinPendingVerificationRead(session);
+        const remote = {
+          ...buildHostListItem("replaced"),
+          kind,
+          publicKey: staticKeyHex("new"),
+          ...(owner === null ? {} : { owner }),
+        };
+        registry.calls[0]?.resolve({
+          kind: "ok",
+          response: { hosts: [remote] },
+        });
+        await expect(joined).resolves.toEqual({
+          kind: "result",
+          result: {
+            kind: "ok",
+            response: {
+              hosts: [],
+              blockedHosts: [
+                {
+                  hostId: "replaced",
+                  displayName: null,
+                  staging: false,
+                  canVerify,
+                },
+              ],
+            },
+          },
+          adoptedInFleetRevision: 1,
+        });
+        expect(published.at(-1)?.response).toEqual({ hosts: [] });
+      } finally {
+        fleet.dispose();
+        identity.dispose();
+        clearHostKeyPinStore();
+      }
+    },
+  );
 
   it("lets one post-verification claim adopt a just-completed verification read within the claim window, then requires a fresh fetch", async () => {
     const authSession = new DesktopAuthSession();

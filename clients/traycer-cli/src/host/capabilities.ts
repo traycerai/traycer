@@ -28,6 +28,11 @@ import { SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1 } from "@traycer/protocol/con
 export const HOST_CAPABILITY_SERVICE_LABEL = "service-label";
 /** A service wrapper can fetch and present an exact v2 start-adoption nonce. */
 export const HOST_CAPABILITY_HOST_START_ADOPTION_V2 = "host-start-adoption-v2";
+/** `traycer host start --find-adoption-nonce`: the start fetches the nonce
+ * itself, so a service wrapper asks once instead of launching the CLI for
+ * every step. Implies `service-label` and `host-start-adoption-v2`. */
+export const HOST_CAPABILITY_HOST_START_FINDS_ADOPTION =
+  "host-start-finds-adoption";
 export const HOST_CAPABILITY_HOST_START_RETRY = "host-start-retry";
 /** Root-script lease protocol for non-CLI-owned Desktop maintenance. */
 export const HOST_CAPABILITY_MAINTENANCE_LEASE_V1 = "maintenance-lease-v1";
@@ -63,6 +68,7 @@ export const HOST_CAPABILITIES: readonly string[] = [
   HOST_CAPABILITY_MAINTENANCE_LEASE_V2,
   HOST_CAPABILITY_LIFECYCLE_POLICY_V1,
   HOST_CAPABILITY_SANDBOX_MODE,
+  HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
 ];
 
 export type HostCapabilitiesRequest =

@@ -342,6 +342,7 @@ async function refusedThreadDraftSend() {
 
   const sending = sendChatDraft(draft, {
     settings: SETTINGS,
+    showsAnotherPick: false,
     threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,

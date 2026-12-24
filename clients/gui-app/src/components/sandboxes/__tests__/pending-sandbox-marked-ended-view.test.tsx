@@ -36,7 +36,12 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
-import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import {
+  editorOf,
+  typeInto,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { ChatOpeningTile } from "@/components/epic-canvas/renderers/chat-opening-tile";
@@ -117,7 +122,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 // A sheet an earlier case opened stays open in module state, with no catalog.
 vi.mock("@/components/hosts/sandbox-shape-sheet", () => ({
-  SandboxShapeSheet: () => null,
+  SandboxShapeSheet: () => <div data-testid="sandbox-shape-sheet" />,
 }));
 vi.mock("@/components/home/toolbar/composer-toolbar", () => ({
   ComposerToolbar: () => null,
@@ -545,6 +550,85 @@ describe("the desktop tile while its message is on the way back", () => {
   });
 });
 
+describe("a New bot dialog opened while the desktop message is on the way", () => {
+  /** Opens New bot in the task's other tab, and answers its box. */
+  async function openDialog(): Promise<HTMLElement> {
+    render(
+      <RunnerHostContext.Provider value={RUNNER_HOST}>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false, gcTime: 0 } },
+            })
+          }
+        >
+          <TooltipProvider delayDuration={0}>
+            <NewConversationModalHost epicId="epic-1" tabId="tab-2" active />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>,
+    );
+    act(() =>
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-2",
+        placement: null,
+        parentId: null,
+        hostId: null,
+      }),
+    );
+    return dialogBox();
+  }
+
+  async function dialogBox(): Promise<HTMLElement> {
+    const dialog = await screen.findByRole("dialog");
+    const box = await within(dialog).findByTestId("composer-editor");
+    await waitFor(() => expect(editorOf(box).isInitialized).toBe(true));
+    return box;
+  }
+
+  it("is closed as the message is written, so that no key of it replaces the message", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+    await openDialog();
+    // A word held in the tile's box keeps the tile from drawing its New bot box.
+    reportChatTileComposing(INSTANCE_ID, true);
+    onTestFinished(() => reportChatTileComposing(INSTANCE_ID, false));
+
+    act(() => showMainDraft(recoveryDraftIdOf(row.id), MESSAGE_CONTENT));
+    await waitFor(() => expect(newBotText()).toBe("fix the login bug"));
+    // The person's next key, in whatever dialog is still open.
+    for (const dialog of screen.queryAllByRole("dialog"))
+      typeInto(within(dialog).getByTestId("composer-editor"), "x");
+
+    expect(newBotText()).toBe("fix the login bug");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => reportChatTileComposing(INSTANCE_ID, false));
+    await screen.findByTestId("chat-ended-view");
+    expect(newBotText()).toBe(BOTH);
+  });
+
+  it("is mounted again when only the typed text comes back, and its first key keeps that text", async () => {
+    insert.shown = false;
+    const { row } = await cancelledOnScreen();
+    await waitFor(() => {
+      expect(receiptRecordedFor(row.id)).toBeDefined();
+    });
+    await openDialog();
+
+    act(() => {
+      const draftId = recoveryDraftIdOf(row.id);
+      showMainDraft(draftId, MESSAGE_CONTENT);
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    });
+    // Behind the modal dialog, and so hidden from role queries.
+    await screen.findByTestId("chat-ended-view");
+    typeInto(await dialogBox(), " x");
+
+    await waitFor(() => expect(newBotText()).toBe(`${TYPED} x`));
+  });
+});
+
 describe("a desktop return that main refuses", () => {
   it.each([
     ["sandbox-refusal-cancel", "Couldn't cancel this message."],
@@ -582,6 +666,73 @@ describe("a desktop return that main refuses", () => {
       expect(readStagedSandbox(TASK_KEY)).toBeNull();
     },
   );
+});
+
+describe("a desktop return that main records before this window reads it", () => {
+  /**
+   * The button pressed on a refused send's tile. Main saves the return and its
+   * answer is lost, so the window's row asks for none until it reads main
+   * again, which this waits to do.
+   */
+  async function pressRecorded(button: string) {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    mocks.sandboxCatalogue = { providers: [] };
+    const row = await seedRefusedMarkedRow();
+    const chatId = openTile(row, "tab-1");
+    showTile(chatId, "tab-1");
+    useStagedSandboxStore
+      .getState()
+      .report(pendingSendSurfaceKey(row.id), { failure: { kind: "shape" } });
+    const target = readStagedSandbox(pendingSendSurfaceKey(row.id))?.target;
+    main.script("return-driver", "uncertain", true);
+    const heldRead = vi
+      .spyOn(usePendingSandboxSendStore.persist, "rehydrate")
+      .mockResolvedValue(undefined);
+    onTestFinished(() => heldRead.mockRestore());
+
+    await press(button);
+    await main.whenAsked("return-driver", 1);
+    // The button's own answer is heard before the window reads main.
+    await act(async () => {});
+
+    expect(servedPending(row)).toHaveProperty("returnRequested");
+    expect(
+      usePendingSandboxSendStore.getState().sends[row.id],
+    ).not.toHaveProperty("returnRequested");
+    const readMain = async (): Promise<void> => {
+      heldRead.mockRestore();
+      await act(async () => {
+        await usePendingSandboxSendStore.persist.rehydrate();
+      });
+      await waitFor(() => {
+        expect(readOpeningSend(chatId)?.ended).toMatchObject({ mount: 1 });
+      });
+    };
+    return { error, target, readMain };
+  }
+
+  it("says nothing about a Cancel", async () => {
+    const { error, readMain } = await pressRecorded("sandbox-refusal-cancel");
+
+    await readMain();
+
+    expect(newBotText()).toBe(BOTH);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the press of Change shape, which opens its sheet once the message is back", async () => {
+    const { error, target, readMain } = await pressRecorded(
+      "sandbox-refusal-change-shape",
+    );
+
+    await readMain();
+
+    expect(target).toBeDefined();
+    expect(readStagedSandbox(TASK_KEY)?.target).toEqual(target);
+    expect(await screen.findByTestId("sandbox-shape-sheet")).toBeDefined();
+    expect(error).not.toHaveBeenCalled();
+  });
 });
 
 describe("a desktop send whose text is elsewhere already", () => {

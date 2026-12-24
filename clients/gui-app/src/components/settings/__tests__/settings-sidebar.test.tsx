@@ -255,7 +255,10 @@ vi.mock("@/lib/links/open-link", () => ({
 function buildRouter(initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
-      <SettingsSidebar mode={{ kind: "route" }} variant="rail" />
+      <SettingsSidebar
+        mode={{ kind: "route", activeSection: "general" }}
+        variant="rail"
+      />
     ),
   });
   const settingsRoute = createRoute({
@@ -580,6 +583,10 @@ describe("<SettingsSidebar /> leader hints", () => {
 // the user-observable anchor is where back() lands - rather than through the
 // Link's props.
 describe("<SettingsSidebar /> section navigation history", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   function buildVariantRouter(
     initialEntries: Array<string>,
     variant: SettingsSidebarVariant,
@@ -587,7 +594,10 @@ describe("<SettingsSidebar /> section navigation history", () => {
     const rootRoute = createRootRoute({
       component: () => (
         <>
-          <SettingsSidebar mode={{ kind: "route" }} variant={variant} />
+          <SettingsSidebar
+            mode={{ kind: "route", activeSection: "general" }}
+            variant={variant}
+          />
           <Outlet />
         </>
       ),
@@ -651,14 +661,8 @@ describe("<SettingsSidebar /> section navigation history", () => {
       </KeybindingProvider>,
     );
 
-    // Clicked through a fresh query on every poll: the rail re-renders its
-    // rows as it settles (an exiting copy can coexist with the live one for
-    // a frame), so a node captured once can be detached by the time the
-    // click lands. Clicking the LAST currently-rendered instance until the
-    // navigation commits keeps the test on the real Link.
+    fireEvent.click(await screen.findByTestId("settings-sidebar-item-general"));
     await waitFor(() => {
-      const links = screen.getAllByTestId("settings-sidebar-item-general");
-      fireEvent.click(links[links.length - 1]);
       expect(router.state.location.pathname).toBe("/settings/general");
     });
 
@@ -670,11 +674,6 @@ describe("<SettingsSidebar /> section navigation history", () => {
 });
 
 describe("<SettingsSidebar /> search", () => {
-  // The navigation-history cases above leave their trees mounted.
-  beforeEach(() => {
-    cleanup();
-  });
-
   afterEach(() => {
     cleanup();
     useSettingsSearchStore.setState({ query: "" });
@@ -784,6 +783,7 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["delete-account", "account"],
   ["environments", "personal"],
   ["host", "personal"],
+  ["worktrees", "personal"],
   ["providers", "personal"],
   ["mcp-servers", "personal"],
   ["skills", "personal"],
@@ -799,7 +799,6 @@ const EXPECTED_SECTION_GROUPS: ReadonlyArray<
   ["members", "personal"],
   ["agent-definitions", "personal"],
   ["machine-setup", "personal"],
-  ["worktrees", "personal"],
   ["diagnostics", "personal"],
   // Dev-only proof pages: offered whenever `import.meta.env.DEV` holds, which
   // is every vitest run, and withheld from production builds.
@@ -956,8 +955,8 @@ describe("<SettingsSidebar /> scope groups", () => {
         "notifications",
         "members",
         "message-review",
-        "worktrees",
         "diagnostics",
+        "layout",
       ]);
       const expected = new Map<string, Array<string>>();
       for (const [id, group] of EXPECTED_SECTION_GROUPS) {
@@ -990,11 +989,10 @@ describe("<SettingsSidebar /> scope groups", () => {
     expect(screen.getByTestId("settings-sidebar-item-alerts")).toBeTruthy();
   });
 
-  it("replaces the retired host switcher and Worktrees/Diagnostics items with Hosts at the top of Environment", async () => {
+  it("lists Hosts then Worktrees at the top of Environment, with no host switcher or Diagnostics item", async () => {
     await renderRail();
 
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
-    expect(screen.queryByTestId("settings-sidebar-item-worktrees")).toBeNull();
     expect(
       screen.queryByTestId("settings-sidebar-item-diagnostics"),
     ).toBeNull();
@@ -1005,8 +1003,10 @@ describe("<SettingsSidebar /> scope groups", () => {
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
     const hostItem = screen.getByTestId("settings-sidebar-item-host");
+    const worktreesItem = screen.getByTestId("settings-sidebar-item-worktrees");
     const providersItem = screen.getByTestId("settings-sidebar-item-providers");
-    expect(follows(hostItem, providersItem)).toBe(true);
+    expect(follows(hostItem, worktreesItem)).toBe(true);
+    expect(follows(worktreesItem, providersItem)).toBe(true);
   });
 });
 
@@ -1049,6 +1049,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const PERSONAL_ROWS = [
     "Hosts",
+    "Worktrees",
     "Providers",
     "Connectors",
     "Skills",
@@ -1063,6 +1064,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const LOCAL_ROWS = [
     "Host",
+    "Worktrees",
     "Providers",
     "Connectors",
     "Skills",
@@ -1126,9 +1128,9 @@ describe("<SettingsSidebar /> Environment pick", () => {
     await renderRail();
 
     expect(environmentRows()).toEqual([
-      ...PERSONAL_ROWS.slice(0, 5),
+      ...PERSONAL_ROWS.slice(0, 6),
       "Message review",
-      ...PERSONAL_ROWS.slice(5),
+      ...PERSONAL_ROWS.slice(6),
       "Members",
     ]);
     fireEvent.change(screen.getByRole("combobox"), {

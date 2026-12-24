@@ -3,8 +3,15 @@
 // computer that writes comment ids into the files.
 import { createHash } from "node:crypto";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, onTestFinished, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { insertTid, setAttribute } from "@traycer/html-source";
 import type {
   ArtboardEdit,
@@ -22,6 +29,8 @@ import { fenceArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-s
 import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
+  iframesIn,
+  installServedPageHooks,
   pageIn,
   runnerHost,
   type PageRequest,
@@ -30,15 +39,20 @@ import {
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
 import {
   composerEditorAt,
+  createDeferred,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import {
   answerError,
   ARTIFACT_ID,
+  closeCommentSession,
   EPIC_ID,
   HOST_ID,
+  openCommentSession,
   type CommentSession,
+  type SentCreate,
 } from "@/lib/comments/__tests__/pending-comment-test-support";
+import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { queryClient } from "@/lib/query-client";
 import {
@@ -47,10 +61,15 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasLayoutStorePort } from "../canvas-layout-store";
-import type { CanvasSelection } from "../canvas-selection-store";
+import {
+  useCanvasSelectionStore,
+  type CanvasSelection,
+} from "../canvas-selection-store";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { canvasElement } from "./canvas-edit-test-support";
 import { answerTextEdit } from "./canvas-host-edit-test-support";
@@ -754,4 +773,83 @@ async function openSurfaces(
     };
   };
   return tiles.map(surface);
+}
+
+/**
+ * A comment session of its own for each case of the file that calls this, with
+ * the stores a comment writes emptied around it.
+ */
+export function installLiveCommentHooks(
+  opened: (session: CommentSession) => void,
+): void {
+  installServedPageHooks();
+  beforeEach(() => {
+    opened(openCommentSession());
+    useAnchoredDraftStore.setState({ byEpicId: {} });
+    useAnchorPositionsStore.setState({ mapByKey: {} });
+    useCommentThreadsStore.setState({ activeByEpicId: {} });
+    useCanvasSelectionStore.getState().clear();
+  });
+  afterEach(() => {
+    cleanup();
+    closeCommentSession();
+    clearCommentEditorRegistryForTests();
+    useAnchoredDraftStore.setState({ byEpicId: {} });
+    useCanvasSelectionStore.getState().clear();
+    vi.restoreAllMocks();
+  });
+}
+
+export function elementAnchor(sent: SentCreate) {
+  const { anchor } = sent.request;
+  if (anchor?.kind !== "element") throw new Error("not an element comment");
+  return anchor;
+}
+
+export const sentId = (session: CommentSession, index: number): string =>
+  elementAnchor(session.sends[index]).elementId;
+
+/** Comments, and waits for the computer's answer to be taken. */
+export async function commentAndSave(
+  session: CommentSession,
+  boards: LiveBoards,
+  index: number,
+  text: string,
+): Promise<void> {
+  const sends = session.sends.length;
+  await boards.comment(BOARD, index, text);
+  await boards.until(() => expect(session.sends).toHaveLength(sends + 1));
+  await boards.settle();
+}
+
+/** The computer holds each answer until the test lets it go. */
+export function holdAnswers(session: CommentSession, boards: LiveBoards) {
+  const held: Array<() => void> = [];
+  const refusals: Array<(code: "FORBIDDEN") => void> = [];
+  session.answer = (request) => {
+    const answer = createDeferred<CreateCommentThreadResponse>();
+    held.push(() => answer.resolve(boards.files.save(request)));
+    refusals.push((code) => {
+      try {
+        void answerError(code)(request);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        answer.reject(error);
+      }
+    });
+    return answer.promise;
+  };
+  return { held, refusals };
+}
+
+export const pinNames = (): (string | null)[] =>
+  Array.from(document.querySelectorAll("[data-comment-pin]"), (pin) =>
+    pin.getAttribute("aria-label"),
+  ).sort();
+
+/** The frames a board has: the page on screen, and any loading to replace it. */
+export function framesOf(path: string): HTMLIFrameElement[] {
+  const board = document.querySelector(`[data-board="${path}"]`);
+  if (board === null) throw new Error(`no board ${path}`);
+  return iframesIn(board);
 }

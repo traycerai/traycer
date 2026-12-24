@@ -49,6 +49,7 @@ export interface CanvasNodeActions {
     frame: { x: number; y: number; width: number; height: number },
   ) => void;
   readonly setNoteText: (id: string, text: string) => void;
+  readonly removeNote: (id: string) => void;
   /** Patches note fields (text, size, colour) through one layout transaction. */
   readonly updateNote: (id: string, patch: CanvasNote) => void;
   /** Auto-grows note height around text without surfacing over-cap refusals. */

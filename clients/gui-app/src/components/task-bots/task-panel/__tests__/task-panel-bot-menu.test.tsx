@@ -1,11 +1,18 @@
 /**
  * A bot row's three-dot and context menu in the Bots panel: Edit bot,
- * New thread, Archive and Delete, plus Archive/Delete confirm-alone mounting
+ * Skills, New thread, Archive and Delete, plus Archive/Delete confirm-alone mounting
  * via BotSettingsDialogMount and set-aside exclusion.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -18,6 +25,17 @@ import {
   setCloudSharingDefault,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
+import {
+  ACME_PLACE,
+  SkillStoreShell,
+  taskBotRow,
+} from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   bot,
@@ -37,6 +55,22 @@ const privacy = vi.hoisted(() => ({
   toast: vi.fn(),
   collaborators: 1,
 }));
+
+/** The account service as the Skills entry asks it, for a signed-in person. */
+const skillStore = vi.hoisted(() => ({ request: vi.fn() }));
+
+vi.mock(
+  "@/hooks/skill-store/use-skill-store-reads",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/skill-store/use-skill-store-reads")
+    >()),
+    useSkillStoreViewer: () => ({
+      auth: { skillsRequest: skillStore.request },
+      userId: "owner-user",
+    }),
+  }),
+);
 
 vi.mock("sonner", () => ({
   toast: Object.assign(privacy.toast, { error: vi.fn(), success: vi.fn() }),
@@ -231,12 +265,13 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(within(row).getAllByRole("button")).toHaveLength(2);
   });
 
-  it("lists Edit bot, New thread, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {
+  it("lists Edit bot, Skills, New thread, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {
     mountBotsList([bot("a", 20), bot("b", 10)]);
 
     await openMore("a");
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Delete",
@@ -252,6 +287,7 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Delete",
@@ -268,7 +304,7 @@ describe("a bot row's three-dot and right-click menu", () => {
     ).not.toBeNull();
   });
 
-  it("lists Edit bot and New thread only for a bot owned by someone else", async () => {
+  it("lists Edit bot, Skills and New thread only for a bot owned by someone else", async () => {
     mountBotsList([
       { ...bot("a", 20), userId: "other-user", ownedByViewer: false },
       bot("b", 10),
@@ -276,7 +312,7 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "New thread"]);
+    expect(entryLabels()).toEqual(["Edit bot", "Skills", "New thread"]);
     expect(screen.queryByTestId("task-panel-bot-archive-a")).toBeNull();
     expect(screen.queryByTestId("task-panel-bot-delete-a")).toBeNull();
   });
@@ -291,7 +327,7 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "Archive", "Delete"]);
+    expect(entryLabels()).toEqual(["Edit bot", "Skills", "Archive", "Delete"]);
     expect(screen.queryByTestId("task-panel-bot-new-thread-a")).toBeNull();
   });
 
@@ -409,6 +445,118 @@ describe("a bot row's three-dot and right-click menu", () => {
   });
 });
 
+describe("a bot row's Skills entry", () => {
+  const settings = {
+    active: null,
+    openSettings: vi.fn(),
+    openHistory: vi.fn(),
+    close: vi.fn(),
+    setSection: vi.fn(),
+    isOverlayActive: () => false,
+  };
+
+  /** Bots "a" and "b", which the server's search finds in the team's environment. */
+  function mountBotsWithSkills(): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    shell.places = ["a", "b"].map((chatId) =>
+      taskBotRow({
+        taskId: EPIC_ID,
+        taskName: "Task",
+        chatId,
+        name: `Bot ${chatId}`,
+        appearance: null,
+        environment: ACME_PLACE,
+      }),
+    );
+    skillStore.request.mockImplementation(shell.request);
+    setSystemTabModalApi(settings);
+    mountBotsList([bot("a", 20), bot("b", 10)]);
+    return shell;
+  }
+
+  /** The bot whose skills the Skills page was asked to open, or null. */
+  function askedFor(): unknown {
+    const opens = useSettingsOpenIntentStore.getState().intent?.page?.opens;
+    return typeof opens === "object" ? opens.skillsOf : null;
+  }
+
+  async function pressSkills(botId: string): Promise<void> {
+    await openMore(botId);
+    await userEvent
+      .setup()
+      .click(await screen.findByTestId(`task-panel-bot-skills-${botId}`));
+  }
+
+  afterEach(() => {
+    setSystemTabModalApi(null);
+    settings.openSettings.mockClear();
+    skillStore.request.mockReset();
+    resetSettingsOpenIntentForTests();
+    useSettingsEnvironmentPickStore.setState({ pick: null });
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it("opens the bot's skills in Settings once the server has said where the bot is, from the right-click menu too", async () => {
+    mountBotsWithSkills();
+
+    await pressSkills("a");
+
+    await waitFor(() => {
+      expect(settings.openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "skills" }),
+      );
+    });
+    expect(askedFor()).toMatchObject({ kind: "bot", chatId: "a" });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    openContext("b");
+    await userEvent
+      .setup()
+      .click(screen.getByTestId("task-panel-bot-context-skills-b"));
+
+    await waitFor(() => {
+      expect(askedFor()).toMatchObject({ kind: "bot", chatId: "b" });
+    });
+  });
+
+  it("opens only the one pressed last of two bots, though the first is answered first", async () => {
+    const shell = mountBotsWithSkills();
+    const answerFirst = shell.hold("places");
+    await pressSkills("a");
+    await waitFor(() => {
+      expect(shell.callsTo("places")).toHaveLength(1);
+    });
+    const answerLast = shell.hold("places");
+    await pressSkills("b");
+    await waitFor(() => {
+      expect(shell.callsTo("places")).toHaveLength(2);
+    });
+
+    answerFirst();
+    answerLast();
+
+    await waitFor(() => {
+      expect(askedFor()).toMatchObject({ kind: "bot", chatId: "b" });
+    });
+    expect(settings.openSettings).toHaveBeenCalledOnce();
+  });
+
+  it("says it couldn't open the bot's skills, and opens nothing, when the read fails", async () => {
+    const shell = mountBotsWithSkills();
+    shell.failing.set("places", { kind: "no_response" });
+
+    await pressSkills("a");
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't open this bot's skills.",
+      );
+    });
+    expect(settings.openSettings).not.toHaveBeenCalled();
+    expect(askedFor()).toBeNull();
+  });
+});
+
 const HIERARCHY_MANIFEST = {
   ...FULL_MANIFEST,
   "epic.listCloudChats": { major: 1, minor: 6 },
@@ -486,6 +634,7 @@ describe("a bot row's privacy entry", () => {
     await openMore("a");
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Make private",
@@ -495,6 +644,7 @@ describe("a bot row's privacy entry", () => {
     openContext("a");
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Make private",
@@ -511,6 +661,7 @@ describe("a bot row's privacy entry", () => {
 
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Share with task",
@@ -683,6 +834,7 @@ describe("a bot row's privacy entry", () => {
 
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Delete",
@@ -698,6 +850,7 @@ describe("a bot row's privacy entry", () => {
 
     expect(entryLabels()).toEqual([
       "Edit bot",
+      "Skills",
       "New thread",
       "Archive",
       "Delete",
@@ -713,7 +866,7 @@ describe("a bot row's privacy entry", () => {
 
     await openMore("a");
 
-    expect(entryLabels()).toEqual(["Edit bot", "New thread"]);
+    expect(entryLabels()).toEqual(["Edit bot", "Skills", "New thread"]);
   });
 });
 

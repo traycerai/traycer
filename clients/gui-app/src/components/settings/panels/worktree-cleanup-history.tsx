@@ -97,7 +97,12 @@ export function WorktreeCleanupHistory(props: {
           Automatic cleanup history
         </span>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {/* The inventory list's height: a definite one, so a long history
+          scrolls here under its back button, not with the whole page. */}
+      <div
+        data-testid="worktree-cleanup-history-scroll"
+        className="h-[40svh] min-h-0 grow overflow-y-auto"
+      >
         {/* Behind the same gate as the inventory: with no client the runs
             query is simply disabled, which reads as "not pending, no runs" -
             and an offline or still-connecting host must never be reported as

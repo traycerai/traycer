@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
@@ -55,7 +55,7 @@ export function HostReportedSessionsList(props: {
           session={session}
           hostId={props.hostId}
           onNavigate={props.onNavigate}
-          focusRef={null}
+          itemRef={null}
         />
       ))}
     </ul>
@@ -67,59 +67,72 @@ const SESSIONS_SHOWN = 3;
 /**
  * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
  * request, with focus on the first one revealed since the button is gone.
+ * `children` places the list and its button; each is `null` with nothing to
+ * list.
  */
 export function HostSessionsPreview(props: {
   readonly hostId: string;
   readonly sessions: HostStatusSessions;
+  /** Each session's item, for a page that minds one going by itself. */
+  readonly itemRef: RefCallback<HTMLElement> | null;
+  readonly children: (parts: {
+    readonly list: ReactNode;
+    readonly showAll: ReactNode;
+  }) => ReactNode;
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
-  const firstRevealed = useRef<HTMLLIElement>(null);
+  const items = useRef<HTMLUListElement>(null);
   const named = namedHostSessions(props.sessions);
-  return (
-    <>
-      <ul className="list-none space-y-1 p-0">
-        {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
-          (session, index) => (
-            <ReportedSessionItem
-              key={session.key}
-              session={session}
-              hostId={props.hostId}
-              onNavigate={null}
-              focusRef={index === SESSIONS_SHOWN ? firstRevealed : null}
-            />
-          ),
-        )}
-      </ul>
-      {showsAll || named.length <= SESSIONS_SHOWN ? null : (
+  return props.children({
+    list:
+      named.length === 0 ? null : (
+        <ul ref={items} className="list-none space-y-1 p-0">
+          {(showsAll ? named : named.slice(0, SESSIONS_SHOWN)).map(
+            (session) => (
+              <ReportedSessionItem
+                key={session.key}
+                session={session}
+                hostId={props.hostId}
+                onNavigate={null}
+                itemRef={props.itemRef}
+              />
+            ),
+          )}
+        </ul>
+      ),
+    showAll:
+      showsAll || named.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
           variant="link"
           size="inline-xs"
-          className="self-start"
+          className="-ml-px self-start"
           onClick={() => {
             flushSync(() => setShowsAll(true));
-            firstRevealed.current?.focus();
+            items.current
+              ?.querySelector<HTMLElement>(
+                `:scope > :nth-child(${SESSIONS_SHOWN + 1})`,
+              )
+              ?.focus();
           }}
         >
           {`Show all ${named.length}`}
         </Button>
-      )}
-    </>
-  );
+      ),
+  });
 }
 
 function ReportedSessionItem(props: {
   readonly session: NamedHostSession;
   readonly hostId: string;
   readonly onNavigate: (() => void) | null;
-  /** Set on the row a list moves focus to. */
-  readonly focusRef: RefObject<HTMLLIElement | null> | null;
+  readonly itemRef: RefCallback<HTMLElement> | null;
 }): ReactNode {
-  const { session, hostId, onNavigate, focusRef } = props;
+  const { session, hostId, onNavigate, itemRef } = props;
   const navigate = useNavigate();
   const target = useSessionTarget(session, hostId);
   return (
-    <li ref={focusRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
+    <li ref={itemRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
       {target === null ? (
         session.name
       ) : (
@@ -127,7 +140,8 @@ function ReportedSessionItem(props: {
           type="button"
           variant="link"
           size="inline"
-          className="max-w-full justify-start whitespace-normal text-left wrap-anywhere"
+          // Past its own border, so the name stands where one with no link does.
+          className="-m-px max-w-full justify-start whitespace-normal text-left wrap-anywhere"
           onClick={() => {
             const routed = routeNotificationForHost(
               navigate,

@@ -1,16 +1,22 @@
-import type { TaskOrBotPlace } from "@/lib/skill-store/skill-store-words";
-
-/** The columns with values to tick and to group by. */
-export type ValueColumn = "who" | "source";
+/**
+ * The columns with values to tick and to group by. The table's second column
+ * is "who" gets a skill in the whole list, and where it is inherited "from" in
+ * one bot's table.
+ */
+export type ValueColumn = "who" | "from" | "source";
 
 /**
- * What is ticked in each of the list's filters, by the keys the list model
- * gives a row (`whoKeys`, `sourceKey`). Nothing ticked in one lets every row
- * through it.
+ * What is ticked in each of the table's filters, by the keys its model gives a
+ * row (`placeKey`, `sourceKey`). Nothing ticked in one lets every row through
+ * it.
  */
 export type SkillTicks = Readonly<Record<ValueColumn, ReadonlySet<string>>>;
 
-export const NO_TICKS: SkillTicks = { who: new Set(), source: new Set() };
+export const NO_TICKS: SkillTicks = {
+  who: new Set(),
+  from: new Set(),
+  source: new Set(),
+};
 
 /** Each column's own order (`SORT_WORDS`), or that order turned round. */
 export interface SkillSort {
@@ -19,6 +25,7 @@ export interface SkillSort {
 }
 
 export const NEWEST_FIRST: SkillSort = { column: "changed", reversed: false };
+export const NEAREST_FIRST: SkillSort = { column: "from", reversed: false };
 
 /**
  * Which headings are folded: `pressed` holds the ones the person set since
@@ -38,11 +45,6 @@ export const ALL_OPEN: Folding = { every: "open", pressed: new Map() };
 export interface SkillListView {
   readonly search: string;
   readonly ticks: SkillTicks;
-  /** The bot whose settings opened the list, and what that ticked in "Who gets it"; null otherwise. */
-  readonly openedFor: {
-    readonly bot: Extract<TaskOrBotPlace, { kind: "bot" }>;
-    readonly who: ReadonlySet<string>;
-  } | null;
   readonly sort: SkillSort;
   readonly groupBy: ValueColumn | null;
   readonly folding: Folding;
@@ -56,8 +58,12 @@ export type ChangeSkillListView = (
 export const OPENING_VIEW: SkillListView = {
   search: "",
   ticks: NO_TICKS,
-  openedFor: null,
   sort: NEWEST_FIRST,
   groupBy: null,
   folding: AS_GROUPED,
+};
+
+export const OPENING_BOT_VIEW: SkillListView = {
+  ...OPENING_VIEW,
+  sort: NEAREST_FIRST,
 };

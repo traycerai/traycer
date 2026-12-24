@@ -20,7 +20,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * into its module graph to get one item.
  *
  * Where the editor can never open (the installed app) the door lands on the
- * region's own row in Settings > Layout instead, so the item says that rather
+ * region's own row in Settings instead, so the item says that rather
  * than naming an editor the press will not reach. One item either way, so the
  * menus around it keep their separators. All three states come from
  * `useLayoutEditorDoor`, the answer every door shares.

@@ -116,23 +116,6 @@ const testState = vi.hoisted(() => ({
   ),
   /** Whether the composer's placement can take a task now. */
   placementAdmits: true,
-  /** What a sandbox host's agent gate says about the agent picked. */
-  agentGate: {
-    blocked: false,
-    hint: null,
-    notice: null,
-  } as {
-    readonly blocked: boolean;
-    readonly hint: string | null;
-    readonly notice: {
-      readonly kind: "refused";
-      readonly message: string;
-      readonly action: {
-        readonly label: string;
-        readonly onAction: () => void;
-      } | null;
-    } | null;
-  },
   refetchAuthUser:
     vi.fn<
       () => Promise<
@@ -754,9 +737,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   });
   return { useHostOptions: () => options };
 });
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => testState.agentGate,
-}));
 vi.mock(
   "@/lib/commands/active-model-picker-registry",
   async (importOriginal) => ({
@@ -1182,7 +1162,6 @@ afterEach(() => {
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
-  testState.agentGate = { blocked: false, hint: null, notice: null };
   testState.editorContent = null;
   testState.editContent = null;
   testState.refetchAuthUser.mockReset();
@@ -2157,50 +2136,7 @@ describe("LandingComposer direct submit gate", () => {
     });
   });
 
-  describe("refusals at Send", () => {
-    const SENTENCE =
-      "Traycer Inference setup failed - not enough disk space. Free some space, then retry.";
-
-    function refusal(onAction: () => void) {
-      return {
-        kind: "refused" as const,
-        message: SENTENCE,
-        action: { label: "Open Personal's Providers", onAction },
-      };
-    }
-
-    it("refuses an agent that cannot run on the sandbox host with the Providers link, creating nothing and keeping the draft", async () => {
-      const openProviders = vi.fn();
-      testState.agentGate = {
-        blocked: true,
-        hint: SENTENCE,
-        notice: refusal(openProviders),
-      };
-
-      await sendFromComposer();
-
-      expect(screen.getByRole("alert").textContent).toContain(SENTENCE);
-      expect(testState.submit).not.toHaveBeenCalled();
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
-      );
-      // The draft stays: the composer is still there to send again from.
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toBeDefined();
-
-      fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-      expect(openProviders).toHaveBeenCalledTimes(1);
-    });
-
-    it("lets the same send through on a host the gate does not hold", async () => {
-      await sendFromComposer();
-
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(testState.submit).toHaveBeenCalledTimes(1);
-    });
-
+  describe("a send to a staged sandbox", () => {
     it("hands the picked agent to the sandbox without checking a provider list in the cloud", async () => {
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 

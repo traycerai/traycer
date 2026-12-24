@@ -5,13 +5,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import type { PathLike, RmOptions } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { BundledHostDescriptor } from "../bundled-descriptor";
@@ -78,7 +79,47 @@ const mocks = vi.hoisted(() => ({
   diskEvents: null as string[] | null,
   // The one path whose flush fails.
   forceSyncFailureForPath: null as string | null,
+  // Runs before each rename that is let through, with its destination.
+  onRename: null as ((to: string) => void) | null,
+  // What the volume says is free; `null` leaves the real answer.
+  freeBytes: null as (() => number) | null,
+  // Ends the unpacking once every file is there.
+  unpackFailure: null as Error | null,
 }));
+
+vi.mock("../extract", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../extract")>();
+  return {
+    ...actual,
+    extractHostSource: async (
+      opts: Parameters<typeof actual.extractHostSource>[0],
+    ) => {
+      const archivedSha256 = await actual.extractHostSource(opts);
+      if (mocks.unpackFailure !== null) throw mocks.unpackFailure;
+      return archivedSha256;
+    },
+  };
+});
+
+// Paths whose bytes the disk refuses to give, as a program holding one does.
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createReadStream: (path: PathLike) => {
+      const stream = actual.createReadStream(path);
+      if (unreadable.has(String(path))) {
+        stream.destroy(
+          Object.assign(new Error("simulated read refusal"), {
+            code: "EACCES",
+          }),
+        );
+      }
+      return stream;
+    },
+  };
+});
 
 vi.mock("../bundled-descriptor", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../bundled-descriptor")>();
@@ -109,6 +150,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       };
       return handle;
     },
+    statfs: async (path: string) =>
+      mocks.freeBytes === null
+        ? actual.statfs(path)
+        : { bavail: mocks.freeBytes(), bsize: 1 },
     unlink: async (path: PathLike) => {
       if (path === mocks.forceUnlinkFailureForPath) {
         throw Object.assign(new Error("simulated unlink failure"), {
@@ -149,6 +194,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           });
         }
       }
+      mocks.onRename?.(toKey);
       await actual.rename(from, to);
       mocks.diskEvents?.push(`rename:${toKey}`);
     },
@@ -434,6 +480,7 @@ type CommitSourceOptions = Parameters<
 type CommitDefaultedOptions =
   | "verifyMutationCapability"
   | "onWillSwap"
+  | "executableSha256"
   | "targetRegistryEntry";
 const commitInstallFromSource = (
   options: Omit<CommitSourceOptions, CommitDefaultedOptions> &
@@ -444,6 +491,7 @@ const commitInstallFromSource = (
     verifyMutationCapability:
       options.verifyMutationCapability ?? testMutationVerifier,
     onWillSwap: options.onWillSwap ?? null,
+    executableSha256: options.executableSha256 ?? null,
     targetRegistryEntry: options.targetRegistryEntry ?? null,
   });
 type StageSourceOptions = Parameters<typeof stageHostInstallSourceRaw>[0];
@@ -2142,6 +2190,124 @@ describe("stageHostInstallSource", () => {
   });
 });
 
+describe("installHost on a full disk", () => {
+  beforeEach(() => {
+    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-install-test-"));
+    osHome.current = sandboxRoot;
+  });
+
+  afterEach(() => {
+    mocks.freeBytes = null;
+    mocks.unpackFailure = null;
+    mocks.registryClient = null;
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  // A registry whose download is a compressed archive, as a release is.
+  function compressedDownload(onArchive: (archivePath: string) => void) {
+    const base = fakeRegistryClient({
+      version: "3.0.0",
+      onDownloadStart: () => undefined,
+      downloadGate: Promise.resolve(),
+      onArchiveWritten: () => undefined,
+    });
+    const client: RegistryClient = {
+      ...base,
+      async downloadAndVerify(entry, asset, onProgress) {
+        const downloaded = await base.downloadAndVerify(
+          entry,
+          asset,
+          onProgress,
+        );
+        const dir = dirname(downloaded.archivePath);
+        const archivePath = join(dir, "host.tar.gz");
+        execFileSync("tar", ["-czf", archivePath, "-C", dir, "traycer-host"]);
+        writeFileSync(
+          `${archivePath}.owner`,
+          JSON.stringify({ pid: process.pid, startedAtMs: null }),
+        );
+        onArchive(archivePath);
+        return { ...downloaded, archivePath };
+      },
+    };
+    return client;
+  }
+
+  it.each([
+    {
+      when: "before unpacking",
+      unpackFailure: null,
+      freeBytes: (): number => 7,
+    },
+    {
+      // Room for the check before the unpacking, and 7 bytes once everything
+      // of the refused try is gone: only those count for the next one.
+      when: "when the unpacking fills the disk",
+      unpackFailure: Object.assign(new Error("ENOSPC: simulated"), {
+        code: "ENOSPC",
+      }),
+      freeBytes: (archive: string): number =>
+        existsSync(archive) || readdirSync(stagingRootFor(ENV)).length > 0
+          ? 1_000_000_000
+          : 7,
+    },
+  ])(
+    "refuses $when, and leaves the install, no temp folder and no archive",
+    async ({ unpackFailure, freeBytes }) => {
+      const source = join(sandboxRoot, "installed");
+      writeLocalHostSource(source, "v1");
+      await installHost({
+        environment: ENV,
+        source: { kind: "local-file", path: source },
+        onProgress: () => undefined,
+        lifecycle: null,
+        recordVersionOverride: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+      });
+      const installed = readFileSync(
+        join(installDirFor(ENV), "install.json"),
+        "utf8",
+      );
+      let archive = "";
+      mocks.registryClient = compressedDownload((archivePath) => {
+        archive = archivePath;
+      });
+      mocks.freeBytes = () => freeBytes(archive);
+      mocks.unpackFailure = unpackFailure;
+
+      await expect(
+        installHost({
+          environment: ENV,
+          source: { kind: "registry", versionRequest: "3.0.0" },
+          onProgress: () => undefined,
+          lifecycle: null,
+          recordVersionOverride: null,
+          storeFormatFloor: ungatedStoreFormatFloorEvidence(
+            "host install",
+            false,
+          ),
+        }),
+      ).rejects.toMatchObject({
+        code: "E_HOST_DISK_FULL",
+        details: { freeBytes: 7 },
+      });
+
+      expect(archive).not.toBe("");
+      expect(existsSync(archive)).toBe(false);
+      expect(readdirSync(stagingRootFor(ENV))).toEqual([]);
+      expect(
+        readFileSync(join(installDirFor(ENV), "install.json"), "utf8"),
+      ).toBe(installed);
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-v1");
+    },
+  );
+});
+
 describe("stageHostInstallSource while the data folder is moved", () => {
   beforeEach(() => {
     sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-install-test-"));
@@ -2679,6 +2845,8 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     mocks.assertStoreFormatFloorAtCommitMock.mockReset();
     mocks.assertStoreFormatFloorAfterStopMock.mockReset();
     mocks.observeSwapQuiescenceMock.mockReset();
+    mocks.onRename = null;
+    unreadable.clear();
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
@@ -2714,12 +2882,16 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
   function freshStagedSource(version: string): StagedHostInstallSource {
     const stagingDir = join(sandboxRoot, `fresh-staged-${version}`);
     writeLocalHostSource(stagingDir, version);
+    const executablePath = join(stagingDir, "traycer-host");
     return {
       stagingDir,
       archivePath: join(stagingDir, "archive.tar.gz"),
       archiveIsTemporary: false,
       acquiredFromLocalSource: true,
-      executablePath: join(stagingDir, "traycer-host"),
+      executablePath,
+      executableSha256: createHash("sha256")
+        .update(readFileSync(executablePath))
+        .digest("hex"),
       version,
       runtimeVersion: null,
       source: { kind: "local-file", value: stagingDir },
@@ -2731,24 +2903,119 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     };
   }
 
-  it("restores a missing install/ from its .old-* aside before atomicSwap's entry sweep can destroy it, so a later swap failure still leaves a restorable install", async () => {
+  // An aside whose record attests to its executable, which cannot be read.
+  function seedUnreadableAside(): string {
+    const asideDir = seedRecoverableAside("1.0.0");
+    const recordPath = join(asideDir, "install.json");
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(recordPath, "utf8")),
+        executableSha256: "a".repeat(64),
+      }),
+    );
+    unreadable.add(join(asideDir, "traycer-host"));
+    return asideDir;
+  }
+
+  // `install/` with its record and no executable.
+  function seedDamagedInstall(): void {
+    const asideDir = seedRecoverableAside("2.0.0");
+    rmSync(join(asideDir, "traycer-host"));
+    renameSync(asideDir, installDirFor(ENV));
+  }
+
+  it("keeps an unreadable earlier install through a swap that fails over a damaged install/", async () => {
+    seedDamagedInstall();
+    const aside = seedUnreadableAside();
+    const installDir = installDirFor(ENV);
+    const dead = `${installDir}.dead-500`;
+    mkdirSync(dead);
+    const atSwapRenames: { dead: boolean; aside: boolean }[] = [];
+    mocks.onRename = (to) => {
+      if (to === installDir || to.startsWith(`${installDir}.old-`)) {
+        atSwapRenames.push({
+          dead: existsSync(dead),
+          aside: existsSync(aside),
+        });
+      }
+    };
+    // The swap-in fails; the rollback after it goes through.
+    mocks.forceRenameFailureForDestination = installDir;
+    mocks.forceRenameFailureForDestinationOnCall = 1;
+
+    await expect(
+      commitHostInstallSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        staged: freshStagedSource("3.0.0"),
+        onProgress: () => {},
+        lifecycle: null,
+        onWillSwap: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+        onSwapCommitted: null,
+      }),
+    ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+
+    // The move aside and the rollback; the swap-in was refused.
+    expect(atSwapRenames).toEqual([
+      { dead: false, aside: true },
+      { dead: false, aside: true },
+    ]);
+    expect(existsSync(aside)).toBe(true);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+  });
+
+  // No reconcile around this call, so only the swap itself can drop them.
+  it.each(["damaged", "missing"])(
+    "drops an unreadable earlier install once the new one is in place, over a %s install/",
+    async (state) => {
+      if (state === "damaged") seedDamagedInstall();
+      seedUnreadableAside();
+      const staged = freshStagedSource("3.0.0");
+
+      await commitInstallFromSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        sourceDir: staged.stagingDir,
+        executablePath: staged.executablePath,
+        version: staged.version,
+        runtimeVersion: null,
+        acquiredFromLocalSource: true,
+        source: staged.source,
+        archiveSha256: null,
+        signatureVerifiedAt: staged.signatureVerifiedAt,
+        signatureKeyId: staged.signatureKeyId,
+        sizeBytes: 0,
+        onProgress: () => {},
+        lifecycle: null,
+        onSwapCommitted: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+        onCommitted: () => {},
+      });
+
+      expect((await readHostInstallRecord(ENV))?.version).toBe("3.0.0");
+      expect(
+        readdirSync(hostHomeFor(ENV)).filter((name) =>
+          name.startsWith("install.old-"),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("restores a missing install/ from its .old-* aside before the swap, so a later swap failure still leaves an install", async () => {
     seedRecoverableAside("1.0.0");
     expect(existsSync(installDirFor(ENV))).toBe(false);
 
-    // Let the FIRST rename onto `install/` succeed (reconcile's own
-    // target-missing recovery, restoring the aside) and force the SECOND
-    // one (atomicSwap's swap-in of the fresh staged tree) to fail - the
-    // exact "sweep already ran, then the new rename also failed" window
-    // Finding 2 closes. Verified by temporarily reverting the fix: WITHOUT
-    // it, `install/` is still missing when atomicSwap runs, so only ONE
-    // rename ever targets it (the swap-in) - this gate's "fail on call 2"
-    // never fires, the swap-in (call 1) succeeds using the fresh v2.0.0
-    // tree, and the promise resolves instead of rejecting, failing the
-    // assertion below. That divergence is itself the regression signal:
-    // reconcile not running first means the entry sweep silently destroyed
-    // the only recovery copy of v1.0.0 moments earlier with nothing to
-    // show for it - exactly the "sweep already ran, nothing left to roll
-    // back to" case Finding 2 requires never happen.
+    // Let the reconcile's restore through and fail the swap-in after it.
+    // Without the reconcile first there is only one rename onto `install/`,
+    // and nothing to roll back to if it fails.
     mocks.forceRenameFailureForDestination = installDirFor(ENV);
     mocks.forceRenameFailureForDestinationOnCall = 2;
 

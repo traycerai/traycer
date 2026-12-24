@@ -660,8 +660,9 @@ export function NotificationsPopover(
         receivedAt: Date.now(),
         feedId: row.feedId,
         originHostId: row.originHostId,
-        // Fires synchronously right after routing, so the center closes on
-        // dispatch (`onSuccess: onNavigate`). The origin-host guard inside
+        // Fires right after routing, so the center closes on dispatch
+        // (`onSuccess: onNavigate`) and stays open while a row is still
+        // learning what it can open. The origin-host guard inside
         // the hook can still settle this as `"failure"` (no toast, nothing
         // actually failed) - in that case the center stays open and the row
         // stays unread, same as before.

@@ -1,3 +1,7 @@
+import {
+  DISPLAY,
+  renderedInput,
+} from "@/components/courier/__tests__/courier-send-fixtures";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -8,10 +12,7 @@ import {
   courierSegmentQuote,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
-import {
-  useRenderedMessages,
-  type RenderedMessagesDisplayContext,
-} from "@/stores/chats/rendered-messages";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 
 type AssistantMessage = Extract<Message, { role: "assistant" }>;
@@ -24,19 +25,6 @@ const QUOTE: ToolCallQuotedPersonMessage = {
   messageId: "person-message-1",
   text: "Can you check the deploy?",
   senderUserId: "user-1",
-};
-
-const DISPLAY: RenderedMessagesDisplayContext = {
-  resolveUserSenderLabel: () => "You",
-  resolveUserSenderAvatarUrl: () => null,
-  resolveAgentSenderDisplay: () => ({
-    senderLabel: "Bot",
-    providerLabel: "Claude Code",
-    modelLabel: null,
-  }),
-  resolveAgentReasoningLabel: () => null,
-  resolveAgentServiceTierLabel: () => null,
-  contentBlocksPreview: () => "",
 };
 
 function personSend(
@@ -99,24 +87,7 @@ function renderedRows(block: ToolCallBlock): ReadonlyArray<ChatMessage> {
     imageResolutions: [],
   };
   const { result } = renderHook(() =>
-    useRenderedMessages(
-      {
-        messages: [turn],
-        events: [],
-        rowContext: {},
-        pendingUserMessages: [],
-        withdrawnMessageId: null,
-        liveAssistantMessage: null,
-        activeTurn: null,
-        runStatus: "idle",
-        setupCardWindows: [],
-        epicId: "epic-1",
-        ownerId: "owner-1",
-        ownerKind: "chat",
-        viewTabId: "tab-1",
-      },
-      DISPLAY,
-    ),
+    useRenderedMessages(renderedInput([turn]), DISPLAY),
   );
   return result.current;
 }

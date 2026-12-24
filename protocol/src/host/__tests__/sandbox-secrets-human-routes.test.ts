@@ -80,29 +80,34 @@ describe("environment secrets human routes", () => {
     ).toBe(false);
   });
 
-  it.each([true, false])(
-    "carries environmentSecretsEnabled %s when the server sends it, and leaves it out when it does not",
-    (enabled) => {
+  it.each([
+    ["environmentSecretsEnabled", true],
+    ["environmentSecretsEnabled", false],
+    ["environmentSecretsReachComputers", true],
+    ["environmentSecretsReachComputers", false],
+  ])(
+    "carries %s %s when the server sends it, and leaves it out when it does not",
+    (field, value) => {
       const base = { environmentSecretsWrite: false, networkPolicy: null };
       expect(
         sandboxSecretsCapabilitiesResponseSchema.parse({
           ...base,
-          environmentSecretsEnabled: enabled,
+          [field]: value,
         }),
-      ).toEqual({ ...base, environmentSecretsEnabled: enabled });
+      ).toEqual({ ...base, [field]: value });
       expect(
         sandboxSecretsCapabilitiesResponseSchema.parse(base),
       ).toStrictEqual(base);
       expect(
         sandboxSecretsCapabilitiesResponseSchema.safeParse({
           ...base,
-          environmentSecretsEnabled: "yes",
+          [field]: "yes",
         }).success,
       ).toBe(false);
       expect(
         sandboxSecretsCapabilitiesResponseSchema.safeParse({
           ...base,
-          environmentSecretsEnabled: enabled,
+          [field]: value,
           extra: 1,
         }).success,
       ).toBe(false);
@@ -286,7 +291,89 @@ describe("environment secrets human routes", () => {
     it("parses a bare row with only an id", () => {
       expect(
         sandboxSecretsAccessListSchema.parse({ secrets: [{ id: SECRET_ID }] }),
-      ).toEqual({ secrets: [{ id: SECRET_ID }] });
+      ).toStrictEqual({ secrets: [{ id: SECRET_ID }] });
+    });
+
+    it("carries each computerRelease word and the computers that received a value", () => {
+      const list = {
+        secrets: [
+          { id: SECRET_ID, computerRelease: "released" },
+          { id: SECRET_ID, computerRelease: "login_in_parts" },
+          { id: SECRET_ID, computerRelease: "not_a_variable" },
+          { id: SECRET_ID, computerRelease: "reserved_name" },
+          { id: SECRET_ID, receivedByComputers: [] },
+          {
+            id: SECRET_ID,
+            receivedByComputers: [
+              { hostId: "host-1", name: "Build box", current: true },
+              { hostId: "host-2", name: null, current: false },
+            ],
+          },
+        ],
+      };
+      expect(sandboxSecretsAccessListSchema.parse(list)).toStrictEqual(list);
+    });
+
+    it("reads a reason it doesn't know as withheld, and still reads the other rows", () => {
+      expect(
+        sandboxSecretsAccessListSchema.parse({
+          secrets: [
+            { id: SECRET_ID, computerRelease: "a_newer_reason" },
+            { id: SECRET_ID, computerRelease: "released" },
+          ],
+        }),
+      ).toStrictEqual({
+        secrets: [
+          { id: SECRET_ID, computerRelease: "withheld" },
+          { id: SECRET_ID, computerRelease: "released" },
+        ],
+      });
+    });
+
+    it("reads computers it can't read as left out, and still reads the other rows", () => {
+      const readable = {
+        id: SECRET_ID,
+        receivedByComputers: [{ hostId: "host-2", name: null, current: false }],
+      };
+      expect(
+        sandboxSecretsAccessListSchema.parse({
+          secrets: [
+            {
+              id: SECRET_ID,
+              computerRelease: "released",
+              receivedByComputers: [{ hostId: "host-1", name: "Build box" }],
+            },
+            readable,
+          ],
+        }),
+      ).toStrictEqual({
+        secrets: [
+          {
+            id: SECRET_ID,
+            computerRelease: "released",
+            receivedByComputers: undefined,
+          },
+          readable,
+        ],
+      });
+    });
+
+    it("keeps no secret value from a row, a computer entry or computerRelease", () => {
+      const value = "not-a-real-value";
+      const parsed = sandboxSecretsAccessListSchema.parse({
+        secrets: [
+          {
+            id: SECRET_ID,
+            value,
+            computerRelease: value,
+            receivedByComputers: [
+              { hostId: "host-1", name: null, current: true, value },
+            ],
+          },
+        ],
+      });
+      expect(parsed.secrets[0]?.computerRelease).toBe("withheld");
+      expect(JSON.stringify(parsed)).not.toContain(value);
     });
   });
 });

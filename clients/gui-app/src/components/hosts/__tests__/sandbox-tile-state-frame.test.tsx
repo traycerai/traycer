@@ -182,6 +182,12 @@ import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 function registryItem(kind: "personal" | "sandbox"): HostListItem {
   return {
@@ -386,9 +392,12 @@ beforeEach(() => {
   mocks.useRealCosts = false;
   mocks.costs = null;
   mocks.entryReads.mockClear();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   resetHostDirectoryRows();
 });
 
@@ -515,15 +524,19 @@ describe("<SandboxTileStateFrame />", () => {
       expect(
         within(alert).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
-        within(alert).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      const details = within(alert).getByRole("button", { name: "Details" });
       if (label === "credits") {
         expect(alert.textContent).toContain("$0.21");
         expect(
           within(alert).getByRole("button", { name: "Add credits ↗" }),
         ).toBeDefined();
       }
+      fireEvent.click(details);
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx_1",
+        created: null,
+        returnTo: null,
+      });
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );
@@ -1231,10 +1244,10 @@ describe("<SandboxTileStateFrame />", () => {
 });
 
 describe("<SandboxTileStateFrame /> on a computer that refuses this account", () => {
-  function setWindowHost(hostId: string): void {
+  function setWindowHost(hostId: string, targetHostId: string): void {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      targetHostId: hostId,
+      targetHostId,
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },
       noPeerPresentation: null,
@@ -1254,7 +1267,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       registryItem("personal"),
       "wss://relay.example.test",
     );
-    setWindowHost("window-host");
+    setWindowHost("window-host", "window-host");
   });
   afterEach(() => {
     useSelectionAuthorityStore.getState().reset();
@@ -1320,6 +1333,20 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
     expect(tileButtons()).toEqual([]);
   });
 
+  it("covers a tile of a computer the window only tries while its own is away, when nobody is signed in there", () => {
+    act(() => setWindowHost(HOST_ID, "window-host"));
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "nobody-signed-in",
+      detail: null,
+    });
+    renderFrame(null);
+
+    expect(screen.getByTestId("tile-door-cover").dataset.kind).toBe(
+      "nobody-signed-in",
+    );
+  });
+
   it("covers the tile with two lines and no button when the computer's remote door says nobody is signed in there", () => {
     appHostDoorObserver(HOST_ID).refused({
       code: "UNAUTHORIZED",
@@ -1351,7 +1378,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
   });
 
   it("leaves the tile to the window's own cover when its computer is the window's", () => {
-    setWindowHost(HOST_ID);
+    setWindowHost(HOST_ID, HOST_ID);
     noteHostDoorState({ hostId: HOST_ID, kind: "not-a-member", detail: null });
     renderFrame(null);
 

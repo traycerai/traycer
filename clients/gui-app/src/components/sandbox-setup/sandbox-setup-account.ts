@@ -72,6 +72,9 @@ export const sandboxSetupVersionStatusSchema = z.object({
   approvedAt: z.iso.datetime().optional(),
   /** When somebody discarded it, or a newer version took its place. */
   discardedAt: z.iso.datetime().optional(),
+  sentAt: z.iso.datetime().optional(),
+  /** `discarder` turned a sent version down, for good. */
+  declined: z.boolean().optional(),
 });
 export type SandboxSetupVersionStatus = z.infer<
   typeof sandboxSetupVersionStatusSchema
@@ -81,11 +84,17 @@ const versionViewSchema = z.object({
   ...sandboxSetupVersionStatusSchema.shape,
   baseVersionId: z.uuid().nullable(),
   sourceHostId: z.uuid().nullable(),
+  sourceTaskId: z.string().nullish(),
+  sourceChatId: z.string().optional(),
   author: authorSchema.nullable(),
   proposalRepositories: z.array(repositorySchema),
   baseScript: z.string().nullable(),
   /** Absent without a previous version, or with one the viewer cannot read. */
   previousScript: z.string().optional(),
+  /** The sender's words, for the sender and the people who can save. */
+  note: z.string().optional(),
+  /** Why it was turned down, for the same people. */
+  declineReason: z.string().optional(),
   content: z.object({
     script: z.string(),
     needsSecrets: z.boolean(),
@@ -180,15 +189,37 @@ const versionDecisionResponses = {
   send: z.object({ versionId: z.uuid(), state: z.literal("sent") }),
   discard: z.object({ versionId: z.uuid(), state: z.literal("discarded") }),
   restore: z.object({ versionId: z.uuid(), state: z.literal("ready") }),
+  "take-back": z.object({
+    versionId: z.uuid(),
+    /** `discarded` where the chat has proposed again since. */
+    state: z.enum(["ready", "discarded"]),
+  }),
+  "decline-version": z.object({
+    versionId: z.uuid(),
+    state: z.literal("discarded"),
+  }),
 };
 
-export interface SandboxSetupVersionDecision {
-  readonly environmentId: string;
+/** The longest note or reason the account service takes. */
+export const SANDBOX_SETUP_MESSAGE_MAX_LENGTH = 500;
+
+export type SandboxSetupVersionDecision = {
   readonly versionId: string;
   readonly turnOnCount: number;
-  /** Left out of a restore, which only a discarded version takes. */
-  readonly expectedState: "ready" | "sent" | undefined;
-}
+} & (
+  | {
+      readonly action: "approve" | "discard";
+      readonly expectedState: "ready" | "sent";
+    }
+  | {
+      readonly action: "send";
+      readonly expectedState: "ready";
+      /** An account service that takes no note refuses a request with one. */
+      readonly note: string | undefined;
+    }
+  | { readonly action: "restore" | "take-back" }
+  | { readonly action: "decline-version"; readonly reason: string }
+);
 
 const approvedSummary = z.object({
   versionId: z.uuid(),
@@ -209,6 +240,8 @@ const settingsSchema = z.object({
     }),
   ),
   waitingRepositories: z.array(repositorySchema).optional(),
+  /** Who can save a setup, for a member who cannot. */
+  savers: z.array(z.object({ displayName: z.string().nullable() })).optional(),
   approved: approvedSummary
     .extend({ script: z.string().nullable() })
     .nullable(),
@@ -235,7 +268,9 @@ type AccountOperation =
   | "repositories"
   | "send"
   | "discard"
-  | "restore";
+  | "restore"
+  | "take-back"
+  | "decline-version";
 
 export class SandboxSetupAccountError extends Error {
   constructor(
@@ -389,10 +424,13 @@ export function declineSandboxSetup(
 
 export async function actOnSandboxSetupVersion(
   cloud: EnvironmentCloud,
-  action: "approve" | "send" | "discard" | "restore",
-  input: SandboxSetupVersionDecision,
+  environmentId: string,
+  { action, ...input }: SandboxSetupVersionDecision,
 ): Promise<SandboxSetupVersionStatus | null> {
-  const { status, body } = await requestAccountSetup(cloud, action, input);
+  const { status, body } = await requestAccountSetup(cloud, action, {
+    environmentId,
+    ...input,
+  });
   const code = errorBodyCode(body);
   if (status === 409 && code === "setup_wrong_state") {
     const { versionStatus } = wrongVersionStateSchema.parse(body);

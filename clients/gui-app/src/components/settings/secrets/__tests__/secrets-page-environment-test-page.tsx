@@ -33,6 +33,8 @@ function PageWithHeaderAction(): ReactNode {
 export interface RoleStore {
   /** The role the viewer holds now; `undefined` leaves the source's own. */
   override: ConfigurationRole | null | undefined;
+  /** Another configuration to show; null for the mounted one. */
+  source: ConfigurationSource | null;
   readonly listeners: Set<() => void>;
 }
 
@@ -41,14 +43,14 @@ export function RoleOverride(props: {
   readonly source: ConfigurationSource;
   readonly children: ReactNode;
 }): ReactNode {
-  const { store, source } = props;
-  const override = useSyncExternalStore(
-    (listener) => {
-      store.listeners.add(listener);
-      return () => store.listeners.delete(listener);
-    },
-    () => store.override,
-  );
+  const { store } = props;
+  const subscribe = (listener: () => void): (() => void) => {
+    store.listeners.add(listener);
+    return () => store.listeners.delete(listener);
+  };
+  const override = useSyncExternalStore(subscribe, () => store.override);
+  const source =
+    useSyncExternalStore(subscribe, () => store.source) ?? props.source;
   if (source.kind !== "pool") throw new Error("Expected a pool source");
   return (
     <ConfigurationSourceContext.Provider

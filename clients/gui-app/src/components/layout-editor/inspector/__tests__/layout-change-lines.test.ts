@@ -234,6 +234,21 @@ describe("arrangementChangeLine - Wide column width", () => {
   });
 });
 
+describe("arrangementChangeLine - Buttons by the task title", () => {
+  it("names the chosen buttons, and None for the shipped list", () => {
+    const line = arrangementChangeLine({
+      kind: "field",
+      field: "taskTitleActions",
+      current: ["dashboard", "cleanUpWorktrees"],
+      baseline: DEFAULT_ARRANGEMENT.taskTitleActions,
+    });
+
+    expect(line.label).toBe("Buttons by the task title");
+    expect(line.current).toBe("Dashboard, Clean up worktrees");
+    expect(line.baseline).toBe("Default: None");
+  });
+});
+
 function sessionSnapshot(
   basePreset: LayoutSnapshot["basePreset"],
   overrides: LayoutOverrides,

@@ -38,6 +38,8 @@ import {
   type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { toast } from "sonner";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -172,6 +174,11 @@ const state = vi.hoisted(() => ({
   versionRead: null as SandboxSetupProposalRead | null,
   /** Answers for one version each, ahead of `versionRead`. */
   versionReads: new Map<unknown, SandboxSetupProposalRead>(),
+  /** A version read that answers when, and as, the test says. */
+  versionReplies: new Map<
+    unknown,
+    () => Promise<{ readonly status: number; readonly text: string }>
+  >(),
   chatSession: null as ChatSessionStoreHandle | null,
   canEdit: true,
   originClient: {},
@@ -523,6 +530,23 @@ function hostRequester(hostId: string) {
   };
 }
 
+/** The version read's answer; any other operation is a route not there. */
+function answerOther(
+  operation: string,
+  body: unknown,
+): Promise<{ readonly status: number; readonly text: string }> {
+  const versionId =
+    typeof body === "object" && body !== null && "versionId" in body
+      ? body.versionId
+      : undefined;
+  const reply = state.versionReplies.get(versionId);
+  if (operation === "version" && reply !== undefined) return reply();
+  const versionRead = state.versionReads.get(versionId) ?? state.versionRead;
+  if (operation === "version" && versionRead !== null)
+    return Promise.resolve({ status: 200, text: JSON.stringify(versionRead) });
+  return Promise.resolve({ status: 404, text: "{}" });
+}
+
 function makeSetupAuth() {
   listSandboxes.mockReset().mockImplementation(() =>
     Promise.resolve({
@@ -590,17 +614,7 @@ function makeSetupAuth() {
             declined: false,
           }),
         });
-      const { body } = request;
-      const versionRead =
-        typeof body === "object" && body !== null && "versionId" in body
-          ? (state.versionReads.get(body.versionId) ?? state.versionRead)
-          : state.versionRead;
-      if (operation === "version" && versionRead !== null)
-        return Promise.resolve({
-          status: 200,
-          text: JSON.stringify(versionRead),
-        });
-      return Promise.resolve({ status: 404, text: "{}" });
+      return answerOther(operation, request.body);
     },
   };
   return {
@@ -755,6 +769,7 @@ beforeEach(() => {
   state.sandboxState = "none";
   state.versionRead = null;
   state.versionReads.clear();
+  state.versionReplies.clear();
   state.chatSession?.dispose();
   state.chatSession = null;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
@@ -1951,12 +1966,15 @@ describe("a saved setup's line in the chat", () => {
   );
   /** Whether the chat takes a message, read when it renders. */
   let canSend = true;
-  /** Renders the chat again, for a changed `canSend`. */
+  /** Why the chat's agent can't start, read when it renders. */
+  let offReason: string | null = null;
+  /** Renders the chat again, for a changed `canSend` or `offReason`. */
   let renderAgain: () => void = () => undefined;
 
   beforeEach(() => {
     onSend.mockClear();
     canSend = true;
+    offReason = null;
   });
 
   /** The stamped proposal, saved by `approver`, with `builds` for it. */
@@ -2045,19 +2063,21 @@ describe("a saved setup's line in the chat", () => {
         true,
         "creator-chat",
         client,
-        <ChatTranscriptProvider
-          value={{
-            chatId: "creator-chat",
-            hostId: "task-host",
-            payerHostId: null,
-          }}
-        >
-          <StampedSandboxSetupProposal
-            stamp={sandboxSetupProposalStamp}
-            nextStepActions={{ canSend, onSend }}
-            findUnitId="saved-proposal"
-          />
-        </ChatTranscriptProvider>,
+        <ChatSendOffReasonContext value={offReason}>
+          <ChatTranscriptProvider
+            value={{
+              chatId: "creator-chat",
+              hostId: "task-host",
+              payerHostId: null,
+            }}
+          >
+            <StampedSandboxSetupProposal
+              stamp={sandboxSetupProposalStamp}
+              nextStepActions={{ canSend, onSend }}
+              findUnitId="saved-proposal"
+            />
+          </ChatTranscriptProvider>
+        </ChatSendOffReasonContext>,
       );
     const { rerender } = render(tree());
     renderAgain = () => rerender(tree());
@@ -3019,6 +3039,61 @@ describe("a saved setup's line in the chat", () => {
       expect(onSend).not.toHaveBeenCalled();
     });
 
+    it("holds the ask, saying why, while the chat's agent is being installed", async () => {
+      canSend = false;
+      offReason = "Preparing Claude Code… 40%";
+      save(editor, [failed, previous]);
+      await openCard();
+      const ask = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Ask the bot to fix",
+      });
+      const toastsBefore = toast.getToasts().length;
+
+      expect(ask.disabled).toBe(false);
+      expect(ask.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(ask);
+      await advance(10);
+
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      ]);
+      expect(state.logReads).toEqual([]);
+      expect(hostRequest).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
+    it("says why it could not ask when an install begins before the log is stored", async () => {
+      let store: (reply: { ok: boolean }) => void = () => undefined;
+      await askToFix(
+        new Promise((resolve) => {
+          store = resolve;
+        }),
+      );
+      canSend = false;
+      offReason = "Preparing Claude Code… 40%";
+      renderAgain();
+      const toastsBefore = toast.getToasts().length;
+
+      store({ ok: true });
+      await act(() =>
+        vi.waitFor(() =>
+          expect(screen.getByRole("alert").textContent).toBe(
+            "Could not ask the bot.",
+          ),
+        ),
+      );
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      ]);
+      expect(
+        screen
+          .getByRole("button", { name: "Ask the bot to fix" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
     it("says it could not ask, and sends nothing, when the log is not stored", async () => {
       await askToFix(Promise.resolve({ ok: false }));
       await act(() =>
@@ -3232,6 +3307,102 @@ describe("proposals of one chat, one replacing another", () => {
     session.handle.store.setState({ liveAssistantMessage: live });
   }
 
+  /** The replaced v2, in the chat whose jumps are recorded. */
+  function renderScoped(client: QueryClient): void {
+    render(
+      <TestRouterProvider>
+        <QueryClientProvider client={client}>
+          <ChatAttachmentScopeContext
+            value={{
+              epicId: sandboxSetupEpicId,
+              chatId: "creator-chat",
+              hostId: "task-host",
+              servingHostId: "task-host",
+              computerOutOfReach: false,
+              hostVersion: null,
+              client: null,
+            }}
+          >
+            {proposalAt(firstId)}
+          </ChatAttachmentScopeContext>
+        </QueryClientProvider>
+      </TestRouterProvider>,
+    );
+  }
+
+  /**
+   * v2 was replaced by v3 and v3 by v4, the chat holds v3's card, and v2's
+   * line is open while v3's read is out. Its answer is the test's to give.
+   */
+  async function openBeforeNextAnswers(): Promise<{
+    readonly client: QueryClient;
+    readonly answer: (status: number, body: object) => Promise<void>;
+  }> {
+    state.versionReads.set(firstId, replacedRead(firstId, 2, secondId));
+    let reply: (value: { status: number; text: string }) => void = () => {};
+    const held = new Promise<{ status: number; text: string }>((resolve) => {
+      reply = resolve;
+    });
+    state.versionReplies.set(secondId, () => held);
+    chatHolding(secondId, "loaded");
+    const client = makeQueryClient();
+    onTestFinished(() => client.clear());
+    renderScoped(client);
+    fireEvent.click(await screen.findByRole("button", { name: /^Setup v2/ }));
+    expect(client.getQueryState(versionKey(secondId))?.fetchStatus).toBe(
+      "fetching",
+    );
+    return {
+      client,
+      answer: async (status, body) => {
+        await act(async () => {
+          reply({ status, text: JSON.stringify(body) });
+          await held;
+        });
+      },
+    };
+  }
+
+  const goTo = () => screen.queryByRole("button", { name: /^Go to/ });
+
+  it("offers no way on until the next version has said what replaced it", async () => {
+    const { client, answer } = await openBeforeNextAnswers();
+    expect(goTo()).toBeNull();
+
+    await answer(200, replacedRead(secondId, 3, thirdId));
+
+    // v4's own read is mounted only once v3's answer is drawn.
+    await waitFor(() =>
+      expect(client.getQueryState(versionKey(thirdId))?.status).toBe("success"),
+    );
+    expect(goTo()).toBeNull();
+  });
+
+  it("goes to the last version known where the next cannot be read, also while it is read again", async () => {
+    const { client, answer } = await openBeforeNextAnswers();
+
+    await answer(500, {});
+
+    expect(
+      (await screen.findByRole("button", { name: /^Go to/ })).textContent,
+    ).toBe("Go to v3");
+    state.versionReplies.set(secondId, () => new Promise(() => undefined));
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => {
+      notifyManager.setScheduler(defaultScheduler);
+    });
+    act(() => {
+      void client.refetchQueries({
+        queryKey: versionKey(secondId),
+        exact: true,
+      });
+    });
+    expect(client.getQueryState(versionKey(secondId))?.fetchStatus).toBe(
+      "fetching",
+    );
+    expect(goTo()?.textContent).toBe("Go to v3");
+  });
+
   it.each([
     {
       holds: "the newest card",
@@ -3259,25 +3430,7 @@ describe("proposals of one chat, one replacing another", () => {
       chatHolding(heldId, where);
       const client = makeQueryClient();
       onTestFinished(() => client.clear());
-      render(
-        <TestRouterProvider>
-          <QueryClientProvider client={client}>
-            <ChatAttachmentScopeContext
-              value={{
-                epicId: sandboxSetupEpicId,
-                chatId: "creator-chat",
-                hostId: "task-host",
-                servingHostId: "task-host",
-                computerOutOfReach: false,
-                hostVersion: null,
-                client: null,
-              }}
-            >
-              {proposalAt(firstId)}
-            </ChatAttachmentScopeContext>
-          </QueryClientProvider>
-        </TestRouterProvider>,
-      );
+      renderScoped(client);
       const line = await screen.findByRole("button", { name: /^Setup v2/ });
       // A line never opened reads nothing about what replaced its replacement.
       expect(client.getQueryState(versionKey(secondId))).toBeUndefined();

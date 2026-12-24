@@ -1595,6 +1595,7 @@ export function createEpicReplicaRuntime(
       mode !== null &&
       !taskFenced &&
       !transportDetached &&
+      !laneRefused &&
       !controlState.accessLost &&
       controlState.epicDeleted === null
         ? { ...mode, replicaGeneration: replicaGenerationCounter }
@@ -1695,8 +1696,7 @@ export function createEpicReplicaRuntime(
               statusRole !== null &&
               statusAuthority !== null &&
               control.facts.hasFreshRootSnapshotForOpenCycle(),
-            servesIndex: () =>
-              laneSelection.support("epic.index.subscribe") === "supported",
+            indexSupport: () => laneSelection.support("epic.index.subscribe"),
             hasDeclarationProof: laneSelection.taskSelectedState,
           }
         : undefined,
@@ -1938,14 +1938,6 @@ export function createEpicReplicaRuntime(
   ): void {
     if (event.status !== "closed") return;
     const fatal = terminalFatalCode(event);
-    if (
-      laneSelection.taskSelectedState !== undefined &&
-      fatal === STATE_STREAM_VERSION_UNAVAILABLE
-    ) {
-      // The status subscription still owns the task. A later offer can
-      // carry its selected records line without replacing the replica.
-      return;
-    }
     if (fatal === "EPIC_ACCESS_DENIED") {
       if (event.ownsControlCycle || event.carriesRecords)
         applyPoolAccessDenied(event.ownsControlCycle);
@@ -1990,6 +1982,9 @@ export function createEpicReplicaRuntime(
     if (
       taskFenced ||
       taskReady ||
+      (onPool &&
+        laneSelection.taskSelectedState !== undefined &&
+        !servesConnectionLanes()) ||
       !hasCurrentArtifactRecords() ||
       statusRole === null ||
       statusAuthority === null ||
@@ -2293,26 +2288,15 @@ export function createEpicReplicaRuntime(
     return installedArm === "lanes" ? artifactId : null;
   }
 
-  /**
-   * The lane methods whose support this connection settles. With task-selected
-   * state the records line is declared per task, so only the status lane's
-   * support is a fact about the connection.
-   */
-  function connectionLaneMethods(): readonly (typeof EPIC_LANE_METHODS)[number][] {
-    return laneSelection.taskSelectedState === undefined
-      ? EPIC_LANE_METHODS
-      : ["epic.status.subscribe"];
-  }
-
-  /** Whether this connection serves every lane in {@link connectionLaneMethods}. */
+  /** Both artifact pairs need status, a state major, and the body method. */
   function servesConnectionLanes(): boolean {
-    return connectionLaneMethods().every(
+    return EPIC_LANE_METHODS.every(
       (method) => laneSelection.support(method) === "supported",
     );
   }
 
   function refusedLaneMethod(): (typeof EPIC_LANE_METHODS)[number] | undefined {
-    return connectionLaneMethods().find(
+    return EPIC_LANE_METHODS.find(
       (method) => laneSelection.support(method) === "unsupported",
     );
   }
@@ -2332,7 +2316,7 @@ export function createEpicReplicaRuntime(
     // only its current handshake and a live status reply can lift the refusal.
     const probe = laneSelection.statusStreamClientFactory(epicId, {
       onHandshake: (supports) => {
-        const verdicts = connectionLaneMethods().map(supports);
+        const verdicts = EPIC_LANE_METHODS.map(supports);
         handshakeSupportsLanes = verdicts.includes(null)
           ? null
           : verdicts.every((verdict) => verdict === true);
@@ -2465,11 +2449,11 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
-    if (laneSelection.taskSelectedState !== undefined && lane === "other")
-      return;
     laneRefused = true;
     awaitingFreshLaneSupport = !servesConnectionLanes();
     delivery.batch(() => {
+      // Subscribers may act on the index before the deferred close runs.
+      publishArtifactRecordMode(null);
       applyLaneTransportStatus({
         kind: "transport-status",
         status: "closed",
@@ -2566,6 +2550,8 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport = laneSelection.subscribeSupport(() => {
         applySelection();
         laneArm.syncTaskStateSelection();
+        if (onPool && laneSelection.taskSelectedState !== undefined)
+          noteTaskReady();
       });
     },
 

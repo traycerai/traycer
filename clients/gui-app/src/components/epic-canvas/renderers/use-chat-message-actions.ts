@@ -269,6 +269,17 @@ export interface ChatMessageActionsInput {
   readonly dispatchUi: (action: ChatTileUiAction) => void;
   readonly activeInlineEdit: InlineEditState | null;
   readonly canModifyMessages: boolean;
+  /**
+   * Whether the chat's agent is still being installed on its computer. An
+   * edit's Save starts a turn, so it waits like Send; Delete does not.
+   */
+  readonly agentInstalling: boolean;
+  /**
+   * Why the agent can't start, as of the call, or `null` once it can: for an
+   * edit whose send is decided after the press (the revert question answered,
+   * its images uploaded).
+   */
+  readonly agentInstallRefusal: () => string | null;
   readonly canAct: boolean;
   /**
    * The host's delivery view of this chat's opening prompt, or `null` when there
@@ -685,6 +696,8 @@ export function useChatMessageActions(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
+    agentInstalling,
+    agentInstallRefusal,
     canAct,
     messageDelivery,
     setupCardShown,
@@ -714,6 +727,7 @@ export function useChatMessageActions(
     messageInput,
     revertOnEditOpen,
   } = input;
+  const canSaveEdit = canModifyMessages && !agentInstalling;
   // The chat an inline edit is re-sent to; its @-menu leaves the chat out.
   const chatId = node.id;
   // The transcript as a click reads it, so the fork callbacks keep their
@@ -928,6 +942,11 @@ export function useChatMessageActions(
       revertArtifacts: boolean,
     ) => {
       if (!canModifyMessages) return;
+      const installing = agentInstallRefusal();
+      if (installing !== null) {
+        toast(installing);
+        return;
+      }
       // Read again at the send itself: an image removed while its upload was
       // in flight can empty an edit Send was pressed on. With nothing of the
       // person's own left, a reply's held quote included, nothing is sent and
@@ -999,6 +1018,7 @@ export function useChatMessageActions(
       }
     },
     [
+      agentInstallRefusal,
       canModifyMessages,
       chatActions,
       chatId,
@@ -1297,7 +1317,7 @@ export function useChatMessageActions(
 
   const submitInlineEdit = useCallback(() => {
     if (activeInlineEdit === null) return;
-    if (!canModifyMessages) return;
+    if (!canSaveEdit) return;
     if (userMessageSenderForProfile(profile) === null) return;
     // Editing a previous message with reversible edits below it - or a history
     // this side cannot see the bottom of - prompts for a revert first;
@@ -1313,7 +1333,7 @@ export function useChatMessageActions(
     performEditSubmit(false, true);
   }, [
     activeInlineEdit,
-    canModifyMessages,
+    canSaveEdit,
     dispatchUi,
     performEditSubmit,
     profile,
@@ -1436,7 +1456,7 @@ export function useChatMessageActions(
         editing: chatMessageEditingForInlineEdit({
           editing,
           isActive,
-          canModifyMessages,
+          canModifyMessages: canSaveEdit,
           editSettings,
           mentionRoots,
           fallbackToGlobalMentionRoots,
@@ -1479,6 +1499,7 @@ export function useChatMessageActions(
       beginInlineEdit,
       canAct,
       canModifyMessages,
+      canSaveEdit,
       confirmingDeleteMessageId,
       currentEpicId,
       chatId,

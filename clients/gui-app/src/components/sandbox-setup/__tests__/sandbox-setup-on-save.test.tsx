@@ -38,7 +38,19 @@ import {
 
 type Card = SandboxSetupVersion["content"]["card"];
 type VersionFields = Pick<SandboxSetupVersion, "sourceHostId" | "current"> &
-  Partial<Pick<SandboxSetupVersion, "state" | "approver">>;
+  Partial<
+    Pick<
+      SandboxSetupVersion,
+      | "state"
+      | "approver"
+      | "sender"
+      | "sentAt"
+      | "versionNumber"
+      | "replacedBy"
+      | "discarder"
+      | "discardedAt"
+    >
+  >;
 type Answer = { readonly status: number; readonly text: string };
 
 const state = vi.hoisted(() => ({
@@ -52,6 +64,8 @@ const state = vi.hoisted(() => ({
   runningId: null as string | null,
   /** Answers the read of `inUseId`. */
   readInUse: null as (() => Promise<Answer>) | null,
+  /** The viewer may not read what a version holds. */
+  hidesContent: false,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -118,7 +132,12 @@ function cloud(): EnvironmentCloud {
               history: [],
             }
           : state.version;
-      return Promise.resolve({ status: 200, text: JSON.stringify(body) });
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify(body, (key, value: unknown) =>
+          state.hidesContent && key === "content" ? undefined : value,
+        ),
+      });
     },
   };
 }
@@ -245,6 +264,7 @@ beforeEach(() => {
   state.approved = null;
   state.runningId = null;
   state.readInUse = null;
+  state.hidesContent = false;
   state.auth = {
     environmentCloud: cloud,
     listSandboxes: () =>
@@ -254,6 +274,11 @@ beforeEach(() => {
       }),
     listSandboxSetupBuilds: () =>
       Promise.resolve({ kind: "ok", value: { builds: state.builds } }),
+    readSandboxSetupBuildLog: () =>
+      Promise.resolve({
+        kind: "ok",
+        value: { text: "install failed", before: null, detail: null },
+      }),
   };
   useAuthStore
     .getState()
@@ -481,6 +506,31 @@ describe("what saving a proposed setup sets off", () => {
       expect(cost()).toBeNull();
     },
   );
+
+  it("takes the cost away while a reason to decline is asked", async () => {
+    const pin = stubPinnedFooter();
+    state.builds = usualBuilds;
+    const view = renderProposal(moves, {
+      ...here,
+      state: "sent",
+      sentAt: new Date(MINUTE).toISOString(),
+      sender: {
+        userId: "33333333-3333-4333-8333-333333333333",
+        displayName: "Alex Kim",
+      },
+    });
+    await screen.findByText(/about 6 min, 12 credits/);
+    pin(view.container, screen.getByRole("button", { name: "Save" }))(0);
+    const cost = () => screen.queryByText(/^Builds an image/);
+    expect(cost()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(cost()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cost()).not.toBeNull();
+  });
 
   const added = "about 6 min, 12 credits.";
 
@@ -739,6 +789,7 @@ describe("a saved setup", () => {
 
   const line = () => screen.findByRole("button", { name: /^Setup saved/ });
   const card = () => screen.getByRole("region", { name: /^Setup for / });
+  const button = (name: string) => screen.queryByRole("button", { name });
 
   /** Opens the line once it follows its image, as `status`. */
   async function openLine(status: string): Promise<void> {
@@ -1011,6 +1062,89 @@ describe("a saved setup", () => {
       );
     },
   );
+
+  const replaced = {
+    ...here,
+    state: "approved" as const,
+    approver: editor,
+    versionNumber: 3,
+    replacedBy: {
+      versionId: "66666666-6666-4666-8666-666666666666",
+      versionNumber: 4,
+    },
+  };
+
+  it.each([
+    { reads: "can", hidesContent: false },
+    { reads: "cannot", hidesContent: true },
+  ])(
+    "keeps the failed image of a replaced setup the viewer $reads read, with its log",
+    async ({ hidesContent }) => {
+      state.hidesContent = hidesContent;
+      // An editor, with a newer setup saved and an earlier one that built.
+      state.approved = {
+        versionId: replaced.replacedBy.versionId,
+        repositories,
+        approvalNumber: 3,
+        approvedAt: new Date(MINUTE).toISOString(),
+        approver: editor,
+        script: null,
+      };
+      state.builds = [failed, built("earlier", 6, 12, { approvalNumber: 1 })];
+      renderProposal({}, replaced);
+
+      const shut = await screen.findByRole("button", { name: /^Setup v3/ });
+      expect(shut.textContent).toBe(
+        "Setup v3 · saved, then replaced by v4 · api",
+      );
+      fireEvent.click(shut);
+
+      expect(
+        (await within(card()).findByRole("button", { name: /^Image/ }))
+          .textContent,
+      ).toBe("ImageFailed");
+      for (const name of [
+        "Rebuild",
+        "Ask the bot to fix",
+        "Go back to the previous setup",
+      ])
+        expect(button(name)).toBeNull();
+      expect(
+        screen.queryByText(
+          /nothing uses it|still in use|New sandboxes|running sandboxes/i,
+        ),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+      expect(
+        await within(screen.getByRole("dialog")).findByText("install failed"),
+      ).toBeTruthy();
+    },
+  );
+
+  it("gives a discarded proposal no image, though a build of it is listed", async () => {
+    state.builds = [failed];
+    // Makes the render part of the answer, so none is left to draw after it.
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => {
+      notifyManager.setScheduler(defaultScheduler);
+    });
+    const { client } = renderProposal(
+      {},
+      {
+        ...here,
+        state: "discarded",
+        versionNumber: 3,
+        discarder: editor,
+        discardedAt: new Date(MINUTE).toISOString(),
+      },
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Setup v3/ }));
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+
+    expect(card()).toBeTruthy();
+    expect(within(card()).queryByRole("button", { name: /^Image/ })).toBeNull();
+  });
 });
 
 describe("which tools a save changes on running sandboxes", () => {

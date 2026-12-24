@@ -130,6 +130,12 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const mocks = vi.hoisted(() => ({
   runVerb: vi.fn<(verb: SandboxLifecycleVerb) => Promise<SandboxVerbOutcome>>(),
@@ -528,6 +534,8 @@ function unsupportedEnvironmentStatus(): HostRpcError {
 }
 
 beforeEach(() => {
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSetupAfter.setState(new Map(), true);
   mocks.runVerb.mockReset();
   mocks.runVerb.mockResolvedValue({ kind: "settled", state: "stopped" });
@@ -577,6 +585,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   vi.useRealTimers();
   latestSend = null;
   latestRunner = null;
@@ -861,10 +870,14 @@ describe("useStagedSandboxSend's setup line", () => {
     expect(
       within(failure).getByRole("button", { name: "Retry" }),
     ).toBeDefined();
-    expect(
-      within(failure).getByRole("button", { name: "Details" }),
-    ).toBeDefined();
+    const details = within(failure).getByRole("button", { name: "Details" });
     expect(readStagedSandbox(SURFACE)).not.toBeNull();
+    fireEvent.click(details);
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   describe("Stop while a start or resume is under way", () => {
