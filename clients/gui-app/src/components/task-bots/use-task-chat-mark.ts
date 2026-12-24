@@ -49,6 +49,7 @@ import {
   isChatTabTileRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicState,
@@ -596,20 +597,14 @@ function unplacedChatAnswer(
   queryClient: QueryClient | null,
   chat: TaskChatTabIdentity & { readonly hostId: string },
 ): ChatMarkAnswer {
-  const { chats, chatRetractions, chatRecordListAuthoritative } =
-    handle.store.getState();
-  if (
-    Object.hasOwn(chatRetractions, chat.chatId) &&
-    Object.hasOwn(chatRetractions[chat.chatId], chat.hostId)
-  ) {
-    return NO_MARK;
-  }
-  if (!chatRecordListAuthoritative || queryClient === null) {
+  const state = handle.store.getState();
+  if (chatRetractionReason(state, chat) !== null) return NO_MARK;
+  if (!state.chatRecordListAuthoritative || queryClient === null) {
     return NOT_ANSWERED;
   }
   const namesOwner = (userId: string | null): boolean =>
     chat.ownerUserId === null || userId === chat.ownerUserId;
-  const record = chatRow(chats.byId, chat.chatId);
+  const record = chatRow(state.chats.byId, chat.chatId);
   if (record !== null && namesOwner(record.userId)) return NOT_ANSWERED;
   const cloudChats = readCachedCloudChatsForTask(
     queryClient,

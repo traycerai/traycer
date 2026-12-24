@@ -751,6 +751,31 @@ describe("a remembered chat tab once the lists answer", () => {
     expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
   });
 
+  it.each([
+    { whose: "another owner's", retractedOwner: VIEWER_ID, kept: true },
+    { whose: "its own owner's", retractedOwner: "collaborator", kept: false },
+  ])(
+    "a tab that names its owner reads the retraction of $whose chat of its id",
+    ({ retractedOwner, kept }) => {
+      openTiles([tileSavedWithMark(collaboratorCopy(), SAVED_BOT_MARK)]);
+      const handle = warmTask(EPIC_ID, []);
+      const { container } = drawTab(handle, new QueryClient(), BOT_ID);
+      expectSavedLook(container, "xs");
+
+      act(() => {
+        handle.store.setState({
+          chatRetractions: {
+            [BOT_ID]: { "host-b": { [retractedOwner]: "deleted" } },
+          },
+        });
+      });
+      idle();
+
+      expect(markCounts(container)).toEqual(kept ? BOT_MARK : NO_MARK);
+      expect(savedMarkOf(storedTile(BOT_ID)) !== undefined).toBe(kept);
+    },
+  );
+
   it("saves what several tabs learn from one landing in one canvas write", () => {
     openSavedTabs([
       [BOT_ID, undefined],
