@@ -953,6 +953,34 @@ describe("Add skill, whatever the store answers to Add", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
+  it("tells a failure that comes after the dialog is gone in a notice", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({ status: 500, body: { code: "internal_error" } });
+    const release = shell.hold("write");
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    useSkillsPickStore.setState({ pick: environmentPick(ACME_PLACE) });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => {
+      expect(shell.writes()).toHaveLength(1);
+    });
+
+    // The app goes elsewhere while the store has not answered.
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+    });
+    release();
+
+    expect(await findNotice("Couldn't add deploy-notes.")).toBeTruthy();
+  });
+
   it("says the repository cannot be read, and leaves Open pull request off", async () => {
     const shell = shellRaisingNewSkills();
     shell.failing.set("repository/list", {
