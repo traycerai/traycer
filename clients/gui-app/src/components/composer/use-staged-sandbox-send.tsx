@@ -276,6 +276,27 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
               }
               return answer;
             },
+            warmAgents: (hostId: string) => {
+              const client = resolveNamedHostClient(binding, hostId);
+              if (client === null) return;
+              void queryClient.prefetchQuery(
+                queryOptions({
+                  // Its own key: an answer from before the settings applied
+                  // must not stand for one read after them.
+                  queryKey: [
+                    ...hostQueryKeys.method<
+                      HostRpcRegistry,
+                      "agent.gui.listHarnesses"
+                    >(hostId, "agent.gui.listHarnesses", {}),
+                    "sandbox-warm",
+                  ],
+                  queryFn: () => client.request("agent.gui.listHarnesses", {}),
+                  staleTime: 0,
+                  gcTime: 0,
+                  retry: false,
+                }),
+              );
+            },
             wake: (hostId: string, gesture: SandboxVerbGesture) =>
               startSandboxWake(queryClient, binding, hostId, gesture),
             windowSurfaceKey: () => windowSurfaceKeyRef.current,

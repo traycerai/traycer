@@ -258,6 +258,7 @@ export function harness(
     userId: null,
     wake,
     readSettings: () => Promise.resolve(LEGACY_READY_SETTINGS),
+    warmAgents: () => undefined,
     windowSurfaceKey: () => WINDOW_SURFACE_KEY,
     now: () => clock.now,
     sleep: (ms) => {

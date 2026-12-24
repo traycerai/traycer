@@ -235,6 +235,7 @@ export function startKnownSandboxCreate(
     wake: () => Promise.resolve(true),
     readSettings:
       options?.readSettings ?? (() => Promise.resolve("unsupported")),
+    warmAgents: () => undefined,
     windowSurfaceKey: () => composerSurfaceKey("auth-test-window"),
     now: () => now,
     sleep: (ms) => {

@@ -1799,6 +1799,41 @@ describe("runStagedSandbox settling", () => {
     expect(stageOf().phase).toBe("handoff");
   });
 
+  it("has the host check its agents on each settings pass of an awake, dialable sandbox, before the hand-off", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    // One pass still starting, one awake but not dialable, then three reads of
+    // settings that apply at the third.
+    const { deps, clock } = harness(
+      {
+        lists: [
+          listOf(row({ state: "creating" })),
+          listOf(row({ state: "awake", guestConfigured: true })),
+        ],
+        entries: [null, DIALABLE],
+      },
+      true,
+    );
+    const events: string[] = [];
+    let reads = 0;
+
+    await run(false, {
+      ...deps,
+      warmAgents: (hostId) => {
+        events.push(`warm ${hostId} ${stageOf().phase}`);
+      },
+      readSettings: () => {
+        events.push("read");
+        reads += 1;
+        return Promise.resolve(reads < 3 ? null : LEGACY_READY_SETTINGS);
+      },
+    });
+
+    const pass = [`warm ${NEW_HOST_ID} creating`, "read"];
+    expect(events).toEqual([...pass, ...pass, ...pass]);
+    expect(clock.sleeps).toBe(4);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
   it("fails with the settings code when the sandbox is awake but its settings did not apply, and does not hand off", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { deps } = harness(

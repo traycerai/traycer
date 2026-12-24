@@ -136,6 +136,8 @@ export interface StagedSandboxRunDeps {
   readonly readSettings: (
     hostId: string,
   ) => Promise<EnvironmentStatusResponseV11 | "unsupported" | null>;
+  /** Has the host check its agents now, so a later read finds the answer ready. */
+  readonly warmAgents: (hostId: string) => void;
   readonly auth: Pick<
     AuthService,
     | "createSandbox"
@@ -1557,6 +1559,9 @@ async function settleRow(
   if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
   }
+  // On each pass, as a setting that changes an agent's answer drops the
+  // host's own. Delivery reads its answer after the hand-off, never this one.
+  deps.warmAgents(started.hostId);
   return settleSettings(input, initialEntry);
 }
 

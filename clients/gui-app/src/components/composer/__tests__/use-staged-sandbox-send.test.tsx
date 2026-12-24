@@ -31,7 +31,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -42,6 +42,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -66,6 +67,16 @@ import {
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  hostRpcRegistry,
+  type ListGuiHarnessesResponse,
+} from "@traycer/protocol/host/index";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type {
@@ -134,6 +145,8 @@ const mocks = vi.hoisted(() => ({
   runVerb: vi.fn<(verb: SandboxLifecycleVerb) => Promise<SandboxVerbOutcome>>(),
   /** The named host's environment.status answer, as its client throws or returns it. */
   environmentStatus: vi.fn<() => Promise<unknown>>(),
+  /** The named host's agents, as the run's warm-up asks for them. */
+  listHarnesses: vi.fn<() => Promise<unknown>>(),
   /** The viewer and the catalogue the setup line's facts are read from. */
   user: null as AuthenticatedUser | null,
   catalogue: null as SandboxCatalogue | null,
@@ -206,10 +219,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
-    request: (method: string) =>
-      method === "environment.status"
-        ? mocks.environmentStatus()
-        : Promise.reject(new Error(`unexpected ${method}`)),
+    request: (method: string) => {
+      if (method === "environment.status") return mocks.environmentStatus();
+      if (method === "agent.gui.listHarnesses") return mocks.listHarnesses();
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
   }),
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
@@ -532,6 +546,7 @@ beforeEach(() => {
   // The host named by the run answers environment.status as an older build does.
   mocks.environmentStatus.mockReset();
   mocks.environmentStatus.mockRejectedValue(unsupportedEnvironmentStatus());
+  mocks.listHarnesses.mockReset();
   // The new host is a known older build with no environment.status; an unrecorded
   // manifest would hold a real staged run's handoff.
   resetNegotiatedManifests();
@@ -579,6 +594,23 @@ afterEach(() => {
   latestSend = null;
   latestRunner = null;
 });
+
+function agentRow(
+  available: boolean,
+): ListGuiHarnessesResponse["harnesses"][number] {
+  return {
+    id: "claude",
+    label: "claude",
+    enabled: true,
+    available,
+    error: null,
+    modes: ["gui"],
+    requiresApiKey: false,
+    supportedPermissionModes: ["supervised"],
+    nativeAutoJudge: false,
+    availabilityPending: false,
+  };
+}
 
 describe("useStagedSandboxSend's setup line", () => {
   it("opens a folderless terminal on the new host while the sandbox starts", () => {
@@ -637,6 +669,62 @@ describe("useStagedSandboxSend's setup line", () => {
       mocks.environmentStatus.mockRejectedValue(new Error("socket closed"));
 
       expect(await deps.readSettings(NEW_HOST)).toBeNull();
+    });
+
+    it("leaves delivery to read the agents itself while a warm-up is still out", async () => {
+      const deps = runDeps();
+      // Delivery's client, on a host that now answers that the agent is
+      // available. Built first: setting its sign-in cancels the host's reads.
+      const read = vi.fn(() => ({ harnesses: [agentRow(true)] }));
+      const entry = { ...mockLocalHostEntry, hostId: NEW_HOST };
+      const spine = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(deps.queryClient),
+        findHostById: (hostId) => (hostId === NEW_HOST ? entry : null),
+        messenger: new MockHostMessenger<HostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => "req-agents",
+          handlers: { "agent.gui.listHarnesses": read },
+        }),
+      });
+      spine.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "tok-1",
+        }),
+      );
+      const client = spine.createRequester(entry);
+      const warm = Promise.withResolvers<ListGuiHarnessesResponse>();
+      mocks.listHarnesses.mockReturnValue(warm.promise);
+      deps.warmAgents(NEW_HOST);
+      expect(mocks.listHarnesses).toHaveBeenCalledOnce();
+
+      // Delivery's own read, mounted after the hand-off.
+      const delivery = renderHook(
+        () =>
+          useGuiHarnessesQueryForClient(client, {
+            enabled: true,
+            subscribed: true,
+          }),
+        {
+          wrapper: (props: { readonly children: ReactNode }) => (
+            <QueryClientProvider client={deps.queryClient}>
+              {props.children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      await act(async () => {
+        warm.resolve({ harnesses: [agentRow(false)] });
+        await warm.promise;
+      });
+
+      await waitFor(() => {
+        expect(delivery.result.current.data?.harnesses[0]?.available).toBe(
+          true,
+        );
+      });
+      expect(read).toHaveBeenCalledOnce();
     });
 
     it("does not join a status read begun on the normal key before the wake", async () => {
