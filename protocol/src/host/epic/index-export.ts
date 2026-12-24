@@ -88,8 +88,9 @@
  *
  * ## Degrade story
  *
- * New method, off the released floor. A peer that serves `epic.index.subscribe`
- * serves this method too (`index-subscribe.ts`, "Pairing").
+ * This method is optional and off the released floor. An indexed task can
+ * be read on a peer that does not serve export plans. A client can start a
+ * plan only when the task's serving peer negotiated this method.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";

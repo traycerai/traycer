@@ -14,6 +14,8 @@ import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup
 import { formatRelativeTimestamp } from "@/lib/relative-time";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { cn } from "@/lib/utils";
+import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { SandboxSetupSettings } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
@@ -61,12 +63,23 @@ export function SandboxSetupBuilds(props: {
       platform.builds.map((build) => ({ build, platform })),
     )
     .sort((a, b) => buildTime(b.build) - buildTime(a.build));
+  const revealAnchor = useSettingsSearchStore(
+    (state) => state.pendingReveal?.anchor ?? null,
+  );
+  const newestIndex = (os: SandboxSetupBuild["os"]) =>
+    builds.findIndex(({ build }) => build.os === os);
+  // A link to a system's newest build shows the list down to it, since the
+  // other system's builds can fill the first page.
+  const revealedIndex = builds.findIndex(
+    ({ build }) => sandboxSetupBuildAnchor(build.os) === revealAnchor,
+  );
+  if (revealedIndex >= shownCount) setShownCount(revealedIndex + 1);
   if (builds.length === 0) return null;
   const shown = builds.slice(0, shownCount);
   return (
     <>
       <SandboxSetupRows title="Builds" columns={listColumns}>
-        {shown.map(({ build, platform }) => {
+        {shown.map(({ build, platform }, index) => {
           const { settings, runningBuild } = platform;
           const inUse = build.buildId === runningBuild?.buildId;
           const canFix =
@@ -77,6 +90,11 @@ export function SandboxSetupBuilds(props: {
             <BuildRow
               key={build.buildId}
               build={build}
+              anchor={
+                index === newestIndex(build.os)
+                  ? sandboxSetupBuildAnchor(build.os)
+                  : undefined
+              }
               now={props.now}
               approver={approverName(settings.history, build, userId)}
               inUse={inUse}
@@ -159,6 +177,8 @@ const outcomes: Readonly<
 
 interface BuildRowProps {
   readonly build: SandboxSetupBuild;
+  /** The row's `data-settings-anchor`, for a caller that opens Settings at it. */
+  readonly anchor: string | undefined;
   readonly now: number;
   readonly approver: string | null;
   readonly inUse: boolean;
@@ -178,7 +198,10 @@ function BuildRow(props: BuildRowProps) {
   const at = build.endedAt ?? build.startedAt;
   const waiting = outcome === "queued" && at === null;
   return (
-    <li className="col-span-full grid min-h-12 grid-cols-subgrid items-center py-2 ps-4 pe-2.5">
+    <li
+      className="col-span-full grid min-h-12 grid-cols-subgrid items-center py-2 ps-4 pe-2.5"
+      data-settings-anchor={props.anchor}
+    >
       <span className="flex size-4 items-center justify-center">
         <SandboxSetupDot tone={tone} label={tagged || waiting ? null : name} />
       </span>

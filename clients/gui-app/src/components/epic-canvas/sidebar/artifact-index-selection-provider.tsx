@@ -4,6 +4,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -190,7 +191,16 @@ export function ArtifactIndexSelectionProvider(props: {
   const state = artifactIndexSelectionReducer(base, { type: "layout", layout });
   if (state !== current.state) setCurrent({ session, state });
 
+  // Layout updates can remove rows already deleted by a running batch. Only
+  // a new selection gesture withdraws the authority of the remaining roots.
+  const selectionRevision = useRef(0);
+  const readSelectionRevision = useCallback(
+    () => selectionRevision.current,
+    [],
+  );
   const dispatch = useCallback((action: ArtifactIndexSelectionAction) => {
+    if (action.type !== "layout" && action.type !== "enter")
+      selectionRevision.current += 1;
     setCurrent((previous) => {
       const next = artifactIndexSelectionReducer(previous.state, action);
       return next === previous.state ? previous : { ...previous, state: next };
@@ -238,8 +248,9 @@ export function ArtifactIndexSelectionProvider(props: {
       selectedCount,
       onlySelected: artifactIndexOnlySelected(state, selectedCount),
       cancelSelection,
+      readSelectionRevision,
     }),
-    [state, selectedCount, cancelSelection],
+    [state, selectedCount, cancelSelection, readSelectionRevision],
   );
   const indexTree = useMemo<SidebarIndexTree>(
     () => ({

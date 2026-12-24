@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { singleSpecialSegment } from "@/components/chat/chat-special-segment";
@@ -1129,6 +1130,37 @@ function quoting<T extends MessageSegment>(
 ): T {
   if (quote !== undefined) segmentQuotes.set(segment, quote);
   return segment;
+}
+
+function sameData<T>(a: T, b: T): boolean {
+  return a === b || replaceEqualDeep(a, b) === a;
+}
+
+/** What the projection keeps beside a segment and its own fields do not show. */
+const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
+  [
+    courierSegmentTime,
+    courierSegmentQuote,
+    courierLiftedSendCard,
+    courierLineOpensRun,
+    courierExchangeOf,
+    courierDocumentsOf,
+  ];
+
+/**
+ * Whether two projections of a segment draw the same. A message to the person
+ * and a line are made again on every change to their turn, so a segment is
+ * compared by what it holds and what is kept beside it.
+ */
+export function sameProjectedSegment(
+  a: MessageSegment,
+  b: MessageSegment,
+): boolean {
+  return (
+    a === b ||
+    (sameData(a, b) &&
+      KEPT_BESIDE_SEGMENT.every((keptOf) => sameData(keptOf(a), keptOf(b))))
+  );
 }
 
 /**

@@ -985,6 +985,8 @@ export interface SkillRepositoryFollowInput {
   readonly name: string;
   readonly appliesTo: AppliesTo;
   readonly setting: SkillSetting;
+  /** It held skills when it was found, so some come. */
+  readonly bringsSkills: boolean;
   /** New skills are to be raised as pull requests in this repository from now on. */
   readonly newSkillsHere: boolean;
 }
@@ -1064,15 +1066,16 @@ export function useSkillRepositoryFollow(
         );
         return { sourceId, added, newSkillsFailed };
       }),
-    onSuccess: ({ added, newSkillsFailed }, { name }) => {
+    onSuccess: ({ added, newSkillsFailed }, { name, bringsSkills }) => {
+      const arriveLater = added === 0 && bringsSkills;
       toast.success(
-        added === 0
+        arriveLater
           ? `Following ${name}. Its skills arrive in a minute.`
           : `Following ${name}.`,
       );
       if (newSkillsFailed)
         toast.error("Couldn't set where new skills go. Set it in Settings.");
-      if (added === 0)
+      if (arriveLater)
         for (const seconds of SKILLS_ARRIVE_AFTER_SECONDS)
           window.setTimeout(
             () =>

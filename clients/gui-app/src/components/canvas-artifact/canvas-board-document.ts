@@ -1,9 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  parseHtmlSource,
-  type HtmlElement,
-  type HtmlSourceDocument,
-} from "@traycer/html-source";
+import type { HtmlElement, HtmlSource } from "@traycer/html-source";
 import {
   EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
   EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES,
@@ -21,7 +17,6 @@ import type { CanvasSelection } from "./canvas-selection-store";
 export interface CanvasBoardDocument {
   readonly sha256: string;
   readonly text: string;
-  readonly parsed: HtmlSourceDocument;
 }
 export async function readCanvasBoardDocument(
   source: SandboxSource,
@@ -65,7 +60,7 @@ export async function readCanvasBoardDocument(
     fatal: true,
     ignoreBOM: true,
   }).decode(bytes);
-  return { sha256: entry.sha256, text, parsed: parseHtmlSource(text) };
+  return { sha256: entry.sha256, text };
 }
 
 type BoardTextFrame = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
@@ -172,12 +167,12 @@ export async function boardTextAfter(
 }
 
 export function canvasSourceElement(
-  document: CanvasBoardDocument,
+  source: HtmlSource,
   element: CanvasElement,
 ): HtmlElement | null {
   if (element.generated) return null;
   const tid = savedTid(element.tid);
-  const matches = document.parsed.elements.filter((candidate) =>
+  const matches = source.document.elements.filter((candidate) =>
     tid !== null
       ? candidate.effectiveTid === tid
       : candidate.startTag?.start === element.marker &&

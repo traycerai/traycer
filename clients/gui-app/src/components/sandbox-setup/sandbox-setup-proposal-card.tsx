@@ -10,6 +10,7 @@ import {
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
   useSandboxSetupVersion,
+  useSandboxSetupVersionAgrees,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import type {
@@ -169,6 +170,11 @@ function ReadProposalCard(
   },
 ) {
   const { environmentId, read, source, settings } = props;
+  const decidable = useSandboxSetupVersionAgrees(
+    environmentId,
+    props.versionId,
+    settings.setup.enabled ? settings.setup.turnOnCount : null,
+  );
   const failure = props.readFailed ? (
     <SandboxSetupError operation="load" />
   ) : null;
@@ -191,6 +197,7 @@ function ReadProposalCard(
           evidence={evidence}
           repositories={repositories}
           turnOnCount={setup.turnOnCount}
+          decidable={decidable}
           undoable={source.kind === "transcript"}
         />
         {failure}
@@ -217,6 +224,7 @@ function ReadProposalCard(
         view={version}
         evidence={evidence}
         expectedState={version.state}
+        decidable={decidable}
       />
       {failure}
     </>
@@ -231,11 +239,11 @@ function OpenProposal(
     readonly view: SandboxSetupVersionStatus;
     readonly evidence: SandboxSetupVersion | null;
     readonly expectedState: "ready" | "sent";
+    readonly decidable: boolean;
   },
 ) {
   const { settings, source, view, evidence } = props;
   const { turnOnCount } = props.read.setup;
-  const decidable = turnOnCount === settings.setup.turnOnCount;
   const part = sendingPart(settings, view);
   // Once the setup has changed nobody can save it, so it waits for no one.
   if (part === "waits" && source.kind === "transcript" && view.current)
@@ -246,7 +254,7 @@ function OpenProposal(
         evidence={evidence}
         repositories={props.repositories}
         turnOnCount={turnOnCount}
-        decidable={decidable}
+        decidable={props.decidable}
         savers={settings.savers}
       />
     );
@@ -259,7 +267,6 @@ function OpenProposal(
       sourceChat={sourceChat}
       approved={settings.approved}
       turnOnCount={turnOnCount}
-      decidable={decidable}
       inUseId={settings.running?.versionId ?? null}
     />
   );

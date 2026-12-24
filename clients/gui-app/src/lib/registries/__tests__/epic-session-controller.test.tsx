@@ -14852,6 +14852,68 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.sourceLane.updates).toHaveLength(0);
   });
 
+  it("holds a mounted unacknowledged edit when a new records authority serves a kept task read only", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-kept-body",
+      tabId: "tab-kept-body",
+      artifactId: "spec-kept-body",
+      sourceEpoch: "live-epoch",
+      sourceGuid: "live-guid",
+      sourceClientId: 947,
+    });
+    const heldFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(heldFragment, "expected the mounted outgoing body");
+    const source = rig.spy.sessions.at(0);
+    assertPoolTaskLanes(source, "expected the live computer's lanes");
+    const keptEpoch = "kept-epoch";
+
+    act(() =>
+      source.state.onSnapshot({
+        ...poolStateSnapshotWithArtifact({
+          authorityEpoch: keptEpoch,
+          title: "Kept task",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+        basis: "authorityEpochChanged",
+      }),
+    );
+    const successor = await openFreshCarrySuccessorTask(rig, {
+      outgoingHandle: rig.sourceHandle,
+      previousSessionCount: 1,
+      authorityEpoch: keptEpoch,
+      title: "Kept task",
+    });
+    const kept = paragraphBodyDoc(rig.artifactId, "published words", 948);
+    onTestFinished(() => kept.destroy());
+    deliverReadOnlyArtifactDoc(
+      successor.firstLane,
+      keptEpoch,
+      "kept-guid",
+      kept,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          rig.artifactId
+        ],
+      ).toBe(true),
+    );
+
+    expect(rig.sourceLane.closed).toBe(true);
+    assertHeldBodyAtTakeover(rig);
+    expect(artifactParagraphTexts(heldFragment)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    expect(successor.firstLane.updates).toEqual([]);
+  });
+
   it("revokes a parked carry commit on a same-GUID read-only seed", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-read-only-revokes-commit",

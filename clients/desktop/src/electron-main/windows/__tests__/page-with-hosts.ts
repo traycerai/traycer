@@ -7,16 +7,21 @@ interface FakePageHost {
   shown: boolean;
 }
 
+const PROCESS_ID = 1;
+const ROUTING_ID = 1;
+
 /**
- * A window's page as Electron 45 treats it. It has no host until its first load
- * is asked for, so a throttling call made before that shows nothing. A new host
- * starts hidden and takes "never hide" from the throttling setting as it is
- * made. As its page arrives it is shown, unless the window is hidden. Every
- * load after the first gets a host of its own, which takes over only then. So
- * does the load of an iframe with a process of its own. An error page's host is
- * made as the load fails. A throttling call reaches the current hosts and no
- * other: on hides them in a hidden window, off shows the page, and its iframe
- * only when the page was hidden.
+ * A window's or a browser tab's page as Electron 45 treats it. It has no host
+ * until its first load is asked for, so a throttling call made before that
+ * shows nothing. A new host starts hidden and takes "never hide" from the
+ * throttling setting as it is made. As its page arrives it is shown, unless the
+ * window is hidden. Every load after the first gets a host of its own, which
+ * takes over only then. So does the load of an iframe with a process of its
+ * own. An error page's host is made as the load fails. A throttling call
+ * reaches the current hosts and no other: on hides them in a hidden window, off
+ * shows the page, and its iframe only when the page was hidden. A copy that
+ * keeps the page hidden paints it until the copy ends, and nothing hides it
+ * before then.
  */
 export class PageWithHosts
   extends EventEmitter
@@ -27,6 +32,7 @@ export class PageWithHosts
   private frame: FakePageHost | null = null;
   private pendingFrame: FakePageHost | null = null;
   private windowHidden = false;
+  private copyPending = false;
   private throttlingAllowed = true;
   private destroyed = false;
 
@@ -66,7 +72,7 @@ export class PageWithHosts
   arriveInFrame(): void {
     this.frame = this.pendingFrame;
     this.pendingFrame = null;
-    if (this.frame !== null) this.frame.shown = !this.windowHidden;
+    if (this.frame !== null) this.frame.shown = this.isPainting();
     this.emitFrameNavigation(false);
   }
 
@@ -75,14 +81,29 @@ export class PageWithHosts
     this.pending = this.newHost();
     this.showArrived();
     const isMainFrame = true;
-    this.emit(
-      "did-fail-load",
-      {},
-      -105,
-      "ERR_NAME_NOT_RESOLVED",
-      "https://example.test/",
-      isMainFrame,
-    );
+    for (const event of ["did-fail-provisional-load", "did-fail-load"]) {
+      this.emit(
+        event,
+        {},
+        -105,
+        "ERR_NAME_NOT_RESOLVED",
+        "https://example.test/",
+        isMainFrame,
+        PROCESS_ID,
+        ROUTING_ID,
+      );
+    }
+  }
+
+  beginCopy(): void {
+    this.copyPending = true;
+    for (const host of [this.current, this.frame])
+      if (host !== null) host.shown = true;
+  }
+
+  endCopy(): void {
+    this.copyPending = false;
+    this.hideCurrent();
   }
 
   /** Whether the page's process is a background one. */
@@ -107,6 +128,8 @@ export class PageWithHosts
       200,
       "OK",
       isMainFrame,
+      PROCESS_ID,
+      ROUTING_ID,
     );
   }
 
@@ -114,7 +137,7 @@ export class PageWithHosts
     this.current = this.pending ?? this.current;
     this.pending = null;
     this.frame = null;
-    if (this.current !== null) this.current.shown = !this.windowHidden;
+    if (this.current !== null) this.current.shown = this.isPainting();
   }
 
   hideWindow(): void {
@@ -122,8 +145,12 @@ export class PageWithHosts
     this.hideCurrent();
   }
 
+  private isPainting(): boolean {
+    return !this.windowHidden || this.copyPending;
+  }
+
   private hideCurrent(): void {
-    if (!this.windowHidden) return;
+    if (this.isPainting()) return;
     for (const host of [this.current, this.frame])
       if (host !== null && !host.neverHide) host.shown = false;
   }
