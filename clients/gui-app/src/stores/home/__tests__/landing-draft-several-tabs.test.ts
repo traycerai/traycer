@@ -14,6 +14,7 @@ import {
   isOpenLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -28,6 +29,17 @@ function text(value: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text: value }] }],
+  };
+}
+
+function emptyLandingDocument(id: string, revision: number) {
+  const document = landingDocument(id, revision, "");
+  return {
+    ...document,
+    portable: {
+      ...document.portable,
+      content: EMPTY_LANDING_DRAFT_CONTENT,
+    },
   };
 }
 
@@ -380,8 +392,8 @@ describe("several landing draft tabs", () => {
     const openFlagId = "omitted-saved-open";
     await listDraftsOnHost(
       [
-        landingDocument(missingFlagId, 1, null),
-        landingDocument(openFlagId, 1, null),
+        emptyLandingDocument(missingFlagId, 1),
+        emptyLandingDocument(openFlagId, 1),
       ],
       [],
       OWNER_HOST_ID,
@@ -441,8 +453,8 @@ describe("several landing draft tabs", () => {
 
     await listDraftsOnHost(
       [
-        landingDocument(missingFlagId, 2, null),
-        landingDocument(openFlagId, 2, null),
+        emptyLandingDocument(missingFlagId, 2),
+        emptyLandingDocument(openFlagId, 2),
       ],
       [],
       OTHER_HOST,

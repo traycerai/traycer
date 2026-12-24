@@ -52,17 +52,19 @@ it("keeps each desktop window's typed draft in its own strip when the host lists
     listing,
     acknowledgedProjection,
   );
-  await afterLandingApply(() => expect(first.strip()).toEqual([ownIds.first]));
+  await first.installTabStrip();
+  await afterLandingApply(() => expect(first.tabs()).toEqual([ownIds.first]));
   const second = await openWindow(
     previous,
     projections.second,
     listing,
     acknowledgedProjection,
   );
+  await second.installTabStrip();
 
   await afterLandingApply(() => {
-    expect(first.strip()).toEqual([ownIds.first]);
-    expect(second.strip()).toEqual([ownIds.second]);
+    expect(first.tabs()).toEqual([ownIds.first]);
+    expect(second.tabs()).toEqual([ownIds.second]);
     expect(first.row(ownIds.second)).toMatchObject({
       closedOnThisDevice: true,
     });
@@ -85,8 +87,9 @@ it("restores three open drafts after a browser and desktop account round trip", 
       owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
     null,
   );
+  await browser.installTabStrip();
   await afterLandingApply(() =>
-    expect(browser.strip().sort()).toEqual([...browserIds].sort()),
+    expect(browser.tabs().sort()).toEqual([...browserIds].sort()),
   );
   expect(browser.storedBrowserDrafts()).not.toBeNull();
 
@@ -96,7 +99,7 @@ it("restores three open drafts after a browser and desktop account round trip", 
   browser.signOut();
   browser.switchBack();
   await afterLandingApply(() =>
-    expect(browser.strip().sort()).toEqual([...browserIds].sort()),
+    expect(browser.tabs().sort()).toEqual([...browserIds].sort()),
   );
   for (const id of browserIds) {
     expect(browser.row(id)?.closedOnThisDevice).not.toBe(true);
@@ -115,12 +118,13 @@ it("restores three open drafts after a browser and desktop account round trip", 
       owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
     file.projectInto("first"),
   );
+  await desktop.installTabStrip();
   await afterLandingApply(() =>
-    expect(desktop.strip()).toEqual([browserIds[0]]),
+    expect(desktop.tabs()).toEqual([browserIds[0]]),
   );
   for (const id of browserIds.slice(1)) desktop.openDraft(id);
   await desktop.flushProjection();
-  expect(desktop.strip().sort()).toEqual([...browserIds].sort());
+  expect(desktop.tabs().sort()).toEqual([...browserIds].sort());
   expect(
     file.windows
       .landingProjection("first")
@@ -160,8 +164,9 @@ it("restores three open drafts after a browser and desktop account round trip", 
       owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
     file.projectInto("first"),
   );
+  await restoredRenderer.installTabStrip();
   await afterLandingApply(() =>
-    expect(restoredRenderer.strip().sort()).toEqual([...browserIds].sort()),
+    expect(restoredRenderer.tabs().sort()).toEqual([...browserIds].sort()),
   );
 });
 
@@ -529,7 +534,7 @@ it.each([
   expect(acknowledged?.localContentEdit).toBeUndefined();
 });
 
-it("saves a browser install when the stored drafts fit the existing quota", async () => {
+it("saves a browser install that exactly fits the existing storage quota", async () => {
   const browser = await openWindow(
     previous,
     { ...savedProjection, landingDrafts: [] },
@@ -554,10 +559,10 @@ it("saves a browser install when the stored drafts fit the existing quota", asyn
   localStorage.clear();
   const quota = 5_000_000;
   const paddingKey = "quota-padding";
-  const available = payload.length + landingDraftKey(previous).length;
+  const available = expected.length + landingDraftKey(previous).length;
   localStorage.setItem(
     paddingKey,
-    "x".repeat(quota - paddingKey.length - available - 4_096),
+    "x".repeat(quota - paddingKey.length - available),
   );
   try {
     browser.installDraft(id);

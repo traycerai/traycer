@@ -402,6 +402,7 @@ export async function openWindow(
   const { useDraftMirrorForHost } =
     await import("@/hooks/drafts/use-draft-mirror-for-host");
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+  const { tabSourceRefs } = await import("@/stores/tabs/source-refs");
   const {
     applyLandingDraftDesktopProjection,
     emptyLandingDraftWorkspaceSnapshot,
@@ -418,10 +419,6 @@ export async function openWindow(
     await import("@/lib/tab-sync/tab-sync-coordinator");
   const { listDraftInventory } = await import("@/lib/drafts/draft-inventory");
   resetLandingDraftsForTests();
-  __resetTabSyncCoordinatorForTesting();
-  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
-  await Promise.resolve();
-  await Promise.resolve();
   const bridge =
     projectionTarget === null
       ? null
@@ -458,10 +455,22 @@ export async function openWindow(
   const row = (id: string) =>
     useLandingDraftStore.getState().drafts.find((draft) => draft.id === id);
   const strip = () =>
+    tabSourceRefs()
+      .filter((ref) => ref.kind === "draft")
+      .map(({ id }) => id);
+  const tabs = () =>
     useTabsStore
       .getState()
       .stripOrder.filter((ref) => ref.kind === "draft")
       .map(({ id }) => id);
+  const installTabStrip = async (): Promise<void> => {
+    __resetTabSyncCoordinatorForTesting();
+    const readyPromise = Promise.resolve();
+    installTabSyncCoordinator({ readyPromise });
+    await readyPromise;
+    await Promise.resolve();
+    await Promise.resolve();
+  };
   const chip = () =>
     listDraftInventory({
       scope: {
@@ -493,6 +502,8 @@ export async function openWindow(
     rows,
     row,
     strip,
+    tabs,
+    installTabStrip,
     chip,
     openDraft: (id: string) =>
       act(() => useLandingDraftStore.getState().openDraft(id)),
