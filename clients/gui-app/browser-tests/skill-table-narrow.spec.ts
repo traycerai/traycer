@@ -56,7 +56,11 @@ for (const width of WIDTHS_UNDER_36REM) {
       );
 
     expect(await overflowOf(row.name)).toBeLessThanOrEqual(0);
-    // The time is beside the name, and the name's column runs up to it.
+    // The time is beside the name, at the row's end, and the name's column
+    // runs up to it.
+    expect(rowBox.x + rowBox.width - (age.x + age.width)).toBeLessThanOrEqual(
+      16,
+    );
     expect(age.y).toBeLessThan(name.y + name.height);
     expect(description.x + description.width).toBeLessThanOrEqual(picture.x);
     expect(picture.x - (description.x + description.width)).toBeLessThanOrEqual(
