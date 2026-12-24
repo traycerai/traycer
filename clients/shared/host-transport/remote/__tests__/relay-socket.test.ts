@@ -1096,8 +1096,6 @@ describe("RelaySocket direct leg", () => {
  */
 describe("RelaySocket on a local leg, across a sleep", () => {
   const SLEEP_MS = 120_000;
-  /** The slowest a browser lets a hidden page's timers run. */
-  const SLOW_TURN_MS = 60_000;
   const ANSWER_MS = 5;
   const PING = new Uint8Array([1]);
   const PONG = new Uint8Array([2]);
@@ -1112,13 +1110,15 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     vi.useRealTimers();
   });
 
-  /** An open local leg whose keepalive is a mux frame, as the session sends it. */
-  function openLocal(): {
+  interface LocalLeg {
     readonly socket: RelaySocket;
     readonly stream: FakeStreamSocket;
     readonly onClose: Mock<RelaySocketHandlers["onClose"]>;
     readonly pings: () => number;
-  } {
+  }
+
+  /** An open local leg whose keepalive is a mux frame, as the session sends it. */
+  function openLeg(): LocalLeg {
     const { factory, sockets } = makeFactory();
     const onClose = vi.fn<RelaySocketHandlers["onClose"]>();
     const socket: RelaySocket = new RelaySocket({
@@ -1136,6 +1136,14 @@ describe("RelaySocket on a local leg, across a sleep", () => {
       onClose,
       pings: () => stream.sent.filter((frame) => frame === PING).length,
     };
+  }
+
+  /** The same leg to a host that reads its open tasks again after a sleep. */
+  function openLocal(): LocalLeg & { readonly onSleptThrough: Mock } {
+    const leg = openLeg();
+    const onSleptThrough = vi.fn();
+    leg.socket.surviveSleeps(onSleptThrough);
+    return { ...leg, onSleptThrough };
   }
 
   function computerSleeps(ms: number): void {
@@ -1193,6 +1201,49 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     socket.close(1000, "test-teardown");
   });
 
+  it("keeps a quiet connection that fell asleep just after a request went out", () => {
+    const { socket, stream, onClose } = openLocal();
+    vi.advanceTimersByTime(4 * RELAY_PING_TICK_MS);
+    socket.sendData(REQUEST);
+
+    computerSleeps(SLEEP_MS);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+
+    expect(onClose).not.toHaveBeenCalled();
+    stream.emitBinary(PONG);
+    socket.close(1000, "test-teardown");
+  });
+
+  it("keeps a connection through sleep after sleep with a few seconds awake in between", () => {
+    const { socket, stream, onClose } = openLocal();
+
+    for (let sleep = 1; sleep <= 5; sleep += 1) {
+      computerSleeps(SLEEP_MS);
+      vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+      stream.emitBinary(PONG);
+      // An acknowledgement: the host never answers it.
+      socket.sendData(REQUEST);
+    }
+
+    expect(onClose).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
+
+  it("drops a hung host at the third turn, also when the computer sleeps before every one", () => {
+    const { socket, onClose } = openLocal();
+    socket.sendData(REQUEST);
+
+    for (let turn = 1; turn <= 2; turn += 1) {
+      computerSleeps(SLEEP_MS);
+      vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+      expect(onClose).not.toHaveBeenCalled();
+    }
+    computerSleeps(SLEEP_MS);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a connection whose sleep was too short for the wake signal to see", () => {
     const { socket, stream, onClose } = openLocal();
     vi.advanceTimersByTime(RELAY_PING_TICK_MS);
@@ -1216,6 +1267,21 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     expect(onClose).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a host that hung before the sleep no later for the wake signal that came first", () => {
+    const { socket, onClose } = openLocal();
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    socket.sendData(REQUEST);
+    computerSleeps(SLEEP_MS);
+    const wokeAt = Date.now();
+    vi.advanceTimersByTime(1_000);
+    socket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
+
+    vi.advanceTimersByTime(RELAY_WAKE_PROBE_TIMEOUT_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(Date.now() - wokeAt).toBe(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
   });
 
   it("drops a host that hangs right after the sleep within 12 to 17 seconds", () => {
@@ -1281,44 +1347,6 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     socket.close(1000, "test-teardown");
   });
 
-  it("drops a host that leaves a request unanswered at the next turn, however slowly the turns come", () => {
-    const { socket, stream, onClose } = openLocal();
-    nextTurnAfter(SLOW_TURN_MS);
-    vi.advanceTimersByTime(ANSWER_MS);
-    stream.emitBinary(PONG);
-    socket.sendData(REQUEST);
-    expect(onClose).not.toHaveBeenCalled();
-
-    nextTurnAfter(SLOW_TURN_MS);
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("drops a host that leaves a ping unanswered at the next turn, however slowly the turns come", () => {
-    const { stream, onClose, pings } = openLocal();
-    nextTurnAfter(SLOW_TURN_MS);
-    vi.advanceTimersByTime(ANSWER_MS);
-    stream.emitBinary(PONG);
-    nextTurnAfter(SLOW_TURN_MS);
-    expect(pings()).toBe(2);
-    expect(onClose).not.toHaveBeenCalled();
-
-    nextTurnAfter(SLOW_TURN_MS);
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("gives a host that hung before the first slow turn one turn more, because that one looks like a sleep", () => {
-    const { socket, onClose } = openLocal();
-    socket.sendData(REQUEST);
-
-    nextTurnAfter(SLOW_TURN_MS);
-    expect(onClose).not.toHaveBeenCalled();
-    nextTurnAfter(SLOW_TURN_MS);
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
   it("drops a host that hangs without a sleep at the same turn as before, also while the window's timers run a second late", () => {
     const { socket, onClose } = openLocal();
     socket.sendData(REQUEST);
@@ -1331,6 +1359,55 @@ describe("RelaySocket on a local leg, across a sleep", () => {
     vi.advanceTimersByTime(RELAY_PING_TICK_MS);
     expect(Date.now()).toBe(RELAY_AWAITING_PONG_TIMEOUT_MS);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["the keepalive", "the wake signal"])(
+    "says once that the host is back after a sleep, with its first frame, when %s sees the clock first",
+    (first) => {
+      const { socket, stream, onSleptThrough } = openLocal();
+      computerSleeps(SLEEP_MS);
+      if (first === "the wake signal") {
+        socket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
+      }
+      vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+      expect(onSleptThrough).not.toHaveBeenCalled();
+
+      stream.emitBinary(PONG);
+      expect(onSleptThrough).toHaveBeenCalledTimes(1);
+
+      stream.emitBinary(PONG);
+      expect(onSleptThrough).toHaveBeenCalledTimes(1);
+      socket.close(1000, "test-teardown");
+    },
+  );
+
+  it("says nothing after a sleep that would not have ended the leg", () => {
+    const { socket, stream, onClose, onSleptThrough } = openLocal();
+    computerSleeps(20_000);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+    stream.emitBinary(PONG);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSleptThrough).not.toHaveBeenCalled();
+    socket.close(1000, "test-teardown");
+  });
+
+  it("never says that a hung host is back", () => {
+    const { onClose, onSleptThrough } = openLocal();
+    computerSleeps(SLEEP_MS);
+    vi.advanceTimersByTime(4 * RELAY_PING_TICK_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSleptThrough).not.toHaveBeenCalled();
+  });
+
+  it("drops the leg after a sleep as before when its host reads nothing again by itself", () => {
+    const { onClose, pings } = openLeg();
+    computerSleeps(SLEEP_MS);
+    vi.advanceTimersByTime(RELAY_PING_TICK_MS);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(pings()).toBe(0);
   });
 
   it("still drops a leg that crosses a network, which may have lost it during the sleep", () => {
