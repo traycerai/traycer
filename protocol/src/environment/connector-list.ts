@@ -209,7 +209,9 @@ function startsOwnOptions(before: string, word: string): boolean {
 
 /** A port, a version, a package, an address or a variable's name. */
 const NOT_A_PASSWORD =
-  /^(?:(?:localhost:)?\d{1,5}(?:[.:/-]\d{1,5})*(?:\/(?:tcp|udp))?|\d+(?:\.\d+)?(?:ms|[smhdkmg]|[kmg]i?b)|@[\w.-]+\/[\w.@-]+|[a-z][\w.-]*@(?:latest|next|\d+\.[\w.-]+)|https?:\/\/\S+|\$\{\w+\}|[a-z][a-z.-]*(?:\/[a-z][\w.-]*)+\/?)$/i;
+  /^(?:(?:localhost:)?\d{1,5}(?:[.:/-]\d{1,5})*(?:\/(?:tcp|udp))?|\d+(?:\.\d+)?(?:ms|[smhdkmg]|[kmg]i?b)|@[\w.-]+\/[\w.@-]+|[a-z][\w.-]*@(?:latest|next|\d+\.[\w.-]+)|https?:\/\/\S+|\$\{\w+\})$/i;
+/** A folder's relative path. Case-sensitive: a random password mixes cases. */
+const RELATIVE_PATH = /^[A-Z]?[a-z][a-z.-]*(?:\/[A-Z]?[a-z][a-z\d._-]*)+\/?$/;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
@@ -220,6 +222,7 @@ function isPasswordOf(option: string, value: string): boolean {
     value === "" ||
     value.startsWith("-") ||
     NOT_A_PASSWORD.test(value) ||
+    RELATIVE_PATH.test(value) ||
     isPath(value)
   )
     return false;

@@ -405,6 +405,7 @@ describe("connectorAddress", () => {
     ],
     ["acme", ["-pw", "hunter2"], "acme -pw ••••"],
     ["acme", ["-p", "1234ab"], "acme -p ••••"],
+    ["acme", ["-p", "xoKKK/cketd7UN4o"], "acme -p ••••UN4o"],
     ["npx.cmd", ["acme", "-p", "hunter2"], "npx.cmd acme -p ••••"],
     ["cmd", ["/c", "npx", "acme", "-p", "hunter2"], "cmd /c npx acme -p ••••"],
   ])(
@@ -445,6 +446,8 @@ describe("connectorAddress", () => {
     ],
     ["acme", ["-p", "C:\\data"], "acme -p C:\\data"],
     ["acme", ["-p", "data/files"], "acme -p data/files"],
+    ["acme", ["-p", "Documents/files"], "acme -p Documents/files"],
+    ["acme", ["-p", "src/v2/data.json"], "acme -p src/v2/data.json"],
     ["acme", ["-s", "10s"], "acme -s 10s"],
     ["acme", ["-s", "512MB"], "acme -s 512MB"],
     [
