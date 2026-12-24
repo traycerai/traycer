@@ -595,6 +595,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // the board's elements stay as they are, so nothing is copied or saved.
   const failedImages = new Set<HTMLImageElement>();
   const imageWords = new Map<string, string>();
+  /** For files that are there: said only if the browser can't draw them. */
+  const wordsIfBroken = new Map<string, string>();
   const wordsSheet =
     page || !("adoptedStyleSheets" in document) ? null : new CSSStyleSheet();
   if (wordsSheet !== null)
@@ -636,25 +638,24 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         getComputedStyle(image).display === "inline"
           ? "display:inline-block!important;"
           : "";
-      const { offsetWidth, offsetHeight } = image;
-      return [{ image, words, display, offsetWidth, offsetHeight }];
+      return [{ image, words, display }];
     });
     wordsSheet.replaceSync(
       shown
         .map(({ image, display }) => wordsRule(image, display, [0, 0], ""))
         .join(""),
     );
-    const rules = shown.map((item) => {
-      const { image, words, display } = item;
+    const rules = shown.flatMap(({ image, words, display }) => {
       const style = getComputedStyle(image);
       const width = Math.floor(parseFloat(style.width));
       const height = Math.floor(parseFloat(style.height));
       // Without a size of its own the place stays as the browser left it.
-      if (!(width > 0 && height > 0))
-        return wordsRule(image, "", [item.offsetWidth, item.offsetHeight], "");
+      if (!(width > 0 && height > 0)) return [];
       const lines = Math.ceil((words.length * 7) / width);
       const fits = width >= 100 && lines * 18 <= height;
-      return wordsRule(image, display, [width, height], fits ? words : "");
+      // So does one that is too small for the words and has its own text.
+      if (!fits && image.alt !== "") return [];
+      return [wordsRule(image, display, [width, height], fits ? words : "")];
     });
     wordsSheet.replaceSync(rules.join(""));
   };
@@ -684,21 +685,46 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       return null;
     }
   };
+  /**
+   * Sets only what names a file, each in its place. The rule's whole text will
+   * not do: it leaves out a shorthand with a variable once a part of it is also
+   * set by itself.
+   */
+  const setAgain = (
+    style: CSSStyleDeclaration,
+    base: string,
+    files: Set<string>,
+  ): boolean => {
+    const names = Array.from(style, (part) => {
+      let name = part;
+      // With a variable in it, only the shorthand itself has a value.
+      while (style.getPropertyValue(name) === "" && name.includes("-", 1))
+        name = name.slice(0, name.lastIndexOf("-"));
+      return name;
+    });
+    const naming = Array.from(new Set(names)).filter((name) =>
+      holds(style.getPropertyValue(name), base, files),
+    );
+    for (const name of naming) {
+      const value = style.getPropertyValue(name);
+      const priority = style.getPropertyPriority(name);
+      style.setProperty(name, "initial", priority);
+      style.setProperty(name, value, priority);
+    }
+    return naming.length > 0;
+  };
   const setRulesAgain = (sheet: CSSStyleSheet, files: Set<string>) => {
     const seen = { file: false, unreadable: false };
     const inRules = (rules: readonly CSSRule[], base: string): void => {
       for (const rule of rules) {
         if (rule instanceof CSSImportRule && rule.styleSheet !== null)
           inSheet(rule.styleSheet);
-        if ("style" in rule && rule.style instanceof CSSStyleDeclaration) {
-          const text = rule.style.cssText;
-          if (holds(text, base, files)) {
-            seen.file = true;
-            // Only this rule: the whole text would drop what a script added.
-            rule.style.cssText = "";
-            rule.style.cssText = text;
-          }
-        }
+        if (
+          "style" in rule &&
+          rule.style instanceof CSSStyleDeclaration &&
+          setAgain(rule.style, base, files)
+        )
+          seen.file = true;
         if ("cssRules" in rule && rule.cssRules instanceof CSSRuleList)
           inRules(Array.from(rule.cssRules), base);
       }
@@ -789,12 +815,19 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const showImages = (params: Record<string, unknown>) => {
     if (!Array.isArray(params.images)) return null;
     for (const image of params.images) {
-      if (!record(image) || typeof image.src !== "string") continue;
+      if (
+        !record(image) ||
+        typeof image.src !== "string" ||
+        typeof image.words !== "string"
+      )
+        continue;
       const src = addressOf(image.src, document.baseURI);
-      if (typeof image.words === "string") {
+      if (image.isThere !== true) {
         imageWords.set(src, image.words);
+        wordsIfBroken.delete(src);
         continue;
       }
+      wordsIfBroken.set(src, image.words);
       // The same address again: the browser asks for it once more.
       for (const failed of failedImages)
         for (const name of ["src", "srcset"]) {
@@ -814,6 +847,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       ({ target }) => {
         if (!(target instanceof HTMLImageElement)) return;
         failedImages.add(target);
+        const src = imageAddress(target);
+        const words = wordsIfBroken.get(src);
+        if (words !== undefined) imageWords.set(src, words);
         drawImageWordsSoon();
       },
       true,

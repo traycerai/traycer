@@ -86,10 +86,14 @@ describe("BoardImages", () => {
     const { images, read, last } = board();
     images.failed(PLAN, FILE);
     await pass(10 * MINUTE);
-    expect(last()).toEqual({ src: PLAN, words: LOADING });
+    expect(last()).toEqual({ src: PLAN, words: LOADING, isThere: false });
     there(read);
     await pass(15_000);
-    expect(last()).toEqual({ src: PLAN, words: null });
+    expect(last()).toEqual({
+      src: PLAN,
+      words: UNAVAILABLE,
+      isThere: true,
+    });
     const asked = read.mock.calls.length;
     await pass(10 * MINUTE);
     expect(read).toHaveBeenCalledTimes(asked);
@@ -100,7 +104,7 @@ describe("BoardImages", () => {
     read.mockRejectedValue(connectionRefused());
     images.failed(PLAN, FILE);
     await pass(10 * MINUTE);
-    expect(last()).toEqual({ src: PLAN, words: LOADING });
+    expect(last()).toEqual({ src: PLAN, words: LOADING, isThere: false });
   });
 
   it("says that a deleted picture is unavailable, and asks on about once a minute", async () => {
@@ -116,14 +120,14 @@ describe("BoardImages", () => {
     expect(read.mock.calls.length).toBeLessThanOrEqual(18);
     there(read);
     await pass(MINUTE);
-    expect(last()?.words).toBeNull();
+    expect(last()?.isThere).toBe(true);
   });
 
   it("says that a file the canvas does not have is unavailable, without asking for it", async () => {
     const { images, read, last } = board();
     images.failed(PLAN, null);
     await pass(10 * MINUTE);
-    expect(last()).toEqual({ src: PLAN, words: UNAVAILABLE });
+    expect(last()).toEqual({ src: PLAN, words: UNAVAILABLE, isThere: false });
     expect(read).not.toHaveBeenCalled();
   });
 
@@ -136,7 +140,7 @@ describe("BoardImages", () => {
     there(read);
     images.setWaitingText(LOADING);
     await pass(0);
-    expect(last()?.words).toBeNull();
+    expect(last()?.isThere).toBe(true);
   });
 
   it("leaves a file alone that is no picture", async () => {
@@ -157,8 +161,8 @@ describe("BoardImages", () => {
     said.length = 0;
     images.showAll();
     expect(said).toEqual([
-      { src: PLAN, words: LOADING },
-      { src: `${SITE}/canvas/gone.png`, words: LOADING },
+      { src: PLAN, words: LOADING, isThere: false },
+      { src: `${SITE}/canvas/gone.png`, words: LOADING, isThere: false },
     ]);
   });
 
@@ -169,7 +173,13 @@ describe("BoardImages", () => {
     await pass(1000);
     said.length = 0;
     images.showAll();
-    expect(said).toEqual([{ src: PLAN, words: null }]);
+    expect(said).toEqual([
+      {
+        src: PLAN,
+        words: UNAVAILABLE,
+        isThere: true,
+      },
+    ]);
   });
 
   it("asks once for a file that the board shows several times", async () => {
@@ -217,12 +227,12 @@ describe("BoardImages", () => {
     for (let round = 0; round < 2; round++) {
       images.failed(PLAN, FILE);
       await pass(0);
-      expect(last()?.words).toBeNull();
+      expect(last()?.isThere).toBe(true);
     }
     said.length = 0;
     images.failed(PLAN, FILE);
     await pass(30_000);
-    expect(said).toEqual([{ src: PLAN, words: UNAVAILABLE }]);
+    expect(said).toEqual([{ src: PLAN, words: UNAVAILABLE, isThere: false }]);
   });
 
   it("stops asking when the board is closed", async () => {

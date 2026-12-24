@@ -52,7 +52,7 @@ export class BoardImages {
       loads < LOADS_BEFORE_UNAVAILABLE ? this.waitingText : IMAGE_UNAVAILABLE;
     const image: FailedImage = { entry, words, loads, asking: null };
     this.images.set(src, image);
-    this.show([{ src, words }]);
+    this.show([{ src, words, isThere: false }]);
     this.ask(src, image);
   }
 
@@ -65,7 +65,8 @@ export class BoardImages {
     this.show(
       Array.from(this.images, ([src, { asking, words }]) => ({
         src,
-        words: asking === null ? null : words,
+        words: asking === null ? IMAGE_UNAVAILABLE : words,
+        isThere: asking === null,
       })),
     );
   }
@@ -80,7 +81,7 @@ export class BoardImages {
       if (!isAnswered) image.words = text;
       image.asking.abort();
       this.ask(src, image);
-      this.show([{ src, words: image.words }]);
+      this.show([{ src, words: image.words, isThere: false }]);
     }
   }
 
@@ -97,7 +98,7 @@ export class BoardImages {
         if (!isThere || asking.signal.aborted) return;
         image.asking = null;
         image.loads += 1;
-        this.show([{ src, words: null }]);
+        this.show([{ src, words: IMAGE_UNAVAILABLE, isThere: true }]);
       },
       // Only an abort ends the reads without a word.
       () => undefined,
@@ -132,7 +133,7 @@ export class BoardImages {
       () => {
         if (image.words === IMAGE_UNAVAILABLE) return;
         image.words = IMAGE_UNAVAILABLE;
-        this.show([{ src, words: IMAGE_UNAVAILABLE }]);
+        this.show([{ src, words: IMAGE_UNAVAILABLE, isThere: false }]);
       },
     );
     return first !== null;

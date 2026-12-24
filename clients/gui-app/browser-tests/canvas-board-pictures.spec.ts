@@ -8,7 +8,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
-type PictureState = "away" | "missing" | "there";
+type PictureState = "away" | "missing" | "broken" | "there";
 interface PlayProbe {
   readonly ready: boolean;
   readonly setPicture: (state: PictureState) => void;
@@ -28,6 +28,7 @@ interface ProbeWindow extends Window {
 }
 
 const LOADING = "Loading image…";
+const UNAVAILABLE = "Image unavailable";
 const GREEN = "0,160,80";
 /** The pictures whose place has a size of its own. */
 const SIZED = ["large", "cover", "icon"];
@@ -42,6 +43,10 @@ const BACKGROUNDS = [
   "border",
   "mask",
   "variable",
+  "tokens",
+  "spaced",
+  "shorthand",
+  "root",
   "list",
   "made",
   "imported",
@@ -133,6 +138,23 @@ function placesOf(page: Page): Promise<Record<string, string>> {
     );
 }
 
+/** What a rule sets besides the picture. */
+function stylesOf(page: Page): Promise<string[]> {
+  return board(page)
+    .locator("#tokens, #spaced, #shorthand")
+    .evaluateAll((elements) =>
+      elements.map((element) => {
+        const style = getComputedStyle(element);
+        return [
+          style.margin,
+          style.backgroundColor,
+          style.backgroundSize,
+          style.backgroundPosition,
+        ].join(" / ");
+      }),
+    );
+}
+
 function markupOf(page: Page): Promise<string> {
   return board(page)
     .locator("html")
@@ -186,13 +208,18 @@ async function paintedIn(
   );
 }
 
-const WAITING = {
-  large: LOADING,
-  cover: LOADING,
-  icon: "",
-  free: "",
-  madeimage: LOADING,
-};
+/** Null where the browser shows what it always does, with the `alt` text. */
+function saying(words: string): Record<string, string | null> {
+  return {
+    large: words,
+    cover: words,
+    icon: "",
+    free: null,
+    named: null,
+    madeimage: words,
+  };
+}
+const WAITING = saying(LOADING);
 
 test("a board says that its pictures are loading, and shows them without a reload once they are there", async ({
   page,
@@ -203,6 +230,8 @@ test("a board says that its pictures are loading, and shows them without a reloa
   await expect(token).not.toBeEmpty();
   const before = await token.innerText();
   const places = await placesOf(page);
+  const styles = await stylesOf(page);
+  expect(styles[1]).toMatch(/^4px 4px 4px 9px /);
   // A field in use, and the two style sheets without the picture.
   await board(page)
     .locator('[data-tid="field"]')
@@ -244,18 +273,22 @@ test("a board says that its pictures are loading, and shows them without a reloa
       cover: null,
       icon: null,
       free: null,
+      named: null,
       madeimage: null,
     });
   await expect
     .poll(() => paintedIn(page, BACKGROUNDS))
     .toEqual(BACKGROUNDS.map(() => GREEN));
-  expect(
-    await board(page)
-      .locator("#pictures img")
-      .evaluateAll((images) =>
-        images.map((image) => (image as HTMLImageElement).naturalWidth),
-      ),
-  ).toEqual([40, 40, 40, 40, 40]);
+  await expect
+    .poll(() =>
+      board(page)
+        .locator("#pictures img")
+        .evaluateAll((images) =>
+          images.map((image) => (image as HTMLImageElement).naturalWidth),
+        ),
+    )
+    .toEqual([40, 40, 40, 40, 40, 40]);
+  expect(await stylesOf(page)).toEqual(styles);
   // Nothing that has a size of its own moved, before or after.
   expect(await placesOf(page)).toEqual(places);
   expect(await markupOf(page)).toBe(markup);
@@ -328,15 +361,18 @@ test("a style block with an import keeps the rule that the board's script added"
 
 test("a board says that a deleted picture is unavailable", async ({ page }) => {
   await open(page, "missing");
+  await expect.poll(() => wordsOf(page)).toEqual(saying(UNAVAILABLE));
+});
+
+test("a file that arrives and is no picture is unavailable", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await setPicture(page, "broken");
   await expect
-    .poll(() => wordsOf(page))
-    .toEqual({
-      large: "Image unavailable",
-      cover: "Image unavailable",
-      icon: "",
-      free: "",
-      madeimage: "Image unavailable",
-    });
+    .poll(() => wordsOf(page), { timeout: 30_000 })
+    .toEqual(saying(UNAVAILABLE));
 });
 
 test("the words stay out of a real edit", async ({ page }) => {
