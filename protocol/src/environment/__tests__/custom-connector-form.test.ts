@@ -981,6 +981,155 @@ describe("a saved command", () => {
   });
 });
 
+describe("a variable in a saved command", () => {
+  const notSaved = (name: string) =>
+    `${name} not saved: commands can’t use keys`;
+
+  it.each<[string, string, readonly string[], string, readonly string[]]>([
+    [
+      "in front of the program",
+      "npx",
+      ["-y", "acme-mcp"],
+      `ACME_TOKEN=${KEY} npx -y acme-mcp`,
+      ["-y", "acme-mcp"],
+    ],
+    [
+      "of a container, which keeps its name",
+      "docker",
+      ["run", "-i", "--rm", "acme/mcp"],
+      `docker run -i --rm -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-i", "--rm", "-e", "ACME_TOKEN", "acme/mcp"],
+    ],
+    [
+      "of a container, in one word",
+      "docker",
+      ["run", "acme/mcp"],
+      `docker run --env=ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "--env=ACME_TOKEN", "acme/mcp"],
+    ],
+    [
+      "beside one that was saved",
+      "docker",
+      ["run", "-e", "MODE=fast", "acme/mcp"],
+      `docker run -e MODE=fast -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-e", "MODE=fast", "-e", "ACME_TOKEN", "acme/mcp"],
+    ],
+    [
+      "in a shell's script",
+      "sh",
+      ["-c", "acme-mcp --stdio"],
+      `sh -c "ACME_TOKEN=${KEY} acme-mcp --stdio"`,
+      ["-c", "acme-mcp --stdio"],
+    ],
+    [
+      "whose name alone was saved",
+      "docker",
+      ["run", "-e", "ACME_TOKEN", "acme/mcp"],
+      `docker run -e ACME_TOKEN=${KEY} acme/mcp`,
+      ["run", "-e", "ACME_TOKEN", "acme/mcp"],
+    ],
+    [
+      "in front of mcp-remote",
+      "npx",
+      ["-y", "mcp-remote", ADDRESS],
+      `ACME_TOKEN=${KEY} npx -y mcp-remote ${ADDRESS}`,
+      ["-y", "mcp-remote", ADDRESS],
+    ],
+    [
+      "in front of supergateway",
+      "npx",
+      ["-y", "supergateway", "--sse", ADDRESS],
+      `ACME_TOKEN=${KEY} npx -y supergateway --sse ${ADDRESS}`,
+      ["-y", "supergateway", "--sse", ADDRESS],
+    ],
+    [
+      "of a container that forwards",
+      "docker",
+      ["run", "mcp-remote", ADDRESS],
+      `docker run -e ACME_TOKEN=${KEY} mcp-remote ${ADDRESS}`,
+      ["run", "-e", "ACME_TOKEN", "mcp-remote", ADDRESS],
+    ],
+  ])(
+    "is left out when it was typed in, and named: %s",
+    (_where, command, args, text, sent) => {
+      const form = typed(editCommand(command, args), text);
+      expect(form.box).not.toContain(KEY);
+      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+
+      const { step, form: ready } = submit(form);
+      expect(step).toBe("save");
+      expect(ready.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(customConnectorDefinition(ready)).toMatchObject({
+        transport: "stdio",
+        command,
+        args: sent,
+      });
+      expect(boxText(ready)).not.toContain(KEY);
+    },
+  );
+
+  it("stops a press made before its line was shown, once", () => {
+    const live = typeInBox(
+      editCommand("npx", ["-y", "acme-mcp"]),
+      `ACME_TOKEN=${KEY} npx -y acme-mcp`,
+    );
+    const { step, form } = submit(live);
+    expect(step).toBe("stopped");
+    expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+    expect(savedAtOnce(form)).toMatchObject({
+      command: "npx",
+      args: ["-y", "acme-mcp"],
+    });
+  });
+
+  it.each<[string, readonly string[], string, readonly string[]]>([
+    [
+      "docker",
+      ["run", "-i", "-e", "MODE=fast", "acme/mcp"],
+      "docker run -i -e MODE=slow acme/mcp",
+      ["run", "-i", "-e", "MODE=slow", "acme/mcp"],
+    ],
+    [
+      "sh",
+      ["-c", "MODE=fast acme-mcp"],
+      'sh -c "MODE=slow acme-mcp"',
+      ["-c", "MODE=slow acme-mcp"],
+    ],
+  ])(
+    "takes its new value when it was saved with one: %s %j",
+    (command, args, text, sent) => {
+      const form = typed(editCommand(command, args), text);
+      expect(form.warnings).toEqual([]);
+      expect(savedAtOnce(form)).toMatchObject({ command, args: sent });
+    },
+  );
+
+  it.each<[string, readonly string[], string]>([
+    ["a bare name", ["run", "-e", "REGION", "acme/mcp"], " -v"],
+    ["an empty value", ["run", "-e", "REGION=", "acme/mcp"], " -v"],
+    ["a new bare name", ["run", "acme/mcp"], " -e REGION"],
+  ])("is sent as it stands, unnamed, for %s", (_name, args, more) => {
+    const saved = editCommand("docker", args);
+    const live = typeInBox(saved, saved.box + more);
+    expect(settleBox(live).warnings).toEqual([]);
+    expect(savedAtOnce(live)).toMatchObject({
+      command: "docker",
+      args: [...args, ...more.trim().split(" ")],
+    });
+  });
+});
+
+it.each([
+  ["Paste one command only", " | cat"],
+  ["This command is too long", ` ${"x".repeat(4097)}`],
+])("keeps a command's password hidden under %s", (message, more) => {
+  const form = editCommand("mysql", ["-u", "root", "-phunter2"]);
+  const { step, form: stopped } = submit(typed(form, form.box + more));
+  expect(step).toBe("stopped");
+  expect(stopped.errors).toEqual({ box: message });
+  expect(stopped.box).toBe(`mysql -u root -p••••${more}`);
+});
+
 describe("a saved address that becomes a command", () => {
   const NOT_USED = ["Key not used", "Headers not used"];
   const command = "npx -y acme-mcp";

@@ -16,7 +16,9 @@ import {
   readCommand,
   readPaste,
   revealSecrets,
+  commandVariables,
   webAddress,
+  withoutVariables,
   type PastedKey,
   type PasteNote,
   type PasteReading,
@@ -467,7 +469,7 @@ function showText(
   text: string,
   whole: boolean,
 ): CustomConnectorForm {
-  const { text: box, marks } = hideSecrets(text, whole);
+  const { text: box, marks } = whole ? hideSecrets(text, true) : hidden(text);
   return { ...form, box, marks };
 }
 
@@ -494,8 +496,8 @@ function showSettled(
   form: CustomConnectorForm,
   text: string,
 ): CustomConnectorForm {
-  const { text: box, marks } = hidden(text);
-  return { ...form, box: box === form.box.trim() ? form.box : box, marks };
+  const next = showText(form, text, false);
+  return next.box === form.box.trim() ? { ...next, box: form.box } : next;
 }
 
 function listed(words: readonly string[]): string {
@@ -870,6 +872,23 @@ export function pasteIntoBox(
 }
 
 /**
+ * The variables a command in Edit gives a value that its saved command gave
+ * none. A name saved bare, as `-e NAME`, is one a key may not fill in, and one
+ * left bare loses nothing.
+ */
+function addedVariables(
+  saved: SavedCustomConnector,
+  text: string,
+): readonly string[] {
+  const valued = (line: string) =>
+    Object.entries(commandVariables(line))
+      .filter(([, value]) => value !== "")
+      .map(([name]) => name);
+  const before = valued(savedText(saved));
+  return valued(text).filter((name) => !before.includes(name));
+}
+
+/**
  * Edit on a command keeps the box a command, whatever is typed or pasted into
  * its text, until the whole box is one address.
  */
@@ -971,10 +990,19 @@ function settleCommand(
   text: string,
 ): CustomConnectorForm {
   const server = hasShellOperators(text) ? null : readCommand(text);
+  const { mode } = form;
   const told =
-    form.warnings.length > 0 || server?.kind !== "command"
+    form.warnings.length > 0 || server === null
       ? form.warnings
-      : serverWarnings(server);
+      : editsCommand(form) && mode.kind === "edit"
+        ? serverWarnings({
+            ...server,
+            variables: addedVariables(mode.saved, text),
+            notes: server.kind === "command" ? server.notes : [],
+          })
+        : server.kind === "command"
+          ? serverWarnings(server)
+          : form.warnings;
   return {
     ...showSettled(form, text),
     read: text,
@@ -1473,8 +1501,20 @@ export type CustomConnectorStep =
 function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
   const { mode, target } = form;
   const text = boxText(form);
+  if (editsCommand(form)) {
+    if (
+      mode.kind !== "edit" ||
+      target?.kind !== "command" ||
+      hasShellOperators(text)
+    )
+      return form;
+    // A variable typed in goes, as in Add. One the saved command had stays.
+    const added = addedVariables(mode.saved, text);
+    if (added.length === 0) return form;
+    const kept = withoutVariables(text, added);
+    return { ...showText(form, kept, false), read: kept };
+  }
   if (
-    editsCommand(form) ||
     text === "" ||
     holdsBrokenMark(text) ||
     (target !== null && target.kind !== "command" && text === form.read) ||

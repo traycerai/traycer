@@ -663,6 +663,86 @@ function containerVariables(words: readonly string[]): {
   return { words: kept, variables };
 }
 
+/**
+ * The variables a command line sets, by name: in front of the program, in a
+ * container's `-e`, and in a shell's `-c` script. A forwarder is read as a
+ * command here: what it runs is still a command.
+ */
+export function commandVariables(
+  line: string,
+): Readonly<Record<string, string>> {
+  return variablesOf(commandWords(line));
+}
+
+function variablesOf(line: readonly string[]): Variables {
+  const words = withoutAssignments(line);
+  const front = Object.fromEntries(
+    line.slice(0, line.length - words.length).map(assignment),
+  );
+  const [program = "", flag = "", script = ""] = words;
+  if (
+    /^(?:sh|bash|zsh)$/.test(program) &&
+    /^-l?c$/.test(flag) &&
+    script !== "" &&
+    !hasShellOperators(script)
+  )
+    return { ...front, ...variablesOf(commandWords(script)) };
+  return /^(?:docker|podman)$/.test(program)
+    ? { ...containerVariables(words).variables, ...front }
+    : front;
+}
+
+/**
+ * A command line without the variables named, as a pasted command is read: one
+ * set in front of the program goes, and a container's `-e NAME=value` keeps
+ * only the name.
+ */
+export function withoutVariables(
+  line: string,
+  names: readonly string[],
+): string {
+  return commandLine(withoutNamed(commandWords(line), names));
+}
+
+function withoutNamed(
+  line: readonly string[],
+  names: readonly string[],
+): readonly string[] {
+  const lead = line.length - withoutAssignments(line).length;
+  const front = line
+    .slice(0, lead)
+    .filter((word) => !names.includes(assignment(word)[0]));
+  const words = line.slice(lead);
+  const [program = "", flag = "", script = ""] = words;
+  if (
+    /^(?:sh|bash|zsh)$/.test(program) &&
+    /^-l?c$/.test(flag) &&
+    script !== "" &&
+    !hasShellOperators(script)
+  )
+    return [
+      ...front,
+      program,
+      flag,
+      commandLine(withoutNamed(commandWords(script), names)),
+      ...words.slice(3),
+    ];
+  if (!/^(?:docker|podman)$/.test(program)) return [...front, ...words];
+  const kept = [...words];
+  for (let i = 1; i < kept.length; i += 1) {
+    const word = kept[i] ?? "";
+    const joined = word.startsWith("--env=");
+    if (!joined && word !== "-e" && word !== "--env") continue;
+    const at = joined ? i : i + 1;
+    const [name] = assignment(
+      joined ? word.slice("--env=".length) : (kept[at] ?? ""),
+    );
+    if (names.includes(name)) kept[at] = joined ? `--env=${name}` : name;
+    i = at;
+  }
+  return [...front, ...kept];
+}
+
 /** A login this form can't use, and the text without it. */
 function unusableLogin(text: string): {
   readonly note: PasteNote | null;
