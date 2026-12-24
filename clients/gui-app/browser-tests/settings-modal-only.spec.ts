@@ -125,23 +125,18 @@ test.describe("desktop window", () => {
     });
   }
 
-  test("A History link's search and scope open in the modal", async ({
-    page,
-  }) => {
+  test("A History link's search opens in the modal", async ({ page }) => {
     await page.goto(
-      `${fixture("history-link-search-scope")}?kind=history&theme=dark&historyQuery=deploy&historyScope=tasks`,
+      `${fixture("history-link-search")}?kind=history&theme=dark&historyQuery=deploy`,
     );
     await page.waitForFunction(
       () => window.__settingsModalOnly?.ready === true,
     );
     await expect(frame(page).getByRole("searchbox")).toBeVisible();
     await page.screenshot({
-      path: test.info().outputPath("history-link-search-scope.png"),
+      path: test.info().outputPath("history-link-search.png"),
     });
     await expect(frame(page).getByRole("searchbox")).toHaveValue("deploy");
-    await expect(
-      frame(page).getByRole("tab", { name: "Tasks" }),
-    ).toHaveAttribute("aria-selected", "true");
   });
 
   test("Cursor switches between one line of tabs and the Section menu without losing the current edit", async ({

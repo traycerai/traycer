@@ -35,7 +35,6 @@ import {
   resolveHistoryTabIntent,
   resolveSettingsTabIntent,
 } from "@/lib/commands/actions/open-system-tab";
-import { historyScopeToParams } from "@/lib/history-scope";
 import type { SystemTab } from "@/stores/tabs/types";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -58,10 +57,6 @@ import {
   RETIRED_SECTION_HOST_TABS,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
-import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
 import { historyStamp } from "@/lib/history-search-admission";
 import {
@@ -222,8 +217,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       });
       return;
     }
-    // Opens on all scopes, adding no history entry, so Back never reopens it.
-    armHistoryModalScope("all");
+    // Opens adding no history entry, so Back never reopens it.
     if (parseSystemTabOverlayView(router.state.location.search).historyOverlay)
       return;
     void router.navigate({
@@ -365,10 +359,9 @@ export function useSystemModalPromotion(
         subSection: section,
         resetToGeneral: false,
       }).section;
-      const historyParams = {
-        ...historySearchToParams(useHistorySearchStore.getState().search),
-        ...historyScopeToParams(useHistoryModalScopeStore.getState().scope),
-      };
+      const historyParams = historySearchToParams(
+        useHistorySearchStore.getState().search,
+      );
       void router
         .navigate({
           to: ".",

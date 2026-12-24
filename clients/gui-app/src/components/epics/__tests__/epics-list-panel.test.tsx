@@ -133,8 +133,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
 import { useCloudEpicTasksQueryForClient } from "@/hooks/epics/use-cloud-epic-tasks-query";
-import { ScopedEpicsListPanel } from "./scoped-panel-harness";
 import {
+  EpicsListPanel,
   PickerEpicsListPanel,
   type EpicsListPanelVariant,
 } from "@/components/epics/epics-list-panel";
@@ -864,9 +864,7 @@ function renderPanelWithOpenItem(
     getParentRoute: () => rootRoute,
     path: "/",
     component: () => (
-      <ScopedEpicsListPanel
-        initialScope="all"
-        onScopeSpy={null}
+      <EpicsListPanel
         variant={variant}
         className={undefined}
         onSelectEpic={null}
@@ -910,9 +908,7 @@ function renderPanelView(variant: EpicsListPanelVariant, initialEntry: string) {
     getParentRoute: () => rootRoute,
     path: "/",
     component: () => (
-      <ScopedEpicsListPanel
-        initialScope="all"
-        onScopeSpy={null}
+      <EpicsListPanel
         variant={variant}
         className={undefined}
         onSelectEpic={null}
@@ -3899,9 +3895,7 @@ describe("<EpicsListPanel />", () => {
         }
       }, [panelHistory]);
       return (
-        <ScopedEpicsListPanel
-          initialScope="all"
-          onScopeSpy={null}
+        <EpicsListPanel
           variant="page"
           className={undefined}
           onSelectEpic={null}
@@ -4234,9 +4228,7 @@ describe("<EpicsListPanel />", () => {
         }
       }, [panelHistory]);
       return (
-        <ScopedEpicsListPanel
-          initialScope="all"
-          onScopeSpy={null}
+        <EpicsListPanel
           variant="page"
           className={undefined}
           onSelectEpic={null}
