@@ -351,7 +351,7 @@ describe("MobileAppHeader", () => {
     presentSettingsTab("/settings/appearance");
     renderAt("/");
     expect((await screen.findByTestId("mobile-header-title")).textContent).toBe(
-      "SettingsAppearance",
+      "SettingsCustomization",
     );
     expect(screen.getByTestId("mobile-header-settings-crumb")).not.toBeNull();
   });

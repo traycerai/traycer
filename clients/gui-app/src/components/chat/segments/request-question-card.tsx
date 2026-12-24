@@ -1,5 +1,5 @@
 import { use, useState, type ReactNode } from "react";
-import { Check, Clock } from "lucide-react";
+import { Check, Clock, Star } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -888,11 +888,20 @@ function OtherAnswer(props: {
   );
 }
 
-/** "Recommended" next to the option or answer the agent recommends. */
+/**
+ * "Recommended" at the far end of the row of the option or answer the agent
+ * recommends, wherever that row's text ends. On a narrow card a star stands
+ * for the word, which would take the option's own room; the word stays for a
+ * screen reader.
+ */
 function RecommendedTag(): ReactNode {
   return (
-    <span className="pointer-events-none relative z-10 shrink-0 text-ui-xs text-muted-foreground">
-      Recommended
+    <span className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center text-ui-xs text-muted-foreground">
+      <Star
+        aria-hidden
+        className="hidden size-3.5 fill-warning text-warning @max-md:block"
+      />
+      <span className="@max-md:sr-only">Recommended</span>
     </span>
   );
 }

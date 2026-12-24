@@ -84,7 +84,7 @@ afterEach(() => {
   reads.personal = { environmentId: "env-me", resolved: true };
   resetSandboxesPage();
   clearSandboxPageRequest();
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 

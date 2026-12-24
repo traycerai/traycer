@@ -802,7 +802,7 @@ describe("Settings › Sandboxes with a long list", () => {
     mocks.binding = null;
     mocks.rowRenders.clear();
     mocks.toastSuccess.mockClear();
-    useSettingsSearchStore.getState().clearReveal();
+    useSettingsSearchStore.setState({ pendingReveal: null });
     clearSandboxPageRequest();
     setSystemTabModalApi(null);
     useHostsPageStore.getState().reset();

@@ -132,6 +132,11 @@ interface ChatFindControllerArgs {
     then: () => void,
     onCancel: () => void,
   ) => "revealing" | "blocked" | "unchanged";
+  /**
+   * Opens the closed fold over an old conversation when it holds this row, so
+   * the landing that follows finds the row listed.
+   */
+  readonly openFoldOverRow: (messageId: string) => void;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -204,6 +209,7 @@ export function useChatFindController(
     requestIndexRead,
     rowIndexByKeyRef,
     revealRowInSlice,
+    openFoldOverRow,
     getScroller,
     scrollToLocation,
     cancelManualNavigation,
@@ -227,6 +233,7 @@ export function useChatFindController(
   const requestIndexReadRef = useRef(requestIndexRead);
   const getNavigationGenerationRef = useRef(getNavigationGeneration);
   const getSubagentViewRootRef = useRef(getSubagentViewRoot);
+  const openFoldOverRowRef = useRef(openFoldOverRow);
   // How much of that generation find's own scrolls account for: the rest is
   // the reader moving, which a read in flight has to yield to.
   const findNavigationBumpsRef = useRef(0);
@@ -239,10 +246,12 @@ export function useChatFindController(
     requestIndexReadRef.current = requestIndexRead;
     getNavigationGenerationRef.current = getNavigationGeneration;
     getSubagentViewRootRef.current = getSubagentViewRoot;
+    openFoldOverRowRef.current = openFoldOverRow;
   }, [
     getFindPlacement,
     getNavigationGeneration,
     getSubagentViewRoot,
+    openFoldOverRow,
     requestIndexJump,
     requestIndexRead,
   ]);
@@ -659,6 +668,7 @@ export function useChatFindController(
       // own `maintainVisibleContentPosition`, unconditionally enabled - no
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
+      openFoldOverRowRef.current(target.messageId);
       cancelFindRevealFrame();
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;

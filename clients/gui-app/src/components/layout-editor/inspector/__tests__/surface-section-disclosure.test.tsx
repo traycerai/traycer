@@ -41,7 +41,7 @@ function chevronOf(rowNode: HTMLElement): SVGElement | null {
   return rowNode.querySelector("svg.lucide-chevron-right");
 }
 
-/** The page's real open/close wiring (`layout-settings-panel.tsx`'s own). */
+/** The page's real open/close wiring (`appearance-settings-panel.tsx`'s own). */
 function Card(props: {
   readonly surface: SurfaceGroupId;
   readonly onToggle?: (id: string) => void;

@@ -94,7 +94,7 @@ function toggle(configurationKey: string, id: string): void {
 describe("the sandboxes list's pages", () => {
   beforeEach(() => {
     resetSandboxesPage();
-    useSettingsSearchStore.getState().clearReveal();
+    useSettingsSearchStore.setState({ pendingReveal: null });
   });
 
   afterEach(cleanup);
@@ -315,11 +315,11 @@ describe("the sandboxes list's pages", () => {
     search("personal", "box-2");
 
     // Tenth row, after the one item drawn ahead of them: page 2.
-    act(() =>
+    act(() => {
       useSettingsSearchStore
         .getState()
-        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-10")),
-    );
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-10"));
+    });
     expect([
       result.current.page,
       result.current.search,
@@ -336,11 +336,11 @@ describe("the sandboxes list's pages", () => {
     search("personal", "box-2");
     search("personal", "");
 
-    act(() =>
+    act(() => {
       useSettingsSearchStore
         .getState()
-        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-20")),
-    );
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor("box-20"));
+    });
 
     expect(result.current.page).toBe(3);
   });
