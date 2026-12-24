@@ -7,7 +7,7 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import { cn } from "@/lib/utils";
 import { noteName } from "./canvas-model";
-import { titleWords } from "./canvas-title-fit";
+import { titleWords, useTitleWidthVersion } from "./canvas-title-fit";
 
 /** What a press would pick, by name: an element of a board, or a drawn item. */
 export function HoverOutline({
@@ -94,6 +94,9 @@ export function CanvasNoteOutline({
       draft.anchor.noteId === noteId
     );
   });
+  // The outline of a Text goes around its words, which are measured again
+  // when their font arrives.
+  useTitleWidthVersion();
   if (!commentedOn && !hovered) return null;
   const box =
     note.type === "title"

@@ -328,6 +328,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   commentsFlag.enabled = false;
   useAnchoredDraftStore.setState({ byEpicId: {} });
@@ -615,6 +616,7 @@ function reportCommentingView(
 function commentingOnBoard(
   description: Promise<CanvasElement | null>,
 ): MountedProvider {
+  vi.useFakeTimers();
   commentsFlag.enabled = true;
   const provider = mountProvider("artifact-a");
   vi.spyOn(provider.host, "describeElement").mockReturnValue(description);
@@ -626,17 +628,12 @@ function commentingOnBoard(
 }
 
 /**
- * Lets everything the page has answered reach the draft store. No step
- * after an answer waits on anything but a resolved promise, so all of them
- * have run by the next task.
+ * Lets everything the page has answered reach the draft store, on the test's
+ * clock (`commentingOnBoard`): advancing it runs every pending promise, and
+ * what they set to run now.
  */
 async function settle(): Promise<void> {
-  await act(
-    () =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 0);
-      }),
-  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
 }
 
 describe("CanvasSelectionProvider comment mode", () => {

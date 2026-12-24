@@ -3515,6 +3515,45 @@ test.describe("comments on items drawn on the canvas", () => {
       .toBeLessThan(2);
   });
 
+  for (const outlined of ["under the mouse", "with its box open"] as const)
+    test(`the outline of a Text ${outlined} follows its words into another font`, async ({
+      page,
+    }) => {
+      await open(page);
+      const text = await addText(page, { x: 100, y: 480 }, "Launch plan");
+      const words = text.locator("[data-canvas-note-text]");
+      const before = await boxOf(words);
+      const on = { x: before.x + 6, y: before.y + before.height / 2 };
+      await page.keyboard.press("c");
+      // Onto the words from elsewhere, as a hover begins.
+      await page.mouse.move(600, 600);
+      if (outlined === "under the mouse") await page.mouse.move(on.x, on.y);
+      else {
+        await page.mouse.click(on.x, on.y);
+        await page.mouse.move(600, 600);
+      }
+      await expect(outlineOf(text)).toBeVisible();
+
+      await page.evaluate(() =>
+        document.documentElement.style.setProperty(
+          "--traycer-font-heading",
+          "monospace",
+        ),
+      );
+      await expect
+        .poll(async () => Math.abs((await boxOf(words)).width - before.width))
+        .toBeGreaterThan(4);
+
+      // Nothing else on the canvas changes, to draw the outline again.
+      await expect
+        .poll(async () =>
+          Math.abs(
+            (await boxOf(outlineOf(text))).width - (await boxOf(words)).width,
+          ),
+        )
+        .toBeLessThan(2);
+    });
+
   test("a long flat oval drawn thick takes a press anywhere it is painted", async ({
     page,
   }) => {
