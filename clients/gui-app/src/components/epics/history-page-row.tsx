@@ -27,6 +27,7 @@ import {
 import {
   historyRepoName,
   historySearchMatch,
+  type HistorySearchMatch,
 } from "@/components/epics/history-row-facts";
 import { HistoryRowLink } from "@/components/epics/history-row-link";
 import { HistoryRowMarks } from "@/components/epics/history-row-marks";
@@ -175,21 +176,12 @@ export const HistoryPageRow = memo(function HistoryPageRow(
               />
             </span>
           )}
-          {match === null ? null : (
-            <span
-              id={matchId}
-              data-testid="epics-list-row-match"
-              className={cn(
-                "min-w-0 shrink-4 truncate text-ui-xs text-muted-foreground @max-[700px]/history-list:absolute @max-[700px]/history-list:right-15 @max-[700px]/history-list:bottom-1 @max-[700px]/history-list:leading-4",
-                selectionMode
-                  ? "@max-[700px]/history-list:left-15"
-                  : "@max-[700px]/history-list:left-8.5",
-              )}
-            >
-              {match.field}{" "}
-              <HistoryMatchText text={match.text} query={props.query} />
-            </span>
-          )}
+          <HistoryRowMatch
+            id={matchId}
+            match={match}
+            query={props.query}
+            selecting={selectionMode}
+          />
         </div>
         <span className="flex shrink-0 items-center justify-end @min-[700px]/history-list:min-w-[min(17%,7.5rem)]">
           {isDeleting ? null : (
@@ -277,6 +269,31 @@ export const HistoryPageRow = memo(function HistoryPageRow(
     </li>
   );
 });
+
+/** Where a search found the task, on a line of its own in a narrow list. */
+function HistoryRowMatch(props: {
+  readonly id: string;
+  readonly match: HistorySearchMatch | null;
+  readonly query: string;
+  readonly selecting: boolean;
+}): ReactNode {
+  const { match } = props;
+  if (match === null) return null;
+  return (
+    <span
+      id={props.id}
+      data-testid="epics-list-row-match"
+      className={cn(
+        "min-w-0 shrink-4 truncate text-ui-xs text-muted-foreground @max-[700px]/history-list:absolute @max-[700px]/history-list:right-15 @max-[700px]/history-list:bottom-1 @max-[700px]/history-list:leading-4",
+        props.selecting
+          ? "@max-[700px]/history-list:left-15"
+          : "@max-[700px]/history-list:left-8.5",
+      )}
+    >
+      {match.field} <HistoryMatchText text={match.text} query={props.query} />
+    </span>
+  );
+}
 
 /**
  * Offered for any worktree this host lists for the task, or a chat on a machine
