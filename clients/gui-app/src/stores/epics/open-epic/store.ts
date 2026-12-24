@@ -822,6 +822,8 @@ export interface OpenEpicState {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly snapshotLoaded: boolean;
+  /** See `EpicRecordsProjection.reloading`; what is drawn asks `showsTask`. */
+  readonly reloading: boolean;
   /**
    * Live major-migration state for this epic, mirrored from `epic.subscribe@1.0`
    * `migrationStarted` and `migrationProgress` frames. `idle` is the default
