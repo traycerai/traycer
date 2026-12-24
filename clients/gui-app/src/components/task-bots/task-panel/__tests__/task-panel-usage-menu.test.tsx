@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   parseTileRef,
   serializeTileRef,
@@ -440,7 +441,9 @@ describe("the task panel's More menu, Usage", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -540,7 +543,9 @@ describe("the task panel's More menu, its groups", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
