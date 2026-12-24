@@ -72,16 +72,26 @@ export function useHostRunsOlderTraycer(hostId: string): boolean {
 
 /**
  * Whether nothing can be started on `hostId` from here until its Traycer is
- * updated: {@link hostRunsOlderTraycer}, or, for a computer with no complete
- * handshake, a last reported version this app no longer connects to. Such a
- * computer is refused before any handshake, so the handshake alone never
- * speaks for it. A complete handshake wins over the report, which can lag an
- * update.
+ * updated: {@link hostRunsOlderTraycer}, or {@link hostIsTooOldToConnect}. A
+ * sandbox that is not awake never needs it, whatever its last handshake
+ * showed: waking it updates it.
  */
 export function hostNeedsUpdateToStart(hostId: string): boolean {
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry !== null && isSandboxNotAwake(entry)) return false;
+  return hostRunsOlderTraycer(hostId) || hostIsTooOldToConnect(hostId);
+}
+
+/**
+ * Whether `hostId`, with no complete handshake, last reported a version this
+ * app no longer connects to. Such a computer is refused before any handshake,
+ * so the handshake alone never speaks for it, and nothing can be read from it.
+ * A complete handshake wins over the report, which can lag an update.
+ */
+function hostIsTooOldToConnect(hostId: string): boolean {
   if (hostId === POOL_HOST_ID) return false;
   if (getNegotiatedHostMethods(hostId)?.has(FULL_HANDSHAKE_METHOD) === true)
-    return hostRunsOlderTraycer(hostId);
+    return false;
   const entry = readHostDirectoryEntry(hostId);
   return (
     entry !== null &&
@@ -175,6 +185,17 @@ export function useNeedsUpdateToStartNotice(
     hostId !== null && hostNeedsUpdateToStart(hostId)
       ? createNoticeNaming(hostId)
       : null,
+  );
+}
+
+/**
+ * What the model picker says in place of the models of a computer it can read
+ * none from ({@link hostIsTooOldToConnect}), else `null`. An older computer
+ * that is connected still answers for its models, so the picker keeps them.
+ */
+export function useTooOldToConnectNotice(hostId: string): string | null {
+  return useSyncExternalStore(subscribeNeedsUpdate, () =>
+    hostIsTooOldToConnect(hostId) ? createNoticeNaming(hostId) : null,
   );
 }
 

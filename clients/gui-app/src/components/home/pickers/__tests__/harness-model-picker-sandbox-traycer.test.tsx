@@ -36,6 +36,11 @@ import {
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
 interface CatalogHarness extends HarnessOption {
@@ -443,6 +448,32 @@ const CLAUDE_PICK: ChatRunSettings = {
   model: "claude-opus",
 };
 
+const CODEX_PICK: ChatRunSettings = {
+  ...TRAYCER_PICK,
+  harnessId: "codex",
+  model: "codex-main",
+};
+
+const OLD_MAC_NOTICE =
+  "Old Mac runs an older Traycer. Update Traycer there to use it from here.";
+
+/** The computers list, naming every computer as one below the minimum version. */
+function listOldMac(): void {
+  onTestFinished(resetHostConnectionRegistryForTest);
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) => ({
+        ...mockRemoteHostEntry,
+        hostId,
+        label: "Old Mac",
+        version: "1.5.4",
+      }),
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
+  });
+}
+
 /**
  * A composer's own toolbar store, fed by the real hook, under the real picker:
  * the send runs on a sandbox that either is staged on this surface or rests
@@ -592,20 +623,26 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     ).toBeTruthy();
   });
 
+  it("keeps the models and their refresh on a connected computer that runs an older Traycer", async () => {
+    listOldMac();
+    onTestFinished(resetNegotiatedManifests);
+    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+
+    renderSandboxComposerPicker(HOST_ID, "computer", CODEX_PICK);
+    fireEvent.click(await screen.findByRole("button", { name: /^codex-main/ }));
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText(OLD_MAC_NOTICE)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /refresh/i }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual([expect.stringContaining("codex-main")]);
+  });
+
   it("says that a computer needs an update instead of failing to load its providers", async () => {
-    onTestFinished(resetHostConnectionRegistryForTest);
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: (hostId) => ({
-          ...mockRemoteHostEntry,
-          hostId,
-          label: "Old Mac",
-          version: "1.5.4",
-        }),
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
+    listOldMac();
     mocks.harnesses = [];
     mocks.catalogHarnesses = [];
     mocks.catalogHarnessesError = new Error("Host update needed");
@@ -615,10 +652,6 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     await screen.findByRole("textbox", { name: /^Search/ });
 
     expect(screen.queryByText("Couldn't load providers")).toBeNull();
-    expect(
-      screen.getByText(
-        "Old Mac runs an older Traycer. Update Traycer there to use it from here.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(OLD_MAC_NOTICE)).toBeTruthy();
   });
 });

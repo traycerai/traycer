@@ -137,6 +137,20 @@ describe("a computer this app has not shaken hands with", () => {
     expect(hostNeedsUpdateToStart(HOST)).toBe(true);
   });
 
+  it("needs no update while it is a stopped sandbox whose last handshake was an older one", () => {
+    const computer = listedComputerEntry(HOST, "Sandbox", "offline");
+    recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
+    listEntry(stoppedSandboxEntry(computer));
+
+    expect(hostNeedsUpdateToStart(HOST)).toBe(false);
+    expect(
+      renderHook(() => useOlderTraycerHostIds(HOSTS)).result.current.has(HOST),
+    ).toBe(false);
+
+    listEntry(sandboxHostEntry(HOST, null));
+    expect(hostNeedsUpdateToStart(HOST)).toBe(true);
+  });
+
   it("leaves what its chats may do, and a start that waits for it, to the handshake alone", () => {
     listHost("1.5.4");
 
