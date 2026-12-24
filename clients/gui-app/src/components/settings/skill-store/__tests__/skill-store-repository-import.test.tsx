@@ -738,25 +738,48 @@ describe("Add skill from a repository", () => {
 
   it.each<{
     readonly answer: string;
+    readonly came: readonly string[];
     readonly leftOut: { readonly tooLarge?: readonly string[] };
+    readonly notice: string;
     readonly said: string | null;
   }>([
     {
       answer: "names some",
+      came: ["deploy", "review"],
       leftOut: { tooLarge: ["big", "huge"] },
+      notice: "Imported 2 skills.",
       said: "Not added, too large for a skill: big, huge.",
     },
-    { answer: "names none", leftOut: { tooLarge: [] }, said: null },
-    { answer: "is from a server that does not say", leftOut: {}, said: null },
+    {
+      answer: "names one, and the others were here by then",
+      came: [],
+      leftOut: { tooLarge: ["big"] },
+      notice: "No skills were added.",
+      said: "Not added, too large for a skill: big.",
+    },
+    {
+      answer: "names none",
+      came: ["deploy", "review"],
+      leftOut: { tooLarge: [] },
+      notice: "Imported 2 skills.",
+      said: null,
+    },
+    {
+      answer: "is from a server that does not say",
+      came: ["deploy", "review"],
+      leftOut: {},
+      notice: "Imported 2 skills.",
+      said: null,
+    },
   ])(
     "says with what came which skills were too large, where the answer $answer",
-    async ({ leftOut, said }) => {
+    async ({ came, leftOut, notice, said }) => {
       const shell = new SkillStoreShell();
       shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
       shell.onRepositoryImport = () =>
         answered({
           outcome: "imported",
-          skills: ["deploy", "review"].map((name) => ({
+          skills: came.map((name) => ({
             skillId: name,
             name,
             version: `${name}-v1`,
@@ -774,10 +797,10 @@ describe("Add skill from a repository", () => {
         await within(dialog).findByRole("button", { name: "Add 1 skill" }),
       );
 
-      const notice = await findNotice("Imported 2 skills.");
-      expect(within(notice).queryByText(/too large/)?.textContent ?? null).toBe(
-        said,
-      );
+      expect(
+        within(await findNotice(notice)).queryByText(/too large/)
+          ?.textContent ?? null,
+      ).toBe(said);
     },
   );
 

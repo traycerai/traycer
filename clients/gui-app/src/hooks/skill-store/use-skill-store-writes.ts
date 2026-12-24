@@ -954,7 +954,12 @@ export function useSkillRepositoryImport(
       };
       const count = skills.length;
       if (count === 0) {
-        toast.info("All selected skills are already here.", leftOut);
+        toast.info(
+          tooLarge.length === 0
+            ? "All selected skills are already here."
+            : "No skills were added.",
+          leftOut,
+        );
         return;
       }
       const anyWaiting = skills.some((s) => s.status === "waiting");
