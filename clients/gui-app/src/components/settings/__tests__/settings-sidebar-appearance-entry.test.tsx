@@ -24,6 +24,7 @@ import {
   type AnyRouter,
 } from "@tanstack/react-router";
 import {
+  act,
   cleanup,
   render as testingRender,
   screen,
@@ -134,7 +135,12 @@ function pressDigit(router: AnyRouter, digit: number): boolean {
         altKey: true,
       }),
     );
-    return match === null ? false : match.run();
+    if (match === null) return false;
+    let handled = false;
+    act(() => {
+      handled = match.run();
+    });
+    return handled;
   } finally {
     unregister();
   }
@@ -202,7 +208,7 @@ describe("Customization in the settings rail", () => {
       expect(
         screen
           .getByTestId(`settings-sidebar-item-${section}`)
-          .className.includes("bg-accent"),
+          .classList.contains("bg-accent"),
       ).toBe(true);
     },
   );

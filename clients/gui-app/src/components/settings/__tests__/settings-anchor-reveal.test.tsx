@@ -692,6 +692,33 @@ function rect(top: number, height: number): DOMRect {
   };
 }
 
+/** The wallpaper row's shape: the file input its button opens comes first. */
+function FileRowHarness() {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("general", paneRef);
+  return (
+    <div ref={paneRef}>
+      <div data-settings-anchor={ANCHOR}>
+        <input type="file" hidden />
+        <button type="button">Choose image…</button>
+      </div>
+    </div>
+  );
+}
+
+describe("a landing that finds the focus on nothing", () => {
+  it("focuses the row's first control on screen, not a hidden one before it", () => {
+    render(<FileRowHarness />);
+    expect(document.activeElement).toBe(document.body);
+    armReveal(ANCHOR);
+    flushFrame();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Choose image…" }),
+    );
+  });
+});
+
 describe("a target taller than its pane", () => {
   it("lands with its top at the pane's top", () => {
     render(<Harness section="general" />);

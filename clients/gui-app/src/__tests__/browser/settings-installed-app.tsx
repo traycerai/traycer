@@ -182,7 +182,7 @@ function Shell(): ReactNode {
     });
   }, [actions]);
   return (
-    <div className="flex h-dvh min-h-0 flex-col bg-background text-foreground">
+    <div className="flex h-safe-dvh min-h-0 flex-col bg-background text-foreground">
       <TabNavigationRouteBridge />
       {onSettings ? <SettingsSurface lastPath={null} /> : null}
     </div>

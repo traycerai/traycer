@@ -114,7 +114,11 @@ function takeLostFocus(row: Element): void {
   );
   // Not on one that puts the setting back: the next Enter would press it.
   [...controls]
-    .find((control) => control.querySelector(".lucide-rotate-ccw") === null)
+    .find(
+      (control) =>
+        isVisible(control) &&
+        control.querySelector(".lucide-rotate-ccw") === null,
+    )
     ?.focus({ preventScroll: true });
 }
 
