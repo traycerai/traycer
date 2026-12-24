@@ -1465,6 +1465,8 @@ import {
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
@@ -11710,7 +11712,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "offline",
     });
+    // A failure's Details is drawn only while Settings can open.
+    setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
     onTestFinished(() => {
+      setSystemTabModalApi(null);
       listSandboxes.mockReset();
       runSandboxVerb.mockReset();
     });

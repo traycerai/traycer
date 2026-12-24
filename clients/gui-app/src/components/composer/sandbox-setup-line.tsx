@@ -80,7 +80,7 @@ import {
   type StagedSandboxFailure,
   type StagedSandboxStep,
 } from "@/stores/composer/staged-sandbox-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 
 /** The same ruled setup treatment and counter for a shell waiting on Automations. */
@@ -697,7 +697,7 @@ function SandboxFailureExitActions(props: {
         <LineButton
           label={DETAILS}
           testId={`${props.prefix}-details`}
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>
@@ -1120,7 +1120,7 @@ function SettingsFailureButtons(props: {
         <LineButton
           label={DETAILS}
           testId="sandbox-setup-details"
-          onClick={() => openSandboxDetails(sandboxId)}
+          onClick={() => requestSandboxPage(sandboxId, null)}
         />
       )}
     </>

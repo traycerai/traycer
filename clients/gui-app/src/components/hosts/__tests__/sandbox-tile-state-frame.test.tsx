@@ -182,6 +182,12 @@ import { useSandboxWakeForOpenedTile } from "@/hooks/sandboxes/use-sandbox-wake-
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { hostSandboxStateWord } from "@traycer/protocol/host/host-status";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 function registryItem(kind: "personal" | "sandbox"): HostListItem {
   return {
@@ -386,9 +392,12 @@ beforeEach(() => {
   mocks.useRealCosts = false;
   mocks.costs = null;
   mocks.entryReads.mockClear();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
 });
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   resetHostDirectoryRows();
 });
 
@@ -515,15 +524,19 @@ describe("<SandboxTileStateFrame />", () => {
       expect(
         within(alert).getByRole("button", { name: "Retry" }),
       ).toBeDefined();
-      expect(
-        within(alert).getByRole("button", { name: "Details" }),
-      ).toBeDefined();
+      const details = within(alert).getByRole("button", { name: "Details" });
       if (label === "credits") {
         expect(alert.textContent).toContain("$0.21");
         expect(
           within(alert).getByRole("button", { name: "Add credits ↗" }),
         ).toBeDefined();
       }
+      fireEvent.click(details);
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx_1",
+        created: null,
+        returnTo: null,
+      });
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );

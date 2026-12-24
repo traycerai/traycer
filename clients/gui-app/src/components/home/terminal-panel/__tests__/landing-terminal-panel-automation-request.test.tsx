@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -11,6 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { LandingTerminalPanel } from "@/components/home/terminal-panel/landing-terminal-panel";
 import { LandingTerminalGestureProvider } from "@/components/home/terminal-panel/landing-terminal-gesture-provider";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
+import { chooseInRowMenu } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   landingTerminalTabs,
@@ -455,7 +455,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
       </QueryClientProvider>,
     );
 
-    await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+    await chooseInRowMenu("Automations", "Open terminal");
     await waitFor(() =>
       expect(
         world.request.mock.calls.some(
@@ -464,12 +464,7 @@ describe("a requested terminal and an Automations terminal opening together", ()
       ).toBe(true),
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "More actions for build-box" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open terminal" }),
-    );
+    await chooseInRowMenu("build-box", "Open terminal");
     expect(useLandingPanelStore.getState().terminalRequest).toMatchObject({
       surfaceKey: SURFACE,
       hostId: BUILD_HOST,
