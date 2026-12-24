@@ -76,9 +76,7 @@ export function whatHappened(
     ...skills.filter(appliesHere).flatMap((skill) =>
       changeRuns(
         skill.changes,
-        decisions
-          .filter((decision) => decision.skillId === skill.skillId)
-          .map((decision) => decision.at),
+        decisions.filter((decision) => decision.skillId === skill.skillId),
       ).map((run) => ({
         at: run[0].at,
         isNew: run.some((change) => isNewSince(change, newAfter)),
@@ -117,25 +115,31 @@ type ChangeRun = ActivitySkill["changes"];
 /**
  * A skill's changes as Activity's rows, newest first. Saves one bot or person
  * made of the skill in a row on one day are one run, which its creation can
- * start and an admin's decision on the skill (`decidedAt`) ends. A change an
- * admin accepted has its decision's row instead.
+ * start and an admin's decision on the skill ends. A change an admin accepted
+ * has its decision's row instead; one that a decline alone came with keeps its
+ * own.
  */
 function changeRuns(
   changes: ActivitySkill["changes"],
-  decidedAt: readonly number[],
+  decisions: readonly SkillDecision[],
 ): ChangeRun[] {
   const [newest, ...older] = changes;
   const runs: [ActivityChange, ...ActivityChange[]][] = [[newest]];
   for (const change of older) {
     const run = runs[runs.length - 1];
     const later = run[run.length - 1];
-    const decidedBetween = decidedAt.some(
-      (at) => change.at <= at && at <= later.at,
+    const decidedBetween = decisions.some(
+      ({ at }) => change.at <= at && at <= later.at,
     );
     if (!decidedBetween && isNextSave(later, change)) run.push(change);
     else runs.push([change]);
   }
-  return runs.filter(([change]) => !decidedAt.includes(change.at));
+  return runs.filter(
+    ([change]) =>
+      !decisions.some(
+        ({ at, outcome }) => outcome === "accepted" && at === change.at,
+      ),
+  );
 }
 
 /** `later` is the same maker's next save after `earlier`, on the same day of the reader's. */
