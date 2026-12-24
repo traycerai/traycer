@@ -167,6 +167,7 @@ function storeSkillList(): SkillList {
   return {
     reviewer: false,
     newSkillsMode: "self_evolving",
+    newSkillsIn: null,
     traycerSkills: [],
     skills: [
       {

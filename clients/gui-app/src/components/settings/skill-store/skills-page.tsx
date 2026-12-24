@@ -222,6 +222,7 @@ export function SkillsPage(props: {
                 environment={environment}
                 rows={read.waiting}
                 newSkillsMode={read.list.newSkillsMode}
+                newSkillsIn={read.list.newSkillsIn}
                 onChangeNewSkills={() => moveToTab("settings")}
                 onOpenReview={(row) =>
                   openManually({

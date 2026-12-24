@@ -1,11 +1,18 @@
-import type { SandboxOs } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxCatalogue,
+  SandboxOs,
+} from "@traycer/protocol/host/sandbox-control";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   sandboxCreateTeams,
   teamCannotCoverAnHour,
 } from "@/components/hosts/sandbox-create-model";
 import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
-import type { StagePrice } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
+import {
+  stagePrice,
+  type StagePrice,
+  type StageSize,
+} from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import {
   awakeHourlyRate,
   notEnoughCreditsLine,
@@ -16,6 +23,7 @@ import {
   moveClause,
   reachSentence,
   restingStorageClause,
+  shortAwakePriceLabel,
   teamAccessClause,
   UNPRICED_AWAKE_RATE,
   unpricedCostLine,
@@ -95,6 +103,20 @@ export function stageNeedsCredits(
     balanceMc,
     price === null ? null : price.awakeMcPerHour,
   );
+}
+
+/**
+ * A size's awake price: `$0.14–$1.44/h`, `from` unless the catalogue prices
+ * that size exactly; `null` when it has no price.
+ */
+export function stagePriceLabel(
+  catalogue: SandboxCatalogue,
+  size: StageSize,
+): string | null {
+  const price = stagePrice(catalogue, size);
+  if (price === null) return null;
+  const label = shortAwakePriceLabel(price.awakeMcPerHour, price.offer);
+  return price.exact ? label : `from ${label}`;
 }
 
 /** Only an exact quote can establish how much credit would cover the hour. */
