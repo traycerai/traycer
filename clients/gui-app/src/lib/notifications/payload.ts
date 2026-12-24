@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
+import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
   existingEpicTabIntentWithNestedFocus,
   navigateToTabIntent,
@@ -43,7 +44,10 @@ import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-sco
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
-import { requestSandboxesPageConfiguration } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  requestSandboxesPageConfiguration,
+  sandboxSetupBuildAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -384,10 +388,20 @@ function parseEnvironmentPayload(
   const environmentId = readString(value.environmentId);
   if (environmentId === null) return null;
   if (kind === "a2aReviewQueue") return { kind, environmentId };
-  const anchor = readString(value.anchor);
+  const anchor = parseSandboxSetupAnchor(value);
   return kind === "sandboxSetup" && anchor !== null
     ? { kind, environmentId, anchor }
     : null;
+}
+
+/** A phone alert names a setup's newest build by its system alone. */
+function parseSandboxSetupAnchor(
+  value: Record<string, unknown>,
+): string | null {
+  const os = sandboxOsSchema.safeParse(value.os);
+  return os.success
+    ? sandboxSetupBuildAnchor(os.data)
+    : readString(value.anchor);
 }
 
 function parseTaskMoveRequestPayload(
