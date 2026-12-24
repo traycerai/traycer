@@ -219,7 +219,9 @@ export default defineConfig((): UserConfig => {
       // watcher, so UI edits never reload the Electron window until a
       // manual restart. Default dev keeps live reload (`hmr: true`).
       hmr: noWatch ? false : true,
-      watch: noWatch ? null : undefined,
+      // Tailwind adds every file it scans to the watcher, and half of gui-app's
+      // are tests, which the app never loads.
+      watch: noWatch ? null : { ignored: ["**/__tests__/**"] },
       // Stand-in soundtrack stems served from outside every repository
       // (`gui-app/src/lib/soundtrack/dev-manifest.ts`). Same origin, because the
       // renderer's CSP admits no other plain-http origin and a plain file server
