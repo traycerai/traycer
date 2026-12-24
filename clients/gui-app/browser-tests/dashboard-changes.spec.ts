@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { boxOf } from "./support/fixtures.ts";
 import {
   BOOT_AGENT,
   chartOf,
@@ -269,3 +270,40 @@ test("a request whose draft is removed is cancelled", async ({ page }) => {
     .poll(() => requestState(page, request.requestId))
     .toBe("cancelled");
 });
+
+for (const width of [1024, 390]) {
+  test.describe(`${String(width)} px wide`, () => {
+    test.use({ viewport: { width, height: 844 }, hasTouch: width < 768 });
+
+    test("a preview waits in the bot's chat as people see it by default, and Keep there saves it", async ({
+      page,
+    }) => {
+      await loadDashboard(page, "surface=chat");
+      await requestedPreview(
+        page,
+        { kind: "tab", tabId: "work" },
+        await deliveriesAndReviews(page),
+      );
+      await page.evaluate(() => window.__taskDashboard?.refresh());
+      const card = page.getByRole("region", { name: "Dashboard preview" });
+      await expect(card.getByText("Needs you")).toBeVisible();
+      await expect(card.getByText("Preview of Work is ready")).toBeVisible();
+      const frame = await boxOf(card);
+      for (const name of ["Open preview", "Keep", "Discard"]) {
+        const button = await boxOf(card.getByRole("button", { name }));
+        expect(button.x).toBeGreaterThanOrEqual(frame.x);
+        expect(button.x + button.width).toBeLessThanOrEqual(
+          frame.x + frame.width,
+        );
+        if (width < 768) expect(button.height).toBeGreaterThanOrEqual(44);
+      }
+
+      await card.getByRole("button", { name: "Keep" }).click();
+      const line = card.getByRole("button", { name: "Kept Dashboard preview" });
+      await expect(line).toHaveAttribute("aria-expanded", "false");
+      expect((await chartOf(page, "work", "reviews")).title).toBe(
+        "Reviews per day",
+      );
+    });
+  });
+}

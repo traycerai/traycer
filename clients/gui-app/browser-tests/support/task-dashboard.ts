@@ -32,6 +32,7 @@ declare global {
         readonly personEdits: (
           edits: readonly FactoryDashboardPersonEdit[],
         ) => void;
+        readonly holdWrites: () => () => void;
         readonly handlers: {
           readonly "host.factory.dashboard.request"?: (
             request: HostFactoryDashboardRequestRequest,

@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
@@ -15,6 +16,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
 import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
@@ -788,6 +790,16 @@ function courierRequestItem(
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const previewed = dashboardPreviewRequestId(segment);
+    if (previewed !== null) {
+      return (
+        <DashboardPreviewRequest
+          key={itemKey}
+          requestId={previewed}
           renderRequest={renderRequest}
         />
       );

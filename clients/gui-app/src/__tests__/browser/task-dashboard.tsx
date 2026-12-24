@@ -97,6 +97,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
+import { PreviewingBotChat } from "./task-dashboard-chat";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -110,7 +111,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   figures agents report, of which nobody reported one yet; `metrics` one tab
  *   of agents' own metrics alone.
  * - `?surface=tile` draws the tile; its width is the page's. `two` draws it
- *   for two people side by side, each with an app of their own.
+ *   for two people side by side, each with an app of their own. `chat` draws
+ *   the chat of the bot that made the first request's preview.
  * - `?answers=loading` nothing is answered; `new` a task with no work yet;
  *   `failed` the work figures never arrive; `lagging` they are behind;
  *   `long` 500 more items were delivered today; `longReason` every report is
@@ -769,6 +771,15 @@ function Surface(): ReactNode {
             <InTile viewTabId={OTHER_VIEW_TAB_ID} />
           </QueryClientProvider>
         </div>
+      );
+    case "chat":
+      return (
+        <PreviewingBotChat
+          epicId={DASHBOARD_EPIC_ID}
+          chatId={DASHBOARD_AGENTS[1].agentId}
+          hostId={DASHBOARD_HOST_ID}
+          at={DASHBOARD_NOW}
+        />
       );
     default:
       return <InDialog />;

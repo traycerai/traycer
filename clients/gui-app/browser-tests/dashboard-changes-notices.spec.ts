@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { nextFrames } from "./support/fixtures.ts";
 import {
   agentEdits,
   chartOf,
@@ -129,4 +130,39 @@ test("a change that can no longer be undone is handed to the agent to put back",
     form.getByRole("button", { name: `Ask agent: ${REVIEWS_AGENT.title}` }),
   ).toBeVisible();
   expect((await held(page)).requests).toEqual([]);
+});
+
+test("Undo from the keyboard leaves the focus on the open tab", async ({
+  page,
+}) => {
+  await loadDashboard(page, "open=work");
+  await openDialog(page);
+  await agentHidesRevised(page);
+  const notice = page.getByTestId("dashboard-change-notice");
+  // The computer takes its time, so the page is drawn while the undo is on its
+  // way.
+  const answer = await page.evaluateHandle(() => {
+    const probe = window.__taskDashboard;
+    if (probe === undefined) throw new Error("no probe");
+    return probe.task.holdWrites();
+  });
+  const undo = notice.getByRole("button", { name: "Undo" });
+  await undo.press("Enter");
+  await expect(undo).toHaveAttribute("aria-disabled", "true");
+  await nextFrames(page, 3);
+  await answer.evaluate((release) => release());
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Work" })).toBeFocused();
+});
+
+test("Dismiss from the keyboard leaves the focus on the open tab", async ({
+  page,
+}) => {
+  await loadDashboard(page, "open=work");
+  await openDialog(page);
+  await agentHidesRevised(page);
+  const notice = page.getByTestId("dashboard-change-notice");
+  await notice.getByRole("button", { name: "Dismiss" }).press("Enter");
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Work" })).toBeFocused();
 });

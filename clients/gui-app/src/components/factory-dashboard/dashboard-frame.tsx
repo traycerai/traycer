@@ -295,7 +295,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           onFilter={() => setFilter(filters[tab.tabId] ?? [])}
         />
       </div>
-      <DashboardChanges surface={surface} compact={compact} />
+      <DashboardChanges surface={surface} compact={compact} root={root} />
       <ChartChangesContext value={charts}>
         <TabsContent
           ref={panel}

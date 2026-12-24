@@ -2,6 +2,16 @@ import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FactoryDashboardPreview } from "@traycer/protocol/host/factory-dashboard";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import {
+  REQUEST_END_TARGET,
+  REQUEST_PRIMARY_TARGET,
+  REQUEST_TARGET,
+} from "@/components/chat/segments/request-look";
+import {
+  RequestAsk,
+  RequestWhy,
+  type RenderProposalRequest,
+} from "@/components/chat/segments/request-shell";
 import { BarButton } from "@/components/factory-dashboard/changes/change-bar";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -28,13 +38,17 @@ import {
   makeDashboardTileRef,
 } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 
+/** How a chat draws the card; `undefined` for the Detailed view's own frame. */
+type RenderRequest = RenderProposalRequest | undefined;
+
 /**
  * The preview an agent made of a dashboard request, in the chat it was asked
  * in: the same preview as on the dashboard, answered in either place.
  */
 export function DashboardPreviewCard(props: {
   readonly requestId: string;
-  /** The ordinary row, where there is no task or no such dashboard. */
+  readonly renderRequest: RenderRequest;
+  /** Where there is no task, no such dashboard or no word of it yet. */
   readonly fallback: ReactNode;
 }): ReactNode {
   const epicId = useMaybeEpicStore((state) => state.epicId, null);
@@ -56,6 +70,32 @@ export function DashboardPreviewCard(props: {
   );
 }
 
+/** The card in a bot's conversation, one of the requests that need the person. */
+export function DashboardPreviewRequest(props: {
+  readonly requestId: string;
+  readonly renderRequest: RenderProposalRequest;
+}): ReactNode {
+  return (
+    <DashboardPreviewCard
+      {...props}
+      fallback={props.renderRequest({
+        ...REQUEST_OF_PREVIEW,
+        readOnly: true,
+        verdict: null,
+        body: (
+          <RequestAsk>The agent made a preview of the dashboard</RequestAsk>
+        ),
+        footer: null,
+      })}
+    />
+  );
+}
+
+const REQUEST_OF_PREVIEW = {
+  kind: "Dashboard",
+  subject: "Dashboard preview",
+} as const;
+
 interface DashboardPlace {
   readonly epicId: string;
   readonly viewTabId: string;
@@ -64,11 +104,12 @@ interface DashboardPlace {
 
 function LivePreviewCard(props: {
   readonly requestId: string;
+  readonly renderRequest: RenderRequest;
   readonly fallback: ReactNode;
   readonly place: DashboardPlace;
   readonly client: HostClient<HostRpcRegistry> | null;
 }): ReactNode {
-  const { client, place, requestId } = props;
+  const { client, place, renderRequest, requestId } = props;
   const { epicId } = place;
   const query = useFactoryDashboardQuery({ client, epicId, enabled: true });
   const { data, refetch } = query;
@@ -85,10 +126,16 @@ function LivePreviewCard(props: {
   useEffect(() => readNow(), []);
   if (data === undefined) return props.fallback;
   if (preview === null) {
-    if (!query.isFetchedAfterMount) return props.fallback;
+    // Still listed as asked for: this answer is from before its preview.
+    const before = data.requests.some((entry) => entry.requestId === requestId);
+    if (before && !query.isFetchedAfterMount) return props.fallback;
+    const ended = ENDINGS[answered ?? "elsewhere"];
     return (
       <PreviewCardFrame
-        title={ENDED_TITLES[answered ?? "elsewhere"]}
+        renderRequest={renderRequest}
+        readOnly
+        verdict={ended.verdict}
+        title={ended.title}
         detail={null}
         actions={null}
       />
@@ -99,8 +146,12 @@ function LivePreviewCard(props: {
       if (saved) setAnswered(action);
     });
   const busy = writes.holder !== null;
+  const focused = renderRequest !== undefined;
   return (
     <PreviewCardFrame
+      renderRequest={renderRequest}
+      readOnly={!canAnswer}
+      verdict={null}
       title={`Preview of ${previewTabTitles(preview, data.tabs)} is ready`}
       detail={
         preview.stale
@@ -112,6 +163,7 @@ function LivePreviewCard(props: {
           <BarButton
             label="Open preview"
             look="default"
+            className={focused ? REQUEST_PRIMARY_TARGET : undefined}
             pending={false}
             busy={false}
             onPress={() => openTab(firstTabId(preview))}
@@ -120,6 +172,7 @@ function LivePreviewCard(props: {
             <BarButton
               label="Keep"
               look="outline"
+              className={focused ? REQUEST_TARGET : undefined}
               pending={writes.holder === answerKey("keep", requestId)}
               busy={busy}
               onPress={() => answer("keep")}
@@ -129,6 +182,7 @@ function LivePreviewCard(props: {
             <BarButton
               label="Discard"
               look="ghost"
+              className={focused ? REQUEST_END_TARGET : undefined}
               pending={writes.holder === answerKey("discard", requestId)}
               busy={busy}
               onPress={() => answer("discard")}
@@ -140,11 +194,24 @@ function LivePreviewCard(props: {
   );
 }
 
-const ENDED_TITLES: Readonly<Record<RequestAnswer | "elsewhere", string>> = {
-  keep: "You kept this dashboard preview",
-  discard: "You discarded this dashboard preview",
-  cancel: "You discarded this dashboard preview",
-  elsewhere: "This dashboard preview is no longer waiting",
+interface PreviewEnding {
+  readonly verdict: string;
+  readonly title: string;
+}
+
+const DISCARDED: PreviewEnding = {
+  verdict: "Discarded",
+  title: "You discarded this dashboard preview",
+};
+
+const ENDINGS: Readonly<Record<RequestAnswer | "elsewhere", PreviewEnding>> = {
+  keep: { verdict: "Kept", title: "You kept this dashboard preview" },
+  discard: DISCARDED,
+  cancel: DISCARDED,
+  elsewhere: {
+    verdict: "Closed",
+    title: "This dashboard preview is no longer waiting",
+  },
 };
 
 /** The first tab the preview touches; `null` opens the dashboard's first. */
@@ -177,16 +244,37 @@ function useOpenDashboardTab(
 }
 
 function PreviewCardFrame(props: {
+  readonly renderRequest: RenderRequest;
+  readonly readOnly: boolean;
+  /** How it ended; `null` while it waits. */
+  readonly verdict: string | null;
   readonly title: string;
   readonly detail: string | null;
   readonly actions: ReactNode;
 }): ReactNode {
+  if (props.renderRequest !== undefined) {
+    return props.renderRequest({
+      ...REQUEST_OF_PREVIEW,
+      readOnly: props.readOnly,
+      verdict: props.verdict,
+      body: (
+        <>
+          <RequestAsk>{props.title}</RequestAsk>
+          {props.detail === null ? null : (
+            <RequestWhy>{props.detail}</RequestWhy>
+          )}
+        </>
+      ),
+      footer: props.actions,
+    });
+  }
   return (
     <div
       role="group"
       aria-label="Dashboard preview"
       className="flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-foreground/3 p-3"
       data-testid="dashboard-preview-card"
+      data-find-skip=""
       data-mobile-shell-touch-scope=""
     >
       <div className="min-w-0 wrap-anywhere">

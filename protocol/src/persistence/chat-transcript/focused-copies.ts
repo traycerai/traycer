@@ -8,6 +8,10 @@ import {
   focusedSandboxCard,
   isRequestAnswerMessageId,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  dashboardPreviewCallOf,
+  dashboardPreviewRequestId,
+} from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   AgentFailure,
@@ -128,7 +132,10 @@ export function focusedEncodedBytes(value: unknown): number {
 // Tool calls
 // ---------------------------------------------------------------------------
 
-/** The name a tool call's copy carries: the bots view draws no tool's name. */
+/**
+ * The name a tool call's copy carries: the bots view draws no tool's name. Only
+ * a dashboard preview keeps its tool's, by which its card is known.
+ */
 const NEUTRAL_TOOL_NAME = "tool";
 
 /**
@@ -193,7 +200,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
  * else a skill change, trigger proposal, connector proposal, sandbox
- * setup proposal, artifact or created sandbox;
+ * setup proposal, created sandbox, artifact or dashboard preview;
  * `null` for a call that draws no card.
  */
 type ToolCallPayload =
@@ -205,6 +212,7 @@ type ToolCallPayload =
   | "sandboxSetup"
   | "sandbox"
   | "artifact"
+  | "dashboardPreview"
   | "skill"
   | null;
 
@@ -226,7 +234,11 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
     const card = focusedSandboxCard(block);
     if (card !== null) return card;
   }
-  return (block.artifact ?? null) === null ? null : "artifact";
+  if ((block.artifact ?? null) !== null) return "artifact";
+  return (block.agentMessageSend ?? null) === null &&
+    dashboardPreviewRequestId(block) !== null
+    ? "dashboardPreview"
+    : null;
 }
 
 /**
@@ -248,6 +260,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  *   is no live row. State, access and actions come from live reads;
  * - an artifact: the artifact card's stamp;
  * - a skill change: the skill change card's stamp;
+ * - a dashboard preview: the request it answers, which the card reads live;
  * - beside any of them, the bot's reaction (the mark and the message it is
  *   on).
  *
@@ -263,8 +276,11 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const artifact = block.artifact ?? null;
   const skillChange = block.skillChange;
   const reaction = personReactionOf(block);
+  const previewed =
+    payload === "dashboardPreview" ? dashboardPreviewRequestId(block) : null;
   return {
     ...neutralToolCallCopy(block),
+    ...(previewed === null ? {} : dashboardPreviewCallOf(previewed)),
     error:
       payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:

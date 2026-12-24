@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 /** Where a change stands, over the tab it is about, with what to do next. */
 export function ChangeBar(props: {
@@ -39,6 +40,8 @@ export function ChangeBar(props: {
 export function BarButton(props: {
   readonly label: string;
   readonly look: "ghost" | "outline" | "default";
+  /** Its place in the row, where the row does not say. */
+  readonly className: string | undefined;
   /** The write this button began is on its way. */
   readonly pending: boolean;
   /** Any write of this dashboard is. */
@@ -50,8 +53,10 @@ export function BarButton(props: {
       type="button"
       size="sm"
       variant={props.look}
-      disabled={props.busy}
-      onClick={props.onPress}
+      className={cn("aria-disabled:opacity-50", props.className)}
+      // Not `disabled`, which would lose the keyboard its place.
+      aria-disabled={props.busy || undefined}
+      onClick={props.busy ? undefined : props.onPress}
     >
       {props.pending ? (
         <AgentSpinningDots

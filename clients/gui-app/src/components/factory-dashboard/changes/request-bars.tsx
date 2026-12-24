@@ -91,6 +91,7 @@ function RequestBar(props: RequestBarProps): ReactNode {
     <BarButton
       label={END_LABELS[phase]}
       look="ghost"
+      className={undefined}
       pending={writes.holder === answerKey("cancel", requestId)}
       busy={busy}
       onPress={() => {
@@ -124,6 +125,7 @@ function RequestBar(props: RequestBarProps): ReactNode {
     <BarButton
       label="Open chat"
       look={phase === "queued" || phase === "working" ? "outline" : "default"}
+      className={undefined}
       pending={false}
       busy={false}
       onPress={() => openChat(chatId)}
@@ -201,6 +203,7 @@ function FailedActions(props: {
       <BarButton
         label="Edit request"
         look={records ? "outline" : "default"}
+        className={undefined}
         pending={false}
         busy={props.busy}
         onPress={props.onEdit}
@@ -209,6 +212,7 @@ function FailedActions(props: {
         <BarButton
           label="Start recording"
           look="default"
+          className={undefined}
           pending={false}
           busy={props.busy}
           onPress={props.onRecord}

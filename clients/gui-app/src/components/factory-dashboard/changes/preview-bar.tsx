@@ -57,6 +57,7 @@ export function PreviewBar(props: {
             <BarButton
               label="Discard"
               look="ghost"
+              className={undefined}
               pending={writes.holder === answerKey("discard", requestId)}
               busy={busy}
               onPress={() => void writes.answer("discard", requestId)}
@@ -65,6 +66,7 @@ export function PreviewBar(props: {
               <BarButton
                 label="Ask again"
                 look="default"
+                className={undefined}
                 pending={false}
                 busy={busy}
                 onPress={askAgain}
@@ -74,6 +76,7 @@ export function PreviewBar(props: {
                 <BarButton
                   label="Ask for a change"
                   look="outline"
+                  className={undefined}
                   pending={false}
                   busy={busy}
                   onPress={askAgain}
@@ -81,6 +84,7 @@ export function PreviewBar(props: {
                 <BarButton
                   label="Keep"
                   look="default"
+                  className={undefined}
                   pending={writes.holder === answerKey("keep", requestId)}
                   busy={busy}
                   onPress={() => void writes.answer("keep", requestId)}

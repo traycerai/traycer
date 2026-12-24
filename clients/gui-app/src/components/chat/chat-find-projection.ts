@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
@@ -912,6 +913,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     segment.triggerProposal !== undefined
   )
     return [];
+  // So does a dashboard preview: what it says is read live.
+  if (dashboardPreviewRequestId(segment) !== null) return [];
   // So does a question card (`data-find-skip`): it folds and pages its fields.
   if (segment.request !== undefined) return [];
   // A page row paints nothing find can reach: its document is inside a

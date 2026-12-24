@@ -26,6 +26,7 @@ export function ChangeNotice(props: {
   const { agentId } = notice.actor;
   const agentName = useTaskAgentName(agentId);
   const openTabId = open.tab.tabId;
+  const busy = writes.holder !== null;
   const undoing = writes.holder === undoKey(notice.changeSetId);
   const action = notice.undoable
     ? {
@@ -69,9 +70,10 @@ export function ChangeNotice(props: {
           type="button"
           variant="underlined"
           size="sm"
-          className="shrink-0"
-          disabled={writes.holder !== null}
-          onClick={action.press}
+          className="shrink-0 aria-disabled:opacity-50"
+          // Not `disabled`, which would lose the keyboard its place.
+          aria-disabled={busy || undefined}
+          onClick={busy ? undefined : action.press}
         >
           {undoing ? (
             <AgentSpinningDots

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { FactoryDashboardRequestAbout } from "@traycer/protocol/host/factory-dashboard";
 import {
@@ -18,6 +18,7 @@ import {
   replacedRequest,
   type DashboardFormStart,
 } from "@/components/factory-dashboard/dashboard-selection";
+import { useKeepFocus } from "@/components/factory-dashboard/use-keep-focus";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { noticeForTab } from "@/lib/factory-dashboard/dashboard-notice";
 import type { DashboardRowTab } from "@/lib/factory-dashboard/dashboard-preview";
@@ -37,12 +38,15 @@ import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferenc
 export function DashboardChanges(props: {
   readonly surface: ChangeSurface;
   readonly compact: boolean;
+  /** The dashboard, whose open tab takes the focus a bar leaves behind. */
+  readonly root: RefObject<HTMLElement | null>;
 }): ReactNode {
-  const { compact, surface } = props;
+  const { compact, root, surface } = props;
   const { dashboard, open, selection } = surface;
   const { form } = selection;
   const [notice, dismiss] = useOpenNotice(surface);
   const onContinue = useContinueInChat(surface);
+  const keepFocus = useKeepFocus(root);
   return (
     <>
       {form === null || surface.asksBy === null ? null : (
@@ -63,6 +67,8 @@ export function DashboardChanges(props: {
           appears in a region it knows. */}
       <div
         aria-live="polite"
+        onFocus={keepFocus.onFocus}
+        onBlur={keepFocus.onBlur}
         className="flex max-h-[45%] shrink-0 flex-col gap-3 overflow-y-auto not-empty:pt-5"
         data-testid="dashboard-changes"
         data-usage-export-exclude=""

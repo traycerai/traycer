@@ -73,6 +73,7 @@ function card() {
       <EpicViewTabContext value="view-1">
         <DashboardPreviewCard
           requestId="request-1"
+          renderRequest={undefined}
           fallback={<p>ordinary tool row</p>}
         />
       </EpicViewTabContext>
@@ -269,7 +270,21 @@ describe("the preview card in the chat", () => {
 
     render(card());
 
+    expect(screen.getByText("ordinary tool row")).toBeDefined();
     await waiting();
+  });
+
+  it("says at once what became of a preview that was over at the last read", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    host.answer("keep", "request-1");
+    const ended = "This dashboard preview is no longer waiting";
+    const earlier = render(card());
+    await screen.findByText(ended);
+    earlier.unmount();
+
+    render(card());
+
+    expect(screen.getByText(ended)).toBeDefined();
   });
 
   it("sends one write for two quick presses on Keep", async () => {

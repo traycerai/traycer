@@ -1,4 +1,4 @@
-import { traycerToolName } from "@/lib/chat/traycer-tool-name";
+import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 
 const SKILL_CHANGE_TOOLS: ReadonlySet<string> = new Set([
   "traycer_save_skill",

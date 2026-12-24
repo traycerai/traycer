@@ -1,3 +1,4 @@
+import { dashboardPreviewConversation } from "@/components/chat/__tests__/dashboard-preview-conversation";
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
@@ -753,6 +754,24 @@ describe("chat find projection", () => {
     };
     expect(indexedText(stamped)).not.toContain("sandbox_setup_propose");
     expect(indexedText(stamped)).not.toContain("Propose the setup script");
+  });
+
+  it("counts no hit in a dashboard preview, whose card is read live", () => {
+    const [, turn] = dashboardPreviewConversation("request-1", 0);
+    const indexedText = (segments: ChatMessageModel["segments"]): string =>
+      buildChatFindRows([{ ...turn, segments }], TILE_INSTANCE_ID, new Set(), {
+        hideReasoning: false,
+        queuePauseReasonProtocolSupported: null,
+        splitLongTurns: true,
+        drawnReplyQuote: null,
+        isBotConversationRow: () => false,
+      })
+        .map((row) => rowSearchText(row))
+        .join("\n");
+
+    expect(indexedText(turn.segments)).toBe(
+      indexedText(turn.segments.filter((segment) => segment.id !== "call-1")),
+    );
   });
 
   it("does not index completed reasoning body text hidden behind the collapsed summary", () => {

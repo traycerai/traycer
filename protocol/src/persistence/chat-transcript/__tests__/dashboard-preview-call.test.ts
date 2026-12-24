@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dashboardPreviewRequestId } from "@/lib/chat/dashboard-preview-call";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 
 type Call = Parameters<typeof dashboardPreviewRequestId>[0];
 
@@ -18,7 +18,7 @@ const finished: Call = {
   toolName: "traycer_dashboard",
   inputDetail: fields({ action: "change", requestId: "request-1" }),
   error: null,
-  isStreaming: false,
+  status: "completed",
 };
 
 describe("which tool calls draw a preview card", () => {
@@ -52,8 +52,12 @@ describe("which tool calls draw a preview card", () => {
     },
     { what: "a call that failed", call: { ...finished, error: "no" } },
     {
+      what: "a call that was refused without a word",
+      call: { ...finished, status: "errored" },
+    },
+    {
       what: "a call that still runs",
-      call: { ...finished, isStreaming: true },
+      call: { ...finished, status: "streaming" },
     },
   ])("draws none for $what", ({ call }) => {
     expect(dashboardPreviewRequestId(call)).toBeNull();
