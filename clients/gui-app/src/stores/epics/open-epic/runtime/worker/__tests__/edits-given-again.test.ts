@@ -269,6 +269,60 @@ describe.each(["open", "carry"] as const)(
       expect(noted.map(({ as }) => as)).toEqual(noted.map(() => first));
     });
 
+    it("goes as the same bytes when the document could take the typed ones", () => {
+      // B lacked something A had, so the edits went there as other bytes.
+      const theirs = written(13, [a], type(" theirs", "end"));
+      const one = { ...inA(a, () => {}, []), base: [a, theirs] };
+      const edits = [
+        { ...one, update: written(101, one.base, type(" mine", "end")) },
+      ];
+      edits.push({
+        ...one,
+        base: [...one.base, edits[0].update],
+        update: written(
+          103,
+          [...one.base, edits[0].update],
+          type(" too", "end"),
+        ),
+      });
+      for (const count of [1, 2]) {
+        const kept = edits.slice(0, count);
+        const run = new Run(kept, way, 500);
+        const first = run.place([a], false);
+        const placed = kept.map((edit, index) => ({
+          ...edit,
+          earlier: run.noted[index],
+        }));
+
+        // The server took its part in before the next start.
+        const next = new Run(placed, way, 600);
+        const again = next.place([a, theirs], false);
+
+        const words = [" mine", " too"].slice(0, count);
+        for (const updates of [[again], [first, again]]) {
+          const [line] = linesOf(a, theirs, ...updates);
+          expect(line).toHaveLength(
+            ["published words", " theirs", ...words].join("").length,
+          );
+          for (const word of words) expect(line).toContain(word);
+        }
+      }
+    });
+
+    it("is announced when its first bytes no longer fit", () => {
+      const theirs = written(13, [b], type(" theirs", "end"));
+      const first = written(14, [b, theirs], type(" mine", "end"));
+      const edit = inA(a, type(" mine", "end"), [{ docGuid: B, as: first }]);
+      const run = new Run([edit], way, 600);
+
+      expect(linesOf(b, run.place([b], false))).toEqual([
+        "published words mine",
+      ]);
+
+      expect(run.noted[0][0]).toEqual({ docGuid: B, as: "announced" });
+      expect(run.noted[0]).toHaveLength(2);
+    });
+
     it("typed in the document itself is given to it as it was typed", () => {
       const edit = inB([b], remove("words"));
       const theirs = written(13, [b], type(" words", "published".length));

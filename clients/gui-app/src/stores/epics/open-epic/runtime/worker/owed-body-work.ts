@@ -1018,6 +1018,8 @@ function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 interface LackingEdit {
   readonly held: HeldRendererEdit;
   readonly isRestored: boolean;
+  /** Notes that an edit of an earlier run goes there as other bytes. */
+  readonly announce: () => void;
   /**
    * The bytes that document was given first for this edit. Null when they are
    * not known for certain.
@@ -1355,8 +1357,11 @@ export class OwedBodyWork {
     const first = new Map<Uint8Array, Uint8Array>();
     for (const { held, first: bytes } of editsThatFit(doc, lacking))
       if (bytes !== null) first.set(held.update, bytes);
-    for (const { held } of lacking)
-      if (!first.has(held.update)) arrived.doubt(held.docGuid);
+    for (const { held, announce } of lacking)
+      if (!first.has(held.update)) {
+        arrived.doubt(held.docGuid);
+        announce();
+      }
     if (first.size === 0) return null;
     const all = Y.mergeUpdates([...first.values()]);
     return { docGuid, first, all, proof: readBodyBatchProof(all) };
@@ -1399,6 +1404,11 @@ export class OwedBodyWork {
         yield {
           held,
           isRestored: notes.isRestored,
+          announce: () => {
+            // This run's own placings are announced by themselves.
+            if (notes.isRestored && placed.length === 0)
+              notes.add({ docGuid, as: "announced" });
+          },
           first: isCertain ? given[0] : null,
         };
       }
@@ -1480,7 +1490,7 @@ export class OwedBodyWork {
   ): boolean {
     const owner = this.bindings.get(binding);
     const start =
-      sources.length === 0
+      sources.length === 0 || this.repeatsEdits
         ? null
         : nativeRunStart(owner, attempt, staging.destination, {
             authority,
@@ -1816,25 +1826,33 @@ export class OwedBodyWork {
       diff.applyTo(doc);
       return diff;
     };
+    // What the document was given as other bytes is not added as typed too.
+    const takesNatively = (
+      from: Y.Snapshot,
+      to: Y.Snapshot,
+      bytes: Uint8Array | undefined,
+    ): boolean =>
+      bytes === raw &&
+      nativeBasis !== null &&
+      snapshotExtendsNatively(nativeBasis, from, to);
     const writeInterval = (
       start: Uint8Array,
       from: Y.Snapshot,
       end: Uint8Array,
       to: Y.Snapshot,
     ): boolean => {
+      const given = from === before && to === after ? first : undefined;
       const native =
-        authority !== null &&
-        nativeBasis !== null &&
-        snapshotExtendsNatively(nativeBasis, from, to);
+        authority !== null && takesNatively(from, to, given ?? raw);
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
         written = applyNatively(authority, { start, from, end, to });
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
-      } else if (first !== undefined && from === before && to === after) {
+      } else if (given !== undefined) {
         // Already in the document, with the others.
-        written = first;
+        written = given;
       } else {
         const translated = translateInterval(start, from, end, to);
         if (translated === null) return false;
