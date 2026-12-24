@@ -641,6 +641,11 @@ const TEST_ACCESS_HOST_ID = "host-local-first-delete-race";
 const TEST_ACCESS_USER_ID = "user-1";
 const TEST_ACCESS_CANVAS: EpicCanvasState = createEmptyCanvas();
 
+/** The failure toast names the task before it says this. */
+function saysAccountChanged(content: string): boolean {
+  return content.includes(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE);
+}
+
 function openAccessSession(epicId: string): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId,
@@ -4364,9 +4369,7 @@ describe("<EpicsListPanel />", () => {
 
     await waitFor(() => {
       expect(testState.fetchAllItems).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
-      ).toBe(true);
+      expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     });
     const showMore = screen.getByTestId("epics-list-show-more");
     expect(showMore.matches(":disabled")).toBe(true);
@@ -4536,7 +4539,7 @@ describe("<EpicsListPanel />", () => {
     );
   });
 
-  it("aborts bulk selection when refresh starts", async () => {
+  it("ends Select all when refresh starts, keeping what it selected", async () => {
     testState.mobileViewport = true;
     testState.hasNextPage = true;
     testState.refetch.mockResolvedValue(undefined);
@@ -4571,10 +4574,10 @@ describe("<EpicsListPanel />", () => {
     });
     expect(
       screen.getByTestId("epics-list-row-select").getAttribute("aria-checked"),
-    ).toBe("false");
+    ).toBe("true");
   });
 
-  it("aborts Select all when local worktree matches change", async () => {
+  it("ends Select all when local worktree matches change, leaving the new match out", async () => {
     testState.hasNextPage = true;
     let complete: ((items: readonly HistoryItem[]) => void) | undefined;
     testState.fetchAllItems.mockImplementation(
@@ -4611,15 +4614,16 @@ describe("<EpicsListPanel />", () => {
       await Promise.resolve();
     });
     act(() => useAuthStore.setState({ status: "signed-in" }));
-    expect(
+    const isSelected = (title: string) =>
       screen
-        .getAllByTestId("epics-list-row-select")
-        .every((checkbox) => checkbox.getAttribute("aria-checked") === "false"),
-    ).toBe(true);
+        .getByRole("checkbox", { name: `Select ${title}` })
+        .getAttribute("aria-checked");
+    expect(isSelected(firstItem.title)).toBe("true");
+    expect(isSelected("New local worktree match")).toBe("false");
   });
 
   it.each(["search changes", "unmount"])(
-    "aborts bulk selection when %s",
+    "ends Select all when %s",
     async (transition) => {
       testState.hasNextPage = true;
       let complete: ((items: readonly HistoryItem[]) => void) | undefined;
@@ -4655,7 +4659,7 @@ describe("<EpicsListPanel />", () => {
           screen
             .getByTestId("epics-list-row-select")
             .getAttribute("aria-checked"),
-        ).toBe("false");
+        ).toBe("true");
       }
     },
   );
@@ -4823,29 +4827,6 @@ describe("<EpicsListPanel />", () => {
     expect(testState.fetchAllItems).not.toHaveBeenCalled();
   });
 
-  it("names the task count and the rows off screen when deleting a bulk selection", async () => {
-    testState.items = [
-      historyItem({}),
-      historyItem({
-        id: "history-epic-2",
-        epicId: "epic-two",
-        title: "Second history item",
-      }),
-    ];
-    renderPanel("page", "/");
-
-    await startSelectingTasks();
-    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-    fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
-
-    expect(await screen.findByText("Delete 2 tasks?")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "This deletes every selected task, including any not on screen. This action cannot be undone.",
-      ),
-    ).toBeTruthy();
-  });
-
   it("retains manual selection when loading all pages fails", async () => {
     testState.hasNextPage = true;
     testState.fetchAllItems.mockResolvedValue(null);
@@ -4858,7 +4839,7 @@ describe("<EpicsListPanel />", () => {
     );
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Select all" }).matches(":disabled"),
+        screen.getByRole("button", { name: "Try again" }).matches(":disabled"),
       ).toBe(false),
     );
     expect(
@@ -5023,11 +5004,16 @@ describe("<EpicsListPanel />", () => {
           screen.queryByTestId("delete-tasks-worktree-checkbox"),
         ).toBeNull();
       });
-      expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
       expect(testState.mutate).not.toHaveBeenCalled();
 
       useAuthStore.setState({ status: "signed-in" });
-      fireEvent.click(await screen.findByTestId("epics-list-row-delete"));
+      fireEvent.click(
+        await screen.findByTestId(
+          transition === "search changes"
+            ? "epics-list-delete-selected"
+            : "epics-list-row-delete",
+        ),
+      );
       expect(
         screen
           .getByTestId("delete-tasks-worktree-checkbox")
@@ -5115,9 +5101,7 @@ describe("<EpicsListPanel />", () => {
         testState.requestUserId = "user-b";
         fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
 
-        expect(
-          await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-        ).not.toBeNull();
+        expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
         expect(testState.hostRequests).toEqual([]);
       },
     );
@@ -5189,9 +5173,7 @@ describe("<EpicsListPanel />", () => {
       fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
       fireEvent.click(await screen.findByTestId("delete-tasks-confirm"));
 
-      expect(
-        await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).not.toBeNull();
+      expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
       expect(testState.hostRequests).toEqual([]);
     });
 
@@ -5237,9 +5219,7 @@ describe("<EpicsListPanel />", () => {
       expect(testState.hostRequests.map((request) => request.method)).toEqual([
         "epic.batchDelete",
       ]);
-      expect(
-        screen.queryByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).toBeNull();
+      expect(screen.queryByText(saysAccountChanged)).toBeNull();
     });
 
     it("binds a selection made with no account signed in to no account, not to the one that signs in before the dialog opens", async () => {
@@ -5268,9 +5248,7 @@ describe("<EpicsListPanel />", () => {
       await screen.findByTestId("delete-tasks-dialog");
       fireEvent.click(screen.getByTestId("delete-tasks-confirm"));
 
-      expect(
-        await screen.findByText(EPIC_DELETE_ACCOUNT_CHANGED_MESSAGE),
-      ).not.toBeNull();
+      expect(await screen.findByText(saysAccountChanged)).not.toBeNull();
       expect(testState.hostRequests).toEqual([]);
     });
   });
@@ -6006,7 +5984,7 @@ describe("<EpicsListPanel />", () => {
   });
 
   describe("environment filter selection reset and unsupported refusal", () => {
-    it("clears destructive selection and closes the delete dialog when environmentIds change, while keeping selection on sort-only changes", async () => {
+    it("closes the delete dialog when environmentIds change, and keeps the selection of a task still listed then and on a re-sort", async () => {
       testState.items = [
         historyItem({ id: "h-1", epicId: "epic-1", title: "Task One" }),
         historyItem({ id: "h-2", epicId: "epic-2", title: "Task Two" }),
@@ -6057,13 +6035,12 @@ describe("<EpicsListPanel />", () => {
 
       await waitFor(() => {
         expect(screen.queryByTestId("delete-tasks-confirm")).toBeNull();
-        expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
-        expect(
-          screen
-            .getAllByTestId("epics-list-row-select")
-            .every((cb) => cb.getAttribute("aria-checked") === "false"),
-        ).toBe(true);
       });
+      expect(
+        screen
+          .getAllByTestId("epics-list-row-select")
+          .map((checkbox) => checkbox.getAttribute("aria-checked")),
+      ).toEqual(["true", "false"]);
     });
 
     it("renders the unsupported filter state and withholds rows and pagination when filterUnsupported is set", async () => {

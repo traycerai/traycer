@@ -16,6 +16,7 @@ import {
   LOST_DELETE_REPLY,
   waitForDeleteConfirmationReady,
   findBatchDeleteMutation,
+  leftBehindToastOptions,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -203,9 +204,12 @@ describe("History routes its loader, hook, and retained pages through one answer
         .getAll()
         .find((entry) => entry.options.mutationKey?.[0] === "epic.batchDelete");
       expect(mutation?.state.status).toBe("success");
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
-        description: OWNER_DELETE_REFUSAL("pool-refused-row"),
-      });
+      expect(warning).toHaveBeenCalledWith(
+        "Deleted 1 of 2 tasks",
+        leftBehindToastOptions(
+          `pool-refused-row is still here. ${OWNER_DELETE_REFUSAL("pool-refused-row")}`,
+        ),
+      );
     });
 
     expect(

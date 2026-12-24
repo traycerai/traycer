@@ -26,6 +26,7 @@ import {
   waitForDeleteConfirmationReady,
   expectHistorySearchQuery,
   findBatchDeleteMutation,
+  leftBehindToastOptions,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -135,7 +136,10 @@ describe("History routes its loader, hook, and retained pages through one answer
                 mutation.options.mutationKey?.[0] === "epic.batchDelete",
             )?.state.status,
         ).toBe("success");
-        expect(warning).toHaveBeenCalledWith(summary, { description });
+        expect(warning).toHaveBeenCalledWith(
+          summary,
+          leftBehindToastOptions(description),
+        );
         expect(
           toast
             .getToasts()
@@ -269,9 +273,12 @@ describe("History routes its loader, hook, and retained pages through one answer
           ),
       ).toHaveLength(code === "E_IDEMPOTENCY_OUTCOME_UNKNOWN" ? 1 : 0);
       if (code === "E_WRITE_NOT_STARTED")
-        expect(warning).toHaveBeenCalledWith("Deleted 1 of 3; 2 failed.", {
-          description: "Couldn't delete tasks.",
-        });
+        expect(warning).toHaveBeenCalledWith(
+          "Deleted 1 of 3 tasks",
+          leftBehindToastOptions(
+            "personal-cloud-row and team-shared-cloud-row are still here. Couldn't delete tasks.",
+          ),
+        );
       expect(warning).toHaveBeenCalledTimes(
         code === "E_WRITE_NOT_STARTED" ? 1 : 0,
       );
@@ -399,9 +406,12 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
-        description: OWNER_HOST_UNREACHABLE_NOTICE,
-      });
+      expect(warning).toHaveBeenCalledWith(
+        "Deleted 1 of 2 tasks",
+        leftBehindToastOptions(
+          `computer-delete-after-target-loss is still here. ${OWNER_HOST_UNREACHABLE_NOTICE}`,
+        ),
+      );
     });
     expect(findBatchDeleteMutation(queryClient)?.state.data).toEqual({
       results: [
@@ -514,9 +524,12 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe(
         "success",
       );
-      expect(warning).toHaveBeenCalledWith("Deleted 1 of 2; 1 failed.", {
-        description: HOST_UNSUPPORTED_MESSAGE,
-      });
+      expect(warning).toHaveBeenCalledWith(
+        "Deleted 1 of 2 tasks",
+        leftBehindToastOptions(
+          `${poolTaskId} is still here. ${HOST_UNSUPPORTED_MESSAGE}`,
+        ),
+      );
     });
     expect(warning).toHaveBeenCalledTimes(1);
     expect(error).not.toHaveBeenCalled();
