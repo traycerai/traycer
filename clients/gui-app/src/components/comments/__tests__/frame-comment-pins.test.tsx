@@ -314,6 +314,46 @@ describe("<FrameCommentPins />", () => {
     bridge.dispose();
   });
 
+  it("does not call a comment unplaced while its frame is hidden without a layout", async () => {
+    vi.useFakeTimers();
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(0);
+    const bridge = createBridge(null);
+    const measured = vi.spyOn(bridge, "elementBox").mockResolvedValue(null);
+    bridge.frameLoaded();
+    bridge.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: "n", height: 100 },
+    });
+    expect(bridge.status).toBe("ready");
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(measured).toHaveBeenCalled();
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    width.mockReturnValue(800);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(onUnplaced).toHaveBeenCalledWith(["open"]);
+    bridge.dispose();
+  });
+
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {

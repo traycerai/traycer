@@ -227,9 +227,11 @@ export function FrameCommentPins(props: {
           // Pins stay on the canvas whatever the mode, so most measurements
           // find them where they were: those render nothing.
           setPins((previous) => (samePins(previous, next) ? previous : next));
+          // A frame hidden without a layout has no place for any element.
           if (
             measuredPage !== null &&
-            bridge.servedDocumentGeneration() === measuredPage
+            bridge.servedDocumentGeneration() === measuredPage &&
+            frame.clientWidth > 0
           )
             onUnplaced(unplacedThreads(present, measured));
         })
