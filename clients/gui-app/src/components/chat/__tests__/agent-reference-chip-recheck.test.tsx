@@ -4,6 +4,7 @@
  * still converting, or a pending re-check outlives its chip.
  */
 import {
+  AT_THE_LINE,
   CHAT_A,
   CHAT_A_ID,
   CHAT_B_ID,
@@ -21,8 +22,10 @@ import {
   reCheckSignal,
   reference,
   renderMarkdown,
+  serving,
   servingChatSubscribe,
   setHostReady,
+  statePublicIds,
   toastError,
 } from "./agent-reference-chip-harness";
 import { startTransition, useLayoutEffect } from "react";
@@ -31,6 +34,8 @@ import { describe, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   HOST_ID,
   OPEN_TASK_ID,
@@ -45,6 +50,9 @@ import {
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const BELOW_EXPECTATION = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
 
@@ -709,5 +717,108 @@ describe("a pending re-check and the chip that asked it", () => {
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
+});
+
+/** Where the open task's list comes from, and what it says of chat A. */
+interface ListedForAway {
+  readonly holds: boolean;
+  readonly published: boolean;
+  readonly listHostId: string;
+}
+
+const OTHER_LIST_HOST = "host-list";
+
+const NO_COPY: ListedForAway = {
+  holds: true,
+  published: false,
+  listHostId: OTHER_LIST_HOST,
+};
+
+/** Chat A's computer is offline, and the pool states the line a tile needs. */
+function ownerAway(listed: ListedForAway): OpenEpicStoreHandle {
+  serving.entry = remoteEntry(HOST_ID, null);
+  serving.pool = true;
+  serving.discovered = true;
+  serving.witness = new PoolChatServingWitness();
+  serving.witness.setStreamClient(new FakeStreamClient(true), null);
+  servingChatSubscribe(AT_THE_LINE, POOL_HOST_ID);
+  mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+    ],
+  }).goCold(HOST_ID);
+  const handle = openEpicListing({ chats: [CHAT_A] });
+  handleHostIds.set(handle, listed.listHostId);
+  if (listed.holds) {
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+  }
+  if (listed.published) {
+    handle.store.getState().applyChatRecords(
+      [
+        {
+          ...streamedChatRecord(CHAT_A_ID, OWNER_KEY, "Fix the build"),
+          docResident: false,
+          evicted: false,
+          head: {
+            headSha256: "a".repeat(64),
+            throughRecordSeq: 3,
+            publishedAt: 100,
+          },
+        },
+      ],
+      null,
+    );
+  }
+  return handle;
+}
+
+async function clickChipOfChatA(handle: OpenEpicStoreHandle): Promise<void> {
+  answerWithPublicId();
+  renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+  fireEvent.click(await chipOfChatA());
+  await waitFor(() => {
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+  });
+}
+
+describe("a chip for a chat whose computer is offline", () => {
+  it.each([
+    { line: "not known", lookup: "asked" },
+    { line: "known from an earlier connection", lookup: "asked" },
+    { line: "not known", lookup: "offline" },
+  ])(
+    "opens a chat the list holds without a published copy on its host, its line $line and the lookup $lookup",
+    async ({ line, lookup }) => {
+      const handle = ownerAway(NO_COPY);
+      if (line !== "not known") servingChatSubscribe(AT_THE_LINE, HOST_ID);
+      if (lookup === "offline") mocks.readiness.ready = false;
+
+      await clickChipOfChatA(handle);
+
+      expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
+        node: { id: CHAT_A_ID, hostId: HOST_ID },
+      });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      list: "holds it with a published copy",
+      listed: { ...NO_COPY, published: true },
+    },
+    { list: "does not hold it", listed: { ...NO_COPY, holds: false } },
+    {
+      list: "is its own computer's",
+      listed: { ...NO_COPY, listHostId: HOST_ID },
+    },
+  ])("reads the chat from the pool when the list $list", async ({ listed }) => {
+    await clickChipOfChatA(ownerAway(listed));
+
+    expect(
+      readChatOpenExpectation(addressOf(CHAT_A_ID))?.expected.ownerUserId,
+    ).toBe(OWNER_KEY);
   });
 });

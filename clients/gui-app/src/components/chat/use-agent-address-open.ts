@@ -22,8 +22,7 @@ import {
   isTransientHostRpcFailure,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { readAddressServingNow } from "@/lib/chats/address-open-serving";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -60,7 +59,6 @@ import {
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
-  readChatServingNow,
   parkServingRetainForTile,
   type ChatServingFacts,
   type ChatServingForOpen,
@@ -119,21 +117,6 @@ type AddressLookup =
       readonly kind: "answered";
       readonly response: ResolveAgentReferenceResponse;
     };
-
-/**
- * Whether the tile this click places reads the chat from the pool: the
- * serving witness names it, or the owner's computer is away, which routes a
- * tile that knows its owner there.
- */
-function servesFromPool(
-  servingHostId: string,
-  ownerHostId: string,
-  directory: HostDirectoryService | null,
-): boolean {
-  if (servingHostId === POOL_HOST_ID) return true;
-  const ownerState = readChatOwnerPoolState(ownerHostId, directory);
-  return ownerState === "offline" || ownerState === "connecting";
-}
 
 function addressOf(agent: ReferencedAgent) {
   return {
@@ -691,7 +674,7 @@ export function useAgentAddressOpen(args: {
           act({ kind: "not-checked" });
           return;
         }
-        if (servesFromPool(peer.hostId, shown.ownerHostId, directory)) {
+        if (peer.hostId === POOL_HOST_ID) {
           act(
             (lookup.kind === "answered"
               ? decideAnswered(lookup.response, null, true)
@@ -760,17 +743,19 @@ export function useAgentAddressOpen(args: {
           listHostId: taskHostNow(),
         });
         const servingNow = (): ChatServingForOpen | null =>
-          readChatServingNow({
+          readAddressServingNow({
             chat: servingChat,
+            ownerUserId: shown.identity.ownerUserId,
             witness: servingWitness,
             readFacts,
+            directory,
           });
         const current = servingNow();
         // The offline computer case has no asynchronous check to wait for.
         if (
           lookup.kind === "offline" &&
           current?.kind === "served" &&
-          !servesFromPool(current.hostId, shown.ownerHostId, directory)
+          current.hostId !== POOL_HOST_ID
         ) {
           actWithoutLookup(lookup);
           return;
