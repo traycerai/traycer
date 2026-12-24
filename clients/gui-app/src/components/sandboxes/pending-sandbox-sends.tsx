@@ -95,7 +95,9 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { KeptPicksAfterSend } from "@/components/sandboxes/kept-picks-after-send";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 import {
   queueOwnerBlobClient,
   useEarlyImageUpload,
@@ -594,6 +596,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
       {ids.map((id) => (
         <OwnedPendingSendDriver key={id} id={id} />
       ))}
+      <KeptPicksAfterSend />
     </>
   );
 }
@@ -2168,7 +2171,7 @@ function useWatchedSandboxRow(
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
-  const settings = useSandboxSettingsStatus(row.row);
+  const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const stamp = useReadyStamp(row.row);
   const { episode, episodeNow, failureNow } = settings;
@@ -3625,6 +3628,20 @@ function settlePendingMessage(input: {
   const outcome = pendingMessageOutcome(state, message);
   if (outcome === "accepted") {
     markSandboxDelivery(send.id, "answer");
+    // Before the receipt, which ends the hold: no moment reads as neither.
+    useKeptPicksStore.getState().messageSent(
+      {
+        userId: send.userId,
+        epicId: send.epicId,
+        chatId: dispatch.input.chatId,
+        hostId: dispatch.input.hostId,
+      },
+      {
+        messageId: message.messageId,
+        settings: dispatch.input.settings,
+        answeredOver: state.chat,
+      },
+    );
     const recorded = usePendingSandboxSendStore
       .getState()
       .markDelivered(send.id, dispatch.delivery);
@@ -3831,7 +3848,7 @@ function usePendingDispatchLifecycle(
   const wakeRequested = useRef<number | null>(null);
   const [owned, setOwned] = useState(() => ownsPendingSandboxSend(send.id));
   const settingsRow = row.row ?? row.issuingRow;
-  const settings = useSandboxSettingsStatus(settingsRow);
+  const settings = useSandboxSettingsStatus(settingsRow, true);
   // A queued frame belongs to the episode which admitted it. A new ready
   // answer on a different registration or start cannot authorize that frame.
   const liveSettingsStop = useRef<
@@ -4322,7 +4339,7 @@ function PendingDispatchItem(props: {
   const captureNeedsUpdate = usePendingCaptureNeedsHostUpdate(
     props.dispatch.input,
   );
-  const settings = useSandboxSettingsStatus(row.row);
+  const settings = useSandboxSettingsStatus(row.row, true);
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );

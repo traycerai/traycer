@@ -8,8 +8,10 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
+  focusOpenDraft,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
+  takeDraftTurn,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 import {
@@ -26,6 +28,7 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { CanvasNoteOutline } from "./canvas-outlines";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
   useCallback,
@@ -62,6 +65,7 @@ import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
 import {
   isCanvasBoardRoot,
+  sameCanvasElement,
   useCanvasSelectionStore,
 } from "./canvas-selection-store";
 import {
@@ -134,12 +138,12 @@ export function CanvasSelectionProvider(
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
-    (selection: CanvasSelection): void => {
+    async (selection: CanvasSelection): Promise<void> => {
       if (!commentsEnabled) return;
       const entry = registry.get(selection.boardPath);
       if (entry.bridge === null || entry.frame === null) return;
       const generation = useCanvasSelectionStore.getState().generation;
-      void openFrameCommentDraft({
+      await openFrameCommentDraft({
         epicId,
         ...owner,
         artifactType,
@@ -264,9 +268,20 @@ export function CanvasSelectionProvider(
       pickedWhileCommenting.current = registry.view?.commenting === true;
       const servedSha256 = entry.sha256;
       const sequence = ++requestSequence.current;
+      // Held from the press: the page answers later, and a comment started in
+      // any view meanwhile is the one that was asked for last.
+      const holdsTurn = takeDraftTurn(epicId);
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
+      const keyboardAt = document.activeElement;
+      const isLastAct = (): boolean =>
+        sequence === requestSequence.current &&
+        generation === useCanvasSelectionStore.getState().generation &&
+        keyboardAt === document.activeElement;
+      // The app takes the press, so the page would keep the text selected
+      // before it, and report that text after its answer as if it were newer.
+      void bridge.clearTextSelection();
       void bridge.hitTest(point).then((hit) => {
         const mounted = registry.get(path);
         if (
@@ -294,11 +309,22 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
-        if (selection !== null && registry.view?.tool === "comment")
-          openComment(selection);
+        if (
+          selection !== null &&
+          registry.view?.tool === "comment" &&
+          holdsTurn()
+        )
+          void openComment(selection).then(() => {
+            // The press took the keyboard to the board, and a box that was
+            // open already, as for the same element, does not take it back.
+            // The page can answer late, once the keyboard is wanted elsewhere.
+            const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+            if (isLastAct() && ownsAnchoredDraft(draft, owner))
+              focusOpenDraft(epicId);
+          });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId],
+    [artifactId, registry, selectionOwner, openComment, epicId, owner],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -307,6 +333,13 @@ export function CanvasSelectionProvider(
     },
     [registry, selectionOwner],
   );
+  /** Lets go of the board element that is picked here, or still being picked. */
+  const dropElement = useCallback((): void => {
+    requestSequence.current += 1;
+    const state = useCanvasSelectionStore.getState();
+    state.retire(selectionOwner, null);
+    if (state.selection?.artifactId === artifactId) state.clear();
+  }, [artifactId, selectionOwner]);
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
@@ -378,28 +411,73 @@ export function CanvasSelectionProvider(
       },
       onLeaveCommentMode: leaveCommentMode,
       onPaneComment: (point) => {
-        if (!commentsEnabled || !yieldOpenDraft(epicId, false)) return;
+        if (!commentsEnabled) return;
+        const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
+        const current = byEpicId[epicId];
+        // The same item clicked again keeps its comment, which moves to the
+        // click with its box.
+        const isOpenHere =
+          ownsAnchoredDraft(current, owner) &&
+          current.artifactId === artifactId;
+        const kept =
+          isOpenHere &&
+          point.on !== null &&
+          current.anchor.kind === "canvas-point" &&
+          current.anchor.noteId === point.on.noteId
+            ? current
+            : null;
+        if (!yieldOpenDraft(epicId, kept !== null)) {
+          if (isOpenHere) focusOpenDraft(epicId);
+          return;
+        }
+        // The comment is on this spot now, so no element stays picked for it.
+        dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
-        useAnchoredDraftStore.getState().setDraft(epicId, {
-          draftId: crypto.randomUUID(),
-          ...owner,
-          artifactId,
-          artifactType: "canvas",
+        const rect = { ...point.screen, width: 0, height: 0 };
+        const target = {
           anchor: {
             kind: "canvas-point",
             page: point.page,
             x: point.canvas.x,
             y: point.canvas.y,
-            label: "Pinned on canvas",
+            label: point.on?.quote ?? "Pinned on canvas",
+            noteId: point.on?.noteId,
           },
-          quotedText: "",
+          quotedText: point.on?.quote ?? "",
+        } as const;
+        if (kept !== null) {
+          // A send with no answer yet is repeated as it was, from its own
+          // `submission`, or the comment could be saved twice.
+          setDraft(epicId, { ...kept, ...target, rect });
+          focusOpenDraft(epicId);
+          return;
+        }
+        setDraft(epicId, {
+          draftId: crypto.randomUUID(),
+          ...owner,
+          artifactId,
+          artifactType: "canvas",
+          ...target,
           selection: null,
           retargeted: false,
-          rect: { ...point.screen, width: 0, height: 0 },
+          rect,
         });
       },
-      renderCanvasPins: (page, viewport) => (
-        <CanvasCommentPointPins scope={scope} page={page} viewport={viewport} />
+      renderCanvasPins: (page, viewport, notes) => (
+        <CanvasCommentPointPins
+          scope={scope}
+          page={page}
+          viewport={viewport}
+          notes={notes}
+        />
+      ),
+      renderNoteOutline: (item) => (
+        <CanvasNoteOutline
+          {...item}
+          epicId={epicId}
+          artifactId={artifactId}
+          owner={owner}
+        />
       ),
       renderToolbarControls: (fullscreenBoard) =>
         commentsEnabled ? (
@@ -606,11 +684,8 @@ export function CanvasSelectionProvider(
           path === null ||
           picking !== null ||
           (selection?.artifactId === artifactId && selection.boardPath !== path)
-        ) {
-          requestSequence.current += 1;
-          state.retire(selectionOwner, null);
-          if (selection?.artifactId === artifactId) state.clear();
-        }
+        )
+          dropElement();
         parent?.onBoardSelect?.(path);
       },
       onEditPointer: pick,
@@ -618,14 +693,19 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .setTextRange(artifactId, path, range);
-        const selection = useCanvasSelectionStore.getState().selection;
+        const { selection, pendingPick } = useCanvasSelectionStore.getState();
         const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
         if (
           range !== null &&
+          // A press lets go of the text selected before it, so what the page
+          // reports before it has answered the press is older than the press.
+          pendingPick === null &&
           selection?.artifactId === artifactId &&
+          selection.boardPath === path &&
+          sameCanvasElement(selection.element, range.element) &&
           (registry.view?.tool === "comment" || ownsAnchoredDraft(draft, owner))
         )
-          openComment(selection);
+          void openComment(selection);
         parent?.onTextSelection?.(path, range);
       },
       onAddError: (path, error) => {
@@ -662,6 +742,7 @@ export function CanvasSelectionProvider(
       pick,
       registry,
       retire,
+      dropElement,
       escapeSelection,
       leaveCommentMode,
       scope,

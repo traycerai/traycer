@@ -67,6 +67,7 @@ import {
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { SECRETS_EMPTY_TEXT } from "@/lib/sandboxes/secrets-page-copy";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretRowFixture } from "./secret-row-test-support";
 
 const AT = Date.UTC(2026, 9, 20, 9, 30);
@@ -1090,6 +1091,92 @@ describe("a removed secret the list has moved to removed", () => {
     expect(harness.paramsOf("environment.secrets.versions")).toHaveLength(
       readsBeforeRetry + 1,
     );
+  });
+
+  it("sends no destroy once a capabilities answer refuses the person during the held versions read", async () => {
+    const host = removedHost(removal("cleanup_requested"));
+    const harness = mountRow(host);
+    const status = await screen.findByTestId("secret-removal-status");
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const baseCloud =
+      requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
+    let releaseRead: (() => void) | null = null;
+    setTeamEnvironmentCloudOverride({
+      ...baseCloud,
+      transport: async (request: EnvironmentTransportRequest) => {
+        const answer = await baseCloud.transport(request);
+        if (
+          releaseRead !== null ||
+          !new URL(request.url).pathname.endsWith("/secrets/sec-1/versions")
+        ) {
+          return answer;
+        }
+        return new Promise<EnvironmentTransportAnswer>((resolve) => {
+          releaseRead = () => resolve(answer);
+        });
+      },
+    });
+    await userEvent
+      .setup()
+      .click(within(status).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(releaseRead).not.toBeNull();
+    });
+
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/secrets/capabilities",
+      () =>
+        authnAnswer(200, {
+          environmentSecretsEnabled: true,
+          environmentSecretsWrite: false,
+          networkPolicy: { mode: "enforce", allow: [] },
+        }),
+    );
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: settingsDetailsQueryKeys.secretCapabilities(
+          "env-a",
+          "user-me",
+        ),
+      }),
+    );
+    // The page has the refusal: the editor's row is gone.
+    await waitFor(() => {
+      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
+    });
+    act(() => {
+      releaseRead?.();
+    });
+
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(harness.paramsOf("environment.secrets.destroy")).toEqual([]);
+  });
+
+  it("reads and destroys once for two presses of Retry before the next draw", async () => {
+    const harness = mountRow(removedHost(removal("cleanup_requested")));
+    const status = await screen.findByTestId("secret-removal-status");
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    const requestStart = harness.cloudRequests.length;
+    const button = within(status).getByRole("button", { name: "Retry" });
+
+    act(() => {
+      button.click();
+      button.click();
+    });
+
+    await waitFor(() => {
+      expect(destroyCalls(harness)).toHaveLength(1);
+    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(destroyRequests(harness, requestStart)).toHaveLength(1);
+    const order = removalRequestOrder(harness, requestStart);
+    expect(
+      order.slice(0, order.indexOf("environment.secrets.destroy")),
+    ).toEqual(["environment.secrets.versions"]);
   });
 
   it("uses the shared removal retry's refusal line for a removed row", async () => {

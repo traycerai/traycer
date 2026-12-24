@@ -1,18 +1,22 @@
 import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
+  boxSandboxOf,
+  footerReplacesBox,
   resolveChatSandbox,
-  wakeOf,
   type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
-import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import {
   PublishedFeedbackDraftContext,
   type PublishedFeedbackDraft,
 } from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
+import {
+  useChatSandboxStart,
+  useHeldChatMessage,
+} from "@/hooks/sandboxes/use-chat-sandbox-start";
 import {
   use,
   useCallback,
@@ -288,6 +292,7 @@ interface PublishedChatOwner {
   readonly hostName: string | null;
   readonly sandboxState: ChatSandboxState;
   readonly sandbox: ChatSandboxView;
+  readonly startSandbox: () => void;
   readonly lockFacts: PublishedCopyOwnerFacts;
 }
 
@@ -325,9 +330,14 @@ function usePublishedChatOwner(
     epicId,
     cloudChat?.creatorUserId ?? node.ownerUserId,
   );
+  const start = useChatSandboxStart(
+    sandboxState,
+    useHeldChatMessage(epicId, node.chatId),
+  );
   const sandbox = resolveChatSandbox(sandboxState, {
     ...ownership,
     reachable: reachability.status === "reachable",
+    startAsked: start.asked,
   });
   const ownerRefusesStore = useHostRefusesEpicStore(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
@@ -346,6 +356,7 @@ function usePublishedChatOwner(
     hostName,
     sandboxState,
     sandbox,
+    startSandbox: start.start,
     lockFacts: {
       ...ownership,
       ownerName,
@@ -385,7 +396,7 @@ function copyOwnerLabel(
 function publishedFeedbackDraft(
   owner: PublishedChatOwner,
 ): PublishedFeedbackDraft {
-  if (owner.sandbox.composer.kind === "wake") return "held";
+  if (boxSandboxOf(owner.sandbox) !== undefined) return "held";
   // One's own chat on a computer that cannot be reached: the draft waits for
   // that computer, so its controls stay in view, disabled, and say so.
   if (
@@ -403,8 +414,8 @@ function copyReadOnlyNotice(
   owner: PublishedChatOwner,
   copyNotice: string,
 ): string | null {
-  const { line, composer } = owner.sandbox;
-  if (composer.kind === "wake") return null;
+  const { line } = owner.sandbox;
+  if (boxSandboxOf(owner.sandbox) !== undefined) return null;
   if (line?.place === "slot") return line.text;
   if (line?.state.kind === "unreachable")
     return "This conversation stays readable while its sandbox reconnects.";
@@ -421,24 +432,25 @@ function PublishedSandboxStateLine(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const state = props.owner.sandboxState;
-  const sandboxLine = props.owner.sandbox.line;
   const line = chatSandboxStateLine(
-    sandboxLine,
+    props.owner.sandbox.line,
     state.kind === "destroyed" ? (
       <SandboxEndActions
-        epicId={props.epicId}
-        tabId={props.tabId}
-        chatId={props.node.chatId}
-        sourceHostId={props.node.ownerHostId}
-        sourceOwnerUserId={props.node.ownerUserId}
-        publishedSourceListing={props.sourceListing}
+        chat={{
+          epicId: props.epicId,
+          tabId: props.tabId,
+          chatId: props.node.chatId,
+          sourceHostId: props.node.ownerHostId,
+          sourceOwnerUserId: props.node.ownerUserId,
+          publishedSourceListing: props.sourceListing,
+        }}
         ended={state.ended}
       />
     ) : null,
   );
   return (
     <ChatSandboxFooterBlocksComposerContext
-      value={sandboxLine?.place === "footer" && !sandboxLine.allowsPoolActions}
+      value={footerReplacesBox(props.owner.sandbox)}
     >
       <ChatStateLineContext value={line}>{props.children}</ChatStateLineContext>
     </ChatSandboxFooterBlocksComposerContext>
@@ -943,7 +955,9 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               tileId={props.tileId}
               isActive={props.isActive}
               currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
+              restingSandbox={boxSandboxOf(owner.sandbox)}
+              onStartSandbox={owner.startSandbox}
+              sandboxLine={owner.sandbox.line}
               readOnlyNotice={copyReadOnlyNotice(
                 owner,
                 replicaChatLockReason({
@@ -955,7 +969,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
             />
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
-        <ChatSandboxFooter line={owner.sandbox.line} />
       </div>
     );
   }
@@ -1021,7 +1034,9 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               tileId={props.tileId}
               isActive={props.isActive}
               currentEpicId={props.epicId}
-              restingSandbox={wakeOf(owner.sandbox)}
+              restingSandbox={boxSandboxOf(owner.sandbox)}
+              onStartSandbox={owner.startSandbox}
+              sandboxLine={owner.sandbox.line}
               readOnlyNotice={copyReadOnlyNotice(
                 owner,
                 publishedChatLockReason({
@@ -1038,7 +1053,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
-      <ChatSandboxFooter line={owner.sandbox.line} />
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import {
   NodeResizer,
@@ -15,6 +16,7 @@ import {
   type OnResizeEnd,
 } from "@xyflow/react";
 import { Focus, Play, Square } from "lucide-react";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Input } from "@/components/ui/input";
@@ -31,12 +33,15 @@ import {
   type CanvasFlowNode,
   type CanvasNodeActions,
 } from "./canvas-node-context";
+import { showsInk } from "./canvas-geometry";
 import {
   BOARD_HEADER_HEIGHT,
   boardFrame,
   boardName,
   isInkNote,
+  noteDimensions,
 } from "./canvas-model";
+import { TITLE_PADDING } from "./canvas-title-fit";
 
 /** How wide the band over a mark's line that takes the pointer is, on screen. */
 const INK_GRAB_SCREEN_WIDTH = 12;
@@ -433,9 +438,75 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
   );
 });
 
+/**
+ * The select tool picks a mark and a comment-mode press comments on it; no
+ * other press does anything to it. A mark that shows no ink can still be
+ * picked, to delete it, but keeps no comment from what is under it.
+ */
+function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
+  return actions.selectionEnabled && (!actions.commentMode || showsInk(note));
+}
+
+/**
+ * A drawn item's box, which comment mode shows as something to comment on. The
+ * item's bar and resize controls go beside it, not in it: React counts the
+ * pointer on them as still in the box, wherever they are drawn, and hears no
+ * leave when they close under it.
+ */
+function CanvasNoteBox({
+  noteId,
+  note,
+  size,
+  selected,
+  actions,
+  children,
+}: {
+  readonly noteId: string;
+  readonly note: CanvasNote;
+  readonly size: { readonly width: number; readonly height: number };
+  readonly selected: boolean;
+  readonly actions: CanvasNodeActions;
+  readonly children: ReactNode;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const type = note.type ?? "sticky";
+  return (
+    <>
+      <div
+        className={cn(
+          "relative h-full w-full",
+          actions.commentMode && "cursor-crosshair",
+          selected && "outline outline-1 outline-ring",
+          type === "sticky" &&
+            "rounded-sm border border-border bg-(--canvas-note-fill) p-3 shadow-sm",
+          type === "title" && "p-(--canvas-title-padding)",
+        )}
+        style={
+          {
+            "--canvas-note-fill": note.color ?? "var(--card)",
+            "--canvas-title-padding": `${TITLE_PADDING}px`,
+          } as CSSProperties
+        }
+        onPointerEnter={(event) => setHovered(event.pointerType !== "touch")}
+        onPointerLeave={() => setHovered(false)}
+      >
+        {children}
+      </div>
+      {actions.frameEvents?.renderNoteOutline?.({
+        noteId,
+        note,
+        size,
+        hovered: hovered && actions.commentMode,
+      })}
+    </>
+  );
+}
+
 export const CanvasNoteNode = memo(function CanvasNoteNode({
   id,
   data,
+  width,
+  height,
   selected,
 }: NodeProps<CanvasFlowNode>) {
   const actions = useCanvasNodeActions();
@@ -453,6 +524,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   );
   if (note === null) return null;
   const type = note.type ?? "sticky";
+  const drawn = noteDimensions(note);
   const readOnly = actions.viewOnly;
   const editing = !readOnly && actions.editingNote === data.path;
   // An armed drawing tool lays its layer over the bar, where a press on a
@@ -460,20 +532,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const barVisible =
     actions.selectionEnabled && !readOnly && (selected || editing);
   return (
-    <div
-      className={cn(
-        "relative h-full w-full",
-        selected && "outline outline-1 outline-ring",
-        type === "sticky" &&
-          "rounded-sm border border-border bg-(--canvas-note-fill) p-3 shadow-sm",
-        type === "title" && "p-1",
-      )}
-      style={
-        {
-          "--canvas-note-fill": note.color ?? "var(--card)",
-        } as CSSProperties
-      }
-    >
+    <>
       <CanvasNoteToolbar id={data.path} note={note} visible={barVisible} />
       <NodeResizer
         // An ink mark's box lets the pointer through. Its corners take it
@@ -486,33 +545,38 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         minHeight={12}
         onResizeEnd={onResizeEnd}
       />
-      <CanvasNoteContent
+      <CanvasNoteBox
+        noteId={data.path}
         note={note}
-        imageSource={imageSource}
-        // The select tool picks a mark; no other press does anything to it.
-        inkGrabWidth={
-          actions.selectionEnabled && !actions.commentMode
-            ? INK_GRAB_SCREEN_WIDTH / zoom
-            : null
-        }
-        viewOnly={readOnly}
-        editing={editing}
-        onEdit={() => actions.setEditingNote(data.path)}
-        onCommit={(text) => {
-          // A text label is its text and nothing else: left empty it would
-          // stay on the canvas as a placeholder nobody wrote.
-          if (type === "title" && (text ?? note.text ?? "").trim() === "")
-            actions.removeNote(data.path);
-          else if (text !== null) actions.setNoteText(data.path, text);
-          actions.setEditingNote(null);
-        }}
-        onGrow={(height) => {
-          const next = Math.ceil(height + (type === "title" ? 8 : 26));
-          // Grow around new text without undoing a manually enlarged note.
-          if (height > 0 && next > (note.h ?? (type === "title" ? 64 : 160)))
-            actions.growNoteHeight(data.path, next);
-        }}
-      />
-    </div>
+        size={{ width: width ?? drawn.width, height: height ?? drawn.height }}
+        selected={selected}
+        actions={actions}
+      >
+        <CanvasNoteContent
+          note={note}
+          imageSource={imageSource}
+          inkGrabWidth={
+            pressActsOnInk(note, actions) ? INK_GRAB_SCREEN_WIDTH / zoom : null
+          }
+          viewOnly={readOnly}
+          editing={editing}
+          onEdit={() => actions.setEditingNote(data.path)}
+          onCommit={(text) => {
+            // A text label is its text and nothing else: left empty it would
+            // stay on the canvas as a placeholder nobody wrote.
+            if (type === "title" && (text ?? note.text ?? "").trim() === "")
+              actions.removeNote(data.path);
+            else if (text !== null) actions.setNoteText(data.path, text);
+            actions.setEditingNote(null);
+          }}
+          onGrow={(height) => {
+            const next = Math.ceil(height + (type === "title" ? 8 : 26));
+            // Grow around new text without undoing a manually enlarged note.
+            if (height > 0 && next > (note.h ?? (type === "title" ? 64 : 160)))
+              actions.growNoteHeight(data.path, next);
+          }}
+        />
+      </CanvasNoteBox>
+    </>
   );
 });

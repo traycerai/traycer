@@ -227,14 +227,14 @@ test("a warm window: the shortcut and 12 keys queued at once all reach the new S
 
   const surface = await newSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
-  // The first Start Page is closed on this device only: its tab is gone, and
-  // its text stays in the stored draft, untouched by the keys.
+  // The first Start Page remains open beside the fresh one, with its text
+  // untouched by the queued keys.
   expect(
     await page.evaluate(
       (ref) => window.__newDraftShortcut?.closedHere(ref) ?? false,
       first,
     ),
-  ).toBe(true);
+  ).toBe(false);
   expect(
     await page.evaluate(
       (ref) => window.__newDraftShortcut?.storedText(ref) ?? null,
@@ -450,7 +450,7 @@ test("a warm window: the shortcut again goes back to the open new task and opens
   expect(await activeSurface(page)).toBe(surface);
 });
 
-test("a warm window: the shortcut on a new task with text opens a fresh empty draft and keeps the first in Drafts", async ({
+test("a warm window: the shortcut on a new task with text opens a fresh empty draft beside it", async ({
   page,
 }) => {
   const { cdp, first } = await open(page, "cached");
@@ -485,7 +485,7 @@ test("a warm window: the shortcut on a new task with text opens a fresh empty dr
         typedTask,
       ),
     )
-    .toBe(true);
+    .toBe(false);
   await expect
     .poll(() =>
       page.evaluate(

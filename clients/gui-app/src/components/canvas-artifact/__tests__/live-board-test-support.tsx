@@ -740,7 +740,9 @@ async function openSurfaces(
         setCommenting: () => undefined,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        revealCanvasPoint: () => true,
+        notePages: new Map(),
+        placedNotesOn: () => new Map(),
+        revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
       });
     });
@@ -803,7 +805,10 @@ async function openSurfaces(
         asked = served.answer();
       }
       await settle();
-      if (waiting.hasAttribute("title")) pages.set(pageKey(tile, path), loaded);
+      if (!waiting.hasAttribute("title")) return;
+      // The page it replaced covers it until then.
+      served.painted();
+      pages.set(pageKey(tile, path), loaded);
     };
     return {
       pointAt,
@@ -840,6 +845,7 @@ async function openSurfaces(
             screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
+            on: null,
           });
         });
         await until(() => expect(screen.getByRole("dialog")).toBeDefined());

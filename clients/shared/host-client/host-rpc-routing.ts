@@ -58,8 +58,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), so it works with no
- *   computer of the team running. Always the pool in a build with one.
+ *   agent guide (`environment.configuration.guide.*`) and a person's drafts
+ *   for a team's computer (`drafts.*ForHost`), so both work with no computer
+ *   of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -716,14 +717,18 @@ export const HOST_UNARY_RPC_ROUTES = {
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
   "drafts.deleteChecked": "target-host",
+  // A person's drafts for a team's computer live in their cloud rows only.
+  "drafts.deleteForHost": "pool-only",
   // Asked of the computer a message is about to go to, about that computer.
   "drafts.findFiles": "target-host",
   "drafts.list": "addressed-peer",
+  "drafts.listForHost": "pool-only",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
   "drafts.retract": "target-host",
+  "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",
   "editor.openPaths": "target-host",
   // A named host's binding from the account's records: the Settings host
@@ -1182,6 +1187,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "nativeCapture.open": "target-host",
   "notifications.subscribe": "target-host",
   "organization.subscribe": "account-wide",
+  "pageEgress.openForSession": "target-host",
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",

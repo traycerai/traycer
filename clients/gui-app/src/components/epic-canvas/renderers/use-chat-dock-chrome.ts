@@ -189,7 +189,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // mounted component's region reaches the editor, and it is inside
   // `useLayoutRegion`: it registers nothing from a surface whose
   // `PaneVisibilityContext` is false. Every epic surface publishes that from
-  // its own top-level visibility (`epic-surface.tsx`,
+  // its own top-level visibility (`surface-presentation-boundary.tsx`,
   // `hosted-chat-surface-context-bridge.tsx`), and the sample workspace is a
   // plain top-level tab that is `splitEligibility: "ineligible"`, so while a
   // session is live the sample tab is the only visible surface and a real tile

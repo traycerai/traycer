@@ -321,6 +321,68 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
+/** The one line a Text shows, a line break in it as a space. */
+export function titleLine(text: string | undefined): string {
+  return (text ?? "").replace(/\s*\n\s*/g, " ");
+}
+/** What stands in for the words of an empty Text or Note. */
+export const NO_WORDS = "Type something";
+/** How large a Text's words are, unless it sets a size. */
+export const TITLE_FONT_SIZE = 30;
+/** A drawn item where the canvas shows it, a move or resize under way included. */
+export interface PlacedNote {
+  readonly note: CanvasNote;
+  readonly frame: CanvasBoardFrame;
+}
+/** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
+export interface CommentedNote {
+  readonly noteId: string;
+  readonly quote: string;
+}
+const NOTE_QUOTE_NAMES = {
+  sticky: "note",
+  title: "text",
+  rect: "rectangle",
+  oval: "oval",
+  line: "line",
+  arrow: "arrow",
+  pen: "pen stroke",
+  image: "image",
+} as const;
+const NOTE_QUOTE_MAX_LENGTH = 80;
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/**
+ * What a quote leaves out: half an emoji and other codes that are no character,
+ * marks that turn the text around them, and marks that show nothing. Those that
+ * join characters into one, as in a family emoji, are not among them.
+ */
+const NOT_SHOWN =
+  /[\p{Cs}\p{Noncharacter_Code_Point}\p{Bidi_Control}\u00AD\u200B\u2060-\u206F\uFFF9-\uFFFB]/gu;
+/** What kind of item it is, as a comment on it names it. */
+export function noteName(note: CanvasNote): string {
+  return NOTE_QUOTE_NAMES[note.type ?? "sticky"];
+}
+/** Joining marks with no character before them to join, which show nothing. */
+const JOINS_NOTHING = /(^|[\s\p{Cc}])\p{Default_Ignorable_Code_Point}+/gu;
+/** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
+export function canvasNoteQuote(note: CanvasNote): string {
+  const name = noteName(note);
+  const words = (note.text ?? "")
+    .replace(NOT_SHOWN, "")
+    .replace(JOINS_NOTHING, "$1")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+  // Cut between graphemes, so an emoji or an accented letter is never split.
+  let quoted = "";
+  for (const { segment } of GRAPHEMES.segment(words)) {
+    // A letter under more marks than a quote has room for hides no other.
+    if (segment.length > NOTE_QUOTE_MAX_LENGTH) continue;
+    if (quoted.length + segment.length > NOTE_QUOTE_MAX_LENGTH) break;
+    quoted += segment;
+  }
+  quoted = quoted.trimEnd();
+  return quoted === "" ? name : `${name} "${quoted}"`;
+}
 /** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
 export function boardName(path: string): string {
   return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");

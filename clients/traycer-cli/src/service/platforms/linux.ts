@@ -528,11 +528,7 @@ async function stopForRestartService(
       ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
     };
   }
-  if (
-    !force &&
-    (await tryCooperativeServiceStop(label.environment, "restart", null))
-  ) {
-    await waitForCooperativeUnitExit(label, run);
+  if (!force && (await stopRunForCooperativeRestart(label, run))) {
     return { forcedRecycle: false };
   }
   const graces = restartStopGraces();
@@ -1142,31 +1138,6 @@ export async function linuxServiceIsStartable(
   );
 }
 
-function unitStillStoppingAtRestart(label: ServiceLabel): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "The host's background service did not finish stopping before the restart.",
-    details: { unit: unitName(label) },
-    exitCode: 1,
-  });
-}
-
-async function waitForCooperativeUnitExit(
-  label: ServiceLabel,
-  run: ProcessRunner,
-): Promise<void> {
-  // systemctl start can return while the old supervisor is still exiting if
-  // there was no stop job. Wait for the unit instead of recycling it.
-  const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
-  for (;;) {
-    const remainingMs = Math.ceil(deadline - performance.now());
-    if (remainingMs <= 0) throw unitStillStoppingAtRestart(label);
-    if (!(await linuxServiceMayRespawn(label, run, remainingMs))) return;
-    await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
-  }
-}
-
 type UnitRunState = {
   readonly activeState: string;
   readonly subState: string;
@@ -1218,35 +1189,52 @@ async function readUnitRunState(
 }
 
 /**
- * Waits until the run a cooperative restart stopped has ended. The host
- * stopping for a restart leaves its supervisor to exit 77, and under
- * `Restart=on-failure` systemd starts the next run itself: the unit goes
- * from `active` to `activating` (`auto-restart`) and back to `active`, never
- * `inactive`. So a relaunch already under way also counts as the end: the
- * `auto-restart` state, or a run whose id differs from `askedInvocationId`
- * (compared only when both ids are known). The caller's start is then a
- * no-op on the running unit.
+ * Asks the running host to stop for a restart and waits until that run of the
+ * unit has ended. `false` when the host could not be asked; a run that does
+ * not end throws.
+ *
+ * The host stopping for a restart leaves its supervisor to exit 77, and under
+ * `Restart=on-failure` systemd starts the next run itself: the unit goes from
+ * `active` to `activating` (`auto-restart`, on newer systemd briefly
+ * `auto-restart-queued`) and back to `active`, and is `inactive` only when an
+ * update's record refuses that next run. So a relaunch already under way also
+ * counts as the end: either of those states, or a run whose id differs from
+ * the one read before the stop was asked (compared only when both are known).
+ * The caller's start then joins the waiting relaunch, which still runs out
+ * `RestartSec`, or finds the unit running.
  */
-async function waitForCooperativeRestart(
+async function stopRunForCooperativeRestart(
   label: ServiceLabel,
   run: ProcessRunner,
-  askedInvocationId: string,
-): Promise<void> {
+): Promise<boolean> {
+  const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
+  if (!(await tryCooperativeServiceStop(label.environment, "restart", null))) {
+    return false;
+  }
+  const askedInvocationId = asked?.invocationId ?? "";
   const deadline = performance.now() + SYSTEMCTL_JOB_TIMEOUT_MS;
   for (;;) {
     const remainingMs = Math.ceil(deadline - performance.now());
-    if (remainingMs <= 0) throw unitStillStoppingAtRestart(label);
+    if (remainingMs <= 0) {
+      throw cliError({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message:
+          "The host's background service did not finish stopping before the restart.",
+        details: { unit: unitName(label) },
+        exitCode: 1,
+      });
+    }
     const state = await readUnitRunState(label, run, remainingMs);
     if (
       state !== null &&
       (state.activeState === "inactive" ||
         state.activeState === "failed" ||
-        state.subState === "auto-restart" ||
+        state.subState.startsWith("auto-restart") ||
         (askedInvocationId !== "" &&
           state.invocationId !== "" &&
           state.invocationId !== askedInvocationId))
     ) {
-      return;
+      return true;
     }
     await sleep(Math.min(FORCE_STOP_POLL_MS, remainingMs));
   }
@@ -1356,14 +1344,9 @@ async function restartService(
   // cooperative stop take down a host no loaded unit would start again.
   await assertSystemdUserReachable(label, run, "restart");
   await refuseWhenUnitNotLoaded(label, "restart", run);
-  if (cooperative) {
-    // Read before the stop is asked: the run it was asked of.
-    const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
-    if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
-      await waitForCooperativeRestart(label, run, asked?.invocationId ?? "");
-      await startService(label, run);
-      return;
-    }
+  if (cooperative && (await stopRunForCooperativeRestart(label, run))) {
+    await startService(label, run);
+    return;
   }
   // A spawn edge. The restart job's stop half runs AFTER it, so it is inside
   // `SYSTEMCTL_JOB_TIMEOUT_MS` - which is why that, and not the start alone,

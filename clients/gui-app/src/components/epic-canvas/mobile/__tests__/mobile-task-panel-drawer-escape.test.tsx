@@ -823,7 +823,9 @@ describe("a failed comment and the phone's drawer", () => {
       drawn: { pages: [""], boards: [] },
       sourceForBoard: () => null,
       revealBoard: () => false,
-      revealCanvasPoint: () => false,
+      notePages: new Map(),
+      placedNotesOn: () => new Map(),
+      revealCanvasPin: () => false,
       clearNodeSelection: () => undefined,
     });
     const frontTile = (): string | null => {

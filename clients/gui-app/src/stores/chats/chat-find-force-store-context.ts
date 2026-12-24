@@ -2,7 +2,10 @@ import { createContext, use } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
-import { serializeChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
+import {
+  deriveInterviewCollapsibleKey,
+  serializeChatCollapsibleKey,
+} from "@/components/chat/chat-collapsible-key";
 import { updateOpenIds } from "@/stores/chats/open-id-set";
 
 export interface ChatFindForceState {
@@ -167,6 +170,50 @@ export function useChatFindActiveTargetUnitId(
       ? target.unitId
       : null;
   });
+}
+
+/** How find holds one folding card open, for the card to draw. */
+export interface CardFind {
+  /** Whether the active match is in this card, which must then be open. */
+  readonly forcedOpen: boolean;
+  /** The unit the active match is in. */
+  readonly activeUnitId: string | null;
+  /** The reader closed the card or turned its page: the match lets go of it. */
+  readonly release: () => void;
+}
+
+const NO_FIND_STORE = createChatFindForceStore();
+
+/**
+ * `null` where no transcript offers find, as for a card drawn by itself. Every
+ * card that folds its words away shares the interview's kind of key, told
+ * apart by `cardId`.
+ */
+export function useCardFind(cardId: string): CardFind | null {
+  const provided = use(ChatFindForceStoreContext);
+  const tileInstanceId = use(ChatFindForceTileInstanceIdContext);
+  const store = provided ?? NO_FIND_STORE;
+  const key = deriveInterviewCollapsibleKey(tileInstanceId ?? "", cardId);
+  const serializedKey = serializeChatCollapsibleKey(key);
+  const forcedOpen = useStore(store, (state) =>
+    state.forcedKeyIds.has(serializedKey),
+  );
+  const activeUnitId = useStore(store, ({ activeTarget }) =>
+    activeTarget !== null &&
+    serializeChatCollapsibleKey(activeTarget.key) === serializedKey
+      ? activeTarget.unitId
+      : null,
+  );
+  if (provided === null || tileInstanceId === null) return null;
+  return {
+    forcedOpen,
+    activeUnitId,
+    release: () => {
+      const { clearActiveTarget, setForcedOpen } = store.getState();
+      setForcedOpen(key, false);
+      clearActiveTarget(key);
+    },
+  };
 }
 
 export function useSetChatFindActiveTarget(): (
