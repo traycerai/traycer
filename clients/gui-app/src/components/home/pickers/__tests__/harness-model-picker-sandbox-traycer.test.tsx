@@ -8,7 +8,15 @@
  * mocked at their boundaries, as `team-sandbox-harness-rail.test.tsx` does,
  * and opens it the way the refusal does.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -23,6 +31,11 @@ import type {
 } from "@/components/home/data/landing-options";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ALL_PERMISSION_MODES } from "@traycer/protocol/persistence/epic/foundation";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetPaneActivationFocusIntentsForTests } from "@/components/epic-canvas/pane-activation";
 
 interface CatalogHarness extends HarnessOption {
@@ -433,11 +446,11 @@ const CLAUDE_PICK: ChatRunSettings = {
 /**
  * A composer's own toolbar store, fed by the real hook, under the real picker:
  * the send runs on a sandbox that either is staged on this surface or rests
- * under this chat.
+ * under this chat, or on the computer itself.
  */
 function SandboxComposerPicker(props: {
   readonly hostId: string;
-  readonly target: "staged" | "resting";
+  readonly target: "staged" | "resting" | "computer";
   readonly pick: ChatRunSettings;
 }): ReactNode {
   const store = useComposerToolbarStore(
@@ -474,7 +487,7 @@ function SandboxComposerPicker(props: {
 
 function renderSandboxComposerPicker(
   hostId: string,
-  target: "staged" | "resting",
+  target: "staged" | "resting" | "computer",
   pick: ChatRunSettings,
 ): void {
   render(
@@ -575,6 +588,36 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     expect(
       screen.getByText(
         "Models are listed once this sandbox is running. Your next message wakes it.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says that a computer needs an update instead of failing to load its providers", async () => {
+    onTestFinished(resetHostConnectionRegistryForTest);
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => ({
+          ...mockRemoteHostEntry,
+          hostId,
+          label: "Old Mac",
+          version: "1.5.4",
+        }),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+    mocks.catalogHarnessesError = new Error("Host update needed");
+
+    renderSandboxComposerPicker(HOST_ID, "computer", CLAUDE_PICK);
+    fireEvent.click(await screen.findByRole("button", { name: /model/i }));
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.queryByText("Couldn't load providers")).toBeNull();
+    expect(
+      screen.getByText(
+        "Old Mac runs an older Traycer. Update Traycer there to use it from here.",
       ),
     ).toBeTruthy();
   });

@@ -139,6 +139,7 @@ import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useNeedsUpdateToStartNotice } from "@/lib/bots-in-tasks/older-computer";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
@@ -884,7 +885,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     targetHostId,
   );
   const signedOutLocalLabel = `Local sign-in · signed out on ${computerName}`;
+  const needsUpdateNotice = useNeedsUpdateToStartNotice(targetHostId);
   const hostUnavailableLabel = modelPickerHostUnavailableLabel({
+    needsUpdateNotice,
     hostId: runTargetHostId,
     hasRpcEndpoint: runTargetReadiness.hasRpcEndpoint,
     reachability: runTargetReachability,
@@ -2626,6 +2629,8 @@ function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {
 }
 
 function modelPickerHostUnavailableLabel(args: {
+  /** Says that the run target runs a Traycer this app reads no models from. */
+  readonly needsUpdateNotice: string | null;
   readonly hostId: string | null;
   readonly hasRpcEndpoint: boolean;
   readonly reachability: HostReachability;
@@ -2635,6 +2640,7 @@ function modelPickerHostUnavailableLabel(args: {
   if (args.hostStarting) return HOST_PROGRESS_IDLE_HEADING;
   // A resting sandbox is not an offline host: its next message wakes it.
   if (args.sandboxRunTarget === "resting") return null;
+  if (args.needsUpdateNotice !== null) return args.needsUpdateNotice;
   // The default requester can have an endpoint before its host is listed.
   // Only an explicit host binding uses the directory's offline verdict.
   if (args.hostId === null) {

@@ -87,7 +87,10 @@ import {
   sendChatDraft,
   type PendingLocalDraftEdit,
 } from "@/lib/bots-in-tasks/first-send";
-import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
+import {
+  useNeedsUpdateToStartNotice,
+  useOlderTraycerHostIds,
+} from "@/lib/bots-in-tasks/older-computer";
 import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
@@ -1280,6 +1283,7 @@ function useDraftWorkspace(input: {
       canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
     enabled: canChoosePlace,
   });
+  const needsUpdateNotice = useNeedsUpdateToStartNotice(activeHostId);
   const refusesFolders = useRefusesThreadFolders(
     draft.thread !== null && ownsWorkspace ? activeHostId : null,
   );
@@ -1310,10 +1314,13 @@ function useDraftWorkspace(input: {
     seedIntent,
     retryBotFolders,
     ownsWorkspace,
-    workspaceCanStart: workspaceCanStart && !refusesFolders,
-    workspaceDisabledHint: refusesFolders
-      ? THREAD_FOLDERS_NEED_UPDATE_HINT
-      : workspaceDisabledHint,
+    workspaceCanStart:
+      workspaceCanStart && !refusesFolders && needsUpdateNotice === null,
+    workspaceDisabledHint:
+      needsUpdateNotice ??
+      (refusesFolders
+        ? THREAD_FOLDERS_NEED_UPDATE_HINT
+        : workspaceDisabledHint),
     flushWorkspaceEdit,
     retryWorkspaceEdit,
   };
@@ -2130,6 +2137,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         }
         topBanner={
           <>
+            <NeedsUpdateNotice draft={draft} hostId={activeHostId} />
             {settingsPending && bot.isError && !draft.submission ? (
               <div>
                 Bot settings are unavailable.{" "}
@@ -2168,6 +2176,16 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       />
     </div>
   );
+}
+
+/** Says that the computer an unsent draft starts on needs an update. */
+function NeedsUpdateNotice(props: {
+  readonly draft: ChatDraft;
+  readonly hostId: string;
+}) {
+  const notice = useNeedsUpdateToStartNotice(props.hostId);
+  if (notice === null || props.draft.submission !== null) return null;
+  return <div role="status">{notice}</div>;
 }
 
 function BotFoldersNotice(props: { readonly retry: (() => void) | null }) {

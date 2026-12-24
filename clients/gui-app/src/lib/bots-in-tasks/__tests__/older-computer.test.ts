@@ -1,6 +1,14 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { STATUS_ONLY_FLOOR_MANIFEST } from "@traycer/protocol/host/status-only-floor";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -11,13 +19,131 @@ import {
   BRANCH_COMPUTER_METHODS,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
+  hostNeedsUpdateToStart,
   hostRunsOlderTraycer,
+  olderComputerCreateRefusal,
   olderComputerNotice,
+  useNeedsUpdateToStartNotice,
+  useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
+import {
+  listedComputerEntry,
+  stoppedSandboxEntry,
+} from "@/lib/host/test-support/listed-computer-entries";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const HOST = "host-other";
+const HOSTS = [HOST];
 
-afterEach(resetNegotiatedManifests);
+/** The computers list, naming `HOST` as `entry`. */
+function listEntry(entry: HostDirectoryEntry): void {
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) => (hostId === HOST ? entry : null),
+      onDirectoryChanged: () => ({ dispose: () => undefined }),
+    },
+    leases: null,
+  });
+}
+
+/** The computers list, naming `HOST` with the Traycer it last reported. */
+function listHost(first: string): {
+  readonly report: (version: string) => void;
+} {
+  let version = first;
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (hostId) =>
+        hostId === HOST
+          ? { ...mockRemoteHostEntry, hostId, label: "Old Mac", version }
+          : null,
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return {
+    report: (next) => {
+      version = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  resetNegotiatedManifests();
+  resetHostConnectionRegistryForTest();
+});
+
+describe("a computer this app has not shaken hands with", () => {
+  it.each([
+    ["1.5.4", true],
+    ["1.5.5", true],
+    ["2.0.0", false],
+    ["2.0.7", false],
+    ["2.0.0-staging.590.g5a8fb28", false],
+  ])("that last reported %s needs an update: %s", (version, needsUpdate) => {
+    listHost(version);
+
+    expect(
+      renderHook(() => useOlderTraycerHostIds(HOSTS)).result.current.has(HOST),
+    ).toBe(needsUpdate);
+    expect(
+      renderHook(() => useNeedsUpdateToStartNotice(HOST)).result.current,
+    ).toBe(
+      needsUpdate
+        ? "Old Mac runs an older Traycer. Update Traycer there to use it from here."
+        : null,
+    );
+  });
+
+  it("no longer needs an update once the list reports the new version", () => {
+    const list = listHost("1.5.4");
+    const { result } = renderHook(() => useOlderTraycerHostIds(HOSTS));
+    expect(result.current.has(HOST)).toBe(true);
+
+    act(() => {
+      list.report("2.0.8");
+    });
+
+    expect(result.current.has(HOST)).toBe(false);
+  });
+
+  it("is believed over an old report once it shakes hands as a current one", () => {
+    listHost("1.5.4");
+    recordNegotiatedHostMethods(HOST, BRANCH_COMPUTER_METHODS);
+
+    expect(hostNeedsUpdateToStart(HOST)).toBe(false);
+  });
+
+  it("needs no update while it is a sandbox that waking updates, and does once it is an awake one", () => {
+    const computer = listedComputerEntry(HOST, "Sandbox", "offline");
+    listEntry(stoppedSandboxEntry(computer));
+    expect(hostNeedsUpdateToStart(HOST)).toBe(false);
+
+    listEntry(computer);
+    expect(hostNeedsUpdateToStart(HOST)).toBe(true);
+
+    const sandbox = sandboxHostEntry(HOST, null);
+    const outdated: RemoteHostDirectoryEntry = {
+      ...sandbox,
+      remoteStatus: { ...sandbox.remoteStatus, appVersion: "1.5.4" },
+    };
+    listEntry(outdated);
+    expect(hostNeedsUpdateToStart(HOST)).toBe(true);
+  });
+
+  it("leaves what its chats may do, and a start that waits for it, to the handshake alone", () => {
+    listHost("1.5.4");
+
+    expect(hostRunsOlderTraycer(HOST)).toBe(false);
+    expect(olderComputerCreateRefusal(null, HOST)).toBeNull();
+  });
+});
 
 describe("hostRunsOlderTraycer", () => {
   it("knows nothing of a host it has not shaken hands with", () => {
