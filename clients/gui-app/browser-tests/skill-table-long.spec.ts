@@ -121,15 +121,15 @@ test("goes on with PageDown after the focused row has left the screen", async ({
 
   for (let press = 0; press < 8; press += 1) {
     const before = await scrolledBy(pane);
-    // A press while the list still moves can be lost in the browser.
-    const atRest = pane.evaluate(
-      (element) =>
-        new Promise((resolve) => {
-          element.addEventListener("scrollend", resolve, { once: true });
-        }),
-    );
+    // A press while the list still moves can be lost in the browser. The
+    // promise is held in an object, so that this returns as it is listening.
+    const scroll = await pane.evaluateHandle((element) => ({
+      ended: new Promise((resolve) => {
+        element.addEventListener("scrollend", resolve, { once: true });
+      }),
+    }));
     await page.keyboard.press("PageDown");
-    await atRest;
+    await scroll.evaluate(({ ended }) => ended.then(() => undefined));
     expect(await scrolledBy(pane)).toBeGreaterThan(before);
   }
 
