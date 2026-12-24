@@ -29,6 +29,7 @@ beforeEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    botsUnderTasks: false,
     sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
@@ -41,6 +42,7 @@ afterEach(() => {
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
+    botsUnderTasks: false,
     sectionOrderByGroup: { none: [], kind: [], ownership: [], environment: [] },
     foldedSectionKeys: [],
   });
@@ -111,6 +113,32 @@ describe("groupBy", () => {
     writeRecord({ widthPx: 280, collapsed: false, groupBy });
     await useSideTabStripStore.persist.rehydrate();
     expect(useSideTabStripStore.getState().groupBy).toBe("none");
+  });
+});
+
+describe("botsUnderTasks", () => {
+  it("starts off", () => {
+    expect(useSideTabStripStore.getInitialState().botsUnderTasks).toBe(false);
+  });
+
+  it("saves the choice with the device's other preferences", () => {
+    useSideTabStripStore.getState().setBotsUnderTasks(true);
+
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? "{}")).toMatchObject({
+      state: { botsUnderTasks: true },
+    });
+  });
+
+  it.each([
+    { name: "a saved true", stored: true, restored: true },
+    { name: "a value that is not a boolean", stored: "yes", restored: false },
+    { name: "no value at all", stored: undefined, restored: false },
+  ])("reads $name as $restored", async ({ stored, restored }) => {
+    useSideTabStripStore.setState({ botsUnderTasks: !restored });
+    writeRecord({ widthPx: 280, collapsed: false, botsUnderTasks: stored });
+    await useSideTabStripStore.persist.rehydrate();
+
+    expect(useSideTabStripStore.getState().botsUnderTasks).toBe(restored);
   });
 });
 

@@ -18,7 +18,10 @@ import {
   type StripAgent,
 } from "./strip-task-agents";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import {
+  chatTitleKindForTask,
+  workerOwnerForTask,
+} from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** One nested row: an agent, and the notification behind it for a needs-you row. */
 export interface StripGroupRow {
@@ -51,7 +54,7 @@ export interface StripTaskGroup {
   /** How many rows "Show N more" would add. */
   readonly more: number;
   readonly showAll: () => void;
-  /** `null` for a task that cannot expand: a cold one. */
+  /** `null` for a task that cannot expand: a cold one, or one in a list that keeps every task open. */
   readonly disclosure: StripTaskDisclosure | null;
   /**
    * The prompts an expanded Needs you task's own second line still names: those
@@ -59,6 +62,16 @@ export interface StripTaskGroup {
    * `null` when the line names them all: collapsed, or no waiting agent drawn.
    */
   readonly undrawnNeedsYou: ReadonlyArray<NeedsYouItem> | null;
+}
+
+/**
+ * The row that stands for a prompt's chat: the chat's own, or for a worker's
+ * prompt its bot's or thread's. `null` for a prompt that names no chat.
+ */
+function promptRowId(epicId: string | null, item: NeedsYouItem): string | null {
+  const chatId = needsYouItemChatId(item);
+  if (chatId === null || epicId === null) return chatId;
+  return workerOwnerForTask(epicId, chatId);
 }
 
 /** The task row's DOM id, which its group is labelled by. */
@@ -83,24 +96,33 @@ export function stripAgentGroupId(tabId: string): string {
  * it shows all its agents, waiting ones first, and collapsed nothing; the line
  * then names only the requests no drawn agent says itself. Under the layout
  * editor's sample scene no task nests anything.
+ *
+ * `fold` is whether the person folds a task's agents away: the strip's rows
+ * carry a chevron for it. A list whose rows have none (`"never"`, the desktop
+ * task list) shows every warm task's agents.
  */
 export function useStripTaskGroup(
   tab: HeaderTab | null,
   active: boolean,
   row: StripTaskRow | null,
+  fold: "chevron" | "never",
 ): StripTaskGroup | null {
   const listed = useLiveAgentsInStrip();
   const sample = useSampleScene();
   const epicId = tab?.kind === "epic" ? tab.epicId : null;
   const { warm, agents } = useStripTaskAgents(epicId);
   const needsYou = useStripTaskNeedsYou(epicId);
-  const [expandedChoice, setExpanded] = useStripTaskExpanded(epicId, active);
+  const folds = fold === "chevron";
+  const [expandedChoice, setExpanded] = useStripTaskExpanded(
+    folds ? epicId : null,
+    active,
+  );
   const [viaPointer, setViaPointer] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const motionEnabled = useMotionEnabled();
   const namedOnRow = row?.section === "needs-you";
   const expandable = warm && agents.length > 0;
-  const expanded = expandable && expandedChoice;
+  const expanded = expandable && (expandedChoice || !folds);
   const animate = viaPointer && motionEnabled;
   const rows = useMemo((): ReadonlyArray<StripGroupRow> => {
     const promptTitleKind = (item: NeedsYouItem): ChatTitleKind => {
@@ -126,7 +148,7 @@ export function useStripTaskGroup(
     if (!warm) return namedOnRow ? [] : needsYou.map(promptRow);
     const promptOfChat = new Map<string, MergedNotificationRow>();
     for (const item of needsYou) {
-      const chatId = needsYouItemChatId(item);
+      const chatId = promptRowId(epicId, item);
       if (chatId !== null && !promptOfChat.has(chatId)) {
         promptOfChat.set(chatId, item.row);
       }
@@ -146,7 +168,7 @@ export function useStripTaskGroup(
     // Every prompt of a task with a row shows under it: one no waiting agent
     // above accounts for nests as a needs-you row, as a cold task's does.
     const unmatched = needsYou.filter((item) => {
-      const chatId = needsYouItemChatId(item);
+      const chatId = promptRowId(epicId, item);
       return chatId === null || !waitingIds.has(chatId);
     });
     return [
@@ -169,10 +191,10 @@ export function useStripTaskGroup(
     );
     if (drawn.size === 0) return null;
     return needsYou.filter((item) => {
-      const chatId = needsYouItemChatId(item);
+      const chatId = promptRowId(epicId, item);
       return chatId === null || !drawn.has(chatId);
     });
-  }, [namedOnRow, shown, needsYou]);
+  }, [namedOnRow, shown, needsYou, epicId]);
   return useMemo((): StripTaskGroup | null => {
     if (tab === null || epicId === null || !listed || sample) return null;
     const showAllRows = (): void => {
@@ -187,16 +209,17 @@ export function useStripTaskGroup(
       more: rows.length - shown.length,
       showAll: showAllRows,
       undrawnNeedsYou,
-      disclosure: expandable
-        ? {
-            expanded,
-            animate,
-            toggle: (pointer) => {
-              setViaPointer(pointer);
-              setExpanded(!expanded);
-            },
-          }
-        : null,
+      disclosure:
+        expandable && folds
+          ? {
+              expanded,
+              animate,
+              toggle: (pointer) => {
+                setViaPointer(pointer);
+                setExpanded(!expanded);
+              },
+            }
+          : null,
     };
   }, [
     tab,
@@ -208,6 +231,7 @@ export function useStripTaskGroup(
     shown,
     undrawnNeedsYou,
     expandable,
+    folds,
     expanded,
     animate,
     setExpanded,

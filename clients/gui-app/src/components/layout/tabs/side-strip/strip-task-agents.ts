@@ -36,12 +36,18 @@ import { useLiveChatReasons } from "@/stores/task-bots/needs-you-prompts";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import {
+  chatTitleKindForTask,
+  workerOwnerForTask,
+} from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** What a nested agent row says, in the order the strip lists them. */
 export type StripAgentStatus = "waiting" | "failed" | "turn" | "background";
 
-/** One live agent of a task, as the strip nests it under the task's row. */
+/**
+ * One live bot or thread of a task, as the strip nests it under the task's
+ * row. A worker has no row: its bot or thread says its state.
+ */
 export interface StripAgent {
   readonly id: string;
   /** `null` while the agent is untitled. */
@@ -53,9 +59,10 @@ export interface StripAgent {
   readonly kind: ChatDescendantStatusKind;
   /**
    * For a waiting agent, when its prompt was filed, or 0 with no prompt
-   * loaded. Otherwise the node's `updatedAt`, so for a running agent the time
-   * of its last update, not of its turn's start: the session projection
-   * carries no time for when the agent entered its current state.
+   * loaded. Otherwise the `updatedAt` of the chat whose state the row says,
+   * so for a running agent the time of its last update, not of its turn's
+   * start: the session projection carries no time for when the agent entered
+   * its current state.
    */
   readonly since: number;
   /**
@@ -72,8 +79,20 @@ export interface StripTaskAgents {
    * names its agents. A cold task has `agents` empty and is not expandable.
    */
   readonly warm: boolean;
-  /** The task's live agents in list order; empty for a cold task. */
+  /** The task's live bots and threads in list order; empty for a cold task. */
   readonly agents: ReadonlyArray<StripAgent>;
+}
+
+/** One listed row's state, and the chat it comes from. */
+interface StripRowStatus {
+  readonly id: string;
+  /** The row's own chat, or the worker under it whose state the row says. */
+  readonly sourceId: string;
+  readonly status: StripAgentStatus;
+  readonly kind: ChatDescendantStatusKind;
+  /** When the prompt that names the source chat was filed. */
+  readonly askedAt: number | null;
+  readonly unread: boolean;
 }
 
 const STATUS_RANK: Readonly<Record<StripAgentStatus, number>> = {
@@ -100,9 +119,9 @@ function orderStripAgents(
 }
 
 /**
- * The agents the strip lists: running, background, waiting for you and
- * unread-failed. An agent that is only done, or whose host the activity plane
- * does not reach, is not one of them.
+ * The states the strip lists a chat for: running, background, waiting for you
+ * and unread-failed. An agent that is only done, or whose host the activity
+ * plane does not reach, has none.
  */
 const STATUS_OF_KIND: Readonly<
   Record<ChatDescendantStatusKind, StripAgentStatus | null>
@@ -115,6 +134,27 @@ const STATUS_OF_KIND: Readonly<
   done: null,
   "terminal-failure": null,
 };
+
+/**
+ * Whether a row keeps the state it holds over another of its chats': the row
+ * says the most urgent state among them, and its own chat's on a tie.
+ */
+function keepsRowStatus(
+  held: StripRowStatus,
+  status: StripAgentStatus,
+  own: boolean,
+): boolean {
+  const order = STATUS_RANK[held.status] - STATUS_RANK[status];
+  return order < 0 || (order === 0 && !own);
+}
+
+/** Whether the chat at `index` holds a message the person has not read. */
+function unreadAt(
+  states: ReadonlyArray<NotificationIndicatorState>,
+  index: number | undefined,
+): boolean {
+  return index === undefined ? false : (states.at(index)?.unreadDone ?? false);
+}
 
 /** The Agents panel's glyph kind of an agent a prompt is waiting on. */
 export function needsYouAgentKind(
@@ -148,6 +188,9 @@ function agentKindOf(
 /**
  * What the strip nests under one task's row, for any task; a tab that is not
  * a task (`null`) has none.
+ *
+ * A bot or a thread is listed while it or a worker under it is live, with the
+ * most urgent of their states; a worker is never listed itself.
  *
  * Names come from the task's open-epic session, which only a warm task has.
  * An agent a prompt of the task names is waiting, with that prompt's kind:
@@ -198,20 +241,14 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   // pill: its own reason stands in for a waiting bit the feed has not cleared.
   const liveReasons = useLiveChatReasons(epicId, useMobileStripForm() !== null);
   const statuses = useMemo(() => {
-    const found: Array<{
-      readonly id: string;
-      readonly status: StripAgentStatus;
-      readonly kind: ChatDescendantStatusKind;
-      /** When the prompt that names the agent was filed. */
-      readonly askedAt: number | null;
-      readonly unread: boolean;
-    }> = [];
-    if (epicId === null || liveAgentIdList === null) return found;
+    const rows = new Map<string, StripRowStatus>();
+    if (epicId === null || liveAgentIdList === null) return [];
     const asked = new Map<string, NeedsYouItem>();
     for (const item of needsYou) {
       const chatId = needsYouItemChatId(item);
       if (chatId !== null && !asked.has(chatId)) asked.set(chatId, item);
     }
+    const indexOfId = new Map(liveAgentIdList.map((id, index) => [id, index]));
     for (const [index, id] of liveAgentIdList.entries()) {
       const prompt = asked.get(id);
       const kind = agentKindOf(
@@ -223,26 +260,35 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
       // "unknown" is an agent nothing says is live, which the strip skips.
       if (kind === null || kind === "unknown") continue;
       const status = STATUS_OF_KIND[kind];
-      if (status !== null) {
-        found.push({
-          id,
-          status,
-          kind,
-          askedAt: prompt?.createdAt ?? null,
-          unread: agentStates.at(index)?.unreadDone ?? false,
-        });
+      if (status === null) continue;
+      const rowId = workerOwnerForTask(epicId, id);
+      const held = rows.get(rowId);
+      if (held !== undefined && keepsRowStatus(held, status, rowId === id)) {
+        continue;
       }
+      rows.set(rowId, {
+        id: rowId,
+        sourceId: id,
+        status,
+        kind,
+        askedAt: prompt?.createdAt ?? null,
+        unread: unreadAt(agentStates, indexOfId.get(rowId)),
+      });
     }
-    return found;
+    return [...rows.values()];
   }, [epicId, liveAgentIdList, tiers, agentStates, needsYou, liveReasons]);
   const listedIds = useMemo(() => statuses.map(({ id }) => id), [statuses]);
+  const sourceIds = useMemo(
+    () => statuses.map(({ sourceId }) => sourceId),
+    [statuses],
+  );
   const refs = useMemo(
     () =>
       epicId === null ? [] : listedIds.map((agentId) => ({ epicId, agentId })),
     [epicId, listedIds],
   );
   const named = useRegisteredEpicLiveAgents(refs);
-  const updatedAts = useRegisteredEpicAgentUpdatedAts(epicId, listedIds);
+  const updatedAts = useRegisteredEpicAgentUpdatedAts(epicId, sourceIds);
   const agents = useMemo(
     () =>
       orderStripAgents(

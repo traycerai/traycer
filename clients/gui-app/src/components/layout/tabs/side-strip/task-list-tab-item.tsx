@@ -19,6 +19,7 @@ import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { NO_TAB_COLORS, type HeaderTab } from "@/stores/tabs/types";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { SplitPairPreview } from "../split-pair-preview";
 import { stripItemPinPropsEqual } from "../tab-strip-rows";
@@ -51,6 +52,8 @@ import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { TaskCountWords } from "./count-ping";
 import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "./task-summary-bots";
+import { StripAgentGroup } from "./strip-agent-group";
+import { stripTaskRowId, useStripTaskGroup } from "./strip-task-group";
 
 /**
  * A lone tab's row in the task list: its reorder frame, displaced along y,
@@ -259,6 +262,13 @@ function TaskListTabItemRow(
   );
   const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
+  const botsUnderTasks = useSideTabStripStore((state) => state.botsUnderTasks);
+  const group = useStripTaskGroup(
+    botsUnderTasks ? tab : null,
+    props.isActive,
+    null,
+    "never",
+  );
   const title = row.draft ? row.title : item.displayName;
   const close = rowCloseOf(tab, title, item);
   const presentation = rowPresentationOf(
@@ -285,6 +295,7 @@ function TaskListTabItemRow(
             frame={{
               ...presentation.dragListeners,
               ...item.rootProps,
+              ...(group === null ? {} : { id: stripTaskRowId(tab.id) }),
               "data-task-list-row-focus-id": row.itemId,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
@@ -329,6 +340,7 @@ function TaskListTabItemRow(
           />
         </div>
       </StripTabContextMenu>
+      <StripAgentGroup group={group} caption={null} />
     </TaskListTabItemFrame>
   );
 }

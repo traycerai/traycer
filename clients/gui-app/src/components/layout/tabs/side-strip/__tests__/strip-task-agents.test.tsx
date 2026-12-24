@@ -91,6 +91,78 @@ describe("useStripTaskAgents", () => {
     ]);
   });
 
+  it("lists a bot once for its running worker, under the bot's name", () => {
+    warmEpic("epic-worker", [
+      chatProjection("bot", { title: "Builder", updatedAt: 10 }),
+      chatProjection("worker", {
+        title: "Fix the tests",
+        parentId: "bot",
+        updatedAt: 30,
+      }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-worker": { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(() => useStripTaskAgents("epic-worker"), {
+      wrapper: wrapperOf({}),
+    });
+
+    expect(
+      result.current.agents.map(({ id, title, status, since }) => ({
+        id,
+        title,
+        status,
+        since,
+      })),
+    ).toEqual([{ id: "bot", title: "Builder", status: "turn", since: 30 }]);
+  });
+
+  it("says a thread is waiting for its worker's prompt, and leaves the bot's row", () => {
+    warmEpic("epic-thread-worker", [
+      chatProjection("bot", { title: "Builder", updatedAt: 10 }),
+      chatProjection("thread", {
+        title: "Release",
+        parentId: "bot",
+        threadOf: "bot",
+        updatedAt: 20,
+      }),
+      chatProjection("worker", {
+        title: "Publish",
+        parentId: "thread",
+        updatedAt: 30,
+      }),
+    ]);
+    __setAgentActivityStateForTests(
+      {
+        "epic-thread-worker": {
+          working: ["bot", "thread"],
+          turn: ["bot", "thread"],
+        },
+      },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-thread-worker"),
+      {
+        wrapper: wrapperOf({
+          worker: { ...NO_FLAGS, pendingApproval: true },
+        }),
+      },
+    );
+
+    expect(
+      result.current.agents.map(({ id, status }) => ({ id, status })),
+    ).toEqual([
+      { id: "thread", status: "waiting" },
+      { id: "bot", status: "turn" },
+    ]);
+  });
+
   it("is cold with no agents while the activity plane says the task is busy", () => {
     __setAgentActivityStateForTests(
       { "epic-cold": { working: ["agent-1"], turn: ["agent-1"] } },

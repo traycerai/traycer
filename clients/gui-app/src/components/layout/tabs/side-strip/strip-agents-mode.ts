@@ -8,7 +8,7 @@ import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-pla
  * Whether the strip's own rows list their tasks' live agents (D9): the phone's
  * open tabs and the desktop's split pairs. Only an expanded vertical strip has
  * room for them. The desktop's lone tasks are the task list's rows, which list
- * none.
+ * theirs only while the person has turned that on (`botsUnderTasks`).
  */
 export function useLiveAgentsInStrip(): boolean {
   const placement = useTabStripPlacement();

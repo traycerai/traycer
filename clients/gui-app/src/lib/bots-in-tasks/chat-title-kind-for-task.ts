@@ -14,3 +14,26 @@ export function chatTitleKindForTask(
   if (handle === null) return "chat";
   return chatTitleKindIn(handle.store.getState(), chatId);
 }
+
+/**
+ * The chat whose row a task's lists show `chatId` on: the chat itself unless
+ * it is a worker, then the nearest chat above it that is not one, its bot or
+ * thread. The chat itself when the task is not open here, or when the chats
+ * above it have not all arrived.
+ */
+export function workerOwnerForTask(taskId: string, chatId: string): string {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return chatId;
+  const state = handle.store.getState();
+  const seen = new Set<string>();
+  let id = chatId;
+  while (chatTitleKindIn(state, id) === "agent" && !seen.has(id)) {
+    seen.add(id);
+    const parentId = state.chats.byId[id].parentId;
+    if (parentId === null || !Object.hasOwn(state.chats.byId, parentId)) {
+      return chatId;
+    }
+    id = parentId;
+  }
+  return seen.has(id) ? chatId : id;
+}
