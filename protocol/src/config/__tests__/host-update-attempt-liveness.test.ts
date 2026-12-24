@@ -71,6 +71,7 @@ function derive(
     holder: HOLDERS[holderKey],
     nowMs: NOW_MS,
     stalenessMs: STALENESS_MS,
+    bootId: null,
   });
 }
 

@@ -342,6 +342,7 @@ describe("advanceParkSequenceWithCapability", () => {
   const installedIdentity = {
     installedVersion: claim.installedVersion,
     installGeneration: claim.installGeneration,
+    executableMatches: async () => true,
   } as const;
 
   async function parkedIdentity(

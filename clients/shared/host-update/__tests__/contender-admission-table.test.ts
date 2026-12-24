@@ -120,6 +120,7 @@ const CLAIM: HostUpdateAttemptClaimBaseline = {
 const INSTALLED: SupervisorRelaunchInstalledIdentity = {
   installedVersion: "1.2.3",
   installGeneration: INSTALL_GENERATION,
+  executableMatches: async () => true,
 };
 
 /** The on-disk content for a shape: a record, raw text, or nothing at all. */
