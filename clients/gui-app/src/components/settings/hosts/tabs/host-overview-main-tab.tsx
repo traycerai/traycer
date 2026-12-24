@@ -442,6 +442,7 @@ function HostOverviewRunningGroup(props: {
           hostId={props.hostId}
           sessions={props.sessions}
           itemRef={null}
+          unnamed={false}
         >
           {({ list, showAll }) => (
             <>
