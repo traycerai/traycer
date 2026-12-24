@@ -43,6 +43,22 @@ const METHOD = "environment.list";
 // Stable params identity so the key stays referentially constant across renders.
 const EMPTY_PARAMS = {};
 
+/**
+ * Pause automatic mount retries after a failure so repeated mounts cannot loop
+ * on a refused or unavailable endpoint. Sign-in moves, manual retry, and window
+ * focus still re-read at once.
+ */
+const ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS = 30_000;
+
+function shouldRetryEnvironmentListOnMount(query: {
+  readonly state: { readonly errorUpdatedAt: number };
+}): boolean {
+  return (
+    Date.now() - query.state.errorUpdatedAt >
+    ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS
+  );
+}
+
 type Directory = readonly EnvironmentDescriptor[];
 type SettingsList = { environments: SettingsEnvironment[] };
 type PlacementList = {
@@ -148,6 +164,7 @@ export function useEnvironmentListQuery(
         return environments;
       }),
     ...(enabled === "history" ? { retry: false } : {}),
+    retryOnMount: shouldRetryEnvironmentListOnMount,
     refetchOnWindowFocus: false,
   });
   // Disabled queries can still rerender their observers. Subscribe only to
@@ -185,6 +202,7 @@ export function useEnvironmentListQuery(
       ...(enabled === "history"
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
         : {}),
+      retryOnMount: shouldRetryEnvironmentListOnMount,
       subscribed: enabled !== "personal",
       refetchOnWindowFocus: false,
     }),

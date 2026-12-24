@@ -6534,7 +6534,16 @@ function useChatTileSessionViewModel(
     chatHostId,
     node.id,
   );
-  const teamEnvironments = useEnvironmentListQuery(isAtRest);
+  // Keep enabled steady once requested while mounted so rest transitions do
+  // not toggle off/on and bypass the query's mount-retry pause.
+  const [keepTeamEnvironmentsEnabled, setKeepTeamEnvironmentsEnabled] =
+    useState(isAtRest);
+  if (isAtRest && !keepTeamEnvironmentsEnabled) {
+    setKeepTeamEnvironmentsEnabled(true);
+  }
+  const teamEnvironments = useEnvironmentListQuery(
+    isAtRest || keepTeamEnvironmentsEnabled,
+  );
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
   const heldCreatorMatchesViewer =
