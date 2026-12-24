@@ -330,14 +330,18 @@ vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => vi.fn(),
 }));
 
-// The directory the clone target is named from; empty unless a case seeds it.
+// The clone targets in the directory; empty unless a case seeds them. The
+// chat's own host is `sandboxHookSources.hostEntry`.
 const directoryList = vi.hoisted((): { rows: HostDirectoryEntry[] } => ({
   rows: [],
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => ({
-    data: directoryList.rows,
+    data:
+      sandboxHookSources.hostEntry === null
+        ? directoryList.rows
+        : [sandboxHookSources.hostEntry, ...directoryList.rows],
     fetchStatus: "success",
   });
   return {

@@ -2068,6 +2068,44 @@ describe("a wake answered awake", () => {
       expect(rowReadsAfterEnd(binding, rowsChanged)).toBe(0);
     });
 
+    it("answers false when the host list still reads awake and the sandbox list says it failed", async () => {
+      const binding = answeringBinding(null);
+      let entry = resuming(HOST_ID);
+      binding.directory.findById.mockImplementation(() => entry);
+      hostRows();
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      queryClient.setQueryData(listKey(binding, null), {
+        sandboxes: [row("sbx_1", HOST_ID, "failed")],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
+    it("waits on past a failure that the host list showed before this wake", async () => {
+      const binding = answeringBinding(null);
+      let entry = directoryEntry(HOST_ID, "failed", null);
+      binding.directory.findById.mockImplementation(() => entry);
+      const rowsChanged = hostRows();
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([true]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
     it("answers false for a host that did not wake", async () => {
       const binding = answeringBinding(null);
       binding.auth.runSandboxVerb.mockResolvedValue(

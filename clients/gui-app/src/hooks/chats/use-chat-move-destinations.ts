@@ -15,7 +15,6 @@ import {
   readsHostBindingsFromPool,
   useHostEnvironmentBindings,
 } from "@/hooks/environment/use-host-environment-bindings-query";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 
@@ -53,9 +52,10 @@ export interface ChatMoveDestinations {
  * limit, so a computer that is only off stays in it.
  */
 export function useHostGone(hostId: string): boolean {
-  const listed = useHostDirectoryList().data !== undefined;
-  const entry = useHostDirectoryEntry(hostId);
-  return listed && entry === null;
+  const listed = useHostDirectoryList().data;
+  return (
+    listed !== undefined && !listed.some((entry) => entry.hostId === hostId)
+  );
 }
 
 /** Whether a request can go to `host` now, without waking it first. */

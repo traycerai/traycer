@@ -73,10 +73,6 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
     refetch: () => undefined,
   }),
 }));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string) =>
-    harness.directory?.find((entry) => entry.hostId === hostId) ?? null,
-}));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({
     data: { hosts: [] },
