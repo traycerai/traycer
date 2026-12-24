@@ -1667,16 +1667,16 @@ export function sandboxPeriodDraft(minutes: number | null): SandboxPeriodDraft {
 }
 
 /**
- * The draft in minutes: `null` for never, `NaN` for a number that is empty or
- * not whole and positive (refused before save, never clamped).
+ * The draft in minutes: `null` for never, `NaN` for a number that is empty,
+ * not whole and positive, or too large to be exact (refused before save, never
+ * clamped).
  */
 export function sandboxPeriodMinutes(draft: SandboxPeriodDraft): number | null {
   if (draft.unit === "never") return null;
   const text = draft.value.trim();
   if (!/^\d+$/.test(text)) return Number.NaN;
-  const value = Number(text);
-  if (value <= 0) return Number.NaN;
-  return value * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
+  const minutes = Number(text) * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
+  return minutes > 0 && Number.isSafeInteger(minutes) ? minutes : Number.NaN;
 }
 
 /** Why a draft is refused, or `null` when it may be saved. */

@@ -375,6 +375,21 @@ describe("sandboxSessionsLine and sandboxPeriodRefusal", () => {
       "Enter a whole number.",
     );
   });
+
+  it("refuses a number too large to save", () => {
+    expect(
+      sandboxPeriodRefusal("resting", {
+        value: "9".repeat(309),
+        unit: "days",
+      }),
+    ).toBe("Enter a whole number.");
+    expect(
+      sandboxPeriodRefusal("resting", {
+        value: String(Number.MAX_SAFE_INTEGER),
+        unit: "days",
+      }),
+    ).toBe("Enter a whole number.");
+  });
 });
 
 describe("sandboxClockLine", () => {
