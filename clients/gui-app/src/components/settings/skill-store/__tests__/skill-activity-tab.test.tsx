@@ -1,7 +1,17 @@
 import "../../../../../__tests__/test-browser-apis";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
 import {
   RELEASE_BOT,
   TEAM_OWNER,
@@ -11,6 +21,7 @@ import {
 } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
+  SIGNED_IN_USER,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   activityChange,
@@ -24,6 +35,7 @@ import {
   pullRequestEvent,
   said,
   unmountSkillsPage,
+  whenQueryState,
   type ShellCall,
 } from "./skill-store-test-support";
 
@@ -224,6 +236,82 @@ describe("the Activity tab", () => {
     ).toBeTruthy();
   });
 
+  it("draws no dot for a pull request the person raised by hand, on its row or the label, and both for its merge", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const proposed = {
+      skillId: null,
+      name: "deploy-notes",
+      number: 7,
+      by: byBot("Scribe"),
+    };
+    const raised = pullRequestEvent({
+      ...proposed,
+      at: at(10),
+      kind: "raised",
+      mine: true,
+    });
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [],
+      pullRequests: [raised],
+    });
+    const release = shell.hold("activity");
+    const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const labelRead = skillStoreQueryKeys.activity(
+      SIGNED_IN_USER,
+      ENVIRONMENT_ID,
+      SINCE_SEEN,
+    );
+    await screen.findByRole("tab", { name: /^Activity/ });
+    // The label's dot comes of this read, so wait until it has been drawn from.
+    await act(async () => {
+      release();
+      await whenQueryState(harness, labelRead, () => {
+        const state = harness.queryClient.getQueryState(labelRead);
+        return state?.status === "success" && state.fetchStatus === "idle";
+      });
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+    expect(screen.queryByText("New changes since you last looked")).toBeNull();
+
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(15),
+      skills: [],
+      pullRequests: [
+        pullRequestEvent({ ...proposed, at: at(2), kind: "merged" }),
+        raised,
+      ],
+    });
+    fireEvent.focus(window);
+    expect(
+      await screen.findByText("New changes since you last looked"),
+    ).toBeTruthy();
+
+    const table = await openActivity(userEvent.setup());
+
+    expect(rowsOf(table).map(readRow)).toEqual(
+      rowsSaying([
+        [
+          "deploy-notes",
+          "Pull request #7 merged",
+          "Proposed by Scribe",
+          "2m",
+          true,
+        ],
+        [
+          "deploy-notes",
+          "Pull request #7 raised",
+          "Proposed by Scribe",
+          "10m",
+          false,
+        ],
+      ]),
+    );
+  });
+
   it("is a table with a row for each thing that happened, newest first by time, each saying what that change did and dotted when new", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
@@ -300,6 +388,11 @@ describe("the Activity tab", () => {
         ["triage", "Removed", "Dana", "40m", false],
       ]),
     );
+    // Said, because a long table does not hold every row: the heads are the first.
+    expect(table.getAttribute("aria-rowcount")).toBe("7");
+    expect(
+      rowsOf(table).map((each) => each.getAttribute("aria-rowindex")),
+    ).toEqual(["2", "3", "4", "5", "6", "7"]);
   });
 
   it("draws who changed a skill beside their name: a person, a bot, a repository", async () => {
@@ -380,6 +473,10 @@ describe("the Activity tab", () => {
       within(table).queryByRole("button", { name: "gone-from-list" }),
     ).toBeNull();
     expect(within(table).getByText("gone-from-list")).toBeTruthy();
+    // A long name is cut on its row, so each says itself whole on hover.
+    for (const name of ["checks", "gone-from-list"]) {
+      expect(tooltipTextNear(within(table).getByText(name))).toBe(name);
+    }
     await user.click(within(table).getByRole("button", { name: "checks" }));
     expect(await screen.findByRole("dialog", { name: "checks" })).toBeTruthy();
   });
@@ -898,6 +995,45 @@ describe("the Activity tab", () => {
     expect(
       await screen.findByText("No changes in the last hour."),
     ).toBeTruthy();
+  });
+
+  it("keeps the rows when a refresh fails and says so above them, until Retry reads them", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: at(5) })],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const user = userEvent.setup();
+    const table = await openActivity(user);
+
+    shell.failing.set("activity", { kind: "no_response" });
+    fireEvent.focus(window);
+    const failure = await screen.findByText(
+      "Couldn't read traycerai's skills.",
+    );
+
+    expect(table.isConnected).toBe(true);
+    expect(rowsOf(table).map((each) => readRow(each).name)).toEqual(["notes"]);
+    expect(
+      failure.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
+    shell.failing.delete("activity");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Couldn't read traycerai's skills."),
+      ).toBeNull();
+    });
   });
 
   it("leaves out a change that is still waiting", async () => {

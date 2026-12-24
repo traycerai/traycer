@@ -409,7 +409,9 @@ export function pullRequestEvent(fields: {
   readonly skillId: string | null;
   readonly name: string;
   readonly by: Author;
+  readonly mine?: boolean;
 }): {
+  readonly mine?: boolean;
   readonly at: number;
   readonly kind: "raised" | "merged" | "closed";
   readonly number: number;
