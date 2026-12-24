@@ -202,7 +202,7 @@ export function HistoryRowLabel(props: {
         tabIndex={-1}
         className={cn(
           className,
-          "pointer-events-auto min-h-6 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "pointer-events-auto min-h-7 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
         )}
         aria-label={`Labels: ${(data?.labels ?? []).map((label) => label.name).join(", ")}`}
         onClick={() => {

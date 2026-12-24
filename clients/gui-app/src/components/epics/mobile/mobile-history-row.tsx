@@ -393,7 +393,8 @@ function RowTitleInput(props: {
       type="text"
       aria-label={`Rename ${props.displayTitle}`}
       data-testid="epics-list-row-title-input"
-      className="min-h-[44px] w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
+      // Scrolled into view, it clears the heading above and the edge below.
+      className="min-h-[44px] w-full min-w-0 flex-1 scroll-mt-12 scroll-mb-2 rounded border border-input bg-background/90 px-1.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
     />
   );
 }

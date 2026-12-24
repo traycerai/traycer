@@ -57,6 +57,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -285,6 +286,21 @@ useAuthStore.getState().setSignedIn(
   { userId: USER_ID, username: "sample.person" },
   [],
 );
+declare global {
+  interface Window {
+    /** Raises the installed iPhone app's keyboard, as its bridge reports it. */
+    __raiseKeyboard: (heightPx: number) => void;
+  }
+}
+
+document.documentElement.classList.add("traycer-native-keyboard");
+window.__raiseKeyboard = (heightPx) => {
+  document.documentElement.style.setProperty(
+    "--keyboard-inset",
+    `${String(heightPx)}px`,
+  );
+  setNativeKeyboardSnapshot({ open: true, transitioning: false }, heightPx);
+};
 document.documentElement.style.setProperty(
   "--safe-area-inset-bottom",
   `${params.get("inset") ?? "0"}px`,
@@ -594,7 +610,7 @@ function Header(): ReactNode {
 export function Page(): ReactNode {
   return (
     // The padding is the phone's status bar, which the app keeps clear.
-    <div className="flex h-dvh w-full flex-col bg-canvas pt-6 text-foreground [--history-surface:var(--canvas)]">
+    <div className="flex h-safe-dvh w-full flex-col bg-canvas pt-6 text-foreground [--history-surface:var(--canvas)]">
       <Header />
       <EpicsListPanel
         variant="page"

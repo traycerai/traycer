@@ -44,9 +44,14 @@ async function settled(page: Page): Promise<void> {
   await nextFrames(page, 2);
 }
 
-/** Swipes the task's row left, as far as it takes to leave its tray open. */
-async function swipeOpen(page: Page): Promise<void> {
-  const row = page.getByTestId("epics-list-row").filter({ hasText: TITLE });
+/** Opens the task's tray. */
+function swipeOpen(page: Page): Promise<void> {
+  return swipeRowOpen(page, TITLE);
+}
+
+/** Swipes a row left, as far as it takes to leave its tray open. */
+async function swipeRowOpen(page: Page, title: string): Promise<void> {
+  const row = page.getByTestId("epics-list-row").filter({ hasText: title });
   await row.scrollIntoViewIfNeeded();
   const box = await boxOf(row);
   const touch = await page.context().newCDPSession(page);
@@ -253,6 +258,18 @@ interface Surface {
 const SURFACES: ReadonlyArray<Surface> = [
   { name: "the list", query: "filters=on", show: settled },
   { name: "the list with every mark", query: "marks=on", show: settled },
+  {
+    name: "a search",
+    query: "filters=on",
+    show: async (page) => {
+      await page.getByRole("searchbox").fill("soc");
+      await expect(
+        page.getByRole("button", { name: "Clear search" }),
+      ).toBeVisible();
+      await expect(page.getByText("matches in messages")).toBeVisible();
+      await settled(page);
+    },
+  },
   { name: "an open tray", query: "filters=on", show: swipeOpen },
   { name: "a row's menu", query: "filters=on", show: openMore },
   { name: "the menu's Move to…", query: "filters=on", show: openMoveTo },
@@ -415,6 +432,80 @@ for (const viewport of [
   });
 }
 
+// The iPhone's keyboard lies over the page, and comes up after its field has
+// focus. Only the app's own height, less the keyboard, makes room for it.
+test.describe("over the iPhone app's keyboard", () => {
+  const KEYBOARD_PX = 336;
+  const viewport = { width: 390, height: 844 };
+  const keyboardTop = viewport.height - KEYBOARD_PX;
+  test.use({ viewport });
+
+  async function raiseKeyboard(page: Page): Promise<void> {
+    await page.evaluate(`window.__raiseKeyboard(${String(KEYBOARD_PX)})`);
+    await settled(page);
+  }
+
+  test("the list ends above it and scrolls to its last task", async ({
+    page,
+  }) => {
+    await openHistory(page, "");
+    await page.getByRole("searchbox").focus();
+    await raiseKeyboard(page);
+
+    const scroller = await boxOf(page.getByTestId("mobile-history-scroller"));
+    expect(scroller.y + scroller.height).toBeLessThanOrEqual(keyboardTop);
+    const last = page.getByTestId("epics-list-row").last();
+    await last.scrollIntoViewIfNeeded();
+    const box = await boxOf(last);
+    expect(box.y).toBeGreaterThanOrEqual(scroller.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(keyboardTop);
+  });
+
+  test("Browse all stands on it, down to its last computer", async ({
+    page,
+  }) => {
+    await openHistory(page, "");
+    await openAllComputers(page);
+    const sheet = page.getByRole("dialog", { name: "Filters" });
+    await sheet.getByPlaceholder("Search computers").focus();
+    await raiseKeyboard(page);
+
+    const box = await boxOf(sheet);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(keyboardTop);
+    const last = sheet.getByRole("option").last();
+    await last.scrollIntoViewIfNeeded();
+    const lastBox = await boxOf(last);
+    expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(keyboardTop);
+  });
+
+  for (const { place, title } of [
+    { place: "in the middle of the list", title: LONG_TITLE },
+    { place: "at its end", title: "Older task 8" },
+  ]) {
+    test(`the title being renamed ${place} stays above it`, async ({
+      page,
+    }) => {
+      await openHistory(page, "");
+      await swipeRowOpen(page, title);
+      await page
+        .getByRole("button", { name: `More actions for ${title}` })
+        .tap();
+      await page.getByRole("menuitem", { name: "Rename" }).tap();
+      const field = page.getByRole("textbox", { name: `Rename ${title}` });
+      await expect(field).toBeFocused();
+      const before = await boxOf(field);
+      expect(before.y).toBeGreaterThan(keyboardTop);
+      await raiseKeyboard(page);
+
+      const scroller = await boxOf(page.getByTestId("mobile-history-scroller"));
+      const box = await boxOf(field);
+      expect(box.y).toBeGreaterThanOrEqual(scroller.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(keyboardTop);
+    });
+  }
+});
+
 test.describe("a heading", () => {
   test.use({ viewport: { width: 390, height: 640 } });
 
@@ -438,6 +529,12 @@ test.describe("a heading", () => {
     );
     expect(drawn).toBe("Pinned");
     expect((await boxOf(heading)).y).toBeGreaterThanOrEqual(top.y);
+  });
+
+  test("is not text a finger can select", async ({ page }) => {
+    await openHistory(page, "");
+    await page.getByRole("heading", { name: "Pinned" }).dblclick();
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
   });
 });
 

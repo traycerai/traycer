@@ -5,6 +5,7 @@ import {
   DrawerDescription,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { cn } from "@/lib/utils";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /** A sheet that rises from the bottom of the phone's History. */
@@ -40,7 +41,13 @@ export function MobileHistorySheet(props: {
       <DrawerContent
         role={props.role}
         data-mobile-shell-touch-scope=""
-        className={props.fixedHeight ? "h-[85dvh]" : "max-h-[85dvh]"}
+        className={cn(
+          // A search inside raises the keyboard: the sheet stands on it.
+          "data-[vaul-drawer-direction=bottom]:bottom-(--keyboard-inset)",
+          props.fixedHeight
+            ? "h-[min(85dvh,calc(var(--spacing-safe-dvh)-1.75rem))]"
+            : "max-h-[85dvh]",
+        )}
         aria-describedby={description === null ? undefined : descriptionId}
         onOpenAutoFocus={(event) => {
           // The sheet itself: a phone would raise its keyboard for a field.

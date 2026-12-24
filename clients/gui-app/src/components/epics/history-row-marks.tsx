@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Users } from "lucide-react";
+import { Share2 } from "lucide-react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { HistoryRowStatusIcon } from "@/components/epics/epics-list-shared";
 import {
@@ -14,7 +14,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOrganization } from "@/hooks/organization/organization-context";
 import { collaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
-import { isEditableRole } from "@/lib/epic-permissions";
+import { cn } from "@/lib/utils";
 
 /** What is true of the task, after its title and always in this order. */
 export function HistoryRowMarks(props: {
@@ -50,7 +50,10 @@ export function HistoryRowMarks(props: {
         // A finger has no hover to read the mark's tooltip with.
         <span
           data-testid={`epics-list-row-coarse-provenance-label-${provenance}`}
-          className="hidden pointer-coarse:inline"
+          className={cn(
+            "hidden pointer-coarse:inline",
+            provenance === "preserved-orphan" && "text-destructive",
+          )}
         >
           {historyRowProvenanceLabel(provenance)}
         </span>
@@ -68,7 +71,6 @@ export function HistoryRowMarks(props: {
       {item.ownership === "shared" && teamId === null ? (
         <HistoryRowShared item={item} reached={props.reached} />
       ) : null}
-      {isEditableRole(item.permissionRole) ? null : <span>View only</span>}
     </span>
   );
 }
@@ -101,7 +103,7 @@ function HistoryRowShared(props: {
         align={undefined}
       >
         <span className="inline-flex items-center gap-1">
-          <Users className="size-3 shrink-0" aria-hidden />
+          <Share2 className="size-3 shrink-0" aria-hidden />
           Shared
           {name === null ? null : <span className="sr-only"> by {name}</span>}
         </span>

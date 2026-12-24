@@ -1,5 +1,12 @@
 import { historyCoverageIsReduced } from "@/lib/history-composition/compose-history-page";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ArrowDown, RefreshCwIcon } from "lucide-react";
 import {
   type HistoryItem,
@@ -128,6 +135,7 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
   } = props;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  useFocusedFieldInView(scrollRef);
   const [openTrayEpicId, setOpenTrayEpicId] = useState<string | null>(null);
 
   const handleTrayOpenChange = useCallback((epicId: string, open: boolean) => {
@@ -222,6 +230,27 @@ export function MobileHistoryList(props: MobileHistoryListProps): ReactNode {
       </div>
     </div>
   );
+}
+
+/**
+ * Scrolls the title being renamed back into view as the list loses height to
+ * the keyboard, which comes up only after the field has focus.
+ */
+function useFocusedFieldInView(
+  scrollRef: RefObject<HTMLDivElement | null>,
+): void {
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && scroller.contains(field)) {
+        field.scrollIntoView({ block: "nearest" });
+      }
+    });
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [scrollRef]);
 }
 
 /**
@@ -340,7 +369,9 @@ function MobileHistoryListBody(props: MobileHistoryListBodyProps): ReactNode {
   return (
     <>
       {historyCoverageIsReduced(props.completeness) ? (
-        <EpicsListReducedCoverage />
+        <div className="px-2">
+          <EpicsListReducedCoverage />
+        </div>
       ) : null}
       <MobileHistoryGroups {...props} />
       <EpicsListShowMore
@@ -411,7 +442,7 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
     <>
       {preserved.length === 0 ? null : (
         <section data-testid="epics-list-preserved-section">
-          <h2 className="px-2 py-2 text-ui-xs font-medium text-destructive">
+          <h2 className="px-2 py-2 text-ui-xs font-medium text-destructive pointer-coarse:touch-chrome">
             Deleted &mdash; unsynced edits kept
           </h2>
           <ul>{preserved.map(row)}</ul>
@@ -435,7 +466,7 @@ function MobileHistoryGroups(props: MobileHistoryListBodyProps): ReactNode {
             <li
               key={`group:${group.key}`}
               className={cn(
-                "sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--history-surface,var(--canvas))] px-2",
+                "sticky top-0 z-10 flex items-center justify-between gap-2 bg-[var(--history-surface,var(--canvas))] px-2 pointer-coarse:touch-chrome",
                 folds ? "min-h-[44px]" : "min-h-9",
               )}
             >

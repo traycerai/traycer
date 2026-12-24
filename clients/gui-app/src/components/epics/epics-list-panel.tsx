@@ -72,11 +72,11 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
-import { useHistorySelection } from "@/components/epics/use-history-selection";
 import {
   EpicsListBody,
   type EpicsListBodyProps,
 } from "@/components/epics/history-list-body";
+import { useHistorySelection } from "@/components/epics/use-history-selection";
 
 const EMPTY_REPOS: ReadonlyArray<string> = [];
 const EMPTY_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
