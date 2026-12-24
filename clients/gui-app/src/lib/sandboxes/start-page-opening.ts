@@ -72,14 +72,6 @@ export function deliverStartPageOpening(
   dropStartPageOpening(draftId);
 }
 
-/** The person's Stop put the sandbox out, noted before its stage goes. */
-export function noteStartPageStopped(
-  draftId: string | null,
-  name: string,
-): void {
-  if (draftId !== null) changeStartPageOpening(draftId, { stopped: name });
-}
-
 /**
  * The draft is about to be copied, to a new window or under a new id, asked
  * before its first flush: a start still running here would send the message
@@ -190,11 +182,10 @@ function answerOwed(draftId: string, { userId }: StartPageTask): boolean {
 
 /** The message is the draft's again, with what was typed below it. */
 function endStartPageOpening(draftId: string, line: string | null): void {
-  const ending = readStartPageOpening(draftId)?.phase;
   // The box goes with it: a word being composed there is let finish.
   afterChatTileComposing(draftId, () => {
     const opening = readStartPageOpening(draftId);
-    if (opening === null || opening.phase !== ending) return;
+    if (opening === null) return;
     // The composer takes its place, and the caret with it.
     handOverComposerFocus(draftId, draftId);
     if (

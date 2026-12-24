@@ -68,7 +68,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
-import { noteStartPageStopped } from "@/lib/sandboxes/start-page-opening";
+import { noteStartPageStopped } from "@/stores/sandboxes/opening-send-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,

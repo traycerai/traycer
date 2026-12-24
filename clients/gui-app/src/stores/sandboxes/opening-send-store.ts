@@ -335,6 +335,14 @@ export function changeStartPageOpening(
   );
 }
 
+/** The person's Stop put the sandbox out, noted before its stage goes. */
+export function noteStartPageStopped(
+  draftId: string | null,
+  name: string,
+): void {
+  if (draftId !== null) changeStartPageOpening(draftId, { stopped: name });
+}
+
 export function dropStartPageOpening(draftId: string): void {
   useOpeningSendStore.setState((state) => {
     if (!Object.hasOwn(state.byDraftId, draftId)) return state;
