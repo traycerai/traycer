@@ -294,6 +294,8 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     const ui = get().uiByTileInstanceId[tileInstanceId];
     if (ui?.isOpen !== true) return;
     get().close(tileInstanceId);
+    // The words are the content's now: the bar must not hand them over again.
+    get().setQuery(tileInstanceId, "");
     open(ui.query);
   },
 
