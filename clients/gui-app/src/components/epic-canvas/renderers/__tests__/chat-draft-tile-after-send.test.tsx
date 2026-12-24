@@ -22,13 +22,20 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { untilClockless } from "@/__tests__/until-clockless";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { forgetSentText } from "@/lib/bots-in-tasks/sent-draft-box";
+import {
+  forgetSentText,
+  sentBoxText,
+} from "@/lib/bots-in-tasks/sent-draft-box";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setHostAgentActivityHealthForTests,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -267,6 +274,59 @@ function reloadPage(rig: MountedTileRig): void {
     closeSentDraft(rig.draft.id);
   });
   rig.reload();
+}
+
+/** Saves an edit that this window's store and box never hear of. */
+async function editInAnotherWindow(
+  draftId: string,
+  content: JsonContent,
+): Promise<void> {
+  const seen = useChatDrafts.getState();
+  const row = seen.get(draftId);
+  if (row === undefined) throw new Error("expected the draft");
+  await act(async () => {
+    await editChatDraft(row, { content });
+    useChatDrafts.setState(seen, true);
+  });
+}
+
+function signInAnotherAccount(): void {
+  useAuthStore.setState({
+    profile: {
+      userId: "another-account",
+      userName: "Other",
+      email: "other@test.dev",
+    },
+  });
+}
+
+/** Runs `then` as the next `method` request of a draft transaction is made. */
+function atNextRequest(method: "get" | "delete", then: () => void) {
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, method)
+    .mockImplementationOnce(function (this: IDBObjectStore, key) {
+      spy.mockRestore();
+      then();
+      return this[method](key);
+    });
+  return spy;
+}
+
+/** A sent message the create refused, then edited in another window. */
+async function refusedThenEditedElsewhere() {
+  const rig = await sendWords();
+  await answerRefused(rig.creates.answers[0], rig.draft.chatId);
+  await editInAnotherWindow(
+    rig.draft.id,
+    blocks("sent words", "from elsewhere"),
+  );
+  expect(boxes()).toEqual([JSON.stringify(doc("sent words"))]);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await untilClockless(() => rig.creates.requests.length === 2);
+  expect(rig.creates.requests[1].initialMessage).toEqual(
+    rig.creates.requests[0].initialMessage,
+  );
+  return rig;
 }
 
 beforeEach(() => {
@@ -855,5 +915,108 @@ describe("ChatDraftTile after Send", () => {
     expect(sent()?.status).toBe("sending");
     reportTurns([]);
     expect(sent()).toBeUndefined();
+  });
+
+  it("keeps another window's edit of a refused message when Retry sends the original", async () => {
+    const { draft, creates } = await refusedThenEditedElsewhere();
+
+    chatArrives(draft.chatId);
+    await answerCreated(creates.answers[1], draft.chatId);
+    await draftRemoved(draft.id);
+
+    expect(composerContent(draft.chatId)).toEqual(doc("from elsewhere"));
+  });
+
+  it("keeps another window's edit below the message, once, when Retry is refused too", async () => {
+    const { draft, creates } = await refusedThenEditedElsewhere();
+
+    await answerRefused(creates.answers[1], draft.chatId);
+
+    const restored = blocks("sent words", "from elsewhere");
+    expect(boxes()).toEqual([JSON.stringify(restored)]);
+    expect((await readChatDraft(USER, draft.id))?.content).toEqual(restored);
+  });
+
+  it("saves another window's edit above the later text the chat's box cannot take, without the sent message", async () => {
+    const { draft, creates } = await sendWords();
+    type(doc("typed after"));
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        { epicId: EPIC, chatId: draft.chatId },
+        doc("in the box"),
+        null,
+      );
+    await answerCreated(creates.answers[0], draft.chatId);
+    await editInAnotherWindow(draft.id, blocks("sent words", "from elsewhere"));
+
+    chatArrives(draft.chatId);
+    await act(async () => {
+      await untilClockless(
+        () => useChatDrafts.getState().get(draft.id)?.later === null,
+      );
+    });
+
+    expect((await readChatDraft(USER, draft.id))?.content).toEqual(
+      blocks("from elsewhere", "typed after"),
+    );
+    expect(composerContent(draft.chatId)).toEqual(doc("in the box"));
+  });
+
+  it("keeps the draft and its later text when another account signs in before the draft is removed", async () => {
+    const { draft, creates } = await sendWords();
+    await answerCreated(creates.answers[0], draft.chatId);
+
+    const removal = atNextRequest("get", () => {
+      bodySeam.latestProps?.onDocumentChange(doc("typed during removal"), {
+        from: 1,
+        to: 1,
+      });
+      signInAnotherAccount();
+    });
+    chatArrives(draft.chatId);
+    await act(async () => {
+      await untilClockless(
+        () => useAuthStore.getState().profile?.userId !== USER,
+      );
+    });
+    removal.mockRestore();
+    await saveDebounce();
+
+    expect(await readChatDraft(USER, draft.id)).toMatchObject({
+      destination: draft.chatId,
+      content: doc("sent words"),
+      later: doc("typed during removal"),
+    });
+    expect(
+      JSON.stringify(useComposerDraftStore.getState().drafts),
+    ).not.toContain("typed during removal");
+  });
+
+  it("leaves later text out of the chat's box when another account signs in while the draft is being removed", async () => {
+    const { draft, creates } = await sendWords();
+    await answerCreated(creates.answers[0], draft.chatId);
+
+    const removal = atNextRequest("delete", () => {
+      bodySeam.latestProps?.onDocumentChange(doc("typed during removal"), {
+        from: 1,
+        to: 1,
+      });
+      signInAnotherAccount();
+    });
+    chatArrives(draft.chatId);
+    await act(async () => {
+      await untilClockless(
+        () =>
+          useAuthStore.getState().profile?.userId !== USER &&
+          sentBoxText(draft.id) === null,
+      );
+    });
+    removal.mockRestore();
+
+    expect(await readChatDraft(USER, draft.id)).toBeUndefined();
+    expect(
+      JSON.stringify(useComposerDraftStore.getState().drafts),
+    ).not.toContain("typed during removal");
   });
 });

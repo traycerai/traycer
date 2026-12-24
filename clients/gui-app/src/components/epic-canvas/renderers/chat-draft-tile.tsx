@@ -122,11 +122,14 @@ import {
   handedOverText,
   laterEdit,
   laterText,
+  laterTextReader,
+  noteSavedText,
   openedText,
   restoredText,
   restoreSentText,
   sentBoxText,
   takeSentText,
+  withUnsentLaterText,
   writeLaterText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
@@ -627,13 +630,11 @@ async function passOnLaterText(
 ): Promise<boolean> {
   const later = textToHandOver(draft);
   if (later === null || handOverLaterText(draft, chatId, later)) return true;
-  await editChatDraft(draft, {
-    content: later,
+  await editChatDraft(draft, (current) => ({
+    ...withUnsentLaterText(draft, current, laterText(draft.id) ?? later),
     later: null,
     selection: null,
-    browserAnnotations: [],
-    crops: [],
-  });
+  }));
   forgetSentText(draft.id);
   closeSentDraft(draft.id);
   return false;
@@ -651,7 +652,11 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
   if (!(await passOnLaterText(draft, chatId))) return;
+  const signedIn = () =>
+    useAuthStore.getState().profile?.userId === draft.userId;
+  // Signed out of since, the draft keeps its text for when its account is back.
   const remaining = await changeChatDraft(draft, (current) =>
+    signedIn() &&
     current.destination === chatId &&
     current.issue === null &&
     current.revision === draft.revision
@@ -659,6 +664,10 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       : current,
   );
   if (remaining !== undefined) return;
+  if (!signedIn()) {
+    forgetSentText(draft.id);
+    return;
+  }
   // Typed while the draft's removal was being saved.
   const latest = sentBoxText(draft.id);
   const handedOver = handedOverText(draft.id);
@@ -2256,6 +2265,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         started === null
           ? await readChatDraft(userId, draft.id)
           : await setChatDraftChatId(draft, started.chatId);
+      noteSavedText(current);
       if (
         !current ||
         writePressEnded(press) ||
@@ -2321,7 +2331,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         flushLocalDraft: local.flush,
         readPendingEdit: (latest, destination) =>
           laterEdit(current, latest, destination),
-        readLaterText: () => laterText(current.id),
+        readLaterText: laterTextReader(current.id),
         onFlushError: saveFailed,
         dispatch: async (request, files) => {
           const targetHostId = request.hostId;

@@ -7,6 +7,7 @@ import {
   sentBoxText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { retainUnsentOpening } from "@/stores/composer/composer-draft-store";
 import { closeSentDraft } from "@/stores/epics/initial-chat-handoff-store";
@@ -61,9 +62,13 @@ export async function finishClosedDraft(draft: ChatDraft): Promise<void> {
   if (draft.fork !== null) closeSentDraft(draft.id);
   const later = textToHandOver(draft);
   if (later !== null && !handOverLaterText(draft, draft.chatId, later)) return;
+  const settled = [draft.later ?? null, handedOverText(draft.id)];
   forgetSentText(draft.id);
+  // Text another window has saved since is still owed to the chat.
   await changeChatDraft(draft, (current) =>
-    awaitsHandOver(current) && (current.later ?? null) !== null
+    awaitsHandOver(current) &&
+    (current.later ?? null) !== null &&
+    settled.some((text) => jsonValuesEqual(text, current.later))
       ? { ...current, later: null }
       : current,
   );

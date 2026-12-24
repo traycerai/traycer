@@ -154,4 +154,19 @@ describe("a closed draft whose chat is owed the later text", () => {
       paragraph("typed after"),
     );
   });
+
+  it("keeps later text another window saved after the draft was read", async () => {
+    const draft = await owedDraft(paragraph("typed after"));
+    await changeChatDraft(draft, (current) => ({
+      ...current,
+      later: paragraph("from elsewhere"),
+    }));
+
+    await finishClosedDraft(draft);
+
+    expect(chatBox(draft)).toEqual(paragraph("typed after"));
+    expect((await readChatDraft(USER, draft.id))?.later).toEqual(
+      paragraph("from elsewhere"),
+    );
+  });
 });

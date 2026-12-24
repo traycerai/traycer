@@ -198,11 +198,11 @@ export async function changeChatDraft(
 
 export async function editChatDraft(
   draft: ChatDraft,
-  patch: Partial<DraftBody>,
+  patch: Partial<DraftBody> | ((current: ChatDraft) => Partial<DraftBody>),
 ): Promise<void> {
   await changeChatDraft(draft, (current) => ({
     ...current,
-    ...patch,
+    ...(typeof patch === "function" ? patch(current) : patch),
     issue:
       current.destination !== null && current.issue === null
         ? {
