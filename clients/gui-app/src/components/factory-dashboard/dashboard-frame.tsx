@@ -25,6 +25,7 @@ import {
   type DashboardTabNaming,
 } from "@/components/factory-dashboard/dashboard-tab-row";
 import type { DashboardSelection } from "@/components/factory-dashboard/dashboard-selection";
+import { useDashboardWorkList } from "@/components/factory-dashboard/use-dashboard-work-list";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -157,6 +158,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   }, [linkedTo, tab.tabId]);
   const leaveSandbox = useSandboxReturn(panel, sandboxId);
   const openFromRow = (tabId: string): void => {
+    workList.drop();
     setLinkedTo(null);
     onTabChange(tabId);
   };
@@ -170,12 +172,20 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
         : null,
     [onTabChange, tabs],
   );
-  const openWork = openerFor("work");
-  // Every way in to a list of work: a count, a "Show all", a defect.
-  const openWorkList = useMemo(
-    () => (openWork === null ? null : () => openWork()),
-    [openWork],
+  const openWork = useMemo(() => openerFor("work"), [openerFor]);
+  const setWorkLabels = useCallback(
+    (labels: readonly FactoryWorkLabel[] | null) =>
+      setFilters((current) => ({ ...current, work: labels })),
+    [],
   );
+  // Every way in to a list of work: a count, a "Show all", a defect.
+  const workList = useDashboardWorkList({
+    tabId: tab.tabId,
+    scroller: panel,
+    openWork,
+    labels: filters[tab.tabId] ?? null,
+    onWorkLabels: setWorkLabels,
+  });
   const request = useMemo(
     () => ({
       epicId,
@@ -192,6 +202,17 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
     [epicId, note, props.onLeave, props.viewTabId, range.windowDays, selection],
   );
   const ask = canAsk ? () => selection.begin(true) : null;
+  const { begin } = selection;
+  const askFor = useMemo(
+    () =>
+      canAsk
+        ? (words: string) => {
+            setNote(words);
+            begin(true);
+          }
+        : null,
+    [begin, canAsk],
+  );
   const canAdd =
     props.edits !== null && tabs.length < FACTORY_DASHBOARD_TABS_MAX;
   return (
@@ -278,9 +299,11 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
                 onLabelFilterChange={setFilter}
                 onLabelFilterClose={() => setFilter(null)}
                 openerFor={openerFor}
-                openWorkList={openWorkList}
+                workList={workList}
+                scroller={panel}
                 onLeave={props.onLeave}
                 onAskForCharts={ask}
+                onAskAgent={askFor}
               />
             </div>
           </div>

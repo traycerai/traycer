@@ -1,5 +1,7 @@
 import type {
   FactoryWorkItemKind,
+  FactoryWorkItemState,
+  HostWorkItemsListResponseV20,
   WorkItemStatus,
   WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
@@ -53,4 +55,38 @@ const DELIVERED_DAY_FORMAT = new Intl.DateTimeFormat("en-US", {
 /** The day an item was first delivered, as its reader's calendar has it. */
 export function formatDeliveredDay(at: number): string {
   return DELIVERED_DAY_FORMAT.format(at);
+}
+
+export const NONE_EXPANDED: ReadonlySet<string> = new Set();
+
+/** The items whose history is open, with one opened or closed. */
+export function withExpanded(
+  expanded: ReadonlySet<string>,
+  itemId: string,
+  open: boolean,
+): ReadonlySet<string> {
+  const next = new Set(expanded);
+  if (open) next.add(itemId);
+  else next.delete(itemId);
+  return next;
+}
+
+type WorkCounts = NonNullable<HostWorkItemsListResponseV20["counts"]>;
+
+/** How many items a state has; `null` where the computer did not count. */
+export function workStateCount(
+  counts: WorkCounts | null,
+  state: FactoryWorkItemState | null,
+): number | null {
+  if (counts === null) return null;
+  switch (state) {
+    case null:
+      return counts.all;
+    case "revised":
+      return counts.revised;
+    case "open_defect":
+      return counts.openDefects;
+    case "fixed_defect":
+      return counts.fixedDefects;
+  }
 }

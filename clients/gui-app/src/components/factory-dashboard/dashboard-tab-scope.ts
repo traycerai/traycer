@@ -2,6 +2,7 @@ import { createContext, use } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   FactoryBuiltInTabId,
+  FactoryWorkItemKind,
   FactoryWorkItemState,
   FactoryWorkLabel,
 } from "@traycer/protocol/host/factory-dashboard";
@@ -14,8 +15,22 @@ export type DashboardWorkListOpener = (
   state: FactoryWorkItemState | null,
 ) => void;
 
+/** A widget's own share of the work, which its "Show all" keeps. */
+export interface DashboardWorkRequest {
+  /** What puts an item in the period: its first delivery, or any change. */
+  readonly basis: "delivered" | "updated";
+  readonly state: FactoryWorkItemState | null;
+  readonly kinds: readonly FactoryWorkItemKind[] | null;
+  readonly labels: readonly FactoryWorkLabel[] | null;
+}
+
+export type DashboardWorkRequestOpener = (
+  request: DashboardWorkRequest,
+) => void;
+
 /** What every widget of the open tab reads beside its own configuration. */
 export interface DashboardTabScope {
+  readonly tabId: string;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly hostId: string;
@@ -34,6 +49,10 @@ export interface DashboardTabScope {
   readonly openerFor: (tabId: FactoryBuiltInTabId) => (() => void) | null;
   /** Opens the task's work in one state; `null` while Work is removed. */
   readonly openWorkList: DashboardWorkListOpener | null;
+  /** {@link openWorkList} for a widget that shows a share of the work. */
+  readonly openWorkRequest: DashboardWorkRequestOpener | null;
+  /** Asks an agent for what `note` says; `null` for one who may not. */
+  readonly onAskAgent: ((note: string) => void) | null;
   /** Leaves the dashboard for a chat; `null` in a tile, which stays. */
   readonly onLeave: (() => void) | null;
 }

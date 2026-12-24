@@ -16,6 +16,7 @@ import {
   type FactoryWorkItemState,
   type FactoryWorkLabel,
   type HostFactoryMetricsResponse,
+  type WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import {
@@ -85,21 +86,22 @@ export function offersTrafficSwitch(widget: FactoryWorkWidget): boolean {
 }
 
 /**
- * What the person's label filter does to a widget. Only work carries labels.
- * A turn belongs to no work item, so a figure with a usage side has no
- * filtered answer and is not shown. Messages stay whole, and so does a pair
- * with a messages side: narrowing the work alone would divide two scopes.
+ * What the person's label filter does to a widget. Only work carries labels:
+ * a message or a turn belongs to no work item, and narrowing one side of a
+ * pair would divide two scopes. Such a figure has no answer under a filter.
  */
 export function labelFilterEffect(
   query: FactoryMetricPair,
-): "narrows" | "ignored" | "hides" {
-  const domains = factoryMetricSides(query).map(factoryMetricDomain);
-  if (domains.includes("usage")) return "hides";
-  return domains.includes("messages") ? "ignored" : "narrows";
+): "narrows" | "hides" {
+  return factoryMetricSides(query)
+    .map(factoryMetricDomain)
+    .every((domain) => domain === "work")
+    ? "narrows"
+    : "hides";
 }
 
 /** Labels compared the way the ledger's column does: case-insensitively. */
-function workLabelKey(label: FactoryWorkLabel): string {
+export function workLabelKey(label: FactoryWorkLabel): string {
   return `${label.key.toLowerCase()}\u0000${label.value.toLowerCase()}`;
 }
 
@@ -108,6 +110,30 @@ export function sameWorkLabel(
   b: FactoryWorkLabel,
 ): boolean {
   return workLabelKey(a) === workLabelKey(b);
+}
+
+/**
+ * The labels on `items` that are not filtered by yet and read like `draft`,
+ * commonest first.
+ */
+export function suggestedWorkLabels(
+  items: readonly Pick<WorkItemSummary, "labels">[],
+  filter: readonly FactoryWorkLabel[],
+  draft: string,
+): readonly FactoryWorkLabel[] {
+  const words = draft.trim().toLowerCase();
+  const chosen = new Set(filter.map(workLabelKey));
+  const seen = new Map<string, { label: FactoryWorkLabel; items: number }>();
+  for (const label of items.flatMap((item) => item.labels)) {
+    const key = workLabelKey(label);
+    if (chosen.has(key)) continue;
+    if (!workLabelDisplay(label).toLowerCase().includes(words)) continue;
+    const entry = seen.get(key);
+    seen.set(key, { label, items: (entry?.items ?? 0) + 1 });
+  }
+  return [...seen.values()]
+    .sort((a, b) => b.items - a.items)
+    .map((entry) => entry.label);
 }
 
 /** A widget's own labels with the person's filter, each once. */
@@ -126,9 +152,12 @@ export function mergeWorkLabels(
   return merged.length === 0 ? null : merged;
 }
 
-/** `key=value` typed into the filter field; `null` when either side is empty. */
+/**
+ * A label typed into the filter field, as it reads on a row (`area: web`) or
+ * as an agent writes it (`area=web`); `null` when either side is empty.
+ */
 export function parseWorkLabel(text: string): FactoryWorkLabel | null {
-  const at = text.indexOf("=");
+  const at = text.search(/[:=]/);
   if (at <= 0) return null;
   const key = text.slice(0, at).trim();
   const value = text.slice(at + 1).trim();
@@ -141,7 +170,7 @@ function referenceNumber(value: string): string {
   return hash === -1 ? value : value.slice(hash);
 }
 
-/** A short chip for a label; the full `key=value` goes in its title. */
+/** A label in the words every row and chip uses; see {@link workLabelTitle}. */
 export function workLabelDisplay(label: FactoryWorkLabel): string {
   switch (label.key) {
     case "github.pr":
@@ -159,13 +188,24 @@ export function workLabelDisplay(label: FactoryWorkLabel): string {
       return "Linked item";
     default: {
       const name = label.key.split("/").at(-1) ?? label.key;
-      return `${name}=${label.value}`;
+      return `${name}: ${label.value}`;
     }
   }
 }
 
+/** What {@link workLabelDisplay} shortens: which repository, which team. */
 export function workLabelTitle(label: FactoryWorkLabel): string {
-  return `${label.key}=${label.value}`;
+  switch (label.key) {
+    case "github.pr":
+    case "github.issue":
+    case "linear.issue":
+    case "sentry.issue":
+    case "sentry.event":
+    case "incident":
+      return label.value;
+    default:
+      return `${label.key}: ${label.value}`;
+  }
 }
 
 /**
@@ -187,12 +227,24 @@ export interface FactoryMetricsPlan {
   readonly hiddenByLabels: ReadonlySet<string>;
 }
 
-const COMPANION_METRIC: Readonly<
-  Partial<Record<FactoryMetric, FactoryMetric>>
-> = {
-  "work.iterations": "work.iteratedItems",
-  "work.defectRate": "work.openDefects",
-};
+type CompanionQuery = Pick<FactoryMetricQuery, "metric" | "groupBy">;
+
+/** What a stat asks besides its figure, for the line under it. */
+function companionOf(query: FactoryWorkWidget["query"]): CompanionQuery | null {
+  if (query.per !== null) return null;
+  switch (query.metric) {
+    case "work.iterations":
+      return { metric: "work.iteratedItems", groupBy: null };
+    case "work.defectRate":
+      return { metric: "work.openDefects", groupBy: null };
+    case "work.firstDeliveries":
+      return query.groupBy === null
+        ? { metric: "work.firstDeliveries", groupBy: "kind" }
+        : null;
+    default:
+      return null;
+  }
+}
 
 export function planFactoryMetrics(
   widgets: readonly FactoryWidgetV2[],
@@ -234,19 +286,15 @@ export function planFactoryMetrics(
     }
     const filters = { ...query.filters, labels };
     primaryQueryIds.set(widget.widgetId, add({ ...query, filters }));
-    const companion = ownValue(COMPANION_METRIC, query.metric);
-    if (
-      widget.visualization === "stat" &&
-      query.per === null &&
-      companion !== undefined
-    ) {
+    const companion =
+      widget.visualization === "stat" ? companionOf(query) : null;
+    if (companion !== null) {
       companionQueryIds.set(
         widget.widgetId,
         add({
-          metric: companion,
+          ...companion,
           per: null,
           bucket: "total",
-          groupBy: null,
           filters: { ...filters, traffic: "all" },
         }),
       );
@@ -354,16 +402,43 @@ export function totalInTraffic(
 
 export interface FactoryStatFigure {
   readonly value: string;
-  readonly detail: string | null;
+  /** What the figure covers, a line each. */
+  readonly details: readonly string[];
+}
+
+const WORK_KIND_NOUNS: Readonly<
+  Record<FactoryWorkItemKind, { readonly one: string; readonly many: string }>
+> = {
+  pull_request: { one: "pull request", many: "pull requests" },
+  review: { one: "review", many: "reviews" },
+  artifact: { one: "artifact", many: "artifacts" },
+  answer: { one: "answer", many: "answers" },
+  other: { one: "other", many: "other" },
+};
+
+/** `7 pull requests, 7 other`: the largest kind, and the rest together. */
+function kindsDetail(totals: readonly FactoryGroupTotal[]): string {
+  const [largest, ...rest] = totals;
+  const named = (total: FactoryGroupTotal): string => {
+    const nouns = ownValue(WORK_KIND_NOUNS, total.group);
+    if (nouns === undefined) return `${formatCount(total.count)} other`;
+    return `${formatCount(total.count)} ${total.count === 1 ? nouns.one : nouns.many}`;
+  };
+  if (rest.length === 0) return named(largest);
+  if (rest.length === 1) return `${named(largest)}, ${named(rest[0])}`;
+  const others = rest.reduce((sum, total) => sum + total.count, 0);
+  return `${named(largest)}, ${formatCount(others)} other`;
 }
 
 function breakdownDetail(
   totals: readonly FactoryGroupTotal[],
   groupBy: "origin" | "kind",
 ): string | null {
-  const shown = totals.filter((entry) => entry.count > 0).slice(0, 3);
-  if (shown.length === 0) return null;
-  return shown
+  const counted = totals.filter((entry) => entry.count > 0);
+  if (counted.length === 0) return null;
+  if (groupBy === "kind") return kindsDetail(counted);
+  return counted
+    .slice(0, 3)
     .map(
       (entry) =>
         `${formatCount(entry.count)} ${groupLabel(groupBy, entry.group)}`,
@@ -373,26 +448,37 @@ function breakdownDetail(
 
 /** A ratio's figure over the two counts it is made of. */
 function ratioStatFigure(
-  query: FactoryMetricPair,
+  query: FactoryWorkWidget["query"],
   total: Omit<FactoryGroupTotal, "group">,
   companion: FactoryMetricsOkResult | null,
   traffic: FactoryTraffic,
 ): FactoryStatFigure {
+  const { kinds } = query.filters;
   const value = metricValue(query, total);
   if (value === null || total.denominator === null)
-    return { value: NO_FIGURE, detail: noDenominatorCopy(query, traffic) };
+    return { value: NO_FIGURE, details: [noDenominatorCopy(query, traffic)] };
   const figure = formatMetricFigure(query, value);
+  if (query.metric === "usage.cost" && query.per === "work.firstDeliveries") {
+    return {
+      value: figure,
+      details: kinds === null ? ["average across all kinds"] : [],
+    };
+  }
   if (query.per !== null) {
     return {
       value: figure,
-      detail: `${describeSide(query.metric, total.count, traffic)} ÷ ${describeSide(query.per, total.denominator, traffic)}`,
+      details: [
+        `${describeSide(query.metric, total.count, traffic)} ÷ ${describeSide(query.per, total.denominator, traffic)}`,
+      ],
     };
   }
   const open =
     companion === null ? "" : ` · ${formatCount(companion.total.count)} open`;
   return {
     value: figure,
-    detail: `${formatCount(total.count)} of ${formatCount(total.denominator)} items delivered in period${open}`,
+    details: [
+      `${formatCount(total.count)} of ${formatCount(total.denominator)} items delivered in period${open}`,
+    ],
   };
 }
 
@@ -406,8 +492,13 @@ function countStatDetail(
       return companion === null
         ? breakdown
         : `Across ${formatCount(companion.total.count)} work ${companion.total.count === 1 ? "item" : "items"}`;
-    case "work.firstDeliveries":
-      return breakdown ?? "Distinct work items";
+    case "work.firstDeliveries": {
+      const kinds =
+        companion === null
+          ? null
+          : breakdownDetail(groupTotals(companion, "kind", "all"), "kind");
+      return breakdown ?? kinds ?? "Distinct work items";
+    }
     case "work.openDefects":
       return breakdown ?? "Confirmed and not yet resolved";
     default:
@@ -415,7 +506,20 @@ function countStatDetail(
   }
 }
 
-/** The headline and the line under it for a stat widget. */
+/** A cost figure is an estimate, and says so beside it and under it. */
+function withCostMark(
+  query: FactoryMetricPair,
+  figure: FactoryStatFigure,
+): FactoryStatFigure {
+  const costs = factoryMetricSides(query).includes("usage.cost");
+  if (!costs || figure.value === NO_FIGURE) return figure;
+  return {
+    value: `${figure.value}*`,
+    details: ["* if billed at full API rate", ...figure.details],
+  };
+}
+
+/** The headline and the lines under it for a stat widget. */
 export function factoryStatFigure(input: {
   readonly widget: FactoryWorkWidget;
   readonly result: FactoryMetricsOkResult;
@@ -426,16 +530,21 @@ export function factoryStatFigure(input: {
   const { query } = widget;
   const { metric, groupBy } = query;
   const total = totalInTraffic(result, widget, traffic);
-  if (isRatioQuery(query))
-    return ratioStatFigure(query, total, companion, traffic);
+  if (isRatioQuery(query)) {
+    return withCostMark(
+      query,
+      ratioStatFigure(query, total, companion, traffic),
+    );
+  }
   const breakdown =
     groupBy === null
       ? null
       : breakdownDetail(groupTotals(result, groupBy, traffic), groupBy);
-  return {
+  const detail = countStatDetail(metric, breakdown, companion);
+  return withCostMark(query, {
     value: formatMetricCount(metric, total.count),
-    detail: countStatDetail(metric, breakdown, companion),
-  };
+    details: detail === null ? [] : [detail],
+  });
 }
 
 export const METRIC_TITLES: Readonly<Record<FactoryMetric, string>> = {

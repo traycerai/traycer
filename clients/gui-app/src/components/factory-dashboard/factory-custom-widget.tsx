@@ -12,6 +12,7 @@ import { DashboardBarChart } from "@/components/factory-dashboard/dashboard-bar-
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
+  FactoryNotByLabel,
   FactoryStatBody,
   FactoryWidgetCard,
   FactoryWidgetFailed,
@@ -25,6 +26,8 @@ import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import {
   buildCustomChart,
   customDefinitionFacts,
+  customIsEmpty,
+  customLastObserved,
   customRefusalCopy,
   customStatFigure,
   customTargetView,
@@ -41,9 +44,9 @@ type CustomMetricQuery =
 
 /**
  * A metric a bot defined and its monitors publish, drawn as the widget's
- * configuration asks: the period's figure, or one value a day. The widget
- * states its target, when it was last observed and what it covers, and its
- * "About" region shows the definition version it is pinned to.
+ * configuration asks: the period's figure, or one value a day. It always says
+ * that agents report it, and its "About" region shows the definition version it
+ * is pinned to and when it was last reported.
  */
 export function FactoryCustomWidget(props: {
   readonly widget: FactoryCustomMetricWidget;
@@ -66,7 +69,7 @@ export function FactoryCustomWidget(props: {
     query: widget.query,
     enabled: open && supported,
   });
-  const definition = query.data?.definition ?? null;
+  const filtered = labelFilter.length > 0;
   return (
     <FactoryWidgetCard
       widgetId={widget.widgetId}
@@ -75,26 +78,26 @@ export function FactoryCustomWidget(props: {
       frame="card"
       controls={
         <AboutToggle
-          offered={definition !== null}
+          offered={query.data !== undefined && !filtered}
           open={aboutOpen}
           onOpenChange={setAboutOpen}
           controlsId={aboutId}
         />
       }
-      notes={customWidgetNotes({
-        widget,
-        response: query.data,
-        labelFilterActive: labelFilter.length > 0,
-      })}
+      notes={filtered ? [] : customWidgetNotes(widget, query.data)}
     >
-      <CustomWidgetState
-        widget={widget}
-        supported={supported}
-        weekly={weekly}
-        query={query}
-      />
-      {aboutOpen && definition !== null ? (
-        <CustomDefinitionDetails definition={definition} regionId={aboutId} />
+      {filtered ? (
+        <FactoryNotByLabel />
+      ) : (
+        <CustomWidgetState
+          widget={widget}
+          supported={supported}
+          weekly={weekly}
+          query={query}
+        />
+      )}
+      {aboutOpen && !filtered && query.data !== undefined ? (
+        <CustomDefinitionDetails response={query.data} regionId={aboutId} />
       ) : null}
     </FactoryWidgetCard>
   );
@@ -125,10 +128,11 @@ function AboutToggle(props: {
 
 /** The pinned definition: what the figure is and how it is combined. */
 function CustomDefinitionDetails(props: {
-  readonly definition: FactoryCustomMetricDefinition;
+  readonly response: HostFactoryMetricsCustomResponse;
   readonly regionId: string;
 }): ReactNode {
-  const { definition } = props;
+  const { response } = props;
+  const { definition } = response;
   return (
     <div
       id={props.regionId}
@@ -137,13 +141,11 @@ function CustomDefinitionDetails(props: {
       className="flex min-w-0 flex-col gap-1 rounded-md border border-border/60 bg-background/40 p-2 text-ui-xs"
       data-testid="factory-custom-definition"
     >
-      {definition.description.length === 0 ? null : (
-        <p className="text-foreground">{definition.description}</p>
-      )}
       <ul className="flex flex-col gap-0.5 text-muted-foreground">
         {customDefinitionFacts(definition).map((fact) => (
           <li key={fact}>{fact}</li>
         ))}
+        <li>{customLastObserved(response)}</li>
       </ul>
     </div>
   );
@@ -180,6 +182,9 @@ function CustomWidgetState(props: {
   if (query.data === undefined) {
     return <Skeleton className={customFigureHeight(props.widget)} />;
   }
+  if (customIsEmpty(query.data)) {
+    return <NothingReported widget={props.widget} response={query.data} />;
+  }
   if (props.widget.visualization === "stat") {
     return <CustomStat response={query.data} />;
   }
@@ -189,6 +194,34 @@ function CustomWidgetState(props: {
       weekly={props.weekly}
       response={query.data}
     />
+  );
+}
+
+/** A period no agent reported in, and the way to have one report. */
+function NothingReported(props: {
+  readonly widget: FactoryCustomMetricWidget;
+  readonly response: HostFactoryMetricsCustomResponse;
+}): ReactNode {
+  const { onAskAgent } = useDashboardTabScope();
+  const figure = customStatFigure(props.response);
+  const title = factoryWidgetTitle(props.widget, "all");
+  return (
+    <>
+      <FactoryStatBody value={figure.value} details={[figure.detail]} />
+      {onAskAgent === null ? null : (
+        <span className="flex" data-usage-export-exclude="">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="factory-custom-ask"
+            onClick={() => onAskAgent(`Report ${title}.`)}
+          >
+            Ask an agent to report this
+          </Button>
+        </span>
+      )}
+    </>
   );
 }
 

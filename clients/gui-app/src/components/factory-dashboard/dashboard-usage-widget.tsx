@@ -8,6 +8,7 @@ import {
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import {
   FactoryBarsBody,
+  FactoryNotByLabel,
   FactoryStatBody,
   FactoryWidgetCard,
   FactoryWidgetFailed,
@@ -108,9 +109,7 @@ function UsageWidgetState(props: {
   const { labelFilter } = useDashboardTabScope();
   const stat = widget.visualization === "stat";
   // A turn belongs to no work item, so no label narrows usage.
-  if (labelFilter.length > 0) {
-    return <p className={MUTED_TEXT}>Not available by label</p>;
-  }
+  if (labelFilter.length > 0) return <FactoryNotByLabel />;
   const height = stat ? STAT_HEIGHT : dashboardChartHeight("wide");
   if (props.failed) {
     return <FactoryWidgetFailed height={height} onRetry={props.onRetry} />;

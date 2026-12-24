@@ -7,11 +7,12 @@ import type {
 } from "@traycer/protocol/host/factory-dashboard";
 import {
   factoryWidgetTitle,
-  workLabelTitle,
+  workLabelDisplay,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
 import {
   formatCount,
   formatPercent,
+  NO_FIGURE,
 } from "@/lib/factory-dashboard/factory-metric-value";
 import { formatChangeTime } from "@/lib/factory-dashboard/factory-work-history";
 import { chartDays } from "@/lib/factory-dashboard/dashboard-bar-chart";
@@ -97,6 +98,22 @@ export function customDefinitionFacts(
   ];
 }
 
+/** When the metric was last reported, for the "About" region. */
+export function customLastObserved(
+  response: HostFactoryMetricsCustomResponse,
+): string {
+  return response.lastObservedAt === null
+    ? "Nothing reported in this period"
+    : `Last reported ${formatChangeTime(response.lastObservedAt)}`;
+}
+
+/** Whether nobody reported anything in the period. */
+export function customIsEmpty(
+  response: HostFactoryMetricsCustomResponse,
+): boolean {
+  return response.points.every((point) => point.value === null);
+}
+
 /** The definition's target, and whether `value` meets it. */
 interface CustomTargetView {
   readonly label: string;
@@ -147,7 +164,7 @@ export function customStatFigure(
   const { definition } = response;
   const point = response.points.find((entry) => entry.dayIndex === 0);
   if (point === undefined || point.value === null) {
-    return { value: "—", detail: "No observations in this period" };
+    return { value: NO_FIGURE, detail: "No data in this period" };
   }
   const samples = plural(point.samples, "observation", "observations");
   const parts = definition.kind === "ratio" ? ratioParts(point) : null;
@@ -158,35 +175,29 @@ export function customStatFigure(
 }
 
 /**
- * What the figure covers and how current it is. A custom metric ignores the
- * dashboard's work label filter and says so; its own labels narrow it.
+ * Whose figure it is and what it measures, in the definition's own words. The
+ * first line stands whatever else is known, and a copied image carries it.
  */
-export function customWidgetNotes(input: {
-  readonly widget: FactoryCustomMetricWidget;
-  readonly response: HostFactoryMetricsCustomResponse | undefined;
-  readonly labelFilterActive: boolean;
-}): readonly string[] {
-  const { labels } = input.widget.query;
-  const notes: string[] = [
-    labels === null
-      ? "Covers this whole task."
-      : `Covers this task's observations labelled ${labels.map(workLabelTitle).join(" and ")}.`,
+export function customWidgetNotes(
+  widget: FactoryCustomMetricWidget,
+  response: HostFactoryMetricsCustomResponse | undefined,
+): readonly string[] {
+  const { labels } = widget.query;
+  const about = response?.definition.description.trim() ?? "";
+  const sentence = about === "" || /[.!?]$/.test(about) ? about : `${about}.`;
+  return [
+    `${sentence} Reported by agents.`.trim(),
+    ...(labels === null
+      ? []
+      : [`Only ${labels.map(workLabelDisplay).join(" and ")}.`]),
+    ...(response?.lagging === true ? ["Counts are catching up."] : []),
   ];
-  if (input.labelFilterActive) {
-    notes.push("Work label filters don't apply to custom metrics.");
-  }
-  const { response } = input;
-  if (response === undefined) return notes;
-  notes.push(
-    response.lastObservedAt === null
-      ? "No observations in this period."
-      : `Last observed ${formatChangeTime(response.lastObservedAt)}.`,
-  );
-  if (response.lagging) notes.push("Counts are catching up.");
-  return notes;
 }
 
 const CUSTOM_SERIES_KEY = "value";
+
+/** Neutral: the other colours each mean a kind of work, a harness or a model. */
+const CUSTOM_SERIES_COLOR = "var(--usage-series-other)";
 
 interface CustomChart {
   readonly columns: readonly UsageChartColumn[];
@@ -266,6 +277,7 @@ export function buildCustomChart(input: {
     columns,
     scale: {
       ...buildUsageSeriesScale([CUSTOM_SERIES_KEY]),
+      colorVar: () => CUSTOM_SERIES_COLOR,
       labelFor: () => title,
     },
     formatValue: (value) => formatCustomValue(definition, value),

@@ -1,5 +1,8 @@
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 /** Opens a chat of the task, and closes the dialog that covers it. */
 export function useOpenDashboardChat(): (chatId: string) => void {
@@ -9,4 +12,32 @@ export function useOpenDashboardChat(): (chatId: string) => void {
     onLeave?.();
     reveal(chatId);
   };
+}
+
+/** {@link useOpenDashboardChat}, at one of the chat's messages. */
+export function useOpenDashboardMessage(): (
+  chatId: string,
+  messageId: string,
+) => void {
+  const { hostId } = useDashboardTabScope();
+  const handle = useOpenEpicHandle();
+  const openChat = useOpenDashboardChat();
+  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
+  return (chatId, messageId) => {
+    const { byId } = handle.store.getState().chats;
+    if (!Object.hasOwn(byId, chatId)) return;
+    openChat(chatId);
+    requestJump(byId[chatId].hostId ?? hostId, chatId, {
+      kind: "message",
+      messageId,
+    });
+  };
+}
+
+/** Whether the open task still holds the chat, so there is one to open. */
+export function useHoldsDashboardChat(chatId: string | null): boolean {
+  return useMaybeEpicStore(
+    (state) => chatId !== null && Object.hasOwn(state.chats.byId, chatId),
+    false,
+  );
 }

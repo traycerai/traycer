@@ -5,6 +5,7 @@ import { use, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
+import { NO_FIGURE } from "@/lib/factory-dashboard/factory-metric-value";
 import type {
   FactoryBarRow,
   FactoryTableRow,
@@ -144,7 +145,8 @@ export function FactoryChoiceToggle<Value extends string>(props: {
 }
 
 export function FactoryStatBody(props: {
-  readonly value: string;
+  /** The figure, or a control that opens what it counts. */
+  readonly value: ReactNode;
   /** What the figure is made of, said on hover, focus or a press. */
   readonly more?: string | null;
   /** What the figure covers, a line each. */
@@ -155,7 +157,11 @@ export function FactoryStatBody(props: {
     <div className="@container flex min-w-0 flex-col gap-0.5">
       <span
         className="truncate text-title-lg font-semibold text-foreground"
-        style={{ fontSize: fittedFigureSize(value) }}
+        style={
+          typeof value === "string"
+            ? { fontSize: fittedFigureSize(value) }
+            : undefined
+        }
         data-testid="factory-stat-value"
       >
         {more === null ? (
@@ -174,6 +180,13 @@ export function FactoryStatBody(props: {
         </span>
       ))}
     </div>
+  );
+}
+
+/** In place of a figure or chart that a work label cannot narrow. */
+export function FactoryNotByLabel(): ReactNode {
+  return (
+    <FactoryStatBody value={NO_FIGURE} details={["Not available by label"]} />
   );
 }
 

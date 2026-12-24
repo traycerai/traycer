@@ -7,6 +7,7 @@ import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-typ
 import {
   buildCustomChart,
   customDefinitionFacts,
+  customLastObserved,
   customRefusalCopy,
   customStatFigure,
   customTargetView,
@@ -71,7 +72,7 @@ describe("customStatFigure", () => {
   });
 
   it("shows a dash when nothing was observed", () => {
-    const empty = { value: "—", detail: "No observations in this period" };
+    const empty = { value: "—", detail: "No data in this period" };
     expect(customStatFigure(customResponse({ points: [] }))).toEqual(empty);
     expect(
       customStatFigure(customResponse({ points: [point(0, null, 0, null)] })),
@@ -133,66 +134,55 @@ describe("customDefinitionFacts", () => {
 });
 
 describe("customWidgetNotes", () => {
-  const observedAt = Date.UTC(2026, 7, 3, 12, 30);
+  const response = customResponse({});
 
-  it("states the scope, with the metric's own labels named", () => {
-    expect(
-      customWidgetNotes({
-        widget: customWidget({}),
-        response: undefined,
-        labelFilterActive: false,
-      }),
-    ).toEqual(["Covers this whole task."]);
-    expect(
-      customWidgetNotes({
-        widget: customWidget({
-          query: {
-            name: "tickets",
-            version: 2,
-            bucket: "total",
-            labels: [
-              { key: "team", value: "core" },
-              { key: "area", value: "pay" },
-            ],
-          },
-        }),
-        response: undefined,
-        labelFilterActive: false,
-      }),
-    ).toEqual([
-      "Covers this task's observations labelled team=core and area=pay.",
+  it("says who reports the figure, before the answer and after it", () => {
+    expect(customWidgetNotes(customWidget({}), undefined)).toEqual([
+      "Reported by agents.",
+    ]);
+    expect(customWidgetNotes(customWidget({}), response)).toEqual([
+      "Time to first triage. Reported by agents.",
     ]);
   });
 
-  it("says the work label filter does not apply, even before the answer", () => {
+  it("ends a description that has no full stop of its own", () => {
+    const definition = customDefinition({ description: "Tickets closed " });
     expect(
-      customWidgetNotes({
-        widget: customWidget({}),
-        response: undefined,
-        labelFilterActive: true,
-      }),
-    ).toEqual([
-      "Covers this whole task.",
-      "Work label filters don't apply to custom metrics.",
-    ]);
+      customWidgetNotes(customWidget({}), customResponse({ definition })),
+    ).toEqual(["Tickets closed. Reported by agents."]);
   });
 
-  it("adds when it was last observed, or that nothing was, and that counts are behind", () => {
-    const notes = (lastObservedAt: number | null, lagging: boolean) =>
-      customWidgetNotes({
-        widget: customWidget({}),
-        response: customResponse({ lastObservedAt, lagging }),
-        labelFilterActive: false,
-      });
-    expect(notes(observedAt, false)).toEqual([
-      "Covers this whole task.",
-      `Last observed ${formatChangeTime(observedAt)}.`,
-    ]);
-    expect(notes(null, true)).toEqual([
-      "Covers this whole task.",
-      "No observations in this period.",
+  it("names the labels the widget is limited to, and that counts are behind", () => {
+    const widget = customWidget({
+      query: {
+        name: "tickets",
+        version: 2,
+        bucket: "total",
+        labels: [
+          { key: "team", value: "core" },
+          { key: "area", value: "pay" },
+        ],
+      },
+    });
+    expect(
+      customWidgetNotes(widget, customResponse({ lagging: true })),
+    ).toEqual([
+      "Time to first triage. Reported by agents.",
+      "Only team: core and area: pay.",
       "Counts are catching up.",
     ]);
+  });
+});
+
+describe("customLastObserved", () => {
+  it("says when the metric was last reported, or that it was not", () => {
+    const lastObservedAt = Date.UTC(2026, 7, 3, 12, 30);
+    expect(customLastObserved(customResponse({ lastObservedAt }))).toBe(
+      `Last reported ${formatChangeTime(lastObservedAt)}`,
+    );
+    expect(customLastObserved(customResponse({}))).toBe(
+      "Nothing reported in this period",
+    );
   });
 });
 
