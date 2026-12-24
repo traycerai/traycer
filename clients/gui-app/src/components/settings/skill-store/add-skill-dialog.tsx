@@ -116,13 +116,14 @@ export function AddSkillDialog(props: {
   const latestReadRef = useRef(0);
   const list = useSkillListQuery(environmentId).data ?? null;
   const repositories = useSkillRepositoriesQuery(environmentId).data ?? [];
-  const settings = list ?? untilRead(environment);
+  const settings = settingsOf(list, environment);
   const { reviewer, newSkillsMode } = settings;
-  const { busy, addSkill, importSkills, followRepository } = useAddWrites({
-    environmentId,
-    onAdded: props.onAdded,
-    onClose: props.onClose,
-  });
+  const { busy, following, addSkill, importSkills, followRepository } =
+    useAddWrites({
+      environmentId,
+      onAdded: props.onAdded,
+      onClose: props.onClose,
+    });
   const search = useRepositorySearch({
     environmentId,
     startsAt: props.repository,
@@ -202,7 +203,10 @@ export function AddSkillDialog(props: {
             environment={environment}
             reviewer={reviewer}
             starts={settings}
-            followedAlready={isFollowed(found.source, repositories)}
+            // Once followed, the repository is itself in the list.
+            followedAlready={
+              !following && isFollowed(found.source, repositories)
+            }
             importsMore={search.link === props.repository}
             pending={busy}
             onChangeSource={search.clear}
@@ -257,6 +261,7 @@ function useAddWrites(props: {
   readonly onClose: () => void;
 }): {
   readonly busy: boolean;
+  readonly following: boolean;
   readonly addSkill: (upload: SkillAdd) => void;
   readonly importSkills: (input: SkillRepositoryImportInput) => void;
   readonly followRepository: (input: SkillRepositoryFollowInput) => void;
@@ -273,6 +278,7 @@ function useAddWrites(props: {
   };
   return {
     busy: add.isPending || repoImport.isPending || follow.isPending,
+    following: follow.isPending,
     addSkill: (upload) =>
       add.mutate(upload, {
         onSettled: (result) => {
@@ -376,15 +382,18 @@ function useRepositorySearch(props: {
   };
 }
 
-/** Whose environment it is and how skills start in it, while its list is not read yet. */
-function untilRead(
+/** Whose environment it is and how skills start in it: as a new one has it, until its list is read. */
+function settingsOf(
+  list: SkillList | null,
   environment: SkillsPickEnvironment,
 ): Pick<SkillList, "reviewer" | "newSkillsMode" | "followedSkillsPropose"> {
-  return {
-    reviewer: environment.personal,
-    newSkillsMode: "self_evolving",
-    followedSkillsPropose: false,
-  };
+  return (
+    list ?? {
+      reviewer: environment.personal,
+      newSkillsMode: "self_evolving",
+      followedSkillsPropose: false,
+    }
+  );
 }
 
 /** Why a skill cannot be added under `name`; null when it can. `list` is null until read. */

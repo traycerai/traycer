@@ -571,7 +571,13 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("live"), skillId: z.string() }),
   z.object({ outcome: z.literal("live_here"), skillId: z.string() }),
   z.object({ outcome: z.literal("waiting"), skillId: z.string() }),
-  z.object({ outcome: z.literal("raised"), number: z.number() }),
+  z.object({
+    outcome: z.literal("raised"),
+    repository: z.string(),
+    number: z.number(),
+    /** Everyone can read the repository. A server from before it was sent leaves it out. */
+    isPublic: z.boolean().default(false),
+  }),
   z.object({
     outcome: z.literal("not_raised"),
     repository: z.string(),
@@ -742,6 +748,8 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
     truncated: z.boolean(),
     /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
     mayPropose: z.boolean().default(false),
+    /** Null while it is not known. */
+    isPublic: z.boolean().nullable().default(null),
   }),
   z.object({
     outcome: z.literal("unreadable"),
