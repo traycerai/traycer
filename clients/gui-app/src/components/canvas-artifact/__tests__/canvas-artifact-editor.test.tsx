@@ -1678,6 +1678,83 @@ describe("CanvasArtifactEditor placing items", () => {
     ).toBeNull();
     expect(textsOf(store, "sticky")).toEqual(["start here", ""]);
   });
+
+  it("leaves only a mark's ink to take the pointer, and a note its whole box", () => {
+    const { store } = mountEditor();
+
+    act(() => {
+      for (const type of [
+        "title",
+        "image",
+        "rect",
+        "oval",
+        "line",
+        "arrow",
+        "pen",
+      ] as const)
+        store.addNote(type, { type });
+    });
+
+    expect(
+      Object.fromEntries(
+        flow.nodes
+          .filter((node) => node.data.note !== null)
+          .map((node) => [node.type, node.style?.pointerEvents]),
+      ),
+    ).toStrictEqual({
+      sticky: undefined,
+      title: undefined,
+      image: undefined,
+      rect: "none",
+      oval: "none",
+      line: "none",
+      arrow: "none",
+      pen: "none",
+    });
+  });
+
+  const MARKS = ["rect", "oval", "line", "arrow", "pen"] as const;
+
+  function pressCanvasKey(code: string): void {
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code });
+  }
+
+  // Only the select tool picks a mark. Anywhere else a press on its line does
+  // nothing to it, so the band would only keep the press from what is under it.
+  it.each([
+    { where: "with the select tool", arm: () => undefined, banded: MARKS },
+    {
+      where: "with the hand tool",
+      arm: () => pressCanvasKey("KeyH"),
+      banded: [],
+    },
+    { where: "in comment mode", arm: () => pressCanvasKey("KeyC"), banded: [] },
+    {
+      where: "on a view-only canvas",
+      arm: (store: FixtureCanvasStore) =>
+        act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2)),
+      banded: [],
+    },
+  ])(
+    "lays a band over a mark's line only where a press picks it: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      act(() => {
+        for (const type of MARKS) store.addNote(type, { type });
+      });
+
+      arm(store);
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((type) => `note:${type}`));
+    },
+  );
 });
 
 describe("CanvasArtifactEditor revealing a canvas point", () => {
