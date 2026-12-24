@@ -89,11 +89,14 @@ describe("Customization placement and digit reassignment", () => {
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
-    expect(providersIndex).toBe(15);
+    // Four desktop Account pages, Environments, Hosts and Worktrees sit ahead of
+    // Providers.
+    expect(providersIndex).toBe(16);
     for (const id of [
       "link-phone",
       "environments",
       "host",
+      "worktrees",
       "providers",
       "mcp-servers",
       "skills",
@@ -121,6 +124,7 @@ describe("Customization placement and digit reassignment", () => {
     expect(environment.map((section) => section.label)).toEqual([
       "Environments",
       "Hosts",
+      "Worktrees",
       "Providers",
       "Connectors",
       "Skills",
@@ -173,7 +177,8 @@ describe("Customization placement and digit reassignment", () => {
     const hostIndex = sections.findIndex((section) => section.id === "host");
     expect(hostIndex).toBe(14);
     expect(sections[hostIndex - 1]?.id).toBe("environments");
-    expect(sections[hostIndex + 1]?.id).toBe("providers");
+    expect(sections[hostIndex + 1]?.id).toBe("worktrees");
+    expect(sections[hostIndex + 2]?.id).toBe("providers");
   });
 
   it("no longer offers Notifications, and moves no leader digit by it", () => {

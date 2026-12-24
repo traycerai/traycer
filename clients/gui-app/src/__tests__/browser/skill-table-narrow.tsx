@@ -107,6 +107,8 @@ export function SkillTablePage(): ReactNode {
         rows={rows}
         failed={false}
         onRetry={noop}
+        bot={null}
+        onWholeList={noop}
         view={OPENING_VIEW}
         onView={noop}
         onOpen={noop}

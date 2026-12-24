@@ -18,7 +18,7 @@ import "@/index.css";
 /**
  * The desktop host tab strip inside the chrome that gives it its width:
  * the app side strip, the Settings rail, the capped settings shell, and the
- * Hosts list beside the detail. Seven machine tool tabs, with the provider menu
+ * Hosts list beside the detail. Six machine tool tabs, with the provider menu
  * as the first control of the Providers body.
  */
 
@@ -49,7 +49,6 @@ function bodies(): HostOverviewTabBodies {
     updates: emptyBody("updates"),
     providers: providersBody(),
     variables: emptyBody("variables"),
-    worktrees: emptyBody("worktrees"),
     ports: emptyBody("ports"),
     simulators: emptyBody("simulators"),
     data: emptyBody("data"),

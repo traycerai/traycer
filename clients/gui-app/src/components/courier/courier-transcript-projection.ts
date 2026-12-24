@@ -260,32 +260,61 @@ function courierDayStarts(
 
 /**
  * Whether no row the transcript holds but has not loaded stands between two
- * loaded rows, by its index. A live row the index does not hold yet is drawn
- * after every row it does, so it follows a row the index holds when every row
- * the index holds after that one is loaded; a row the index does not hold is
- * not known to be next to anything after it. Asked only for rows that could
- * join, so the loaded rows are listed once, at the first question.
+ * loaded rows, by their places in the transcript. The index streams from the
+ * oldest row, so when a chat opens it names the newest rows last; a loaded
+ * block names its own rows and where they start, so a row the index does not
+ * name yet takes its place from its block. A live row neither names is drawn
+ * after every row they do, so it follows one of those rows when every row
+ * after that one is loaded; nothing is known to be next to anything after it.
+ * Asked only for rows that could join, so the loaded rows are listed once, at
+ * the first question.
  */
 export function courierRowsAdjacent(
   messages: readonly ChatMessage[],
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
+  const { skeleton, spans, rowCount } = transcriptWindow;
   let loaded: ReadonlySet<string> | null = null;
+  let blocks: LoadedBlockRows | null = null;
+  const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  const ordinalOf = (rowId: string): number | undefined =>
+    skeletonOrdinalByRowId(skeleton).get(rowId) ??
+    blockRows().ordinalByRowId.get(rowId);
   return (earlier, later) => {
-    const ordinals = skeletonOrdinalByRowId(transcriptWindow.skeleton);
-    const from = ordinals.get(earlier.id);
+    const from = ordinalOf(earlier.id);
     if (from === undefined) return false;
-    const to = ordinals.get(later.id) ?? transcriptWindow.rowCount;
+    const to = ordinalOf(later.id) ?? rowCount;
     if (to <= from) return false;
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
-      const rowId = transcriptWindow.skeleton[ordinal]?.rowId;
+      const rowId =
+        skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal);
       if (rowId === undefined || !loaded.has(rowId)) return false;
     }
     return true;
   };
+}
+
+/** The rows the loaded blocks name, by id and by place. */
+interface LoadedBlockRows {
+  readonly ordinalByRowId: ReadonlyMap<string, number>;
+  readonly rowIdByOrdinal: ReadonlyMap<number, string>;
+}
+
+function loadedBlockRows(spans: TranscriptWindow["spans"]): LoadedBlockRows {
+  const ordinalByRowId = new Map<string, number>();
+  const rowIdByOrdinal = new Map<number, string>();
+  for (const span of spans) {
+    for (const [offset, rowId] of span.rowIds.entries()) {
+      // An older host's block leaves a row unnamed until the index reaches it.
+      if (rowId === "") continue;
+      ordinalByRowId.set(rowId, span.fromOrdinal + offset);
+      rowIdByOrdinal.set(span.fromOrdinal + offset, rowId);
+    }
+  }
+  return { ordinalByRowId, rowIdByOrdinal };
 }
 
 /**
