@@ -38,8 +38,6 @@ export const ALL_OPEN: Folding = { every: "open", pressed: new Map() };
 export interface SkillListView {
   readonly search: string;
   readonly ticks: SkillTicks;
-  /** A task and a bot "Who gets it" offers though no skill may be set on them: the ones the list was opened for. */
-  readonly offered: readonly TaskOrBotPlace[];
   /** The bot whose settings opened the list, and what that ticked in "Who gets it"; null otherwise. */
   readonly openedFor: {
     readonly bot: Extract<TaskOrBotPlace, { kind: "bot" }>;
@@ -58,7 +56,6 @@ export type ChangeSkillListView = (
 export const OPENING_VIEW: SkillListView = {
   search: "",
   ticks: NO_TICKS,
-  offered: [],
   openedFor: null,
   sort: NEWEST_FIRST,
   groupBy: null,

@@ -66,7 +66,7 @@ function SkillList(
   const table = tableContents(
     environment,
     bot === null ? props.rows : markedForBot(bot, props.rows),
-    props.view.offered,
+    openedFor?.bot ?? null,
   );
   const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
   const matching = matchingRows(table, view.search, view.ticks, null);
