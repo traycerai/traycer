@@ -154,7 +154,7 @@ export const skillStoreMutationKeys = {
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
   seen: (userId: string | null, from: string) =>
     [...skillStoreMutationKeys.seenBy(userId), from] as const,
-  /** A change of one of the environment's settings for its skills, by this person: they all hold while one is on its way, across a visit to another tab. */
+  /** A change of one of the environment's settings for its skills, by this person. */
   settings: (userId: string | null, environmentId: string) =>
     ["skillStore.settings", userId, environmentId] as const,
   /** A check or a stop of one repository, whichever control sent it. */

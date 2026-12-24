@@ -16,6 +16,7 @@ import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
+import { focusOpenTab } from "./focus-open-tab";
 import { repositoryNameWithFolder } from "./skill-repository";
 
 /** Asks what becomes of a followed repository's skills before it is no longer followed. */
@@ -24,11 +25,12 @@ export function StopFollowingDialog(props: {
   readonly repository: SkillRepository;
   /** New skills are raised there as pull requests, which ends with it. */
   readonly takesNewSkills: boolean;
-  /** The row's menu button, which has the keyboard again once this closes. */
-  readonly returnFocusTo: HTMLElement | null;
+  /** The row's menu button, which has the keyboard again once this closes, unless its row went. */
+  readonly openedBy: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { repository, onClose } = props;
+  const { repository, openedBy, onClose } = props;
+  const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
   const name = repositoryNameWithFolder(repository);
   const [skills, setSkills] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
@@ -44,7 +46,11 @@ export function StopFollowingDialog(props: {
     >
       <TaskMoveDialogContent
         closeDisabled={stop.isPending}
-        returnFocusTo={props.returnFocusTo}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (openedBy?.isConnected) openedBy.focus();
+          else focusOpenTab(page);
+        }}
       >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">

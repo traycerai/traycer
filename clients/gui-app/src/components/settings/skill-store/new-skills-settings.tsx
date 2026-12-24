@@ -24,11 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  useNewSkillsChange,
-  useSkillSettingsChanging,
-} from "@/hooks/skill-store/use-skill-settings-mutations";
-import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { useNewSkillsChange } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type {
   NewSkillsMode,
   SkillList,
@@ -108,9 +104,7 @@ export function NewSkillsSettings(props: {
             options={[
               madeInTraycer("self_evolving", "Used at once"),
               madeInTraycer("supervised", "Wait for approval"),
-              ...offered.map((repository) =>
-                raisedIn(repository, offered, list.newSkillsMode),
-              ),
+              ...offered.map((repository) => raisedIn(repository, offered)),
             ]}
           />
         }
@@ -120,7 +114,6 @@ export function NewSkillsSettings(props: {
           key={target.sourceId}
           environmentId={environmentId}
           reviewer={reviewer}
-          mode={list.newSkillsMode}
           repository={target}
           chosenFolder={newSkillsIn.folder}
         />
@@ -140,8 +133,8 @@ export function NewSkillsSettings(props: {
                   : "auto_update"
               }
               options={[
-                addedByRepository("auto_update", list.newSkillsMode),
-                addedByRepository("auto_update_proposing", list.newSkillsMode),
+                addedByRepository("auto_update"),
+                addedByRepository("auto_update_proposing"),
               ]}
             />
           }
@@ -163,7 +156,6 @@ function madeInTraycer(mode: NewSkillsMode, label: string): NewSkillsOption {
 function raisedIn(
   repository: SkillRepository,
   offered: readonly SkillRepository[],
-  mode: NewSkillsMode,
 ): NewSkillsOption {
   const { sourceId } = repository;
   const name = repositoryName(repository);
@@ -173,7 +165,7 @@ function raisedIn(
     value: sourceId,
     label: `Pull request in ${offeredTwice ? repositoryNameWithFolder(repository) : name}`,
     change: {
-      mode,
+      mode: undefined,
       createdIn: { sourceId, folder: null },
       followedSkillsPropose: undefined,
     },
@@ -182,28 +174,16 @@ function raisedIn(
 
 function addedByRepository(
   setting: "auto_update" | "auto_update_proposing",
-  mode: NewSkillsMode,
 ): NewSkillsOption {
   return {
     value: setting,
     label: skillModeLabel(setting),
     change: {
-      mode,
+      mode: undefined,
       createdIn: undefined,
       followedSkillsPropose: setting === "auto_update_proposing",
     },
   };
-}
-
-/**
- * Whether how new skills start cannot be changed just now: another change is
- * on its way, or the list could not be read again. Each change sends along the
- * mode the list has, which another admin may have changed since.
- */
-function useNewSkillsHeld(environmentId: string): boolean {
-  const changing = useSkillSettingsChanging(environmentId);
-  const outdated = useSkillListQuery(environmentId).isError;
-  return changing || outdated;
 }
 
 function NewSkillsSelect(props: {
@@ -214,14 +194,13 @@ function NewSkillsSelect(props: {
   readonly options: readonly NewSkillsOption[];
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
-  const held = useNewSkillsHeld(props.environmentId);
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <AdminOnly reviewer={props.reviewer}>
         <Select
           value={props.value}
-          disabled={!props.reviewer || held}
+          disabled={!props.reviewer}
           onValueChange={(value) => {
             const picked = props.options.find(
               (option) => option.value === value,
@@ -263,7 +242,6 @@ function pathInRepository(followedFolder: string, folder: string): string {
 function NewSkillsFolder(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
-  readonly mode: NewSkillsMode;
   readonly repository: SkillRepository;
   /** Counted from the folder followed. Null until one is chosen: they go where most of its skills lie. */
   readonly chosenFolder: string | null;
@@ -278,8 +256,6 @@ function NewSkillsFolder(props: {
     if (closedByKey) changeButton.current?.focus();
   }, [closedByKey]);
   const change = useNewSkillsChange(props.environmentId);
-  const changing = useSkillSettingsChanging(props.environmentId);
-  const held = useNewSkillsHeld(props.environmentId);
   const errorId = useId();
   const refused =
     change.error instanceof NewSkillsFolderRefusedError
@@ -292,7 +268,7 @@ function NewSkillsFolder(props: {
     setClosedByKey(byKey);
   };
   const save = (byKey: boolean): void => {
-    if (draft === null || changing || refused !== null) return;
+    if (draft === null || change.isPending || refused !== null) return;
     const next = draft.trim().replace(/^\/+|\/+$/g, "");
     if (next === folder) {
       close(byKey);
@@ -301,7 +277,7 @@ function NewSkillsFolder(props: {
     change.mutate(
       {
         change: {
-          mode: props.mode,
+          mode: undefined,
           createdIn: { sourceId, folder: next },
           followedSkillsPropose: undefined,
         },
@@ -337,7 +313,7 @@ function NewSkillsFolder(props: {
                   variant="outline"
                   size="sm"
                   aria-label="Change the folder"
-                  disabled={!props.reviewer || held}
+                  disabled={!props.reviewer}
                   onClick={() => {
                     setClosedByKey(false);
                     setDraft(folder);

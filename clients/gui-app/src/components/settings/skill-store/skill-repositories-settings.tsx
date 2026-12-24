@@ -28,7 +28,6 @@ import {
   repositoryNameWithFolder,
   repositoryRead,
   repositoryRef,
-  takesPullRequests,
 } from "./skill-repository";
 import { StopFollowingDialog } from "./stop-following-dialog";
 
@@ -159,7 +158,7 @@ function LastRead(props: { readonly repository: SkillRepository }): ReactNode {
       ) : null}
       {repository.follow !== null &&
       read !== "no_access" &&
-      !takesPullRequests(repository) ? (
+      !repository.mayPropose ? (
         <RepositoryMark
           variant="muted"
           label="Read only"
@@ -219,18 +218,20 @@ function RepositoryActions(props: {
             type="button"
             variant="ghost"
             size="icon-sm"
-            disabled={busy}
             aria-label={`More actions for ${name}`}
           >
             <MoreHorizontal className="size-3.5" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => check.mutate()}>
+          <DropdownMenuItem disabled={busy} onSelect={() => check.mutate()}>
             Check now
           </DropdownMenuItem>
           {follow === null ? null : (
-            <DropdownMenuItem onSelect={() => setStopping(true)}>
+            <DropdownMenuItem
+              disabled={busy}
+              onSelect={() => setStopping(true)}
+            >
               Stop following
             </DropdownMenuItem>
           )}
@@ -241,7 +242,7 @@ function RepositoryActions(props: {
           environmentId={environmentId}
           repository={repository}
           takesNewSkills={props.takesNewSkills}
-          returnFocusTo={menuButton}
+          openedBy={menuButton}
           onClose={() => setStopping(false)}
         />
       ) : null}

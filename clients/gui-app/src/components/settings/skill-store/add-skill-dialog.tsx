@@ -211,12 +211,8 @@ export function AddSkillDialog(props: {
             pending={busy}
             onChangeSource={search.clear}
             onCancel={props.onClose}
-            onFollow={({ newSkillsHere, ...choice }) =>
-              followRepository({
-                source: found.source,
-                ...choice,
-                newSkillsHere: newSkillsHere ? { mode: newSkillsMode } : null,
-              })
+            onFollow={(choice) =>
+              followRepository({ source: found.source, ...choice })
             }
             onImport={(choice) =>
               importSkills({ source: found.source, ...choice })

@@ -1,11 +1,9 @@
 import type { ReactNode } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  useSkillSettingsChanging,
-  useSkillsSwitch,
-} from "@/hooks/skill-store/use-skill-settings-mutations";
+import { useSkillsSwitch } from "@/hooks/skill-store/use-skill-settings-mutations";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { focusOpenTab } from "./focus-open-tab";
 
 /** Says that skills are off here, with the way back for an admin; nothing while they are on, or not read yet. */
 export function SkillsOffNote(props: {
@@ -14,7 +12,6 @@ export function SkillsOffNote(props: {
   const { environmentId } = props;
   const list = useSkillListQuery(environmentId).data ?? null;
   const turn = useSkillsSwitch(environmentId);
-  const changing = useSkillSettingsChanging(environmentId);
   if (list === null || list.skillsOn) return null;
   return (
     <div
@@ -27,18 +24,14 @@ export function SkillsOffNote(props: {
           type="button"
           variant="outline"
           size="xs"
-          disabled={changing}
+          disabled={turn.isPending}
           onClick={(event) => {
             turn.mutate(true);
-            // This line goes once skills are on, so the keyboard goes back to
-            // the open tab.
-            event.currentTarget
-              .closest("[data-slot=tabs]")
-              ?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")
-              ?.focus();
+            // This line goes once skills are on.
+            focusOpenTab(event.currentTarget);
           }}
         >
-          {changing ? <MutedAgentSpinner /> : null}
+          {turn.isPending ? <MutedAgentSpinner /> : null}
           Turn on
         </Button>
       ) : null}

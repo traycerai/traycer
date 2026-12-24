@@ -175,7 +175,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open && !starting) close();
         }}
       >
-        <TaskMoveDialogContent closeDisabled={starting} returnFocusTo={null}>
+        <TaskMoveDialogContent closeDisabled={starting} onCloseAutoFocus={undefined}>
           {target === null ? null : (
             <TaskMoveOverviewDialog
               key={`${target.taskId}\n${target.environmentId}`}
@@ -192,7 +192,7 @@ export function TaskMoveDialogHost(): ReactNode {
           if (!open) closeRequest();
         }}
       >
-        <TaskMoveDialogContent closeDisabled={false} returnFocusTo={null}>
+        <TaskMoveDialogContent closeDisabled={false} onCloseAutoFocus={undefined}>
           {requestTarget === null ? null : (
             <TaskMoveRequestDialog
               key={requestTarget.taskId}
@@ -210,7 +210,7 @@ export function TaskMoveDialogHost(): ReactNode {
       >
         <TaskMoveDialogContent
           closeDisabled={starting || declining}
-          returnFocusTo={null}
+          onCloseAutoFocus={undefined}
         >
           {acceptTarget === null ? null : (
             <TaskMoveAcceptDialog

@@ -57,8 +57,12 @@ function useSkillSettingWrite<Change>(
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const listKey = skillStoreQueryKeys.list(userId, environmentId);
+  const mutationKey = skillStoreMutationKeys.settings(userId, environmentId);
   return useMutation({
-    mutationKey: skillStoreMutationKeys.settings(userId, environmentId),
+    mutationKey,
+    // One after the other, in the order they were pressed. So no control is
+    // off while another one saves, and the keyboard keeps its place.
+    scope: { id: mutationKey.join(":") },
     mutationFn: async (change: Change) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
       return write.send({ auth, environmentId, userId }, change);
@@ -83,20 +87,6 @@ function useSkillSettingWrite<Change>(
     // Also after a failure: one that got no answer may still have been made.
     onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
   });
-}
-
-/**
- * Whether a change of any of the environment's settings for its skills is on
- * its way, from whichever control sent it. They all wait for it: a change of
- * how new skills start sends along the mode that is set.
- */
-export function useSkillSettingsChanging(environmentId: string): boolean {
-  const { userId } = useSkillStoreViewer();
-  return (
-    useIsMutatingOf({
-      mutationKey: skillStoreMutationKeys.settings(userId, environmentId),
-    }) > 0
-  );
 }
 
 /** Turns the environment's skills on (`true`) or off. */
