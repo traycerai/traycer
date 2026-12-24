@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
-  rowSkeletonEntrySchemaV153,
+  rowSkeletonEntrySchemaV170,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -266,6 +266,9 @@ describe("cross-connection digests fail safe", () => {
       // when present (see the digest tests below).
       personReaction: { ...full, personReaction: true },
       usage: { ...full, usage: undefined },
+      // Both absent from `full` and encoded only when present, like the flag.
+      focusedClass: { ...full, focusedClass: "drawn" },
+      focusedExchangeAgentIds: { ...full, focusedExchangeAgentIds: ["bot-1"] },
     };
     const usageVariants: {
       readonly [K in keyof Required<TokenUsage>]: TokenUsage;
@@ -286,7 +289,7 @@ describe("cross-connection digests fail safe", () => {
       // only when present.
       costEstimated: { ...usage, costEstimated: true },
     };
-    expect(Object.keys(rowSkeletonEntrySchemaV153.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV170.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(
@@ -353,6 +356,45 @@ describe("cross-connection digests fail safe", () => {
         skeletonResumeBlockDigest([row]),
       );
     });
+  });
+
+  it("tells two Focused classes of one row apart, and the agents beside one", () => {
+    const row = entry(0, "row");
+    const hidden = skeletonResumeBlockDigest([
+      { ...row, focusedClass: "none" },
+    ]);
+    const exchange = { ...row, focusedClass: "exchange" as const };
+
+    expect(
+      skeletonResumeBlockDigest([{ ...row, focusedClass: "drawn" }]),
+    ).not.toBe(hidden);
+    expect(
+      skeletonResumeBlockDigest([
+        { ...exchange, focusedExchangeAgentIds: ["bot-1"] },
+      ]),
+    ).not.toBe(
+      skeletonResumeBlockDigest([
+        { ...exchange, focusedExchangeAgentIds: ["bot-2"] },
+      ]),
+    );
+  });
+
+  it("a block of Focused entries digests, projected for a 1.69 line, as the same rows without a Focused index", () => {
+    const plain = skeleton(BLOCK);
+    const focused = plain.map((value) => ({
+      ...value,
+      focusedClass: "exchange" as const,
+      focusedExchangeAgentIds: ["bot-1"],
+    }));
+
+    expect(
+      skeletonResumeBlockDigest(
+        rowSkeletonEntriesForLine(focused, { major: 1, minor: 69 }),
+      ),
+    ).toBe(skeletonResumeBlockDigest(plain));
+    expect(rowSkeletonEntriesForLine(focused, { major: 1, minor: 70 })).toBe(
+      focused,
+    );
   });
 
   it("a block holding a reaction row digests, projected for a 1.52 line, as a 1.52 reader digests the entries it received", () => {

@@ -6,6 +6,7 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -74,6 +75,7 @@ import {
   chatSubscribeV167,
   chatSubscribeV168,
   chatSubscribeV169,
+  chatSubscribeV170,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -832,7 +834,9 @@ import {
   draftsSaveForHostV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
+  chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
+  chatLocateRowV11,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -9186,9 +9190,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.locateRow": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatLocateRowV10, upgradeFromPreviousVersion: null },
+        // An answer in the positions of Focused view's own index.
+        1: {
+          contract: chatLocateRowV11,
+          upgradeFromPreviousVersion: chatLocateRowUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -18024,7 +18033,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18325,6 +18334,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.69: the delivery names the opening's sender (`senderUserId`, stripped below).
         [CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR]: {
           contract: chatSubscribeV169,
+        },
+        // @1.70: Focused view's own index (`focused` on the open, `snapshot.focusedIndex`, entries' `focusedClass`; stripped below).
+        [CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR]: {
+          contract: chatSubscribeV170,
         },
       },
     },
