@@ -1713,4 +1713,66 @@ describe("a failed comment with no pin and no card in the panel", () => {
 
     expect(onlyToast().textContent).toContain(UNCONFIRMED);
   });
+
+  const filterTab = (name: "Open" | "Resolved") =>
+    screen.getByRole("tab", { name });
+
+  const pickFilter = (name: "Open" | "Resolved") => {
+    fireEvent.mouseDown(filterTab(name));
+  };
+
+  const filterOn = (name: "Open" | "Resolved") =>
+    filterTab(name).getAttribute("aria-selected") === "true";
+
+  /** The failed comment's card in the panel, found by what only it offers. */
+  const card = () => {
+    const panel = document.querySelector<HTMLElement>(
+      '[data-slot="comment-sidebar"]',
+    );
+    if (panel === null) throw new Error("no comments panel");
+    return within(panel).queryByRole("button", { name: "Discard" });
+  };
+
+  it("switches Resolved to Open for Show comment, once, so its card is there", async () => {
+    const boards = await raiseToast();
+    boards.listInPanel(VIEW_TAB);
+    pickFilter("Resolved");
+    await wait(RAISED_MS);
+    expect(card()).toBeNull();
+
+    pressShowComment();
+    await wait(RAISED_MS);
+    expect(filterOn("Open")).toBe(true);
+    expect(card()).not.toBeNull();
+    expect(toasts()).toEqual([]);
+
+    pickFilter("Resolved");
+    act(() => {
+      retryPendingComment(threadId());
+    });
+    await boards.until(() => expect(session.sends).toHaveLength(2));
+    await wait(RAISED_MS);
+    expect(filterOn("Resolved")).toBe(true);
+    expect(card()).toBeNull();
+  });
+
+  it("switches Resolved to Open at each click on the comment's pin", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    boards.listInPanel(VIEW_TAB);
+    await commentUnconfirmed(boards);
+    const pin = () =>
+      screen.getByRole("button", { name: `Open comment 1. ${UNCONFIRMED}` });
+
+    for (const click of ["first", "second"]) {
+      pickFilter("Resolved");
+      await wait(QUIET_MS);
+      expect(filterOn("Resolved"), click).toBe(true);
+      expect(card(), click).toBeNull();
+
+      fireEvent.click(pin());
+      await boards.settle();
+      expect(filterOn("Open"), click).toBe(true);
+      expect(card(), click).not.toBeNull();
+    }
+  });
 });
