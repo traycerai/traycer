@@ -41,11 +41,8 @@ function startMessage(
   text: string,
 ): ThreadStartMessage | null {
   if (text.trim().length === 0) return null;
-  return {
-    from,
-    text:
-      text.length <= THREAD_START_MESSAGE_MAX_CHARS
-        ? text
-        : `${text.slice(0, THREAD_START_MESSAGE_MAX_CHARS - 1)}…`,
-  };
+  if (text.length <= THREAD_START_MESSAGE_MAX_CHARS) return { from, text };
+  const cut = text.slice(0, THREAD_START_MESSAGE_MAX_CHARS - 1);
+  // Not between the two halves of one character.
+  return { from, text: `${cut.replace(/[\uD800-\uDBFF]$/, "")}…` };
 }

@@ -812,6 +812,25 @@ describe("the message a thread started from, at its top", () => {
     expect(region()).toBeNull();
   });
 
+  it("drops it when the computer refuses the viewer, and does not bring it back", async () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, MESSAGE);
+    threadStartHost.holding = true;
+    threadStartHost.answerWith(PAIR, "FORBIDDEN");
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    expect(region()).not.toBeNull();
+
+    await vi.waitFor(() => expect(threadStartHost.held).toHaveLength(1));
+    act(() => threadStartHost.releaseHeld());
+    await vi.waitFor(() => expect(region()).toBeNull());
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(threadStartHost.requests).toHaveLength(2));
+    await act(() => Promise.all(threadStartHost.replies));
+    expect(region()).toBeNull();
+  });
+
   it("reads it from the bot's chat held in this window, with an older computer", () => {
     threadStartHost.answerWith(PAIR, "E_HOST_UNSUPPORTED");
     openBotChatSession({

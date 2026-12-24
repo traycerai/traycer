@@ -429,7 +429,7 @@ export async function sendChatDraft(
       pending.submission.files,
     );
     outcome = settle(pending, result);
-    if (outcome.destination !== null)
+    if (outcome.destination !== null && signedIn())
       keepStartMessage(pending, outcome.destination);
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;

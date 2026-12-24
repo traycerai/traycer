@@ -113,4 +113,12 @@ describe("threadStartMessageIn", () => {
     expect(long?.text).toHaveLength(THREAD_START_MESSAGE_MAX_CHARS);
     expect(long?.text.endsWith("…")).toBe(true);
   });
+
+  it("does not cut one in the middle of a character", () => {
+    const kept = "a".repeat(THREAD_START_MESSAGE_MAX_CHARS - 2);
+    expect(
+      threadStartMessageIn([bot([textBlock("long", `${kept}😀b`)])], "long")
+        ?.text,
+    ).toBe(`${kept}…`);
+  });
 });

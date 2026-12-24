@@ -91,7 +91,8 @@ export function useThreadStartMessage(
  * With it, the message itself: as the bot's chat held in this window has it,
  * else as the computer answered, else as this window last knew it
  * (`thread-start-message-store.ts`), so a read that cannot answer for a while
- * does not take it off the screen. None once it is removed or access is lost.
+ * does not take it off the screen. None once it is removed, access is lost or
+ * the computer refuses the viewer.
  */
 export function useThreadStartRead(input: {
   readonly taskId: string;
@@ -118,7 +119,7 @@ export function useThreadStartRead(input: {
     client,
     thread.asked ? thread.hostId : null,
   );
-  const reply = useThreadStartReply({
+  const { reply, forbidden } = useThreadStartReply({
     taskId,
     chatId,
     thread,
@@ -136,7 +137,7 @@ export function useThreadStartRead(input: {
     taskId,
     chatId,
     known: sighting.message ?? answer?.message ?? null,
-    removed: start === "removed",
+    gone: start === "removed" || forbidden,
     readable: thread.asked && !accessLost,
   });
   return { start, message };
@@ -144,22 +145,23 @@ export function useThreadStartRead(input: {
 
 /**
  * The message to show: the one known now, else the one this window last knew,
- * which is kept for the next time nothing can say and forgotten once removed.
+ * which is kept for the next time nothing can say and forgotten once gone.
  */
 function useStandingStartMessage(input: {
   readonly taskId: string;
   readonly chatId: string;
   readonly known: ThreadStartMessage | null;
-  readonly removed: boolean;
+  /** The message was removed, or the viewer is refused it. */
+  readonly gone: boolean;
   readonly readable: boolean;
 }): ThreadStartMessage | null {
-  const { taskId, chatId, removed } = input;
+  const { taskId, chatId, gone } = input;
   const kept = useKeptThreadStartMessage(taskId, chatId);
-  const message = input.readable && !removed ? (input.known ?? kept) : null;
+  const message = input.readable && !gone ? (input.known ?? kept) : null;
   useEffect(() => {
-    if (removed) forgetThreadStartMessage(taskId, chatId);
+    if (gone) forgetThreadStartMessage(taskId, chatId);
     else if (message !== null) keepThreadStartMessage(taskId, chatId, message);
-  }, [chatId, message, removed, taskId]);
+  }, [chatId, message, gone, taskId]);
   return message;
 }
 
@@ -211,7 +213,10 @@ function useThreadStartReply(input: {
   readonly viewerUserId: string | null;
   readonly reading: boolean;
   readonly visible: boolean;
-}): ReadThreadStartsResponse | null {
+}): {
+  readonly reply: ReadThreadStartsResponse | null;
+  readonly forbidden: boolean;
+} {
   const { taskId, chatId, thread, client, reading } = input;
   const botHead = useEpicChatRecordHead(
     taskId,
@@ -260,7 +265,10 @@ function useThreadStartReply(input: {
       ? query.refetch({ cancelRefetch: false })
       : Promise.resolve();
   });
-  return answerOfQuery(query, reading);
+  return {
+    reply: answerOfQuery(query, reading),
+    forbidden: reading && isForbidden(query.error),
+  };
 }
 
 /**
@@ -313,9 +321,13 @@ function useThreadStartReasks(input: {
 /** A refusal asking again cannot change: no access, or a computer without the read. */
 function isLastingRefusal(error: unknown): boolean {
   return (
-    error instanceof HostRpcError &&
-    (error.code === "FORBIDDEN" || error.code === "E_HOST_UNSUPPORTED")
+    isForbidden(error) ||
+    (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED")
   );
+}
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof HostRpcError && error.code === "FORBIDDEN";
 }
 
 /**
