@@ -139,7 +139,8 @@ export function SkillModeSelect<Setting extends SkillSetting>({
                 textValue={skillModeLabel(setting)}
                 disabled={off}
                 retainEnabledAppearance
-                className={cn(onReview !== null && "w-auto pr-1.5")}
+                roomForCheck={onReview === null}
+                className={cn(onReview !== null && "w-auto")}
                 data-testid={`skill-mode-option-${setting}`}
               >
                 <span className="flex min-w-0 flex-col gap-0.5 py-1">
@@ -155,10 +156,13 @@ export function SkillModeSelect<Setting extends SkillSetting>({
               {onReview === null ? null : (
                 <SelectItem
                   value={REVIEW}
+                  roomForCheck={false}
                   // At the bottom, on the sentence's line, also where touch makes it taller.
-                  className="w-auto shrink-0 items-end px-1.5 text-ui-xs font-medium underline underline-offset-4"
+                  className="w-auto shrink-0 items-end"
                 >
-                  <span className="py-1">Review</span>
+                  <span className="py-1 text-ui-xs font-medium underline underline-offset-4">
+                    Review
+                  </span>
                 </SelectItem>
               )}
             </div>
