@@ -277,7 +277,7 @@ describe("the Skills page for a viewer of the team", () => {
     }
 
     const waiting = rowUnderDeleted("restoring");
-    expect(within(waiting).getByText("A change is waiting.")).toBeTruthy();
+    expect(within(waiting).getByText("A restore is waiting.")).toBeTruthy();
     expect(within(waiting).queryByRole("button")).toBeNull();
     expect(shell.writes()).toEqual([]);
     expect(shell.callsTo("traycer-skill")).toEqual([]);

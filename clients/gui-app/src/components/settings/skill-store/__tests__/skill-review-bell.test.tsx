@@ -986,6 +986,24 @@ describe("the bell row's line for a waiting change", () => {
       line: "New skill · Scribe",
     },
     {
+      what: "a restore of a removed skill",
+      change: { changes: { text: true, places: true } },
+      skill: { shared: "v-removed", inUse: null },
+      line: "Restore · Scribe",
+    },
+    {
+      what: "a change of a skill that is not in use here, though not removed",
+      change: { changes: { text: true, places: false } },
+      skill: { inUse: null },
+      line: "Change · Scribe",
+    },
+    {
+      what: "a removal already in use here",
+      change: { gone: true, changes: { text: true, places: true } },
+      skill: { inUse: null },
+      line: "Removal · Scribe",
+    },
+    {
       what: "a removal that reads as a change of where it applies",
       change: { gone: true, changes: { text: false, places: true } },
       skill: {},

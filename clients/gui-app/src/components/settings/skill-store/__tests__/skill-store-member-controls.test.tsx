@@ -363,13 +363,13 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
-    expect(await screen.findByText("A change is waiting.")).toBeTruthy();
+    expect(await screen.findByText("A restore is waiting.")).toBeTruthy();
     expect(screen.getByText("notes").parentElement?.textContent).toContain(
-      "A change is waiting.",
+      "A restore is waiting.",
     );
     expect(
       screen.getByText("unavailable").parentElement?.textContent,
-    ).not.toContain("A change is waiting.");
+    ).not.toContain("A restore is waiting.");
   });
 
   it("says a History restore took effect here and still waits, and the skill stays in use", async () => {

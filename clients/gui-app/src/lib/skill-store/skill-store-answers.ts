@@ -752,6 +752,21 @@ export function isNewSkill(skill: ListedSkill): boolean {
   return skill.shared === null && skill.inUse === null;
 }
 
+/**
+ * A waiting change that brings a removed skill back. The list does not say
+ * that the shared version is a removal, but nothing is in use here then, and
+ * over a removal the server counts everything the change holds as changed.
+ */
+export function isRestore(skill: ListedSkill, change: WaitingChange): boolean {
+  return (
+    skill.shared !== null &&
+    skill.inUse === null &&
+    !change.gone &&
+    change.changes.text &&
+    change.changes.places
+  );
+}
+
 /** Why a repository could not be read, or what was left out of it, in the server's own words for the person. */
 const skillRepositoryFailureSchema = z.object({
   kind: z.string(),
