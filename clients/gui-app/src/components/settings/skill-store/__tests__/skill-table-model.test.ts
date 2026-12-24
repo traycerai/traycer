@@ -514,6 +514,23 @@ describe("headings", () => {
     ]);
   });
 
+  it("lists a skill only under the bots that are ticked, not under a task for another bot of it", () => {
+    const table = tableOf([
+      skillOn(TEAM_OWNER, "release-bots-own", [releaseBot]),
+      skillOn(TEAM_OWNER, "docs-and-hotfix", [docsBot, hotfixBot]),
+    ]);
+    const who = ticking(table, "who", "Release bot", "Hotfix bot");
+
+    expect(
+      groupedRows(table, table.rows, "who", { ...NO_TICKS, who }).map(
+        ({ value, rows }) => [value.label, names(rows)],
+      ),
+    ).toEqual([
+      ["Hotfix", ["docs-and-hotfix"]],
+      ["Release 2.1", ["release-bots-own"]],
+    ]);
+  });
+
   const followed = { kind: "repo", label: "acme/skills", home: "git" } as const;
   const bySourceWorld = (): TableContents =>
     tableIn(
