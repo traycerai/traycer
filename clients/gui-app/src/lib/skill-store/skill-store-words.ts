@@ -310,7 +310,12 @@ export function reachWords(
       text: "Everywhere",
       tooltip: `Every agent in ${environment}, and in each member's Personal.`,
     };
-  if (reachesWholeEnvironment(places))
+  if (
+    places.some(
+      (place) =>
+        place.kind === "environment" || place.kind === "all_environments",
+    )
+  )
     return {
       text: `All of ${environment}`,
       tooltip: `Every agent in ${environment}.`,
@@ -324,17 +329,6 @@ export function reachWords(
     text: only.length > 1 ? `${first} +${String(only.length - 1)}` : first,
     tooltip: only.map(usedOnlyIn).join(" "),
   };
-}
-
-/** The skill reaches every agent of its own environment and no further: its chip reads "All of …". */
-export function reachesWholeEnvironment(places: SkillInUse["places"]): boolean {
-  return (
-    !places.some((place) => place.kind === "all_users") &&
-    places.some(
-      (place) =>
-        place.kind === "environment" || place.kind === "all_environments",
-    )
-  );
 }
 
 /** A place that gives a skill to one task or one bot, not to a whole environment. */
