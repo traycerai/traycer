@@ -99,6 +99,7 @@ import {
   type TileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
+  isUsableTileSurfaceRect,
   registerTileSurfaceGeometryHost,
   registerTileSurfaceGeometryPassSentinel,
   registerTileSurfaceGeometrySlot,
@@ -297,10 +298,6 @@ function applyRectToElement(element: HTMLElement, rect: TileSurfaceRect): void {
   element.style.transform = `translate(${rect.left}px, ${rect.top}px)`;
   element.style.width = `${rect.width}px`;
   element.style.height = `${rect.height}px`;
-}
-
-function isUsableTileSurfaceRect(rect: TileSurfaceRect): boolean {
-  return rect.width > 0 && rect.height > 0;
 }
 
 function sameTileSurfaceRect(

@@ -85,10 +85,7 @@ import {
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import {
-  remeasureTileSurfaceGeometry,
-  resetTileSurfaceGeometryCoordinatorForTesting,
-} from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -2896,6 +2893,11 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
   });
   it("row 33 - a hosted chat whose record is shown at 0x0 reads the scroll node when it is hidden", async () => {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
     const { scrollNode } = await mountLongTrackedChat(80);
     const slot = getTileSurfaceEnvironment(CHAT_TRACKED.instanceId)?.services
       .geometryAnchorElement;
@@ -2913,7 +2915,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       height: 0,
       toJSON: () => ({}),
     });
-    act(() => remeasureTileSurfaceGeometry());
+    act(() => DeliverableResizeObserver.deliver());
     const geometry = observeScrollGeometryReads(scrollNode);
 
     const hideReads = geometry.capture(() =>

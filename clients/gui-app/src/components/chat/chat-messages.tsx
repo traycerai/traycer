@@ -8857,6 +8857,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !isOldHistoryRow(oldHistoryCutNow, message)),
     [courierSkin, oldHistoryCutNow],
   );
+  const openFoldOverRow = useCallback(
+    (messageId: string): void => {
+      if (oldHistoryCutNow?.kind !== "fold" || oldHistoryOpen) return;
+      const fold = {
+        cut: oldHistoryCutNow,
+        messages: messagesRef.current,
+        window: transcriptWindowRef.current,
+      };
+      if (foldHoldsRowId(fold, messageId)) setOldHistoryOpen(true);
+    },
+    [oldHistoryCutNow, oldHistoryOpen],
+  );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
     scheduleMountedHighlightSync: scheduleChatFindMountedHighlightSync,
@@ -8880,6 +8892,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
     revealRowInSlice,
+    openFoldOverRow,
     getScroller,
     scrollToLocation: issueFreeTimelineNavigation,
     cancelManualNavigation: releaseForExplicitNavigation,

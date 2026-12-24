@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
@@ -16,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useEnvironmentSecretsReplaceValueMutation } from "@/hooks/environment/team/use-secret-value-mutations";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 import {
@@ -122,9 +124,11 @@ export function ReplaceSecretValueDialog(props: {
       if (openGeneration.current !== sentFrom || isUntoldSaveFailure(error))
         return;
       setNote(
-        error instanceof Error && error.message.length > 0
-          ? error.message
-          : "Couldn't replace the value.",
+        failedWriteLine(
+          error,
+          SECRETS_NO_ANSWER_MESSAGE.change,
+          "Couldn't replace the value.",
+        ),
       );
     }
   };

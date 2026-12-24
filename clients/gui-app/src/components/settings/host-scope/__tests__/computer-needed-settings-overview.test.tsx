@@ -112,11 +112,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SandboxCreateRequest } from "@traycer/protocol/host/sandbox-control";
@@ -136,9 +136,13 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 
 const NEW_HOST_ID = "sandbox-under-test";
 const SANDBOX = {
@@ -162,7 +166,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSelectionAuthorityStore.getState().reset();
 });
@@ -177,7 +182,6 @@ function renderOverview(): QueryClient {
       <QueryClientProvider client={client}>
         <TooltipProvider>
           <HostSettingsPanel />
-          <SandboxDetailsDrawerHost />
         </TooltipProvider>
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -300,56 +304,68 @@ describe("Hosts ▸ Overview while Traycer cloud serves and no computer is reach
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it("shows the accepted sandbox in Details until a post-create list can establish its absence", async () => {
-    authority.publishFleet([SANDBOX], null);
-    authority.connectComputer(NEW_HOST_ID);
-    harness.entry = sandboxHostEntry(NEW_HOST_ID, null);
-    harness.auth.createSandbox.mockResolvedValue({
-      kind: "ok",
-      accepted: {
-        sandboxId: "sbx_under_test",
+  it.each([
+    { settings: "can open", published: true },
+    { settings: "cannot open, as during the tour", published: false },
+  ])(
+    "asks for a started sandbox's page only while Settings can open: $settings",
+    async ({ published }) => {
+      if (published) {
+        setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+      }
+      authority.publishFleet([SANDBOX], null);
+      authority.connectComputer(NEW_HOST_ID);
+      harness.entry = sandboxHostEntry(NEW_HOST_ID, null);
+      const accepted = sandboxSummaryFixture({
+        id: "sbx_under_test",
+        displayName: "Personal workbench",
         hostId: NEW_HOST_ID,
-        sandbox: sandboxSummaryFixture({
-          id: "sbx_under_test",
-          displayName: "Personal workbench",
-          hostId: NEW_HOST_ID,
-          state: "awake",
-        }),
-      },
-    });
-    const client = renderOverview();
-    const list = sandboxListQueryOptions(harness.auth, null, true);
-    harness.auth.listSandboxes.mockImplementation(() =>
-      Promise.resolve({
+        state: "awake",
+      });
+      let sentBeforeAnswer = 0;
+      harness.auth.createSandbox.mockImplementation(() => {
+        sentBeforeAnswer = sandboxListReadBoundary();
+        return Promise.resolve({
+          kind: "ok",
+          accepted: {
+            sandboxId: accepted.id,
+            hostId: NEW_HOST_ID,
+            sandbox: accepted,
+          },
+        });
+      });
+      harness.auth.listSandboxes.mockResolvedValue({
         kind: "ok",
         response: { sandboxes: [] },
-      }),
-    );
-    await client.fetchQuery(list);
-    fireEvent.click(screen.getByRole("button", { name: "Start a sandbox" }));
+      });
+      renderOverview();
+      const start = screen.getByRole("button", { name: "Start a sandbox" });
 
-    expect(
-      await screen.findByRole("heading", { name: "Personal workbench" }),
-    ).toBeTruthy();
-    expect(screen.queryByText(/it was destroyed/)).toBeNull();
-    harness.auth.listSandboxes.mockRejectedValueOnce(new Error("offline"));
-    await act(async () => {
-      await expect(client.fetchQuery(list)).rejects.toThrow("offline");
-    });
-    expect(
-      screen.getByRole("heading", { name: "Personal workbench" }),
-    ).toBeTruthy();
-    await act(async () => {
-      await client.fetchQuery(list);
-    });
-    expect(await screen.findByText(/it was destroyed/)).toBeTruthy();
-    expect(harness.auth.createSandbox).toHaveBeenCalledOnce();
-    expect(harness.auth.createSandbox.mock.calls[0]?.[0]).toMatchObject({
-      environmentId: null,
-      os: "linux",
-    });
-    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-      kind: "pool",
-    });
-  });
+      fireEvent.click(start);
+
+      // The press is over once its button is free again.
+      await waitFor(() =>
+        expect(harness.auth.createSandbox).toHaveBeenCalledOnce(),
+      );
+      await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+      expect(harness.auth.createSandbox.mock.calls[0]?.[0]).toMatchObject({
+        environmentId: null,
+        os: "linux",
+      });
+      expect(useSandboxPageRequestStore.getState().request).toEqual(
+        published
+          ? {
+              sandboxId: accepted.id,
+              // Only a list read sent after the create's answer can say the
+              // sandbox is gone.
+              created: { summary: accepted, listBoundary: sentBeforeAnswer },
+              returnTo: null,
+            }
+          : null,
+      );
+      expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+        kind: "pool",
+      });
+    },
+  );
 });

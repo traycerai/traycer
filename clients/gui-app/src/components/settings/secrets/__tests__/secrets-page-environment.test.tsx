@@ -35,6 +35,7 @@ import {
   expandedUsage,
   environmentRow,
   mountOne,
+  servingComputer,
 } from "./secrets-page-environment-test-support";
 import {
   act,
@@ -51,6 +52,7 @@ import {
   personalPoolSource,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { authnSecret } from "@/components/settings/environment/__tests__/team-environment-cloud-handlers";
 import {
   holdCall,
   type HeldCall,
@@ -234,10 +236,27 @@ describe("Secrets page where the environment takes keys by name", () => {
 
       expect(
         (await within(panel).findByTestId("secret-access-error")).textContent,
-      ).toContain("Couldn't save domain limits.");
+      ).toContain("Couldn't confirm this change. Try again.");
       expect(
         within(row).queryByTestId("secret-row-delivery-failed"),
       ).toBeNull();
+    });
+
+    it("keeps the editor open with the refusal's own words when authn refuses the save", async () => {
+      const user = userEvent.setup();
+      const { harness } = mountOne(["a.example"]);
+      const row = await environmentRow("API_KEY");
+      harness.cloudResponses.set(accessPutKey(SECRET_1_ID), () =>
+        authnAnswer(403, { code: "forbidden", error: "Forbidden" }),
+      );
+
+      const panel = await openLimitsEditor(user, row);
+      await editFirstPattern(user, panel, "b.example");
+      await user.click(within(panel).getByTestId("secret-access-save"));
+
+      expect(
+        (await within(panel).findByTestId("secret-access-error")).textContent,
+      ).toBe("This change needs permission.");
     });
 
     it("says limits don't apply when the key turns out to be fixed", async () => {
@@ -554,6 +573,76 @@ describe("Secrets page where the environment takes keys by name", () => {
         await environmentRow("API_KEY");
       },
     );
+
+    /** The open Add dialog's API key form, filled, with a computer serving. */
+    async function fillReleasedForm(user: UserEvent): Promise<MountedPage> {
+      servingComputer.serves = true;
+      const page = await mountReleasedWithDraft(user, "false");
+      fireEvent.change(screen.getByTestId("secret-form-hosts"), {
+        target: { value: "api.stripe.com" },
+      });
+      fireEvent.change(screen.getByTestId("secret-form-value"), {
+        target: { value: TYPED_SECRET },
+      });
+      await settled(page.harness);
+      return page;
+    }
+
+    it("closes the Add dialog once the key is saved, while the host's read of the change is still held", async () => {
+      const user = userEvent.setup();
+      const { harness, state } = await fillReleasedForm(user);
+      harness.cloudResponses.set(`POST ${BASE_PATH}`, () => {
+        const created = makeSecret({
+          secretId: SECRET_NEW_ID,
+          name: "TYPED_NAME",
+        });
+        state.secrets = [...state.secrets, created];
+        return authnAnswer(201, {
+          secret: authnSecret(toHostSecret(created)),
+        });
+      });
+      const hold = openGate();
+      state.readNowGate = hold.promise;
+
+      await user.click(screen.getByTestId("secret-form-continue"));
+      await user.click(await screen.findByTestId("secret-save"));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("add-secret-dialog")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(state.readNowReceived).toBe(1);
+      });
+
+      hold.resolve();
+      await settled(harness);
+      expect(state.readNowReceived).toBe(1);
+    });
+
+    it("shows what Verify found in the Add dialog, while the host's read is still held", async () => {
+      const user = userEvent.setup();
+      const { harness, state } = await fillReleasedForm(user);
+      harness.cloudResponses.set(`POST ${BASE_PATH}/verify`, () =>
+        authnAnswer(200, { evidence: "probe_accepted" }),
+      );
+      const hold = openGate();
+      state.readNowGate = hold.promise;
+
+      await user.click(screen.getByTestId("secret-form-verify"));
+
+      expect(
+        (await screen.findByTestId("secret-form-verify-line")).textContent,
+      ).toBe(
+        "Reached the destination. The key is checked the first time an agent uses it.",
+      );
+      await waitFor(() => {
+        expect(state.readNowReceived).toBe(1);
+      });
+
+      hold.resolve();
+      await settled(harness);
+      expect(state.readNowReceived).toBe(1);
+    });
   });
 
   describe("the list read across the choice of form", () => {
@@ -800,9 +889,13 @@ describe("Secrets page where the environment takes keys by name", () => {
       await user.click(
         within(disclosure).getByTestId("secrets-removed-toggle"),
       );
-      await screen.findByTestId("removed-secret-row");
+      const row = await screen.findByTestId("removed-secret-row");
+      await settled(harness);
+      expect(versionReads(harness)).toBe(0);
+
+      await user.click(within(row).getByTestId("removed-secret-row-name"));
       await waitFor(() => {
-        expect(versionReads(harness)).toBeGreaterThan(0);
+        expect(versionReads(harness)).toBe(1);
       });
     });
 

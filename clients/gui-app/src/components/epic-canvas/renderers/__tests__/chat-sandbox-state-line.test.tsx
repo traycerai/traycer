@@ -14,6 +14,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
+import { menuLines } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
 import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
@@ -24,7 +25,10 @@ import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 const mocks = vi.hoisted(() => ({
@@ -120,7 +124,7 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "test-user", username: "test-member" },
   });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
 });
 
 afterEach(() => {
@@ -129,7 +133,7 @@ afterEach(() => {
   client.clear();
   mocks.binding = null;
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
   useEndedSandboxHostsStore.setState({ byHostId: {} });
 });
 
@@ -316,7 +320,11 @@ describe("a failed sandbox's chat actions", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe(summary.id);
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: summary.id,
+      created: null,
+      returnTo: null,
+    });
 
     const dialog = await openDestroyDialog(summary);
     expect(binding.auth.destroySandbox).not.toHaveBeenCalled();
@@ -337,7 +345,7 @@ describe("a failed sandbox's chat actions", () => {
     expect(binding.auth.createSandbox).not.toHaveBeenCalled();
   });
 
-  it("keeps an ordinary failed sandbox's failed Destroy with a Retry that sends it again at once", async () => {
+  it("keeps an ordinary failed sandbox's failed Destroy with a Retry that asks in the Destroy dialog first", async () => {
     const summary = sandboxSummaryFixture({
       id: "sbx-failed",
       displayName: "build-box",
@@ -354,13 +362,23 @@ describe("a failed sandbox's chat actions", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Couldn't destroy build-box");
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Destroy build-box?",
+    });
+    expect(mocks.binding?.auth.destroySandbox).not.toHaveBeenCalled();
+
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Type the name to confirm" }),
+      summary.displayName,
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Destroy" }),
+    );
     await waitFor(() =>
-      expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1),
+      expect(
+        mocks.binding?.auth.destroySandbox,
+      ).toHaveBeenCalledExactlyOnceWith(summary.id, false, true),
     );
-    expect(mocks.binding?.auth.destroySandbox.mock.calls[0]?.[0]).toBe(
-      summary.id,
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("retries a failed team pod by starting it through Automations, never asking for a new sandbox", async () => {
@@ -373,6 +391,13 @@ describe("a failed sandbox's chat actions", () => {
       settled: true,
     });
     mount(FAILED_POD);
+
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: FAILED_POD.id,
+      created: null,
+      returnTo: null,
+    });
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
@@ -464,10 +489,42 @@ describe("a failed sandbox's chat actions", () => {
 });
 
 describe("one Retry per failed pod across surfaces", () => {
-  function retryIn(region: string): HTMLElement {
-    return within(screen.getByRole("region", { name: region })).getByTestId(
-      "sandbox-row-retry",
+  const SETTINGS = "Settings row";
+
+  function regionNamed(name: string): HTMLElement {
+    return screen.getByRole("region", { name });
+  }
+
+  /** A chat slot's Retry button, or the Settings row's "⋯". */
+  function controlIn(region: string): HTMLElement {
+    const scope = within(regionNamed(region));
+    return region === SETTINGS
+      ? scope.getByRole("button", { name: "Actions for Auto (Pod 2)" })
+      : scope.getByTestId("sandbox-row-retry");
+  }
+
+  function held(control: HTMLElement): boolean {
+    return (
+      control.hasAttribute("disabled") ||
+      control.getAttribute("aria-disabled") === "true"
     );
+  }
+
+  /** Opens the Settings row's menu in the same tick, so fake timers hold. */
+  function openSettingsMenu(): HTMLElement {
+    fireEvent.keyDown(controlIn(SETTINGS), { key: "Enter" });
+    return screen.getByRole("menu");
+  }
+
+  /** What a press of Retry clicks: on the Settings row, the menu's item. */
+  function retryTarget(region: string): HTMLElement {
+    return region === SETTINGS
+      ? within(openSettingsMenu()).getByRole("menuitem", { name: "Retry" })
+      : controlIn(region);
+  }
+
+  function pressRetry(region: string): void {
+    fireEvent.click(retryTarget(region));
   }
 
   /** Presses both, lets the first open finish, and counts what was sent. */
@@ -477,20 +534,22 @@ describe("one Retry per failed pod across surfaces", () => {
     first: string,
     second: string,
   ): Promise<void> {
+    const controls = [controlIn(first), controlIn(second)] as const;
+    // Found before the act, so neither press sees the other drawn as pending.
+    const firstTarget = retryTarget(first);
+    const secondTarget = retryTarget(second);
     act(() => {
-      fireEvent.click(retryIn(first));
-      fireEvent.click(retryIn(second));
+      fireEvent.click(firstTarget);
+      fireEvent.click(secondTarget);
     });
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1),
     );
-    expect(retryIn(second).hasAttribute("disabled")).toBe(true);
+    expect(held(controls[1])).toBe(true);
     act(() => {
       release();
     });
-    await waitFor(() =>
-      expect(retryIn(first).hasAttribute("disabled")).toBe(false),
-    );
+    await waitFor(() => expect(held(controls[0])).toBe(false));
     expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
   }
 
@@ -521,10 +580,18 @@ describe("one Retry per failed pod across surfaces", () => {
     await pressBoth(binding, release, "Chat", "Settings row");
   });
 
-  function alertIn(region: string): HTMLElement | null {
-    return within(screen.getByRole("region", { name: region })).queryByRole(
-      "alert",
-    );
+  /** The failed attempt's sentence: the Settings row says it on line 2. */
+  function errorIn(region: string): string | null {
+    const alert = within(regionNamed(region)).queryByRole("alert");
+    if (alert === null) return null;
+    return region === SETTINGS
+      ? within(alert).getByTestId("sandboxes-row-next").textContent
+      : alert.textContent;
+  }
+
+  function settingsState(): string | null {
+    return within(regionNamed(SETTINGS)).getByTestId("sandboxes-row-state")
+      .textContent;
   }
 
   it("ends the Settings row's Try again once the chat starts the pod, while in flight and after", async () => {
@@ -537,29 +604,27 @@ describe("one Retry per failed pod across surfaces", () => {
       detail: "offline",
     });
     render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
-    fireEvent.click(retryIn("Settings row"));
+    pressRetry("Settings row");
     await waitFor(() =>
-      expect(alertIn("Settings row")?.textContent).toBe(
+      expect(errorIn("Settings row")).toBe(
         "Couldn't start Automations. Try again.",
       ),
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressRetry("Chat");
     await waitFor(() =>
       expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(2),
     );
-    expect(retryIn("Settings row").hasAttribute("disabled")).toBe(true);
-    expect(alertIn("Settings row")).toBeNull();
-    expect(alertIn("Chat")).toBeNull();
+    expect(held(controlIn(SETTINGS))).toBe(true);
+    expect(errorIn("Settings row")).toBeNull();
+    expect(errorIn("Chat")).toBeNull();
 
     act(() => {
       release();
     });
-    await waitFor(() =>
-      expect(retryIn("Chat").hasAttribute("disabled")).toBe(false),
-    );
-    expect(alertIn("Settings row")).toBeNull();
-    expect(alertIn("Chat")).toBeNull();
+    await waitFor(() => expect(held(controlIn("Chat"))).toBe(false));
+    expect(errorIn("Settings row")).toBeNull();
+    expect(errorIn("Chat")).toBeNull();
   });
 
   it("shows Try again only on the surface whose own attempt failed last", async () => {
@@ -571,13 +636,11 @@ describe("one Retry per failed pod across surfaces", () => {
       detail: "offline",
     });
     render(slotAndSettingsTree({ chat: true, settings: FAILED_POD }));
-    fireEvent.click(retryIn("Chat"));
+    pressRetry("Chat");
     await waitFor(() =>
-      expect(alertIn("Chat")?.textContent).toBe(
-        "Couldn't start Automations. Try again.",
-      ),
+      expect(errorIn("Chat")).toBe("Couldn't start Automations. Try again."),
     );
-    expect(alertIn("Settings row")).toBeNull();
+    expect(errorIn("Settings row")).toBeNull();
   });
 
   it("sends one open for two presses on one slot before it draws pending", async () => {
@@ -674,10 +737,9 @@ describe("one Retry per failed pod across surfaces", () => {
     const view = render(
       slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
     );
-    fireEvent.click(retryIn("Settings row"));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't start Automations. Try again.",
-    );
+    pressRetry("Settings row");
+    await screen.findByRole("alert");
+    expect(errorIn(SETTINGS)).toBe("Couldn't start Automations. Try again.");
 
     view.rerender(
       slotAndSettingsTree({
@@ -685,12 +747,14 @@ describe("one Retry per failed pod across surfaces", () => {
         settings: { ...FAILED_POD, state: "awake" },
       }),
     );
-    expect(screen.getByTestId("sandbox-row-open-terminal")).toBeTruthy();
-    expect(alertIn("Settings row")).toBeNull();
+    expect(settingsState()).toBe("Awake");
+    expect(errorIn("Settings row")).toBeNull();
 
     view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
-    expect(retryIn("Settings row")).toBeTruthy();
-    expect(alertIn("Settings row")).toBeNull();
+    const menu = openSettingsMenu();
+    expect(menuLines(menu)[0]).toBe("Retry");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(errorIn("Settings row")).toBeNull();
   });
 
   it("retires a Settings lookup error if the same pod starts and fails without reaching awake", async () => {
@@ -707,10 +771,9 @@ describe("one Retry per failed pod across surfaces", () => {
     const view = render(
       slotAndSettingsTree({ chat: false, settings: FAILED_POD }),
     );
-    fireEvent.click(retryIn("Settings row"));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't look up this host. Try again.",
-    );
+    pressRetry("Settings row");
+    await screen.findByRole("alert");
+    expect(errorIn(SETTINGS)).toBe("Couldn't look up this host. Try again.");
 
     view.rerender(
       slotAndSettingsTree({
@@ -718,11 +781,11 @@ describe("one Retry per failed pod across surfaces", () => {
         settings: { ...FAILED_POD, state: "starting" },
       }),
     );
-    expect(screen.getByTestId("sandbox-row-open-terminal")).toBeTruthy();
-    expect(alertIn("Settings row")).toBeNull();
+    expect(settingsState()).toBe("Starting…");
+    expect(errorIn("Settings row")).toBeNull();
 
     view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
-    expect(alertIn("Settings row")).toBeNull();
+    expect(errorIn("Settings row")).toBeNull();
     expect(binding.auth.openSandboxAutomation).not.toHaveBeenCalled();
 
     answerPodList(binding);
@@ -730,10 +793,9 @@ describe("one Retry per failed pod across surfaces", () => {
       kind: "network-error",
       detail: "offline",
     });
-    fireEvent.click(retryIn("Settings row"));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't start Automations. Try again.",
-    );
+    pressRetry("Settings row");
+    await screen.findByRole("alert");
+    expect(errorIn(SETTINGS)).toBe("Couldn't start Automations. Try again.");
     expect(binding.auth.openSandboxAutomation).toHaveBeenCalledTimes(1);
   });
 
@@ -753,21 +815,21 @@ describe("one Retry per failed pod across surfaces", () => {
       slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
     );
 
-    fireEvent.click(retryIn("Settings row"));
+    pressRetry("Settings row");
     await settleFakeTimerRetry();
-    expect(alertIn("Settings row")?.textContent).toBe(
+    expect(errorIn("Settings row")).toBe(
       "Couldn't start Automations. Try again.",
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressRetry("Chat");
     await settleFakeTimerRetry();
-    expect(alertIn("Settings row")).toBeNull();
+    expect(errorIn("Settings row")).toBeNull();
     expect(cachedRetryCount()).toBe(2);
 
     view.rerender(slotAndSettingsTree({ chat: false, settings: FAILED_POD }));
     await advanceFakeTimersAndNotify(300_000);
     expect(cachedRetryCount()).toBe(1);
-    expect(alertIn("Settings row")).toBeNull();
+    expect(errorIn("Settings row")).toBeNull();
   });
 
   it("keeps Try again on the chat slot that failed last after its earlier attempt is collected", async () => {
@@ -790,16 +852,16 @@ describe("one Retry per failed pod across surfaces", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(retryIn("First chat"));
+    pressRetry("First chat");
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("Second chat"));
+    pressRetry("Second chat");
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("First chat"));
+    pressRetry("First chat");
     await settleFakeTimerRetry();
     expect(cachedRetryCount()).toBe(3);
     expect({
-      first: alertIn("First chat")?.textContent ?? null,
-      second: alertIn("Second chat")?.textContent ?? null,
+      first: errorIn("First chat"),
+      second: errorIn("Second chat"),
     }).toEqual({
       first: "Couldn't start Automations. Try again.",
       second: null,
@@ -808,8 +870,8 @@ describe("one Retry per failed pod across surfaces", () => {
     await advanceFakeTimersAndNotify(300_000);
     expect(cachedRetryCount()).toBe(2);
     expect({
-      first: alertIn("First chat")?.textContent ?? null,
-      second: alertIn("Second chat")?.textContent ?? null,
+      first: errorIn("First chat"),
+      second: errorIn("Second chat"),
     }).toEqual({
       first: "Couldn't start Automations. Try again.",
       second: null,
@@ -829,32 +891,26 @@ describe("one Retry per failed pod across surfaces", () => {
       slotAndSettingsTree({ chat: true, settings: FAILED_POD }),
     );
 
-    fireEvent.click(retryIn("Chat"));
+    pressRetry("Chat");
     await settleFakeTimerRetry();
-    fireEvent.click(retryIn("Settings row"));
+    pressRetry("Settings row");
     await settleFakeTimerRetry();
     view.rerender(slotAndSettingsTree({ chat: true, settings: null }));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
-    fireEvent.click(retryIn("Chat"));
+    pressRetry("Chat");
     await settleFakeTimerRetry();
     expect(cachedRetryCount()).toBe(3);
-    expect(alertIn("Chat")?.textContent).toBe(
-      "Couldn't start Automations. Try again.",
-    );
+    expect(errorIn("Chat")).toBe("Couldn't start Automations. Try again.");
 
     await advanceFakeTimersAndNotify(299_000);
     expect(cachedRetryCount()).toBe(2);
-    expect(alertIn("Chat")?.textContent).toBe(
-      "Couldn't start Automations. Try again.",
-    );
+    expect(errorIn("Chat")).toBe("Couldn't start Automations. Try again.");
 
     await advanceFakeTimersAndNotify(1_000);
     expect(cachedRetryCount()).toBe(1);
-    expect(alertIn("Chat")?.textContent).toBe(
-      "Couldn't start Automations. Try again.",
-    );
+    expect(errorIn("Chat")).toBe("Couldn't start Automations. Try again.");
   });
 });

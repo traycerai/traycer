@@ -411,6 +411,21 @@ export function providerPackPreparingLabel(
   return `Preparing ${providerLabel}…`;
 }
 
+/**
+ * {@link providerPackPreparingLabel} for a send that is not beside the agent
+ * picker: after a failed install it also says how to go on.
+ */
+export function providerPackSendOffReason(
+  preparing: ProviderPackPreparing,
+  providerLabel: string,
+): string {
+  const label = providerPackPreparingLabel(preparing, providerLabel);
+  if (preparing.kind !== "error") return label;
+  return providerPackRetryable(preparing)
+    ? `${label} In the agent picker, click ${providerLabel} to retry or pick another agent.`
+    : `${label} You can also pick another agent.`;
+}
+
 /** Short copy for the picker rail, where there is no room for a full sentence. */
 export function providerPackPreparingShortLabel(
   preparing: ProviderPackPreparing,

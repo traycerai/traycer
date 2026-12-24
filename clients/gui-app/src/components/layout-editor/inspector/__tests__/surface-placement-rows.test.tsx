@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
 import {
   ReadingWidthRow,
@@ -24,9 +24,10 @@ import {
   LIVE,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
-import { readPendingLayoutLanding } from "@/lib/settings-navigation";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -120,6 +121,10 @@ afterEach(() => {
   cleanup();
   setMobileApp(false);
   setSystemTabModalApi(null);
+  useSettingsSearchStore.setState({
+    pendingReveal: null,
+    handoffPending: false,
+  });
   useLayoutEditorStore.getState().setFilter("");
   useLayoutEditorStore.getState().endSession();
 });
@@ -275,6 +280,46 @@ describe("<SidebarStartCollapsedRow />", () => {
     expect(useLayoutStore.getState().arrangement.sidebarStartCollapsed).toBe(
       false,
     );
+  });
+});
+
+describe("the Buttons by the task title row", () => {
+  const REVERT = { name: "Reset buttons by the task title to default: None" };
+  const stored = () => useLayoutStore.getState().arrangement.taskTitleActions;
+
+  it("ticks an action into the stored list in the menu's order, and puts the list back empty", () => {
+    render(<AreaRows surface="sidebar" place="leading" />);
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
+      "Dashboard",
+      "Worker office",
+      "Clean up worktrees",
+    ]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Clean up worktrees" }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["dashboard", "cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
+    expect(stored()).toEqual(["cleanUpWorktrees"]);
+
+    fireEvent.click(screen.getByRole("button", REVERT));
+    expect(stored()).toEqual([]);
+    expect(screen.queryByRole("button", REVERT)).toBeNull();
+  });
+
+  it("is one undo step in a session", () => {
+    beginSession();
+    render(<AreaRows surface="sidebar" place="leading" />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Worker office" }));
+    expect(historyDepth()).toBe(1);
+
+    useLayoutEditorStore.getState().undo();
+    expect(stored()).toEqual([]);
   });
 });
 
@@ -706,14 +751,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
   });
 
   it("in the page host, navigates Settings to the Resource monitor's row instead", () => {
-    setSystemTabModalApi({
-      active: null,
-      openSettings: vi.fn(),
-      openHistory: vi.fn(),
-      close: vi.fn(),
-      setSection: vi.fn(),
-      isOverlayActive: () => true,
-    });
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     render(
       <LayoutFormHostContext value="page">
         <ResourceReadings />
@@ -722,7 +761,8 @@ describe("<ResourceReadingsRow /> Choose metrics link (L-174)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose metrics" }));
 
-    expect(readPendingLayoutLanding()?.target).toEqual({
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(useSettingsSearchStore.getState().pendingReveal?.place).toEqual({
       kind: "region",
       regionId: "resourceMonitor",
     });
@@ -830,7 +870,7 @@ describe("the Composer area's Toolbar style row", () => {
   });
 });
 
-describe("<RevertButton /> (inspector-row.tsx)", () => {
+describe("<RevertButton />", () => {
   it("still calls onRevert with no [data-sortable-id]/[data-layout-form-row] row ancestor", () => {
     const onRevert = vi.fn();
     render(<RevertButton onRevert={onRevert} label="Revert something" />);

@@ -5,7 +5,10 @@ import type {
 } from "@traycer/protocol/host-transport/stream-session";
 import type { CanvasSubscribeOpenRequestV11 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
-import type { CanvasRemoteCursor } from "../canvas-layout-store";
+import type {
+  CanvasRemoteCursor,
+  CanvasRemoteDrag,
+} from "../canvas-layout-store";
 import {
   RecordsCanvasLayoutStore,
   type CanvasStreamClient,
@@ -155,6 +158,28 @@ export class FakeOpen {
           },
         ],
         drags: [],
+      },
+      null,
+    );
+  }
+
+  /** The only drag another person has on this canvas. */
+  drag(drag: Pick<CanvasRemoteDrag, "page" | "items" | "user">): void {
+    this.onFrame(
+      {
+        kind: "presence",
+        hasBinaryPayload: false,
+        artifactId: "canvas",
+        cursors: [],
+        drags: [
+          {
+            ...drag,
+            hostId: "other",
+            local: false,
+            sessionId: "other",
+            updatedAtMs: 1,
+          },
+        ],
       },
       null,
     );

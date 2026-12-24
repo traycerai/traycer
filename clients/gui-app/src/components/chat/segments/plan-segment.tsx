@@ -20,6 +20,8 @@ import type {
 import { guiHarnessIdSchema } from "@traycer/protocol/host/index";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -100,6 +102,9 @@ export function PlanSegment(props: PlanSegmentProps) {
     segment.planStatus === "drafting" || segment.planStatus === "ready";
   const actionsDisabled =
     planActions === null || !planActions.canSend || planActions.pending;
+  const sendOffReason = useChatSendOffReason();
+  const offReason =
+    planActions === null || planActions.pending ? null : sendOffReason;
   const handleImplement = useCallback(() => {
     planActions?.onImplement();
   }, [planActions]);
@@ -113,6 +118,7 @@ export function PlanSegment(props: PlanSegmentProps) {
         cardHeadline={cardHeadline}
         actionsVisible={actionsVisible}
         actionsDisabled={actionsDisabled}
+        offReason={offReason}
         onImplement={handleImplement}
         onExpand={handleExpand}
       />
@@ -124,6 +130,7 @@ export function PlanSegment(props: PlanSegmentProps) {
         onOpenChange={setOpen}
         actionsVisible={actionsVisible}
         actionsDisabled={actionsDisabled}
+        offReason={offReason}
         onImplement={handleImplement}
       />
     </>
@@ -136,6 +143,7 @@ function PlanCard(props: {
   readonly cardHeadline: string;
   readonly actionsVisible: boolean;
   readonly actionsDisabled: boolean;
+  readonly offReason: string | null;
   readonly onImplement: () => void;
   readonly onExpand: () => void;
 }) {
@@ -167,6 +175,7 @@ function PlanCard(props: {
               onImplement={props.onImplement}
               onExpand={props.onExpand}
               disabled={props.actionsDisabled}
+              offReason={props.offReason}
               compact
             />
           ) : null}
@@ -225,6 +234,7 @@ interface PlanModalProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly actionsVisible: boolean;
   readonly actionsDisabled: boolean;
+  readonly offReason: string | null;
   readonly onImplement: () => void;
 }
 
@@ -419,6 +429,7 @@ function PlanModalView(
             <PlanImplementButton
               onImplement={props.onImplement}
               disabled={props.actionsDisabled}
+              offReason={props.offReason}
               compact={false}
             />
           ) : null}
@@ -486,6 +497,7 @@ function PlanActionButtons(props: {
   readonly onImplement: () => void;
   readonly onExpand: () => void;
   readonly disabled: boolean;
+  readonly offReason: string | null;
   readonly compact: boolean;
 }) {
   return (
@@ -502,6 +514,7 @@ function PlanActionButtons(props: {
       <PlanImplementButton
         onImplement={props.onImplement}
         disabled={props.disabled}
+        offReason={props.offReason}
         compact={props.compact}
       />
     </div>
@@ -511,19 +524,22 @@ function PlanActionButtons(props: {
 function PlanImplementButton(props: {
   readonly onImplement: () => void;
   readonly disabled: boolean;
+  readonly offReason: string | null;
   readonly compact: boolean;
 }) {
   return (
-    <Button
+    <ChatSendButton
       type="button"
+      label={null}
       size={props.compact ? "sm" : "default"}
       variant="default"
       disabled={props.disabled}
+      offReason={props.offReason}
       onClick={props.onImplement}
     >
       <Check className="size-3.5" aria-hidden />
       Implement
-    </Button>
+    </ChatSendButton>
   );
 }
 

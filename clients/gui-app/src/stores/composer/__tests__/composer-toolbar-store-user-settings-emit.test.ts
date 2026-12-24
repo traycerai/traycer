@@ -129,6 +129,24 @@ describe("onUserSettingsChange across a deferred harness switch", () => {
     expect(user[0]).toEqual(surface[0]);
   });
 
+  it("still sends a waiting pick out once the list is there, after a new seed that names the same values", () => {
+    const { store, user } = claudeToolbar();
+    store.getState().applyComposerSelection({
+      selection: { harnessId: "codex", modelSlug: "", profileId: null },
+      reasoning: "",
+      serviceTier: "",
+    });
+
+    store.getState().applySeed("live-chat", store.getState().values);
+    store
+      .getState()
+      .setCatalog(catalog("codex", [model("codex", "gpt-5.5")], true));
+
+    expect(user).toEqual([
+      expect.objectContaining({ harnessId: "codex", model: "gpt-5.5" }),
+    ]);
+  });
+
   it("drops a catalog-deferred edit after retirement and accepts a fresh pick", () => {
     const accountId = "alice";
     useAuthStore.setState({

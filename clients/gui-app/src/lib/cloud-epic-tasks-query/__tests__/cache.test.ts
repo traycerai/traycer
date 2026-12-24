@@ -18,6 +18,7 @@ import {
 } from "@/lib/cloud-epic-tasks-query";
 import { epicPinReadingListQueryOptions } from "@/lib/cloud-epic-tasks-query/reconciler-local-home-query";
 import {
+  findCachedTaskContext,
   readEpicTitlesFromCloudTaskCaches,
   reconcileAuthoritativeEpicTitleInCloudTaskCaches,
   removeDeletedEpicsFromCloudTaskCaches,
@@ -608,6 +609,42 @@ describe("updateEpicTitleInTaskContextsCaches", () => {
     ).toEqual({
       "epic-missing": { status: "unknown", reason: "transport" },
     });
+  });
+});
+
+describe("findCachedTaskContext", () => {
+  it("answers from the newest batch that found the task", () => {
+    const queryClient = new QueryClient();
+    const hold = (
+      taskIds: readonly string[],
+      updatedAt: number,
+      answer: GetTaskContextsResponse,
+    ) =>
+      queryClient.setQueryData<GetTaskContextsResponse>(
+        hostQueryKeys.epicTaskContexts("host-a", "user-1", taskIds),
+        answer,
+        { updatedAt },
+      );
+    const inEnvironment = (environmentId: string): GetTaskContextsResponse => ({
+      tasks: {
+        "epic-a": foundTask(listTaskLight("epic-a", "Alpha", "user-1")),
+      },
+      ownerEnvironmentIdByTaskId: { "epic-a": environmentId },
+    });
+    hold(["epic-a"], 1, inEnvironment("env-team"));
+    hold(["epic-a", "epic-b"], 3, inEnvironment("env-personal"));
+    hold(["epic-a", "epic-c"], 2, inEnvironment("env-team"));
+    hold(["epic-a", "epic-d"], 4, {
+      tasks: { "epic-a": { status: "unknown", reason: "transport" } },
+    });
+
+    expect(
+      findCachedTaskContext(
+        queryClient,
+        { hostId: null, userId: "user-1" },
+        "epic-a",
+      )?.ownerEnvironmentId,
+    ).toBe("env-personal");
   });
 });
 

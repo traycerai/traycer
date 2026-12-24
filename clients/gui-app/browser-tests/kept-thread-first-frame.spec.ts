@@ -144,7 +144,8 @@ async function openBy(
     `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}${device.query}${query}`,
   );
   await page.waitForFunction(() => window.__switchProbe.ready());
-  await showThread(page, "long");
+  if ((await page.evaluate(() => window.__switchProbe.shown())) !== "long")
+    await showThread(page, "long");
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -386,6 +387,21 @@ for (const device of DEVICES) {
       });
     }
 
+    // The first showing of a task mounts it while the long thread is on its way
+    // out (`?opensShort=left`), and measures every place on the canvas again.
+    test("left by the first showing of another task: the row they read has not moved", async ({
+      page,
+    }) => {
+      await open(page, device, "&opensShort=left");
+      const reading = await readInTheMiddle(page);
+      await show(page, "short");
+      await nextFrames(page, 3);
+      expectReadingHeld(
+        await framesOfReturn(page, { rowKey: reading.rowKey, marker: "" }),
+        reading,
+      );
+    });
+
     for (const { kind, name, tall } of LATE_CONTENT) {
       test(`${name} that arrives while hidden: a follower comes back at the end`, async ({
         page,
@@ -455,11 +471,7 @@ for (const device of DEVICES) {
         await themeColor(page, before.classes),
       );
       await show(page, "short");
-      await page.evaluate(
-        (size) => window.__switchProbe.chooseLook("dark", size),
-        CHOSEN_TEXT_SIZE,
-      );
-      await nextFrames(page, 3);
+      await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const color = await themeColor(page, before.classes);
       expect(color, "the theme changed").not.toBe(before.color);
       const size = (before.size * CHOSEN_TEXT_SIZE) / before.appSize;
@@ -506,11 +518,7 @@ for (const device of DEVICES) {
     }) => {
       await openBy(showByKey, page, device, "");
       await showByKey(page, "short");
-      await page.evaluate(
-        (size) => window.__switchProbe.chooseLook("dark", size),
-        CHOSEN_TEXT_SIZE,
-      );
-      await nextFrames(page, WATCHED_FRAMES);
+      await chooseLook(page, "dark", CHOSEN_TEXT_SIZE);
       const frames = await framesByKeyboard(page);
       expect(
         frames.filter(({ fromEnd }) => fromEnd > STRICT_BOTTOM_PX),
@@ -749,6 +757,38 @@ async function animationClockReaches(page: Page, time: number): Promise<void> {
     time,
     { polling: "raf" },
   );
+}
+
+/**
+ * Chooses a look, and resolves when the thread has taken it on, hidden or not.
+ * That takes time: the copy button of a code block grows to a new text size
+ * over a transition, and the list follows its row a frame later. A box outside
+ * every chat with the button's size and transition tells when it is over. The
+ * hidden chat is not asked, since the question makes the browser style what it
+ * may leave alone while hidden.
+ */
+async function chooseLook(
+  page: Page,
+  theme: "light" | "dark",
+  textSize: number,
+): Promise<void> {
+  await page.evaluate(
+    async ({ theme: chosen, textSize: size }) => {
+      const box = document.createElement("div");
+      box.className = "invisible fixed size-6 transition-all";
+      document.body.append(box);
+      // The transition needs a size to start from.
+      box.getBoundingClientRect();
+      const grown = new Promise((resolve) => {
+        box.addEventListener("transitionend", resolve, { once: true });
+      });
+      window.__switchProbe.chooseLook(chosen, size);
+      await grown;
+      box.remove();
+    },
+    { theme, textSize },
+  );
+  await nextFrames(page, 3);
 }
 
 /**

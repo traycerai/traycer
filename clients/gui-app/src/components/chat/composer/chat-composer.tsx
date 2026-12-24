@@ -89,9 +89,11 @@ import { ComposerWorkspaceRow } from "@/components/home/composer/composer-worksp
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
+  buildChatRunSettings,
   chatRunSettingsSeedKey,
   selectedModelRejectsImageAttachments,
 } from "@/lib/composer/chat-run-settings";
+import type { KeptAgent } from "@/stores/composer/kept-picks-store";
 import {
   authoritativeOrFallbackSeedSource,
   type ComposerSeedSource,
@@ -199,7 +201,7 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
-import { useComposerPickerItems } from "./picker/use-composer-picker-items";
+import { ComposerPickerItems } from "./picker/composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -312,6 +314,7 @@ export interface ChatComposerProps {
         fallbackSettings: ChatRunSettings | null,
       ) => void)
     | null;
+  readonly keptPicks?: ChatComposerKeptPicks;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
    * Whether the running turn's harness supports same-turn steering, projected
@@ -393,6 +396,17 @@ export interface ChatComposerProps {
    * run gates and the toolbar's pick answer for the sandbox.
    */
   readonly restingSandbox: RestingChatSandbox | null;
+}
+
+/** The picks made in this box before the chat's own host could take them. */
+export interface ChatComposerKeptPicks {
+  readonly onExplicitPick: (
+    pick: Partial<ChatRunSettings>,
+    settings: ChatRunSettings,
+    waitsForModels: boolean,
+  ) => void;
+  /** An agent to pick again in this box as if by the person, or `null`. */
+  readonly repick: KeptAgent | null;
 }
 
 export interface ChatComposerSubmitInput {
@@ -571,6 +585,7 @@ type ChatComposerToolbarInput = Pick<
   | "fallbackSettingsSeed"
   | "defaultsSignedOutAccount"
   | "onSettingsChange"
+  | "keptPicks"
   | "autoPermissionModeProtocolSupported"
   | "ultracodeProtocolSupported"
 > & {
@@ -580,6 +595,45 @@ type ChatComposerToolbarInput = Pick<
   readonly resting: boolean;
   readonly settingsPending: boolean;
 };
+
+/** `writableSeed`: the seed the box is on, while it can write a change. */
+function useToolbarKeptPicks(
+  toolbarStore: ComposerToolbarStore,
+  keptPicks: ChatComposerKeptPicks | undefined,
+  writableSeed: string | null,
+): void {
+  const onExplicitPick = keptPicks?.onExplicitPick ?? null;
+  useLayoutEffect(() => {
+    if (onExplicitPick === null) return;
+    toolbarStore.setState({
+      onExplicitPick: (pick) => {
+        const state = toolbarStore.getState();
+        const waits = state.pendingSettingsEmit;
+        onExplicitPick(
+          pick,
+          buildChatRunSettings(waits ? state.values : state),
+          waits,
+        );
+      },
+    });
+    return () => toolbarStore.setState({ onExplicitPick: undefined });
+  }, [toolbarStore, onExplicitPick]);
+  const repick = keptPicks?.repick ?? null;
+  useEffect(() => {
+    const toolbar = toolbarStore.getState();
+    if (repick === null || writableSeed === null || toolbar.pendingSettingsEmit)
+      return;
+    toolbar.applyComposerSelection({
+      selection: {
+        harnessId: repick.harnessId,
+        profileId: repick.profileId,
+        modelSlug: repick.model,
+      },
+      reasoning: repick.reasoningEffort ?? "",
+      serviceTier: repick.serviceTier ?? "",
+    });
+  }, [toolbarStore, repick, writableSeed]);
+}
 
 /**
  * Binds this chat's toolbar to its saved settings and target host. Reauth
@@ -662,6 +716,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     (waitingForRestoredSeed && seedKey !== expectedSeedKey);
   if (waitingForRestoredSeed !== settingsPending)
     setWaitingForRestoredSeed(settingsPending);
+  useToolbarKeptPicks(
+    toolbarStore,
+    input.keptPicks,
+    onSettingsChange !== null && seedKey === expectedSeedKey ? seedKey : null,
+  );
   const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
@@ -987,6 +1046,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     fallbackSettingsSeed,
     defaultsSignedOutAccount: props.defaultsSignedOutAccount,
     onSettingsChange,
+    keptPicks: props.keptPicks,
     autoPermissionModeProtocolSupported,
     ultracodeProtocolSupported,
     hostClient,
@@ -1103,18 +1163,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
         : sideChatSlashCommands(harnessId, tileChatKind),
     [harnessId, onSideChat, tileChatKind],
   );
-  useComposerPickerItems({
-    pickerStore,
-    hostClient,
-    settingsPending,
-    harnessId,
-    profileId,
-    mentionRoots: resolvedMentionRoots,
-    currentEpicId,
-    currentChatId: taskId,
-    isActive: focused,
-    localSlashCommands,
-  });
 
   const {
     onPaste,
@@ -1437,6 +1485,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   return (
     <>
+      <ComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={hostClient}
+        settingsPending={settingsPending}
+        harnessId={harnessId}
+        profileId={profileId}
+        mentionRoots={resolvedMentionRoots}
+        currentEpicId={currentEpicId}
+        currentChatId={taskId}
+        isActive={focused}
+        localSlashCommands={localSlashCommands}
+      />
       <ChatComposerFallbackBanners
         topBannerKind={topBannerKind}
         fallback={providerFallback}

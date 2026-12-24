@@ -37,6 +37,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -109,6 +110,12 @@ const options = new URLSearchParams(window.location.search);
 const STEPS = Number(options.get("steps") ?? 200);
 /** `?samePane`: both threads are chats of one task, in one pane, as two tabs of it. */
 const SAME_PANE = options.has("samePane");
+/**
+ * `?opensShort=left` or `right`: the long thread's task is shown first, and the
+ * short one's mounts at its first showing, as `TopLevelTabHost` mounts a task
+ * that was not shown yet. It stands on that side of the other in the strip.
+ */
+const OPENS_SHORT = options.get("opensShort");
 /** `?phone`: the installed phone app, as its entry point says it. */
 if (options.has("phone")) {
   setMobileApp(true);
@@ -610,6 +617,7 @@ function chatTile(spec: ThreadSpec): EpicCanvasTileRef {
 const EPIC_IDS = [
   ...new Set(Object.values(THREADS).map((spec) => spec.epicId)),
 ];
+if (OPENS_SHORT === "right") EPIC_IDS.reverse();
 const epicHandles = new Map(
   EPIC_IDS.map((epicId) => {
     const handle = openStoreForTest({
@@ -669,7 +677,9 @@ function seedStores(): void {
   useTabsStore.setState({
     version: 2,
     items,
-    activeItemId: tabItemId(epicRef(THREADS.short)),
+    activeItemId: tabItemId(
+      epicRef(THREADS[OPENS_SHORT === null ? "short" : "long"]),
+    ),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
   });
@@ -677,12 +687,21 @@ function seedStores(): void {
 seedStores();
 
 /** The thread shown: the pane's selected chat, or the strip's active task. */
-const activeThread = createStore<{ readonly name: ThreadName }>(() => ({
-  name: "short",
-}));
+const activeThread = createStore<{
+  readonly name: ThreadName;
+  /** The tasks shown so far, which stay mounted. */
+  readonly opened: ReadonlyArray<string>;
+}>(() =>
+  OPENS_SHORT === null
+    ? { name: "short", opened: EPIC_IDS }
+    : { name: "long", opened: [THREADS.long.epicId] },
+);
 
 function activateThread(name: ThreadName): void {
-  activeThread.setState({ name });
+  activeThread.setState(({ opened }) => ({
+    name,
+    opened: [...new Set([...opened, THREADS[name].epicId])],
+  }));
   useTabsStore.setState({ activeItemId: tabItemId(epicRef(THREADS[name])) });
 }
 
@@ -1010,13 +1029,14 @@ function usePlacementRemeasure(active: ThreadName): void {
 /** `TopLevelTabHost`'s box and its placement remeasure. */
 function TopLevelStandIn(): ReactNode {
   const active = useStore(activeThread, (state) => state.name);
+  const opened = useStore(activeThread, (state) => state.opened);
   usePlacementRemeasure(active);
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 overflow-clip"
       data-testid="top-level-tab-host"
     >
-      {EPIC_IDS.map((epicId) => (
+      {EPIC_IDS.filter((epicId) => opened.includes(epicId)).map((epicId) => (
         <TaskSurface key={epicId} epicId={epicId} active={active} />
       ))}
       <StableTileSurfaceHost renderRecordBody={renderThreadBody} />
@@ -1227,6 +1247,8 @@ declare global {
         kind: LateContent,
       ) => void;
       readonly deliverLateContent: () => void;
+      /** Every place on the canvas is measured again, as a layout that moves one does. */
+      readonly remeasure: () => void;
       /** The person chooses a theme and a text size in Settings. */
       readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       /** The thread's record as painted: its computed opacity and whether its paint is held. */
@@ -1303,6 +1325,7 @@ window.__switchProbe = {
     if (deliverLateContent === null) throw new Error("nothing is waited for");
     deliverLateContent();
   },
+  remeasure: remeasureTileSurfaceGeometry,
   chooseLook: (theme, textSize) => {
     useSettingsStore.getState().setTheme(theme);
     useSettingsStore.getState().setUiFontSize(textSize);
