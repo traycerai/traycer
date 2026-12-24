@@ -37,6 +37,8 @@ export interface KeptPicks extends KeptPick {
     readonly messageId: string;
     readonly shown: boolean;
   } | null;
+  /** What the chat had when the person first picked each field. */
+  readonly replaced: KeptPick;
 }
 
 export interface KeptPicksChat {
@@ -48,7 +50,11 @@ export interface KeptPicksChat {
 
 interface KeptPicksState {
   readonly byChat: Readonly<Record<string, KeptPicks>>;
-  readonly keep: (chat: KeptPicksChat, pick: KeptPick) => void;
+  readonly keep: (
+    chat: KeptPicksChat,
+    pick: KeptPick,
+    chatOwn: KeptPick,
+  ) => void;
   readonly end: (chat: KeptPicksChat, field: keyof KeptPick) => void;
   /** Does nothing for a chat with no pick kept. */
   readonly messageSent: (chat: KeptPicksChat, messageId: string) => void;
@@ -67,19 +73,27 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
       const changed = next(kept);
       return {
         byChat:
-          changed.agent === null && changed.permissionMode === null
+          changed.agent === null &&
+          changed.permissionMode === null &&
+          (changed.sentMessage === null || changed.sentMessage.shown)
             ? others
             : { ...others, [key]: changed },
       };
     });
   return {
     byChat: {},
-    keep: (chat, pick) =>
+    keep: (chat, pick, chatOwn) =>
       set((state) => {
         const key = keptPicksKey(chat);
         const kept = Object.hasOwn(state.byChat, key)
           ? state.byChat[key]
-          : { chat, agent: null, permissionMode: null, sentMessage: null };
+          : {
+              chat,
+              agent: null,
+              permissionMode: null,
+              sentMessage: null,
+              replaced: { agent: null, permissionMode: null },
+            };
         return {
           byChat: {
             ...state.byChat,
@@ -87,6 +101,16 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               ...kept,
               agent: pick.agent ?? kept.agent,
               permissionMode: pick.permissionMode ?? kept.permissionMode,
+              replaced: {
+                agent:
+                  pick.agent !== null && kept.agent === null
+                    ? chatOwn.agent
+                    : kept.replaced.agent,
+                permissionMode:
+                  pick.permissionMode !== null && kept.permissionMode === null
+                    ? chatOwn.permissionMode
+                    : kept.replaced.permissionMode,
+              },
             },
           },
         };

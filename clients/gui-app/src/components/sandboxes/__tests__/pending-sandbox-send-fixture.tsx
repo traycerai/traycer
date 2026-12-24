@@ -826,7 +826,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 // Stable, as the real mutation's `mutateAsync` is: a new one each render would
 // restart whoever settles a chat's settings through it.
 const chatSettingsWrite = vi.hoisted(() => ({
-  mutateAsync: () => Promise.resolve({}),
+  mutateAsync: vi.fn(() => Promise.resolve({ updated: true })),
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({

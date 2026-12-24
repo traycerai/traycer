@@ -69,8 +69,7 @@ export function useSettleKeptPicks(input: {
       knowsAuto: () => {
         const known = rows.current;
         if (known === undefined) return null;
-        return (harnessId: ProviderId) =>
-          providerKnowsAuto(known, harnessId) !== false;
+        return (harnessId: ProviderId) => providerKnowsAuto(known, harnessId);
       },
       writeSettings,
       onSettled: (settled) => setSettledHandle(settled ? handle : null),
@@ -117,7 +116,7 @@ export function useKeptAutoGate(input: {
   }, [waits, snapshotLoaded, live]);
   if (!waits && lateHandle !== null) setLateHandle(null);
   const late = waits && lateHandle === live;
-  const closed = waits && !late && shownHandle !== live;
+  const closed = snapshotLoaded && waits && !late && shownHandle !== live;
   if (live !== null && snapshotLoaded && !closed && shownHandle !== live)
     setShownHandle(live);
   return {

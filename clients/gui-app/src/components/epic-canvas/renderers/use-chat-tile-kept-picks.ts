@@ -33,6 +33,8 @@ interface ChatTileKeptPicks {
   readonly withoutPress: ChatRunSettings;
   /** The agent to pick again in the live box, or `null`. */
   readonly repick: KeptAgent | null;
+  /** The kept agent's model is not yet resolved by the catalog. */
+  readonly agentModelUnresolved: boolean;
 }
 
 /** What a person picked over the cloud's copy, laid over the chat's values. */
@@ -50,14 +52,21 @@ export function useChatTileKeptPicks(input: {
   );
   const picks = useMemo(() => {
     if (kept === null) {
-      return { inBox: null, forSend: own, withoutPress: own, agent: null };
+      return {
+        inBox: null,
+        forSend: own,
+        withoutPress: own,
+        agent: null,
+        agentModelUnresolved: false,
+      };
     }
     const inBox: KeptPick = {
       agent: kept.agent,
       permissionMode:
         autoLate && kept.permissionMode === "auto" ? null : kept.permissionMode,
     };
-    const agent = kept.agent?.model === "" ? null : kept.agent;
+    const agentModelUnresolved = kept.agent !== null && kept.agent.model === "";
+    const agent = agentModelUnresolved ? null : kept.agent;
     const needsPress =
       kept.agent !== null &&
       own.permissionMode !== "full_access" &&
@@ -71,6 +80,7 @@ export function useChatTileKeptPicks(input: {
           inBox.permissionMode === "full_access" ? null : inBox.permissionMode,
       }),
       agent: needsPress ? null : kept.agent,
+      agentModelUnresolved,
     };
   }, [kept, own, autoLate, harnesses]);
   return {
@@ -81,6 +91,7 @@ export function useChatTileKeptPicks(input: {
     forSend: picks.forSend,
     withoutPress: picks.withoutPress,
     repick: keeps || waitsForMessage ? null : picks.agent,
+    agentModelUnresolved: picks.agentModelUnresolved,
   };
 }
 
@@ -101,13 +112,15 @@ function settleKeptAgent(input: {
   readonly kept: KeptPicks;
   readonly keeps: boolean;
   readonly settings: ChatRunSettings;
+  readonly own: ChatRunSettings;
 }): void {
   const { keep, end } = useKeptPicksStore.getState();
   if (input.keeps && input.kept.agent !== null)
-    keep(input.chat, {
-      agent: agentOf(input.settings),
-      permissionMode: null,
-    });
+    keep(
+      input.chat,
+      { agent: agentOf(input.settings), permissionMode: null },
+      { agent: agentOf(input.own), permissionMode: input.own.permissionMode },
+    );
   else end(input.chat, "agent");
 }
 
@@ -138,7 +151,11 @@ export function useKeptPicksSettingsChange(input: {
         remember(settingsForHistory);
         // A model that was not known at the pick is now.
         if (kept !== null && kept.agent !== null)
-          keep(chat, { agent: agentOf(settings), permissionMode: null });
+          keep(
+            chat,
+            { agent: agentOf(settings), permissionMode: null },
+            { agent: agentOf(own), permissionMode: own.permissionMode },
+          );
         return;
       }
       if (kept === null) {
@@ -153,7 +170,11 @@ export function useKeptPicksSettingsChange(input: {
         // is put in force with the kept one instead, in case only that knows it.
         if (mode === "auto") {
           remember(settingsForHistory);
-          keep(chat, { agent: null, permissionMode: mode });
+          keep(
+            chat,
+            { agent: null, permissionMode: mode },
+            { agent: agentOf(own), permissionMode: own.permissionMode },
+          );
           return;
         }
         end(chat, "permissionMode");
@@ -164,7 +185,7 @@ export function useKeptPicksSettingsChange(input: {
         kept.permissionMode === "full_access" &&
         !modePicked &&
         providerKnowsAuto(harnesses, settings.harnessId) !== false;
-      settleKeptAgent({ chat, kept, keeps, settings });
+      settleKeptAgent({ chat, kept, keeps, settings, own });
       // A kept Auto stays until it is in force everywhere, or is picked away.
       if (
         !waitsForPress &&
@@ -187,23 +208,28 @@ export function useKeptPicksSettingsChange(input: {
 export function useKeepExplicitPick(input: {
   readonly chat: KeptPicksChat;
   readonly keeps: boolean;
+  readonly own: ChatRunSettings;
 }): (
   pick: Partial<ChatRunSettings>,
   settings: ChatRunSettings,
   waitsForModels: boolean,
 ) => void {
-  const { chat, keeps } = input;
+  const { chat, keeps, own } = input;
   return useCallback(
     (pick, settings, waitsForModels) => {
       // A live pick that waits for its provider's models is not written yet: it
       // takes the place of the one that is kept, or the box would go back.
       if (!keeps && !(waitsForModels && readKeptPicks(chat) !== null)) return;
       const { permissionMode, ...agent } = pick;
-      useKeptPicksStore.getState().keep(chat, {
-        agent: Object.keys(agent).length > 0 ? agentOf(settings) : null,
-        permissionMode: permissionMode ?? null,
-      });
+      useKeptPicksStore.getState().keep(
+        chat,
+        {
+          agent: Object.keys(agent).length > 0 ? agentOf(settings) : null,
+          permissionMode: permissionMode ?? null,
+        },
+        { agent: agentOf(own), permissionMode: own.permissionMode },
+      );
     },
-    [chat, keeps],
+    [chat, keeps, own],
   );
 }

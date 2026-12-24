@@ -22651,6 +22651,7 @@ describe("<ChatTile />", () => {
         .keep(
           { ...chat, chatId: CHAT_ARTIFACT.id },
           { agent: null, permissionMode: "auto" },
+          { agent: null, permissionMode: "full_access" },
         );
 
       await sleepingChat(PERSONAL, OWN);

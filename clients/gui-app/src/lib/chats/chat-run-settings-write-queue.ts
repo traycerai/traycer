@@ -85,8 +85,8 @@ async function runPendingWrite(
   if (latest === undefined) return written;
   pending.delete(chatId);
   try {
-    await mutateAsync(latest);
-    return latest.settings;
+    const response = await mutateAsync(latest);
+    return response.updated ? latest.settings : null;
   } catch (error) {
     if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
       return null;

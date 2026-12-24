@@ -202,7 +202,10 @@ function framesOf<K extends ChatSubscribeClientFrame["kind"]>(
 }
 
 function keep(pick: KeptPick): void {
-  useKeptPicksStore.getState().keep(CHAT, pick);
+  useKeptPicksStore.getState().keep(CHAT, pick, {
+    agent: agentOf(FULL_ACCESS),
+    permissionMode: "full_access",
+  });
 }
 
 /** A message of the person's held for this chat, so what is kept stays. */

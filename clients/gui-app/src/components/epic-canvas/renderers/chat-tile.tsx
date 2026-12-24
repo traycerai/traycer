@@ -6827,10 +6827,12 @@ function useChatTileSessionViewModel(
     queueEditWorkspace,
   });
   const agentInstallRefusal = agentInstall.refusal;
+  const { agentModelUnresolved } = keptPicks;
   const canSendNextStep =
     canAct &&
     !inputClosed &&
     !agentInstall.installing &&
+    !agentModelUnresolved &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
@@ -6870,8 +6872,15 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
+    if (agentModelUnresolved)
+      return "The agent's model is loading — try again in a moment.";
     return agentInstallRefusal();
-  }, [agentInstallRefusal, handle.store, personWriteRefusal]);
+  }, [
+    agentInstallRefusal,
+    agentModelUnresolved,
+    handle.store,
+    personWriteRefusal,
+  ]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
@@ -7531,6 +7540,7 @@ function useChatTileSessionViewModel(
   const onExplicitPick = useKeepExplicitPick({
     chat: keptPicks.chat,
     keeps: keptPicks.keeps,
+    own: ownComposerSettings,
   });
   const { inBox: keptInBox, repick } = keptPicks;
   const composerKeptPicks = useMemo(

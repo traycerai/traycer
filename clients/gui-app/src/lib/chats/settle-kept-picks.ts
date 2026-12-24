@@ -9,6 +9,7 @@ import { chatRunSettingsSeedKey } from "@/lib/composer/chat-run-settings";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
+  agentOf,
   readKeptPicks,
   sameAgent,
   useKeptPicksStore,
@@ -27,7 +28,7 @@ interface KeptPicksSettlement {
   readonly session: StoreApi<ChatSessionState>;
   readonly chat: KeptPicksChat;
   /** `null` until the host has said which modes its providers know. */
-  readonly knowsAuto: () => ((harnessId: ProviderId) => boolean) | null;
+  readonly knowsAuto: () => ((harnessId: ProviderId) => boolean | null) | null;
   /** Resolves with the settings the host took, or `null`. */
   readonly writeSettings: (
     settings: ChatRunSettings,
@@ -73,10 +74,18 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
   const settingsOnAuto = (
     state: ChatSessionState,
     target: (settings: ChatRunSettings) => ChatRunSettings | null,
+    knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
     const own = chatSettings(state);
     const next = own === null ? null : target(own);
-    if (next === null) return true;
+    if (next === null) {
+      // On full access with an unlisted provider: wait for the catalog.
+      return (
+        own === null ||
+        own.permissionMode !== "full_access" ||
+        knowsAuto(own.harnessId) !== null
+      );
+    }
     const attempt = JSON.stringify([
       state.connectionEpoch,
       state.activeTurn?.turnId ?? null,
@@ -88,6 +97,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
       return false;
     writing = true;
     const over = state.chat;
+    const overAgent = own === null ? null : agentOf(own);
     void writeSettings(next).then((settings) => {
       writing = false;
       if (disposed) return;
@@ -95,7 +105,15 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
         refusedWrite = attempt;
       } else {
         written = { over, settings };
-        session.getState().setCurrentComposerSettings(settings);
+        const current = session.getState().currentComposerSettings;
+        if (
+          current !== null &&
+          overAgent !== null &&
+          sameAgent(overAgent, agentOf(current)) &&
+          current.permissionMode === "full_access"
+        ) {
+          session.getState().setCurrentComposerSettings(settings);
+        }
       }
       step();
     });
@@ -105,6 +123,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
   const queueOnAuto = (
     state: ChatSessionState,
     target: (settings: ChatRunSettings) => ChatRunSettings | null,
+    knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
     let onAuto = true;
     for (const item of state.queue.items) {
@@ -115,7 +134,14 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
       )
         continue;
       const next = target(item.settings);
-      if (next === null) continue;
+      if (next === null) {
+        if (
+          item.settings.permissionMode === "full_access" &&
+          knowsAuto(item.settings.harnessId) === null
+        )
+          onAuto = false;
+        continue;
+      }
       onAuto = false;
       const attempt = JSON.stringify([
         state.connectionEpoch,
@@ -133,10 +159,13 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
   // told, once it names its provider: Auto on one that lacks it fails the turn.
   const turnOnAuto = (
     state: ChatSessionState,
-    knowsAuto: (harnessId: ProviderId) => boolean,
+    knowsAuto: (harnessId: ProviderId) => boolean | null,
   ): boolean => {
     const { activeTurn } = state;
-    if (activeTurn === null || !knowsAuto(activeTurn.harnessId)) return true;
+    if (activeTurn === null) return state.turnInProgress !== true;
+    const knows = knowsAuto(activeTurn.harnessId);
+    if (knows === null) return false;
+    if (!knows) return true;
     if (turn !== null && turn.turnId === activeTurn.turnId) {
       if (
         !turn.accepted &&
@@ -163,6 +192,12 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     const state = session.getState();
     const found = readKeptPicks(chat);
     if (found === null) return true;
+    if (state.snapshotLoaded && state.access !== null && !state.access.canAct) {
+      const store = useKeptPicksStore.getState();
+      if (found.agent !== null) store.end(chat, "agent");
+      if (found.permissionMode !== null) store.end(chat, "permissionMode");
+      return true;
+    }
     if (!answersNow(state)) return false;
     const kept = noteShownMessage(state, chat, found);
     const messageWaits = messageOnItsWay(
@@ -172,7 +207,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     );
     if (kept.permissionMode !== "auto") {
       if (!messageWaits) endWhatTheChatHas(chatSettings(state), chat, kept);
-      return true;
+      return !messageWaits;
     }
     const knowsAuto = input.knowsAuto();
     if (
@@ -183,8 +218,8 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     const target = (settings: ChatRunSettings): ChatRunSettings | null =>
       autoInPlaceOf(settings, kept.agent, knowsAuto);
     const settled = [
-      settingsOnAuto(state, target),
-      queueOnAuto(state, target),
+      settingsOnAuto(state, target, knowsAuto),
+      queueOnAuto(state, target, knowsAuto),
       turnOnAuto(state, knowsAuto),
     ].every(Boolean);
     if (!messageWaits) {
@@ -192,7 +227,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
       if (settled && !turnOnItsWay(state))
         useKeptPicksStore.getState().end(chat, "permissionMode");
     }
-    return settled;
+    return settled && !messageWaits;
   };
 
   const step = (): void => {
@@ -221,21 +256,24 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
 }
 
 /**
- * `settings` on Auto and on the picked agent, or `null` when they are not on
- * Full access or stay on a provider that knows nothing else.
+ * `settings` on Auto, or `null` when they are not on Full access or stay on a
+ * provider that does not know Auto. The kept agent goes in only when the host
+ * lists it and its provider knows Auto.
  */
 function autoInPlaceOf(
   settings: ChatRunSettings,
   agent: KeptAgent | null,
-  knowsAuto: (harnessId: ProviderId) => boolean,
+  knowsAuto: (harnessId: ProviderId) => boolean | null,
 ): ChatRunSettings | null {
   if (settings.permissionMode !== "full_access") return null;
   const picked =
-    agent !== null && agent.model.length > 0 && knowsAuto(agent.harnessId)
+    agent !== null &&
+    agent.model.length > 0 &&
+    knowsAuto(agent.harnessId) === true
       ? agent
       : null;
   const next = withPick(settings, { agent: picked, permissionMode: "auto" });
-  return knowsAuto(next.harnessId) ? next : null;
+  return knowsAuto(next.harnessId) === true ? next : null;
 }
 
 function endWhatTheChatHas(
@@ -245,7 +283,16 @@ function endWhatTheChatHas(
 ): void {
   if (own === null) return;
   const { end } = useKeptPicksStore.getState();
-  if (kept.agent !== null && sameAgent(kept.agent, own)) end(chat, "agent");
+  if (kept.agent !== null) {
+    if (sameAgent(kept.agent, own)) {
+      end(chat, "agent");
+    } else if (
+      kept.replaced.agent !== null &&
+      !sameAgent(kept.replaced.agent, agentOf(own))
+    ) {
+      end(chat, "agent");
+    }
+  }
   if (
     kept.permissionMode === "full_access" &&
     own.permissionMode === "full_access"
@@ -282,9 +329,19 @@ function noteShownMessage(
 ): KeptPicks {
   const { sentMessage } = kept;
   if (sentMessage === null || sentMessage.shown) return kept;
-  if (!chatShowsMessage(state, sentMessage.messageId)) return kept;
-  useKeptPicksStore.getState().messageShown(chat);
-  return { ...kept, sentMessage: { ...sentMessage, shown: true } };
+  if (chatShowsMessage(state, sentMessage.messageId)) {
+    useKeptPicksStore.getState().messageShown(chat);
+    return { ...kept, sentMessage: { ...sentMessage, shown: true } };
+  }
+  if (
+    state.snapshotLoaded &&
+    state.messageDelivery !== null &&
+    state.messageDelivery.messageId !== sentMessage.messageId
+  ) {
+    useKeptPicksStore.getState().messageShown(chat);
+    return { ...kept, sentMessage: { ...sentMessage, shown: true } };
+  }
+  return kept;
 }
 
 /** As a message whose turn has started, or in the queue. */

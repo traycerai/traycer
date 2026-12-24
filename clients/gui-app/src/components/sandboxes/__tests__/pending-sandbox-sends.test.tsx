@@ -5852,7 +5852,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         });
         useKeptPicksStore
           .getState()
-          .keep(CHAT, { agent: null, permissionMode: "auto" });
+          .keep(
+            CHAT,
+            { agent: null, permissionMode: "auto" },
+            { agent: null, permissionMode: ON_FULL_ACCESS.permissionMode },
+          );
         mocks.wake.mockResolvedValue({ kind: "awake" });
         answerSandboxRows([rowIn("awake")], FRESH);
         mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
