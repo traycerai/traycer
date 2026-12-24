@@ -767,7 +767,9 @@ describe("PoolComposerActions", () => {
     expect(harness.runSandboxVerb).toHaveBeenCalledOnce();
 
     await advanceClock(readyAt);
-    expect(harness.refreshWakeDirectory).toHaveBeenCalledOnce();
+    // The directory keeps listing the sandbox as stopped, so one wake reads it
+    // the full five times.
+    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(5);
     expect(harness.place).not.toHaveBeenCalled();
     expect(start.matches(":disabled")).toBe(!timedOut);
     if (timedOut) {
