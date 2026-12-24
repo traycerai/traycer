@@ -569,32 +569,35 @@ describe("seeded protocol registries", () => {
       return epic({}, { "artifact-1": { ...tombstone, status } });
     }
 
+    /** A complete artifact whose markdown head's scalars name `claimed`. */
+    function headed(
+      kind: "ticket" | "story",
+      status: number,
+      claimed: { readonly assignee?: string },
+    ) {
+      return {
+        ...ticket(2),
+        kind,
+        head: {
+          files: {
+            "revision.json": {
+              sha256: "a".repeat(64),
+              byteLength: 12,
+              mediaType: "application/json",
+              status: "published",
+              seq: 1,
+              scalars: { kind, title: "Ticket", ...claimed, status },
+            },
+          },
+          capturedAt: 1,
+        },
+      };
+    }
+
     /** A complete ticket whose markdown head's scalars say `status`. */
     function epicWithHeadScalars(status: number) {
       return epic(
-        {
-          "artifact-1": {
-            ...ticket(2),
-            head: {
-              files: {
-                "revision.json": {
-                  sha256: "a".repeat(64),
-                  byteLength: 12,
-                  mediaType: "application/json",
-                  status: "published",
-                  seq: 1,
-                  scalars: {
-                    kind: "ticket",
-                    title: "Ticket",
-                    assignee: "",
-                    status,
-                  },
-                },
-              },
-              capturedAt: 1,
-            },
-          },
-        },
+        { "artifact-1": headed("ticket", status, { assignee: "" }) },
         {},
       );
     }
@@ -675,6 +678,28 @@ describe("seeded protocol registries", () => {
             },
           },
         });
+      },
+    );
+
+    it.each(["ticket", "story"] as const)(
+      "refuses 4.0, and no older major, a %s whose head's scalars hold no assignee",
+      (kind) => {
+        const unnamed = epic({ "artifact-1": headed(kind, 2, {}) }, {});
+        const named = epic(
+          { "artifact-1": headed(kind, 2, { assignee: "user-1" }) },
+          {},
+        );
+
+        expect(downgradeFromV500(4, unnamed)).toMatchObject({
+          ok: false,
+          error: { code: "DOWNGRADE_UNSUPPORTED" },
+        });
+        expect(downgradeFromV500(4, named)).toMatchObject({ ok: true });
+        for (const target of [3, 2] as const) {
+          expect(downgradeFromV500(target, unnamed)).toMatchObject({
+            ok: true,
+          });
+        }
       },
     );
 

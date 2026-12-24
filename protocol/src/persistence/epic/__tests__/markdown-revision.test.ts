@@ -432,6 +432,15 @@ describe("a ticket revision's assignee", () => {
   it.each([
     { name: "with one", scalars: baseEnvelope().scalars },
     {
+      name: "with an empty one",
+      scalars: {
+        kind: "ticket",
+        title: "Ticket",
+        assignee: "",
+        status: 0,
+      } as const,
+    },
+    {
       name: "without one",
       scalars: { kind: "ticket", title: "Ticket", status: 0 } as const,
     },
