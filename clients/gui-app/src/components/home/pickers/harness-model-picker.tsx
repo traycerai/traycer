@@ -1076,6 +1076,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     catalog.harnessesLoading,
   );
   const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
+    open: visibleOpen,
     hostUnavailableLabel,
     target: sandboxPick.target,
     targetHostId,
@@ -2619,8 +2620,12 @@ function pickerLocalSignIn(input: {
   );
 }
 
-/** What the picker says where a list or its refresh is not to be had. */
+/**
+ * What the picker says where a list or its refresh is not to be had. Open on a
+ * list that only the box's sleeping sandbox has, it starts the sandbox.
+ */
 function useModelListNotes(input: {
+  readonly open: boolean;
   readonly hostUnavailableLabel: string | null;
   readonly target: SandboxRunTarget;
   readonly targetHostId: string | null;
@@ -2631,12 +2636,16 @@ function useModelListNotes(input: {
   readonly refreshDisabledReason: string | undefined;
 } {
   const asleep = useHostAsleep(input.targetHostId);
-  const listed = "Models are listed once this sandbox is running.";
-  const label =
-    use(AsleepSandboxContext)?.nextMessageWakes === false
-      ? listed
-      : `${listed} Your next message wakes it.`;
+  const label = "Models are listed once this sandbox is running.";
   const listUnavailableLabel = restingModelsLabel({ ...input, asleep, label });
+  const start = use(AsleepSandboxContext)?.start ?? null;
+  const needsSandbox =
+    input.open &&
+    input.hostUnavailableLabel === null &&
+    listUnavailableLabel !== null;
+  useEffect(() => {
+    if (needsSandbox) start?.();
+  }, [needsSandbox, start]);
   return {
     listUnavailableLabel,
     refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),

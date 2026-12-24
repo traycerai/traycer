@@ -7,6 +7,7 @@ import {
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
+import { SandboxTileWakeButton } from "@/components/hosts/sandbox-tile-state-frame";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +37,8 @@ import { useOpenLink } from "@/lib/links/open-link";
  */
 export function ChatSandboxFooter(props: {
   readonly line: ChatSandboxLine | null;
+  /** Whether a message box stands over the line, whose first edit starts the sandbox. */
+  readonly typingStarts: boolean;
 }): ReactNode {
   if (props.line?.place !== "footer") return null;
   const state = props.line.state;
@@ -54,10 +57,10 @@ export function ChatSandboxFooter(props: {
     );
   if (state.sandbox.frozen) return <FrozenSandboxFooter state={state} />;
   const { sandbox } = state;
-  const wake =
-    sandbox.state === "stopped"
-      ? "is stopped · your next message starts it from a cold boot"
-      : "is suspended · your next message resumes it";
+  const stopped = sandbox.state === "stopped";
+  const wake = stopped
+    ? " · starts from a cold boot when you type"
+    : " · resumes when you type";
   const price =
     sandbox.priceMcPerHour === null
       ? ""
@@ -67,10 +70,19 @@ export function ChatSandboxFooter(props: {
           state.configuration,
         )}`;
   return (
-    <p className="shrink-0 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
-      {sandbox.displayName} {wake}
-      {price}
-    </p>
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+      <p className="min-w-0 flex-1">
+        {props.line.text}
+        {props.typingStarts ? wake : ""}
+        {price}
+      </p>
+      <SandboxTileWakeButton
+        summary={sandbox}
+        verb={stopped ? "start" : "resume"}
+        label={stopped ? "Start" : "Resume"}
+        variant="ghost"
+      />
+    </div>
   );
 }
 

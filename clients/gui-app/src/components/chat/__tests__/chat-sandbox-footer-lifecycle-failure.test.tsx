@@ -146,6 +146,7 @@ function renderFooter(state: ChatSandboxState): {
             startAsked: false,
           }).line
         }
+        typingStarts
       />
     </SandboxBillingRuntime>
   );
@@ -185,6 +186,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
               startAsked: false,
             }).line
           }
+          typingStarts
         />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -274,7 +276,7 @@ afterEach(() => {
   });
 });
 
-describe("<ChatSandboxFooter /> lifecycle failures", () => {
+describe("<ChatSandboxFooter  typingStarts /> lifecycle failures", () => {
   it("shows a team's frozen refusal without a HostRuntimeProvider", () => {
     const queryClient = new QueryClient({
       defaultOptions: {
