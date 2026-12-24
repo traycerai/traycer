@@ -156,9 +156,28 @@ export function shownCommandLine(
   args: readonly string[],
 ): string {
   const program = command ? [command] : [];
-  const words = [...program, ...shownWords(program, args)];
+  const words = [
+    ...program,
+    ...shownWords(program, args, (value) => hideSecrets(value, true).text),
+  ];
   return hideSecrets(commandLine(words), false).text;
 }
+
+/** The passwords `shownCommandLine` hides by the option they follow. */
+export function commandPasswords(
+  command: string | null,
+  args: readonly string[],
+): readonly string[] {
+  const found: string[] = [];
+  shownWords(command ? [command] : [], args, (value) => {
+    found.push(value);
+    return value;
+  });
+  return found;
+}
+
+/** What a password a word holds is shown as. */
+type Hide = (value: string) => string;
 
 /**
  * A program whose own options come first and whose `-p` names no secret:
@@ -184,6 +203,7 @@ function programName(word: string): string {
 function shownWords(
   before: readonly string[],
   args: readonly string[],
+  hide: Hide,
 ): readonly string[] {
   const shown: string[] = [];
   let previous = before.at(-1) ?? "";
@@ -192,7 +212,7 @@ function shownWords(
     const kept =
       ownOptions && word.startsWith("-") && !/^-\w*c$/.test(previous);
     const afterOwn = ownOptions && /^-(?:p|-package|-python)$/.test(previous);
-    shown.push(kept || afterOwn ? word : shownWord(previous, word));
+    shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
       startsOwnOptions(previous, word) || (ownOptions && (kept || afterOwn));
     previous = word;
@@ -231,28 +251,29 @@ function isPasswordOf(option: string, value: string): boolean {
   );
 }
 
-function shownValue(option: string, value: string): string {
+function shownValue(option: string, value: string, hide: Hide): string {
   const bare = value.replace(/^["']|["']$/g, "");
-  return isPasswordOf(option, bare) ? hideSecrets(bare, true).text : value;
+  return isPasswordOf(option, bare) ? hide(bare) : value;
 }
 
 /** One word of a command, without the password that a one-letter option holds. */
-function shownWord(before: string, word: string): string {
-  if (/^-\w*c$/.test(before)) return shownScript(word);
+function shownWord(before: string, word: string, hide: Hide): string {
+  if (/^-\w*c$/.test(before)) return shownScript(word, hide);
   // `-phunter2` and `-p=hunter2`, but `-port` and `-port=8080` name an option.
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
   return option === ""
-    ? shownValue(before, word)
-    : option + shownValue(option.slice(0, 2), value);
+    ? shownValue(before, word, hide)
+    : option + shownValue(option.slice(0, 2), value, hide);
 }
 
 /** A shell's `-c` script, which is one word of the command and holds several. */
-function shownScript(script: string): string {
+function shownScript(script: string, hide: Hide): string {
   const words = [...script.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g)];
   const shown = shownWords(
     [],
     words.map(([word]) => word),
+    hide,
   );
   let read = 0;
   let text = "";

@@ -222,9 +222,10 @@ export function patchAddedCredential(
 
 /**
  * What to try before saving, or null when nothing about the connection needs
- * it or can be tried: a saved header's value is never here to send, and a key
- * in the connector's own row has no id to name it by. A test that names a saved
- * secret belongs to a press on Add or Save only.
+ * it or can be tried: a saved header's value is never here to send, and the
+ * connector's own saved key is not one authn tries by its id. Half of what
+ * would be sent is never tried. A test that names a saved secret belongs to a
+ * press on Add or Save only.
  */
 export function trialBody(
   form: CustomConnectorForm,
@@ -247,18 +248,12 @@ export function trialBody(
       ? { url: target.url, ...withHeaders }
       : null;
   if (signIn === "browser") return null;
-  const keptId =
-    form.key.kind === "kept" && form.mode.kind === "edit"
-      ? (form.mode.saved.signIn?.secret?.id ?? null)
-      : null;
-  if (form.key.kind === "kept" && keptId === null) return null;
-  const { pat, patSecretId = keptId } = keyFields(form.key);
+  const { pat, patSecretId } = keyFields(form.key);
+  if (pat === undefined && patSecretId === undefined) return null;
   return {
     url: target.url,
     ...(pat === undefined ? {} : { key: pat }),
-    ...(patSecretId === null || pat !== undefined
-      ? {}
-      : { secretId: patSecretId }),
+    ...(patSecretId === undefined ? {} : { secretId: patSecretId }),
     keyHeader: savedKeyHeader(form),
     ...withHeaders,
   };

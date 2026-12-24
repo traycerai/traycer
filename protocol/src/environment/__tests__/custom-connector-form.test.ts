@@ -827,6 +827,198 @@ describe("editing", () => {
   });
 });
 
+function editCommand(
+  command: string,
+  args: readonly string[],
+): CustomConnectorForm {
+  return openEditForm(
+    savedConnector({ url: null, command, args, signIn: null }, {}),
+  );
+}
+
+/** What a press on Save sends of a form it lets through at once. */
+function savedAtOnce(form: CustomConnectorForm) {
+  const { step, form: sent } = submit(form);
+  expect(step).toBe("save");
+  return customConnectorDefinition(sent);
+}
+
+/** Put behind the box's text in one change, or a letter at a time. */
+const WAYS_TO_ADD: readonly (readonly [
+  string,
+  (form: CustomConnectorForm, more: string) => CustomConnectorForm,
+])[] = [
+  ["at once", (form, more) => typed(form, form.box + more)],
+  [
+    "letter by letter",
+    (form, more) =>
+      [...more].reduce((next, letter) => typed(next, next.box + letter), form),
+  ],
+];
+
+describe.each(WAYS_TO_ADD)("a saved command, typed on %s", (_way, addTo) => {
+  it.each<[string, readonly string[], string]>([
+    [
+      "mysql",
+      ["-u", "root", `-p${PASSWORD}`, "-h", "db"],
+      "mysql -u root -p•••• -h db",
+    ],
+    [
+      "mysql",
+      ["-u", "root", "-p", PASSWORD, "-P", "3306"],
+      "mysql -u root -p •••• -P 3306",
+    ],
+    [
+      "sh",
+      ["-c", `mysql -p'${PASSWORD}' -u root`],
+      "sh -c \"mysql -p'••••' -u root\"",
+    ],
+    ["mysql", ["-p", `a"b'c\\d9x`, "-h", "db"], 'mysql -p "••••" -h db'],
+    ["mysql", [`-pa"b'c\\d9x`], 'mysql "-p••••"'],
+    // A long password shows no ending. A key by its name still does.
+    [
+      "acme",
+      ["-p", TOKEN, "--token", KEY],
+      `acme -p •••• --token ••••${KEY.slice(-4)}`,
+    ],
+  ])("hides the password of %s %j and saves it", (command, args, shown) => {
+    const form = editCommand(command, args);
+    expect(form.box).toBe(shown);
+    expect(savedAtOnce(form)).toMatchObject({ command, args });
+
+    const longer = addTo(form, " -v");
+    expect(longer.box).toBe(`${shown} -v`);
+    expect(savedAtOnce(longer)).toMatchObject({
+      command,
+      args: [...args, "-v"],
+    });
+  });
+
+  it.each<[string, readonly string[]]>([
+    ["my-mcp", ["--url", "https://api.acme.test/mcp", "--readonly"]],
+    ["npx", ["mcp-remote", "https://api.acme.test/mcp"]],
+    ["acme", ["--token", KEY]],
+  ])("stays a command with every argument: %s %j", (command, args) => {
+    const form = addTo(editCommand(command, args), " --verbose-log");
+    expect(lineTexts(form)).toEqual(["Runs on this environment’s computers"]);
+    expect(savedAtOnce(form)).toMatchObject({
+      transport: "stdio",
+      url: null,
+      command,
+      args: [...args, "--verbose-log"],
+    });
+  });
+});
+
+describe("a saved command", () => {
+  it("leaves a paste into its text to the browser, a key too", () => {
+    const form = editCommand("acme", ["--token", "old", "--readonly"]);
+    for (const text of [" --debug", KEY, "https://api.acme.test/mcp"])
+      expect(pasteIntoBox(form, text, false)).toBeNull();
+  });
+
+  const FORWARDER = `npx -y mcp-remote ${ADDRESS}`;
+  const over = (text: string) => paste(editCommand("npx", ["old-mcp"]), text);
+
+  it.each<[string, readonly string[], readonly string[]]>([
+    [
+      `{"mcpServers":{"acme":{"command":"npx","args":["-y","acme-mcp"],"env":{"T":"${KEY}"}}}}`,
+      ["-y", "acme-mcp"],
+      ["T not saved: commands can’t use keys"],
+    ],
+    [KEY, ["old-mcp"], ["Key not used"]],
+    ["claude mcp add acme -- npx -y new-mcp", ["-y", "new-mcp"], []],
+    ["$ npx new-mcp", ["new-mcp"], []],
+  ])("is read anew from a paste over all of it: %s", (text, args, warnings) => {
+    const form = over(text);
+    expect(form.warnings).toEqual(warnings);
+    expect(savedAtOnce(form)).toMatchObject({
+      transport: "stdio",
+      command: "npx",
+      args,
+    });
+  });
+
+  it.each([
+    [
+      `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"Authorization":"Bearer ${KEY}"}}}}`,
+    ],
+    [`${ADDRESS}\nKey: ${KEY}`],
+    [`${FORWARDER} --header "Authorization: Bearer ${KEY}"`],
+  ])("becomes the address and key pasted over all of it: %s", (text) => {
+    const { step, form: sent } = submit(answered(over(text), "key"));
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent)).toMatchObject({
+      transport: "http",
+      url: ADDRESS,
+      command: null,
+      args: [],
+    });
+    expect(patchCredential(sent)).toMatchObject({ signIn: "key", pat: KEY });
+  });
+
+  it("stays a command when a forwarder is pasted into part of it", () => {
+    const form = editCommand("env", ["old-mcp"]);
+    expect(pasteIntoBox(form, FORWARDER, false)).toBeNull();
+    // What the browser then puts in the box.
+    expect(savedAtOnce(typed(form, `env ${FORWARDER}`))).toMatchObject({
+      transport: "stdio",
+      command: "env",
+      args: ["npx", "-y", "mcp-remote", ADDRESS],
+    });
+  });
+
+  it("becomes an address once the whole box is one", () => {
+    const form = editCommand("npx", ["mcp-remote", ADDRESS]);
+    const { step, form: sent } = submit(answered(typed(form, ADDRESS), "none"));
+    expect(step).toBe("save");
+    expect(customConnectorDefinition(sent)).toMatchObject({
+      transport: "http",
+      url: ADDRESS,
+      command: null,
+      args: [],
+    });
+  });
+});
+
+describe("a saved address that becomes a command", () => {
+  const NOT_USED = ["Key not used", "Headers not used"];
+  const command = "npx -y acme-mcp";
+  const edit = () => openEditForm(savedConnector({}, {}));
+
+  it("says first that its saved key and headers are not used, then saves without them", () => {
+    const stopped = submit(typeInBox(edit(), command));
+    expect(stopped.step).toBe("stopped");
+    expect(stopped.form.errors).toEqual({});
+    expect(lineTexts(stopped.form)).toEqual(expect.arrayContaining(NOT_USED));
+
+    expect(savedAtOnce(stopped.form)).toMatchObject({
+      transport: "stdio",
+      url: null,
+      command: "npx",
+    });
+    expect(patchCredential(submit(stopped.form).form)).toEqual({
+      pat: null,
+      customHeaders: null,
+    });
+  });
+
+  it("saves on the first press when the lines were there before it", () => {
+    const settled = typed(edit(), command);
+    expect(lineTexts(settled)).toEqual(expect.arrayContaining(NOT_USED));
+    expect(submit(settled).step).toBe("save");
+  });
+
+  it("names only what it holds", () => {
+    const keyOnly = openEditForm(savedConnector({}, { headerNames: [] }));
+    expect(typed(keyOnly, command).warnings).toEqual(["Key not used"]);
+    const headerOnly = openEditForm(
+      savedConnector({}, { signIn: "none", secret: null }),
+    );
+    expect(typed(headerOnly, command).warnings).toEqual(["Headers not used"]);
+  });
+});
+
 describe("a service that takes only a key", () => {
   it("asks for the key alone and says it connected", () => {
     const form = openKeyOnlyForm({
@@ -940,6 +1132,20 @@ describe("a save that is refused", () => {
       "Acme key",
       { secret: "Acme key can’t be sent to this address" },
     ],
+    [
+      "a browser login that isn't set up",
+      signingIn(ADDRESS, "browser"),
+      "oauth_client_unconfigured",
+      null,
+      { signIn: "No browser login here. Use an API key" },
+    ],
+    [
+      "a key in the way of a browser login",
+      chooseSignIn(edit, "browser"),
+      "connector_credential_conflict",
+      null,
+      { signIn: "Remove the key and headers to use this login" },
+    ],
   ])("marks the field for %s", (_name, form, code, secret, errors) => {
     expect(saveRefused(form, code, secret).errors).toEqual(errors);
   });
@@ -958,6 +1164,12 @@ describe("a save that is refused", () => {
       "a secret code with no secret picked",
       add,
       "secret_not_bindable",
+      addFailed,
+    ],
+    [
+      "a credential conflict without a browser login",
+      add,
+      "connector_credential_conflict",
       addFailed,
     ],
     ["no code on a create", add, null, addFailed],
