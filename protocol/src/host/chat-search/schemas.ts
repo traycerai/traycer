@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 /**
  * Host <-> client wire shapes for `chat.search`: full-text search over the
@@ -172,6 +174,26 @@ export const chatSearchLifecycleStateSchema = lazySchema(() =>
   z.enum(["active", "archived"]),
 );
 
+/**
+ * What a match's chat is, for a client that has not opened its task (`1.3`):
+ * its kind, and the bot it belongs to - itself for a bot, the bot a thread is
+ * of. `bot` is null when the host does not hold that bot for the same owner.
+ */
+export const chatSearchChatMarkSchema = lazySchema(() =>
+  z.object({
+    chatKind: chatKindSchema,
+    bot: z
+      .object({
+        chatId: z.string(),
+        title: z.string(),
+        /** Null for the mascot drawn from its chat id. */
+        appearance: chatAppearanceSchema.nullable(),
+      })
+      .nullable(),
+  }),
+);
+export type ChatSearchChatMark = z.infer<typeof chatSearchChatMarkSchema>;
+
 /** The chat a group belongs to; `(epicId, ownerUserId, chatId)` is its key. */
 const chatSearchChatFields = {
   epicId: lazySchema(() => z.string()),
@@ -180,6 +202,8 @@ const chatSearchChatFields = {
   title: lazySchema(() => z.string()),
   lifecycleState: chatSearchLifecycleStateSchema,
   updatedAt: lazySchema(() => z.number()),
+  /** Null for a chat whose kind was never stated, or that is not marked yet. */
+  mark: lazySchema(() => chatSearchChatMarkSchema.nullable()),
 };
 
 export const chatSearchMessageHitSchema = lazySchema(() =>
@@ -236,6 +260,17 @@ export const chatSearchResponseSchema = lazySchema(() =>
 );
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
 
+/**
+ * The answer up to `chat.search@1.2`, whose matches do not say what kind of
+ * chat they are in.
+ */
+export const chatSearchResponseSchemaV12 = lazySchema(() =>
+  chatSearchResponseSchema.extend({
+    chatMatches: z.array(chatSearchChatMatchSchema.omit({ mark: true })),
+    messageMatches: z.array(chatSearchMessageMatchSchema.omit({ mark: true })),
+  }),
+);
+
 /** `chat.search@1.1`: every request asks for both lists. */
 export const chatSearchRequestSchemaV11 = lazySchema(() =>
   chatSearchRequestSchema.extend({
@@ -262,9 +297,9 @@ const chatSearchMessageHitSchemaV10 = lazySchema(() =>
 );
 
 export const chatSearchResponseSchemaV10 = lazySchema(() =>
-  chatSearchResponseSchema.extend({
+  chatSearchResponseSchemaV12.extend({
     messageMatches: z.array(
-      chatSearchMessageMatchSchema.extend({
+      chatSearchMessageMatchSchema.omit({ mark: true }).extend({
         best: chatSearchMessageHitSchemaV10,
         messages: z.array(chatSearchMessageHitSchemaV10),
       }),
