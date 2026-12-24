@@ -1,12 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { notifyManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   SkillsRequestResult,
@@ -147,6 +142,13 @@ function newSkillsSent(shell: SkillStoreShell) {
     createdIn: body.createdIn,
     followedSkillsPropose: body.followedSkillsPropose,
   }));
+}
+
+/** Lets the page draw what the last read brought, which may look no different. */
+async function drawn(): Promise<void> {
+  await act(
+    () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+  );
 }
 
 /** What of the tab the keyboard can reach: what takes it, outside what is locked. */
@@ -856,8 +858,7 @@ describe("the keyboard on the Settings tab", () => {
     {
       control: "Made here",
       route: "new-skills" as const,
-      use: (user: UserEvent) =>
-        choose(user, "Made here", "Wait for approval"),
+      use: (user: UserEvent) => choose(user, "Made here", "Wait for approval"),
       at: () => select("Made here"),
     },
     {
@@ -900,6 +901,7 @@ describe("the keyboard on the Settings tab", () => {
       await waitFor(() => {
         expect(harness.queryClient.isMutating()).toBe(0);
       });
+      await drawn();
       expect(document.activeElement).toBe(at());
     },
   );

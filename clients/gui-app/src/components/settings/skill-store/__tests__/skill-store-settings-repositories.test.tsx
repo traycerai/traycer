@@ -512,6 +512,12 @@ describe("Check now", () => {
 describe("the row's menu button", () => {
   it("keeps the keyboard while Check now runs, with the menu's two entries off", async () => {
     const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => {
+      shell.repositories = [
+        { ...writableRepository(), lastCheckedAt: Date.now() },
+      ];
+      return answered({ failures: [] });
+    };
     const release = shell.hold("repository/check");
     await openSettings(shell, "admin");
     const user = userEvent.setup();
@@ -536,7 +542,12 @@ describe("the row's menu button", () => {
     await user.keyboard("{Escape}");
 
     release();
-    await findNotice("Checked acme/skills.");
+    // The row has been read again once it says so.
+    await waitFor(() => {
+      expect(statesOf("acme/skills")).toEqual([
+        expect.stringMatching(/^Checked just now$/i),
+      ]);
+    });
     expect(document.activeElement).toBe(more);
   });
 });
