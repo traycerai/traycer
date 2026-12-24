@@ -426,6 +426,19 @@ describe("a failed comment with no pin and no card in the panel", () => {
     expect(toasts()).toHaveLength(1);
   });
 
+  it("says to connect a computer for a comment its board's computer could not take", async () => {
+    const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+    session.answer = answerError("E_COMMENT_BOARD_UNAVAILABLE");
+    await boards.comment(BOARD, 1, "Needs attention");
+
+    dropBoard(boards);
+    await wait(RAISED_MS);
+
+    expect(onlyToast().textContent).toContain(
+      "Connect a computer to save this comment.",
+    );
+  });
+
   it("has its toast while its board's page fails to mount, until Retry brings the pin back", async () => {
     const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
     session.answer = (request) => {
