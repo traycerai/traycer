@@ -180,6 +180,10 @@ const buttonVariants = cva(
         // on every pointer.
         underlined:
           "font-normal text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current",
+        // A word of a heading that changes what is under it (a chart's "Cost
+        // per day by harness"): the heading's own weight, underlined at rest.
+        "title-word":
+          "text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current aria-expanded:decoration-current",
         // The `warning` status pill as a control: a count that needs someone
         // and opens what it counts. Quiet neighbours are what make it stand
         // out, so nothing else on its surface takes a fill.

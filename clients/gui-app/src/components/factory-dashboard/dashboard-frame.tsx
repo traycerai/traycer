@@ -33,6 +33,7 @@ import {
   type DashboardEdits,
 } from "@/hooks/factory-dashboard/use-dashboard-edits";
 import { useTaskDashboard } from "@/hooks/factory-dashboard/use-task-dashboard";
+import { useSandboxReturn } from "@/hooks/factory-dashboard/use-sandbox-return";
 import { useNarrowerThan } from "@/hooks/ui/use-narrower-than";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -154,6 +155,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   useEffect(() => {
     if (linkedTo === tab.tabId) panel.current?.focus();
   }, [linkedTo, tab.tabId]);
+  const leaveSandbox = useSandboxReturn(panel, sandboxId);
   const openFromRow = (tabId: string): void => {
     setLinkedTo(null);
     onTabChange(tabId);
@@ -257,8 +259,8 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
                 open={props.open}
                 backTo={tab.title}
                 onBack={() => {
+                  leaveSandbox();
                   props.onSandboxBack();
-                  panel.current?.focus();
                 }}
               />
             )}

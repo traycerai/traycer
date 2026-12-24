@@ -1,6 +1,7 @@
+import { DashboardFigureMore } from "./dashboard-figure-more";
 import { DashboardRequest } from "./dashboard-request";
 import { DashboardRequestContext } from "./dashboard-request-context";
-import { use, useId, type CSSProperties, type ReactNode } from "react";
+import { use, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { factoryWidgetSpanClass } from "@/lib/factory-dashboard/factory-dashboard-layout";
@@ -10,23 +11,21 @@ import type {
 } from "@/lib/factory-dashboard/factory-work-figures";
 import { cn } from "@/lib/utils";
 
-/**
- * A widget's place in its tab: its title, what it draws, and the notes its
- * figures carry. `card` frames a figure or a chart; `list` leaves a table
- * unframed, as wide as the tab.
- */
-export function FactoryWidgetCard(props: {
+interface FactoryWidgetFrameProps {
   readonly widgetId: string;
+  /** Names the widget to a screen reader and to the agent asked to change it. */
   readonly title: string;
   readonly span: 1 | 2 | 4;
   readonly frame: "card" | "list";
-  readonly controls: ReactNode;
-  /** Scope or coverage the figures carry, shown under them. */
-  readonly notes: readonly string[];
   readonly children: ReactNode;
-}): ReactNode {
+}
+
+/**
+ * A widget's place in its tab. `card` frames a figure or a chart; `list`
+ * leaves a table unframed, as wide as the tab.
+ */
+export function FactoryWidgetFrame(props: FactoryWidgetFrameProps): ReactNode {
   const selecting = use(DashboardRequestContext)?.selecting;
-  const titleId = useId();
   return (
     <section
       className={cn(
@@ -36,30 +35,51 @@ export function FactoryWidgetCard(props: {
           : "mt-2 rounded-lg",
         factoryWidgetSpanClass(props.span),
       )}
-      aria-labelledby={titleId}
+      aria-label={props.title}
       data-testid={`factory-widget-${props.widgetId}`}
     >
       <DashboardRequest
         widget={{ widgetId: props.widgetId, title: props.title }}
       />
       <div inert={selecting} className="contents">
-        <div className="flex min-h-6 min-w-0 items-start justify-between gap-2 text-muted-foreground">
-          <h3
-            id={titleId}
-            className="min-w-0 truncate pt-0.5 text-ui-sm font-medium text-foreground"
-          >
-            {props.title}
-          </h3>
-          {props.controls}
-        </div>
         {props.children}
-        {props.notes.map((note) => (
-          <p key={note} className="text-ui-xs text-muted-foreground">
-            {note}
-          </p>
-        ))}
       </div>
     </section>
+  );
+}
+
+/** A framed widget: its title, what it draws, and the notes its figures carry. */
+export function FactoryWidgetCard(
+  props: FactoryWidgetFrameProps & {
+    /** A heading that is more than the title's words, drawn in its place. */
+    readonly heading?: ReactNode;
+    readonly controls: ReactNode;
+    /** Scope or coverage the figures carry, shown under them. */
+    readonly notes: readonly string[];
+  },
+): ReactNode {
+  return (
+    <FactoryWidgetFrame
+      widgetId={props.widgetId}
+      title={props.title}
+      span={props.span}
+      frame={props.frame}
+    >
+      <div className="flex min-h-6 min-w-0 items-start justify-between gap-2 text-muted-foreground">
+        {props.heading ?? (
+          <h3 className="min-w-0 truncate pt-0.5 text-ui-sm font-medium text-foreground">
+            {props.title}
+          </h3>
+        )}
+        {props.controls}
+      </div>
+      {props.children}
+      {props.notes.map((note) => (
+        <p key={note} className="text-ui-xs text-muted-foreground">
+          {note}
+        </p>
+      ))}
+    </FactoryWidgetFrame>
   );
 }
 
@@ -125,16 +145,24 @@ export function FactoryChoiceToggle<Value extends string>(props: {
 
 export function FactoryStatBody(props: {
   readonly value: string;
+  /** What the figure is made of, said on hover, focus or a press. */
+  readonly more?: string | null;
   /** What the figure covers, a line each. */
   readonly details: readonly string[];
 }): ReactNode {
+  const { more = null, value } = props;
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="@container flex min-w-0 flex-col gap-0.5">
       <span
         className="truncate text-title-lg font-semibold text-foreground"
+        style={{ fontSize: fittedFigureSize(value) }}
         data-testid="factory-stat-value"
       >
-        {props.value}
+        {more === null ? (
+          value
+        ) : (
+          <DashboardFigureMore more={more}>{value}</DashboardFigureMore>
+        )}
       </span>
       {props.details.map((detail) => (
         <span
@@ -147,6 +175,15 @@ export function FactoryStatBody(props: {
       ))}
     </div>
   );
+}
+
+/** The most a figure's characters average, in ems. */
+const FIGURE_CHARACTER_EM = 0.56;
+
+/** The title size, or as large as fits a narrow card without cutting it. */
+function fittedFigureSize(value: string): string {
+  const ems = (value.length * FIGURE_CHARACTER_EM).toFixed(2);
+  return `min(var(--text-title-lg), calc(100cqi / ${ems}))`;
 }
 
 /** Horizontal bars, one row per group, longest first or in reading order. */

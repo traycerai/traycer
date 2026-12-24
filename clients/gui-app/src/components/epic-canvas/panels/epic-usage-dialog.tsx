@@ -43,6 +43,7 @@ import {
   useTaskSandboxList,
   type SandboxReporting,
 } from "@/hooks/usage-analytics/use-task-sandbox-list";
+import { TASK_SANDBOX_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import {
   useTaskSandboxRows,
   type TaskSandboxRows,
@@ -332,6 +333,7 @@ function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
     epicId: props.epicId,
     windowDays: props.windowDays,
     sortBy: "charge",
+    pageRows: TASK_SANDBOX_PAGE_ROWS,
     enabled: props.open,
     reporting: props.reporting,
   });
