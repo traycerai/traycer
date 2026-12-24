@@ -258,9 +258,14 @@ function SurfaceOrderList(props: {
   const headed = orderGroupHeaded(group, narrow);
   const moved = headed && reorderedGroups(arrangement).includes(group);
   return (
-    // A list with no header still starts on a rule, as every other row does.
+    // Every list after another one starts on a rule, as every other row does,
+    // and so does one with no header.
     <div
-      className={cn("flex flex-col", !headed && "border-t border-border/40")}
+      data-order-list
+      className={cn(
+        "flex flex-col border-border/40",
+        headed ? "[[data-order-list]+&]:border-t" : "border-t",
+      )}
     >
       {headed ? (
         <div className="border-b border-border/40">

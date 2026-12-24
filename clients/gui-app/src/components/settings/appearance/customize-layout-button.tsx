@@ -8,6 +8,7 @@ import { openLayoutEditor } from "@/lib/layout/editor-session";
 import { useLayoutEditorFitsWindow } from "@/lib/layout/editor-width";
 import { useLayoutEditorDoor } from "@/lib/layout/use-layout-editor-door";
 import { activateTabIntent } from "@/lib/tab-navigation";
+import { cn } from "@/lib/utils";
 
 /**
  * The way from the page into the canvas editor (5.1), and the only entry in
@@ -46,7 +47,7 @@ export function CustomizeLayoutButton(props: {
         data-settings-anchor={APPEARANCE.definitions.customizeEntry.anchor}
         // The margin centres it on the tabs rather than on their strip, which
         // is deeper by the rule below them.
-        className="mb-1 ml-auto"
+        className={cn("mb-1", fits && "ml-auto")}
       >
         {fits ? (
           <Button

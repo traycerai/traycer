@@ -352,7 +352,7 @@ export function StartPageSettingsSection() {
                     className={cn(
                       "rounded-sm px-3 py-1 text-ui-sm transition-colors",
                       wallpaper.style === style.id
-                        ? "bg-card text-foreground shadow-sm"
+                        ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >

@@ -84,7 +84,8 @@ export function ContrastRow(): ReactNode {
           : undefined
       }
       control={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        // As tall as the name's line, so the slider sits on its middle.
+        <div className="flex min-h-lh flex-wrap items-center justify-end gap-2">
           <output className="text-ui-xs tabular-nums">{shown}%</output>
           <input
             type="range"

@@ -68,7 +68,7 @@ export function SettingsSegmentedControl<Value extends string>(
               fill === true ? "flex-1 justify-center px-2" : "px-3",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
               active
-                ? "bg-card text-foreground shadow-sm"
+                ? "bg-foreground/8 text-foreground dark:bg-foreground/15"
                 : "text-muted-foreground enabled:hover:text-foreground",
             )}
           >

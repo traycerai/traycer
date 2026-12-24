@@ -153,6 +153,8 @@ const SECTION_LABELS = {
   composer: "Composer",
   statusBar: "Usage and resources",
   startPage: "Start page",
+  terminal: "Terminal",
+  diffViewer: "Diff viewer",
   workerOffice: "Worker office",
 } as const;
 type SectionId = keyof typeof SECTION_LABELS;
@@ -206,15 +208,22 @@ async function settled(element: Locator): Promise<void> {
   });
 }
 
-/**
- * The contrast of a line of a list item on what is painted behind it: every
- * fill from the page down to the line, translucent ones included.
- */
+/** The contrast of a line of a list item on what is painted behind it. */
 async function lineContrast(item: Locator, line: string): Promise<number> {
   await settled(item);
-  const { ink, fill } = await item
-    .getByText(line, { exact: true })
-    .evaluate((words): { readonly ink: Rgb; readonly fill: Rgb } => {
+  const { ink, fill } = await paintOf(item.getByText(line, { exact: true }));
+  return contrastRatio(ink, fill);
+}
+
+/**
+ * An element's ink, and what is painted behind it: every fill from the page
+ * down to the element, translucent ones included.
+ */
+function paintOf(
+  element: Locator,
+): Promise<{ readonly ink: Rgb; readonly fill: Rgb }> {
+  return element.evaluate(
+    (words): { readonly ink: Rgb; readonly fill: Rgb } => {
       const canvas = document.createElement("canvas").getContext("2d");
       if (canvas === null) throw new Error("no canvas to paint a colour on");
       const paint = (color: string): void => {
@@ -238,8 +247,8 @@ async function lineContrast(item: Locator, line: string): Promise<number> {
       const fill = read();
       paint(getComputedStyle(words).color);
       return { ink: read(), fill };
-    });
-  return contrastRatio(ink, fill);
+    },
+  );
 }
 
 /** Which of the boxes around a section's rows scroll them. */
@@ -1237,6 +1246,34 @@ test.describe("a settings row's control", () => {
       expect(width).toBeLessThanOrEqual(room + 1);
       expect(width).toBeGreaterThan(8 * 15);
     });
+  });
+
+  test("the picked segment stands off its card in a dark and a light theme", async () => {
+    const page = dialog();
+    await setWindow(page, 1500, 1080, 15);
+    await page.evaluate(`(async () => {
+      const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+      useThemeLibraryStore.setState({ selected: { light: "github", dark: "github" } });
+    })()`);
+    for (const mode of ["dark", "light"] as const) {
+      await setMode(page, mode);
+      for (const [section, name] of [
+        ["diffViewer", "Diff layout"],
+        ["terminal", "Terminal cursor style"],
+      ] as const) {
+        await openSection(page, section);
+        const control = page.getByLabel(name, { exact: true });
+        const picked = control.locator('[aria-pressed="true"]');
+        await settled(picked);
+        const [segment, card] = await Promise.all([
+          paintOf(picked),
+          paintOf(page.locator("[data-settings-row]", { has: control })),
+        ]);
+        expect
+          .soft(contrastRatio(segment.fill, card.fill), `${name}, ${mode}`)
+          .toBeGreaterThanOrEqual(1.1);
+      }
+    }
   });
 });
 

@@ -146,6 +146,9 @@ export function AppearanceSettingsPanel(): ReactNode {
             <TabsList
               variant="line"
               size="lines"
+              // Puts what follows at the row's end, and at its start once that
+              // stands on a line of its own.
+              className="mr-auto"
               aria-label={APPEARANCE.page.label}
             >
               {APPEARANCE_TABS.map((entry) => (

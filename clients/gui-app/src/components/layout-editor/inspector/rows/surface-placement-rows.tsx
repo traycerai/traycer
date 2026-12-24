@@ -379,7 +379,8 @@ export function WideReadingWidthRow(props: AreaRowPlacement): ReactNode {
       depth={props.depth}
       control={
         <Slider
-          className="min-w-0 flex-1"
+          // As tall as its thumb, which hangs out of the track on both sides.
+          className="h-4 min-w-0 flex-1"
           value={[px]}
           min={WIDE_READING_WIDTH_MIN_PX}
           max={WIDE_READING_WIDTH_MAX_PX}
