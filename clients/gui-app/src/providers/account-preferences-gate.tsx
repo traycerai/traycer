@@ -9,6 +9,7 @@ import {
   installedAccountPreferences,
   subscribeAccountPreferences,
 } from "@/lib/persist/preference-storage";
+import { bindStartupKeysToChat } from "@/lib/composer/startup-keys";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 
@@ -45,6 +46,9 @@ export function AccountPreferencesGate(
   useEffect(() => {
     if (launchAccount === null) return;
     const timer = window.setTimeout(() => {
+      // The app shows without the saved tasks: what is typed from here on goes
+      // to the page it shows, so no chat may take the text typed before it.
+      bindStartupKeysToChat(null);
       setLaunchAccount(null);
     }, ACCOUNT_LAUNCH_WAIT_MS);
     return () => {
