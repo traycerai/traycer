@@ -9060,13 +9060,124 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
+  it("moves on from a computer nobody is signed in on to one that serves, and returns from it after the return window", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: ["Q", "R"],
+    });
+    const { engine } = authority;
+    establish(authority, window, "L", "l-1");
+    engine.ingestEvidence("window", window, compatCompatible("Q", null));
+    const stopLocalHost = () => {
+      engine.ingestEvidence("window", window, {
+        kind: "final-stop",
+        hostId: "L",
+        hostInstanceId: "l-1",
+        at: clock.now(),
+      });
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("L", "l-1", "lost", clock.now()),
+      );
+    };
+    stopLocalHost();
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "Q",
+      at: clock.now(),
+    });
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    establish(authority, window, "R", "r-1");
+
+    establish(authority, window, "L", "l-2");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    clock.advance(1);
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    authority.dispose();
+  });
+
+  it("stops naming a computer as serving once nobody is signed in on it", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    poolOpen(authority, window);
+    establish(authority, window, "P", "p-1");
+    engine.ingestEvidence("window", window, compatCompatible("Q", null));
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "P" });
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "P" });
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "P",
+      at: clock.now(),
+    });
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("keeps a computer another window still has a session to, until that session is lost", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    const other = attachReporter(engine, "other");
+    engine.ingestEvidence(
+      "other",
+      other,
+      sessionEvidence("P", "p-1", "established", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("P");
+
+    engine.ingestEvidence("window", window, {
+      kind: "nobody-signed-in",
+      hostId: "P",
+      at: clock.now(),
+    });
+    expect(engine.snapshot().effectiveHostId).toBe("P");
+    engine.ingestEvidence(
+      "other",
+      other,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    authority.dispose();
+  });
+
   it("picks a computer again once somebody has signed in on it", async () => {
     const { authority, clock, window } = await restartLocalHostWithRemote({
       poolConfigured: false,
       remoteAnswers: "nobody-signed-in",
     });
     const { engine } = authority;
+    // The session is gone again by the next stop: the answer has to be too.
     establish(authority, window, "Q", "q-1");
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("Q", "q-1", "lost", clock.now()),
+    );
 
     engine.ingestEvidence("window", window, {
       kind: "final-stop",
@@ -9084,30 +9195,32 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
-  it("without a computer of its own, prefers one somebody is signed in on, and names the only one that refused", async () => {
-    const { authority, window } = await ownComputerAuthority({
-      poolConfigured: false,
-      remotes: [],
-    });
-    const { engine } = authority;
-    authority.fleet.publish(0, null, [
-      fleetHost("P", "remote"),
-      fleetHost("Q", "remote"),
-    ]);
-    const first = engine.snapshot().effectiveHostId;
-    if (first === null) throw new Error("expected a computer to be picked");
-    engine.ingestEvidence("window", window, {
-      kind: "nobody-signed-in",
-      hostId: first,
-      at: 0,
-    });
-    const other = first === "P" ? "Q" : "P";
-    expect(engine.snapshot().effectiveHostId).toBe(other);
+  it.each([
+    { route: "relay", picked: "Q" },
+    { route: "relay-refused", picked: "P" },
+  ] as const)(
+    "without a computer of its own, leaves one nobody is signed in on for another that is $route: $picked",
+    async ({ route, picked }) => {
+      const { authority, window } = await ownComputerAuthority({
+        poolConfigured: false,
+        remotes: [],
+      });
+      const { engine } = authority;
+      authority.fleet.publish(0, null, [
+        routedHost("P", "relay"),
+        routedHost("Q", route),
+      ]);
+      expect(engine.snapshot().effectiveHostId).toBe("P");
+      engine.ingestEvidence("window", window, {
+        kind: "nobody-signed-in",
+        hostId: "P",
+        at: 0,
+      });
 
-    authority.fleet.publish(0, null, [fleetHost(first, "remote")]);
-    expect(engine.snapshot().effectiveHostId).toBe(first);
-    authority.dispose();
-  });
+      expect(engine.snapshot().effectiveHostId).toBe(picked);
+      authority.dispose();
+    },
+  );
 
   it("clears finalStop on a successful local ensure after >64 s away without looping, while keeping the stopped instance fenced", async () => {
     type EnsureOutcome =

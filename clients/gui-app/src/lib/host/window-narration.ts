@@ -576,14 +576,14 @@ function heldClearingCover(input: WindowNarrationInput): DoorNarration | null {
  * computers. Nobody being signed in on one of those is nothing this person has
  * to act on here.
  */
-function isFallbackNobodySignedInOn(
-  input: WindowNarrationInput,
-  state: HostDoorState,
+export function isFallbackNobodySignedInOn(
+  targetHostId: string | null,
+  state: HostDoorState | null,
 ): boolean {
   return (
-    state.kind === "nobody-signed-in" &&
-    input.targetHostId !== null &&
-    state.hostId !== input.targetHostId
+    state?.kind === "nobody-signed-in" &&
+    targetHostId !== null &&
+    state.hostId !== targetHostId
   );
 }
 
@@ -595,7 +595,7 @@ function doorStateCover(input: WindowNarrationInput): DoorNarration | null {
     state === null ||
     state.kind === "local-record-stalled" ||
     !HOST_DOOR_STATE_POLICY[state.kind].blocks ||
-    isFallbackNobodySignedInOn(input, state)
+    isFallbackNobodySignedInOn(input.targetHostId, state)
   )
     return null;
   const alreadyServing =

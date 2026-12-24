@@ -2389,6 +2389,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
       this.allowsAutomaticFallback(incumbent.hostId) &&
+      !this.nobodySignedInOn(incumbent.hostId) &&
       ((incumbentLease?.status === "restarting-expected" &&
         !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
@@ -2922,27 +2923,48 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ineligible and ∅ universal. Unknown stays selectable - it just stops
     // outranking evidence. When nothing is proved, every host is equally
     // unknown and the second pass reproduces the previous order exactly.
-    const proved = this.firstUsableRemote(
+    const pick = this.firstProvedOrUsableRemote(
+      localHostId,
+      leases,
+      remoteOrder,
+      () => true,
+    );
+    if (pick === null || !this.nobodySignedInOn(pick)) return pick;
+    // An app without a host of its own (a phone, a browser) leaves this
+    // computer only for one the relay has not reported off, and otherwise keeps
+    // naming it, so its window can say that nobody is signed in there. A
+    // machine with its own host waits for that one instead.
+    const other = this.firstProvedOrUsableRemote(
       localHostId,
       leases,
       remoteOrder,
       (hostId) =>
-        this.hasProvedCompatible(hostId) && !this.nobodySignedInOn(hostId),
+        !this.nobodySignedInOn(hostId) &&
+        (localHostId !== null || !this.isRelayRefused(hostId)),
     );
-    if (proved !== null) return proved;
-    const signedIn = this.firstUsableRemote(
-      localHostId,
-      leases,
-      remoteOrder,
-      (hostId) => !this.nobodySignedInOn(hostId),
+    return other ?? (localHostId === null ? pick : null);
+  }
+
+  private firstProvedOrUsableRemote(
+    localHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+    admits: (hostId: string) => boolean,
+  ): string | null {
+    return (
+      this.firstUsableRemote(
+        localHostId,
+        leases,
+        remoteOrder,
+        (hostId) => admits(hostId) && this.hasProvedCompatible(hostId),
+      ) ?? this.firstUsableRemote(localHostId, leases, remoteOrder, admits)
     );
-    if (signedIn !== null) return signedIn;
-    // A machine with its own host waits for that one. An app without one (a
-    // phone, a browser) still names the computer, so its window can say that
-    // nobody is signed in there.
-    return localHostId === null
-      ? this.firstUsableRemote(localHostId, leases, remoteOrder, () => true)
-      : null;
+  }
+
+  private isRelayRefused(hostId: string): boolean {
+    return this.fleet.hosts.some(
+      (entry) => entry.hostId === hostId && entry.route === "relay-refused",
+    );
   }
 
   /**
