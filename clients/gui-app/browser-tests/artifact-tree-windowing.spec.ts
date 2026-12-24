@@ -50,8 +50,12 @@ declare global {
   }
 }
 
-/** Where the drag's pointer sits above the region's bottom edge, inside the auto-scroll zone. */
-const EDGE_ZONE_PX = 100;
+/**
+ * How far above the region's bottom edge the drag's pointer stays at most. The
+ * list scrolls faster the nearer the pointer is to the edge, and each step is
+ * paid for in a redraw, so a slow machine needs the steps to be long.
+ */
+const EDGE_ZONE_PX = 20;
 
 /** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
 const MOUNTED_ROW_LIMIT = 70;
@@ -312,6 +316,14 @@ for (const trigger of ["more", "add"]) {
   });
 }
 
+/** Scrolls a row to the region's top, so a drag from it has less left to scroll. */
+async function bringToTop(page: Page, source: Locator): Promise<void> {
+  await source.evaluate((element) => {
+    element.scrollIntoView({ block: "start" });
+  });
+  await nextFrames(page, 4);
+}
+
 /** Presses on `source`, drags past the activation distance, then holds at the region's bottom edge. */
 async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   const from = await boxOf(source);
@@ -333,13 +345,20 @@ async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
 }
 
 /**
- * Keeps the pointer in the region's bottom edge zone, a pixel lower on each
- * call: the drag auto-scrolls only while the pointer keeps moving towards the
- * edge.
+ * Keeps the drag scrolling from the region's bottom edge. The list can stop
+ * while the pointer rests there and goes on when it moves, so each call that
+ * finds the list where the last one left it moves the pointer a pixel. Every
+ * move costs a redraw, which on a slow machine holds up the scrolling itself.
  */
-function edgeNudger(page: Page): () => Promise<void> {
+function edgeScroller(page: Page): () => Promise<void> {
+  let lastTop: number | null = null;
   let step = 0;
   return async () => {
+    const top = await region(page).evaluate((node) => node.scrollTop);
+    if (top !== lastTop) {
+      lastTop = top;
+      return;
+    }
     const view = await boxOf(region(page));
     step = (step + 1) % EDGE_ZONE_PX;
     await page.mouse.move(
@@ -354,18 +373,20 @@ test("a drag keeps its source row mounted while auto-scroll carries it out of th
 }) => {
   await open(page, "");
   const source = row(page, "spec-3");
-  // An ordinary row beside the source, which nothing holds.
-  const neighbour = row(page, "spec-5");
+  // The nearest row nothing holds: the pressed row has focus, which also keeps
+  // the rows directly above and below it.
+  const neighbour = row(page, "spec-3-note-1");
+  await bringToTop(page, source);
   await expect(neighbour).toHaveCount(1);
   await dragToBottomEdge(page, source);
-  const nudge = edgeNudger(page);
+  const keepScrolling = edgeScroller(page);
 
   // Once the neighbour has left the window, so has the whole overscan around
   // the source's place: the source is still there only because the drag holds it.
   await expect
     .poll(
       async () => {
-        await nudge();
+        await keepScrolling();
         return neighbour.count();
       },
       { timeout: 15_000, intervals: [100] },
@@ -399,14 +420,16 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
   );
   if (targetId === undefined) throw new Error("no probe");
   const target = row(page, targetId);
+  const source = row(page, "spec-3");
+  await bringToTop(page, source);
   await expect(target).toHaveCount(0);
 
-  await dragToBottomEdge(page, row(page, "spec-3"));
-  const nudge = edgeNudger(page);
+  await dragToBottomEdge(page, source);
+  const keepScrolling = edgeScroller(page);
   await expect
     .poll(
       async () => {
-        await nudge();
+        await keepScrolling();
         return target.count();
       },
       { timeout: 20_000, intervals: [100] },
@@ -425,7 +448,7 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
           rowBox === null ||
           rowBox.y + rowBox.height > view.y + view.height * 0.75
         ) {
-          await nudge();
+          await keepScrolling();
           return null;
         }
         const x = rowBox.x + 60;
