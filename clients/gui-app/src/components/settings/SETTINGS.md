@@ -1273,10 +1273,13 @@ its button. A bot's **Browse** in its settings and **Skills** in its row's menu
 (`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
 of the list: the same table with only what reaches the bot, "Inherited from"
 for "Who gets it", and the way back to the whole list above it, which is then
-as the person left it (`useSkillTables`). Add skill pressed there starts on the
-bot and comes back to its table. The page follows the environment picked in the
-sidebar and reads its lists again every three minutes while it is on screen,
-when the window gets the focus, and when a skill is opened.
+as the person left it (`useSkillTables`). The page is that of the environment
+the bot runs in. Where that is Personal though its task is a team's, a line
+above the table says that the bot runs on the person's own computer or sandbox
+(`RunsOnLine`). Add skill pressed there starts on the bot and comes back to its
+table. The page follows the environment picked in the sidebar and reads its
+lists again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in

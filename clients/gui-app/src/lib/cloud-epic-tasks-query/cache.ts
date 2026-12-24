@@ -887,6 +887,8 @@ export function updateEpicTitleInTaskContextsCaches(
 export interface CachedTaskContext {
   readonly task: ListTaskLight;
   readonly localHomed: boolean;
+  /** Undefined where no environment owns it, and from an older host. */
+  readonly ownerEnvironmentId: string | undefined;
 }
 
 /**
@@ -910,6 +912,7 @@ export function findCachedTaskContext(
     return {
       task: resolution.task,
       localHomed: response.localHomedTaskIds?.includes(taskId) === true,
+      ownerEnvironmentId: response.ownerEnvironmentIdByTaskId?.[taskId],
     };
   }
   return null;

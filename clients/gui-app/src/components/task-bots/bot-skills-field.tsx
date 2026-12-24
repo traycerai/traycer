@@ -7,8 +7,9 @@ import { useOpenBotSkills } from "@/hooks/skill-store/use-open-bot-skills";
 export function BotSkillsField(props: {
   readonly taskId: string;
   readonly chatId: string;
+  readonly hostId: string;
 }): ReactNode {
-  const { taskId, chatId } = props;
+  const { taskId, chatId, hostId } = props;
   const labelId = useId();
   const skills = useOpenBotSkills();
   return (
@@ -25,7 +26,7 @@ export function BotSkillsField(props: {
         size="sm"
         aria-describedby={labelId}
         disabled={skills.lookup.isPending}
-        onClick={() => skills.open({ taskId, chatId })}
+        onClick={() => skills.open({ taskId, chatId, hostId })}
       >
         Browse
         {skills.lookup.isPending ? (
