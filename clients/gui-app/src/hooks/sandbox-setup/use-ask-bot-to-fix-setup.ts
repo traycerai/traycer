@@ -16,17 +16,18 @@ const fixPrompt =
   "This setup's image did not build. Its log is attached. Fix the setup and propose it again.";
 
 /**
- * What became of a prompt. `elsewhere` is for the person to go on with: in a
- * new chat, or in the chat's own question before it sends.
+ * What became of a prompt. `elsewhere` leaves nothing to say here: it went to
+ * a new chat, or the person turned down the chat's own question.
  */
 type AskedSandboxSetupBot = "taken" | "refused" | "elsewhere";
 
 /** The way to ask the bot that wrote a setup. */
 export interface AskSandboxSetupBot {
+  /** A promise where the chat first asks the person, settled by their answer. */
   readonly send: (
     prompt: string,
     log: SandboxSetupFixLog | null,
-  ) => AskedSandboxSetupBot;
+  ) => AskedSandboxSetupBot | Promise<AskedSandboxSetupBot>;
   /**
    * The host its chat runs on, which must hold a log before a message names
    * it. `null` for a new chat, whose own send delivers it.
@@ -86,8 +87,11 @@ export function useAskBotToFixSetup(input: {
       setLast({ buildId: failed.buildId, outcome });
     setLast(null);
     fix.mutate(failed, {
-      onSuccess: (log) =>
-        settle(latestAsk.current?.send(fixPrompt, log) ?? "refused"),
+      onSuccess: (log) => {
+        const asked = latestAsk.current?.send(fixPrompt, log) ?? "refused";
+        if (typeof asked === "string") settle(asked);
+        else void asked.then(settle);
+      },
       onError: () => settle("refused"),
     });
   };

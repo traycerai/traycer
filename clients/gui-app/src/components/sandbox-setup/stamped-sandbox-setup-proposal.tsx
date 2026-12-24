@@ -77,8 +77,8 @@ function TaskProposalTranscriptRow(
           prompt,
           file: log?.attrs,
         });
-        if (typeof sent !== "boolean") return "elsewhere";
-        return sent ? "taken" : "refused";
+        if (typeof sent === "boolean") return sent ? "taken" : "refused";
+        return sent.then((confirmed) => (confirmed ? "taken" : "elsewhere"));
       },
     });
   return <ProposalTranscriptRow {...props} askFor={askFor} />;

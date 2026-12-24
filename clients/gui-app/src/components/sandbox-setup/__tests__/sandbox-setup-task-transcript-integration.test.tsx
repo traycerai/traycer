@@ -175,7 +175,8 @@ const state = vi.hoisted(() => ({
   chatSession: null as ChatSessionStoreHandle | null,
   canEdit: true,
   originClient: {},
-  hostClient: {} as object | null,
+  /** The default host's client; the chat runs on another host. */
+  hostClient: null as object | null,
   hostBinding: null as {
     readonly auth: {
       readonly environmentCloud: () => EnvironmentCloud;
@@ -446,7 +447,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => state.hostBinding,
-  useHostClient: () => null,
+  useHostClient: () => state.hostClient,
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
@@ -505,9 +506,22 @@ const selectSandboxSetupBuild =
       SandboxSetupServerResult<SandboxSetupApproval & { versionId: string }>
     >
   >();
-/** The chat host's requests, which storing a build's log goes through. */
-const chatHostRequest =
-  vi.fn<(method: string, params: unknown) => Promise<{ ok: boolean }>>();
+/** Every host's requests, which storing a build's log goes through. */
+const hostRequest =
+  vi.fn<
+    (
+      hostId: string,
+      method: string,
+      params: unknown,
+    ) => Promise<{ ok: boolean }>
+  >();
+
+function hostRequester(hostId: string) {
+  return {
+    requestWithOptions: (method: string, params: unknown) =>
+      hostRequest(hostId, method, params),
+  };
+}
 
 function makeSetupAuth() {
   listSandboxes.mockReset().mockImplementation(() =>
@@ -531,7 +545,7 @@ function makeSetupAuth() {
       versionId: sandboxSetupProposalStamp.versionId,
     },
   });
-  chatHostRequest.mockReset().mockResolvedValue({ ok: true });
+  hostRequest.mockReset().mockResolvedValue({ ok: true });
   const cloud: EnvironmentCloud = {
     authnBaseUrl: "https://auth.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "setup-test-token" },
@@ -746,16 +760,12 @@ beforeEach(() => {
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   state.canEdit = true;
   state.originClient = {};
-  state.hostClient = {};
+  state.hostClient = hostRequester("default-host");
   state.catalogue = budgetCatalogue(480_000);
   state.hostBinding = {
     auth: makeSetupAuth(),
     directory: { findById: () => ({ hostId: "task-host" }) },
-    hostClient: {
-      createRequesterForHostId: () => ({
-        requestWithOptions: chatHostRequest,
-      }),
-    },
+    hostClient: { createRequesterForHostId: hostRequester },
   };
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -2854,9 +2864,9 @@ describe("a saved setup's line in the chat", () => {
       return new TextEncoder().encode(`${header}\n\nnpm ci\n`);
     }
 
-    /** Presses the button and waits for the log to reach the chat's host. */
-    async function askToFix(stored: Promise<{ ok: boolean }>) {
-      chatHostRequest.mockReturnValueOnce(stored);
+    /** Presses the button, for a log that `stored` answers for. */
+    async function pressAsk(stored: Promise<{ ok: boolean }>) {
+      hostRequest.mockReturnValueOnce(stored);
       state.logPages.set(null, {
         text: "npm ci\n",
         before: null,
@@ -2866,23 +2876,44 @@ describe("a saved setup's line in the chat", () => {
       await openCard();
       const ask = screen.getByRole("button", { name: "Ask the bot to fix" });
       fireEvent.click(ask);
+      return ask;
+    }
+
+    /** Waits for the log to reach a host. */
+    function logSent() {
       // Reading, hashing and encoding the log take real and faked turns alike.
-      await act(() =>
-        vi.waitFor(() => expect(chatHostRequest).toHaveBeenCalled()),
+      return act(() =>
+        vi.waitFor(() => expect(hostRequest).toHaveBeenCalled()),
       );
+    }
+
+    async function askToFix(stored: Promise<{ ok: boolean }>) {
+      const ask = await pressAsk(stored);
+      await logSent();
       return ask;
     }
 
     it("stores the log on the chat's host before asking the bot, and asks once", async () => {
+      let endRead: () => void = () => undefined;
+      const read = new Promise<void>((resolve) => {
+        endRead = resolve;
+      });
+      state.logReadGate = () => read;
       let store: (reply: { ok: boolean }) => void = () => undefined;
-      const ask = await askToFix(
+      const ask = await pressAsk(
         new Promise((resolve) => {
           store = resolve;
         }),
       );
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(true);
+
+      endRead();
+      await logSent();
       const bytes = attachedLog();
       const hash = await sha256Hex(bytes);
-      expect(chatHostRequest.mock.calls[0].slice(0, 2)).toEqual([
+      expect(hostRequest.mock.calls[0]).toEqual([
+        "task-host",
         "drafts.putBlob",
         expect.objectContaining({ kind: "file", sha256: hash }),
       ]);
@@ -2919,8 +2950,8 @@ describe("a saved setup's line in the chat", () => {
         alerts: ["Could not ask the bot."],
       },
       {
-        when: "its chat asks the person first",
-        answer: new Promise<boolean>(() => undefined),
+        when: "the person turns down the chat's own question",
+        answer: Promise.resolve(false),
         alerts: [],
       },
     ])("can ask the bot again when $when", async ({ answer, alerts }) => {
@@ -2934,6 +2965,36 @@ describe("a saved setup's line in the chat", () => {
       ).toEqual(alerts);
       expect(ask.hasAttribute("disabled")).toBe(false);
     });
+
+    it.each([
+      { when: "for the build it was about", next: null, disabled: true },
+      {
+        when: "not for a build that took its place",
+        next: failedBuild({ buildId: "rebuilt" }),
+        disabled: false,
+      },
+    ])(
+      "counts as asked once the person confirms in the chat, $when",
+      async ({ next, disabled }) => {
+        let confirm: (sent: boolean) => void = () => undefined;
+        onSend.mockReturnValueOnce(
+          new Promise((resolve) => {
+            confirm = resolve;
+          }),
+        );
+        const ask = await askToFix(Promise.resolve({ ok: true }));
+        await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+        await advance(10);
+        expect(ask.hasAttribute("disabled")).toBe(false);
+
+        if (next !== null) await poll([next, previous]);
+        confirm(true);
+        await advance(10);
+
+        expect(ask.isConnected).toBe(true);
+        expect(ask.hasAttribute("disabled")).toBe(disabled);
+      },
+    );
 
     it("says it could not ask when the chat stops taking messages meanwhile", async () => {
       let store: (reply: { ok: boolean }) => void = () => undefined;
