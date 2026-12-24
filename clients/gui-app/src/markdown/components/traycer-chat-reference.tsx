@@ -6,7 +6,7 @@ import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
 import { useRegisteredEpicLiveAgents } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
-import { titleOrUntitled } from "./agent-chip-label";
+import { titleOrUntitled, UNNAMED_AGENT_LABEL } from "./agent-chip-label";
 import { extractText } from "./extract-react-node-text";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { useTraycerReferenceOpenHandler } from "./use-traycer-reference-open";
@@ -68,9 +68,6 @@ export function TraycerChatReference(props: TraycerChatReferenceProps) {
     </TraycerReferenceChip>
   );
 }
-
-/** What stands in for a title nothing has named. */
-const UNNAMED_AGENT_LABEL = "Agent";
 
 function labelAsWritten(written: ReactNode): ReactNode {
   return extractText(written).trim().length === 0

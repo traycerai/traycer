@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   isTransientHostRpcFailure,
@@ -7,15 +7,21 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  readCloudChatViewerId,
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { hostQueryEntryKey, useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 
 const METHOD = "epic.getChatTitle";
 
@@ -63,4 +69,29 @@ export function useEpicChatTitleQuery(args: {
       retry: (_failureCount, error) => isTransientHostRpcFailure(error),
     },
   });
+}
+
+/**
+ * What {@link useEpicChatTitleQuery} last answered for the chat, read from the
+ * query cache: no host is asked. `undefined` where nothing has answered yet.
+ */
+export function readCachedEpicChatTitle(args: {
+  readonly queryClient: QueryClient;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly taskId: string;
+  readonly chatId: string;
+}): ResponseOfMethod<HostRpcRegistry, typeof METHOD>["chat"] | undefined {
+  const servingClient = resolvePoolTierHostClient(args.client);
+  return args.queryClient.getQueryData<
+    ResponseOfMethod<HostRpcRegistry, typeof METHOD>
+  >(
+    hostQueryEntryKey<HostRpcRegistry, typeof METHOD>({
+      hostId: readHostReadiness(servingClient).hostId,
+      effectiveHostId: readEffectiveHostIdSnapshot(),
+      method: METHOD,
+      params: { taskId: args.taskId, chatId: args.chatId },
+      cacheKeyIdentity: [readCloudChatViewerId()],
+      serving: readAppServingDecision(),
+    }),
+  )?.chat;
 }

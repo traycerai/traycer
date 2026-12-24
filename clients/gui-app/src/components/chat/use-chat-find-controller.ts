@@ -31,6 +31,7 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
+import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useRegionShown } from "@/lib/layout-overrides";
@@ -281,6 +282,12 @@ export function useChatFindController(
   useLayoutEffect(() => {
     isBotConversationRowRef.current = isBotConversationRow;
   }, [isBotConversationRow]);
+
+  const readChipLabels = useReferenceChipLabels();
+  const readChipLabelsRef = useRef(readChipLabels);
+  useLayoutEffect(() => {
+    readChipLabelsRef.current = readChipLabels;
+  }, [readChipLabels]);
 
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
@@ -734,7 +741,10 @@ export function useChatFindController(
     const adapter = createChatFindAdapter({
       tileInstanceId: instanceId,
       getRows: (query) => {
-        const markdownText = markdownTexts.forSearch(query);
+        const markdownText = markdownTexts.forSearch(
+          query,
+          readChipLabelsRef.current(),
+        );
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
           return buildSubagentChatFindRows(

@@ -123,14 +123,21 @@ import {
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  omittedSlackFileNames,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
 import {
   chatFindA2AReceivedBodyUnitId,
+  chatFindAnnotationsUnitId,
   chatFindMessageContentUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindOmittedFilesUnitId,
   chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
 import type {
@@ -363,7 +370,10 @@ function ExternalMessageDisplayView(props: {
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <ExternalProviderMark provider={external.sender.provider} />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(message.id)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
           {externalSenderName(external.sender)}
         </span>
         {courierSkin ? null : (
@@ -827,15 +837,16 @@ function SlackMessageDisplayView({
   slackMessage: NonNullable<ChatMessageModel["slackMessage"]>;
   sentAt: number;
 }): ReactNode {
-  const displayName = slackMessage.author.displayName?.trim() ?? "";
-  const name = displayName.length > 0 ? displayName : "Slack user";
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-lg border border-border/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
         <SlackMark className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="sr-only">Slack message from</span>
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {name}
+        <span
+          data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+          className="min-w-0 flex-1 truncate font-medium text-foreground"
+        >
+          {slackSenderName(slackMessage)}
         </span>
         <ChatMessageTimestamp
           timestamp={sentAt}
@@ -854,7 +865,9 @@ function SlackMessageDisplayView({
       {slackMessage.omitted.length > 0 ? (
         <p className="m-0 text-ui-sm text-muted-foreground">
           Not carried:{" "}
-          {slackMessage.omitted.map((file) => file.fileName).join(", ")}
+          <span data-chat-find-unit={chatFindOmittedFilesUnitId(messageId)}>
+            {omittedSlackFileNames(slackMessage)}
+          </span>
         </p>
       ) : null}
     </div>
@@ -1185,6 +1198,7 @@ function UserMessageDisplayView({
               align="start"
             />
             <BrowserReferenceChips
+              findUnitId={chatFindAnnotationsUnitId(message.id)}
               annotations={message.browserAnnotations ?? []}
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />

@@ -1,14 +1,31 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  ChatAttachmentScopeContext,
+  type ChatAttachmentScopeValue,
+} from "@/components/chat/chat-attachment-scope-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
-import { drawnMarkdownText } from "@/markdown/drawn-markdown-text";
+import { drawnMarkdownText } from "@/components/chat/__tests__/chat-find-rendering-fixture";
+
+// The download chip asks the chat's computer only when tapped.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({
+    getActiveHostId: () => "host-1",
+    onChange: () => () => undefined,
+  }),
+}));
 
 /** A query, and how many matches the message holds for it. */
 type Probe = readonly [query: string, matches: number];
@@ -52,6 +69,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   document.head.replaceChildren();
 });
 
@@ -116,11 +134,23 @@ describe("a reply's counted text and its drawn elements", () => {
       name: "a chat reference",
       markdown:
         'Ask <traycer-chat epicId="e1" chatId="c1">old name</traycer-chat> today',
-      probes: [
-        ["ask", 1],
-        ["ask today", 0],
-        ["old name", 0],
-      ],
+      probes: [["ask old name today", 1]],
+    },
+    {
+      name: "a chat reference with no ids",
+      markdown: "a <traycer-chat>written words</traycer-chat> b",
+      probes: [["a written words b", 1]],
+    },
+    {
+      name: "an empty chat reference, whose chip reads Agent",
+      markdown: "a <traycer-chat></traycer-chat> b",
+      probes: [["a Agent b", 1]],
+    },
+    {
+      name: "a document reference drawn as a chip",
+      markdown:
+        'a <traycer-spec epicId="e1" specId="s1">spec words</traycer-spec> b',
+      probes: [["a spec words b", 1]],
     },
     {
       name: "an image's description",
@@ -176,6 +206,10 @@ describe("a sent message's counted text and its drawn elements", () => {
           type: "blockquote",
           content: [paragraph(text("quoted")), paragraph(text("twice"))],
         },
+        paragraph(text("see "), {
+          type: "imageAttachment",
+          attrs: { id: "picture", fileName: "shot.png" },
+        }),
         {
           type: "codeBlock",
           attrs: { language: "typescript" },
@@ -205,6 +239,7 @@ describe("a sent message's counted text and its drawn elements", () => {
         ["let b = 2", 1],
         ["1; let", 0],
         ["typescript", 0],
+        ["Image#1", 0],
       ],
     );
     // Across the chip's copy text, which is in the range and not on screen.
@@ -212,6 +247,82 @@ describe("a sent message's counted text and its drawn elements", () => {
       1,
     );
     expect(container.querySelector("button")).not.toBeNull();
+  });
+});
+
+describe("a sent message's attached files", () => {
+  const hostId = "host-1";
+  const file: JsonContent = {
+    type: "fileAttachment",
+    attrs: {
+      id: "file-1",
+      hash: "a".repeat(64),
+      fileName: "report.pdf",
+      mediaType: "application/pdf",
+      size: 2048,
+    },
+  };
+
+  it.each<{
+    readonly name: string;
+    readonly node: JsonContent;
+    readonly scope: ChatAttachmentScopeValue | null;
+  }>([
+    { name: "a file with nothing to open it", node: file, scope: null },
+    {
+      name: "a file that downloads",
+      node: file,
+      scope: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId,
+        servingHostId: hostId,
+        computerOutOfReach: false,
+        hostVersion: null,
+        client: null,
+      },
+    },
+    {
+      name: "a file that is unavailable",
+      node: {
+        type: "externalUnavailableAttachment",
+        attrs: { fileName: "report.pdf" },
+      },
+      scope: null,
+    },
+  ])("agree on the name of $name", ({ node, scope }) => {
+    recordNegotiatedHostManifest(hostId, {
+      "epic.readChatFile": { major: 1, minor: 0 },
+    });
+    const content: JsonContent = {
+      type: "doc",
+      content: [paragraph(text("see "), node)],
+    };
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider delayDuration={0}>
+          <ChatAttachmentScopeContext value={scope}>
+            <ComposerContentRenderer
+              content={content}
+              variant={undefined}
+              className={undefined}
+              testId={undefined}
+            />
+          </ChatAttachmentScopeContext>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expectAgreement(
+      container,
+      drawnComposerText(content, Number.POSITIVE_INFINITY),
+      [
+        ["see report.pdf", 1],
+        ["KiB", 0],
+        ["unavailable", 0],
+      ],
+    );
+    expect(container.querySelector("button") === null).toBe(scope === null);
   });
 });
 

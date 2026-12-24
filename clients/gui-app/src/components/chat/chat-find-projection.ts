@@ -32,7 +32,16 @@ import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-c
 import { conversationErrorText } from "@/components/chat/segments/error-row-words";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
+import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import {
+  externalSenderName,
+  omittedSlackFileNames,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
+import { sentMessageParts } from "@/components/chat/sent-message-parts";
+import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   rowPaintsNothing,
@@ -209,7 +218,7 @@ export function buildChatFindRows(
   });
 }
 
-/** What `TextSegment` paints of Markdown: its next-step blocks' prose, and the rest as rendered. */
+/** What `TextSegment` paints of Markdown: its next-step blocks' prose and steps, and the rest as rendered. */
 function textSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "text" }>,
   reading: ChatFindUnitReading,
@@ -217,9 +226,26 @@ function textSegmentSearchText(
   return parseTraycerNextStepsMarkdown(
     segment.markdown,
     segment.isStreaming,
-  ).map((part) =>
-    reading.markdownText(part.kind === "markdown" ? part.markdown : part.prose),
+  ).flatMap((part) =>
+    part.kind === "markdown"
+      ? [reading.markdownText(part.markdown)]
+      : [
+          reading.markdownText(part.prose),
+          ...part.options.map((option) => searchableLine(option.prompt)),
+        ],
   );
+}
+
+/** The steps `ReplyNextSteps` draws under a bot's message to the person. */
+function nextStepsSearchUnit(
+  segment: { readonly id: string; readonly nextSteps?: readonly string[] },
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return chatFindUnit({
+    unitId: chatFindNextStepsUnitId(segment.id),
+    text: (segment.nextSteps ?? []).map(searchableLine).join("\n"),
+    owningChain: parentChain,
+  });
 }
 
 export function chatFindMessageContentUnitId(messageId: string): string {
@@ -229,6 +255,26 @@ export function chatFindMessageContentUnitId(messageId: string): string {
 /** The strip of a reply's quote, above the message's own content. */
 export function chatFindReplyQuoteUnitId(messageId: string): string {
   return `message:${messageId}:reply-quote`;
+}
+
+/** Who sent a message from another app, above it. */
+export function chatFindMessageSenderUnitId(messageId: string): string {
+  return `message:${messageId}:sender`;
+}
+
+/** The names of the files a Slack message left behind, under it. */
+export function chatFindOmittedFilesUnitId(messageId: string): string {
+  return `message:${messageId}:omitted-files`;
+}
+
+/** The notes a person made on a page or canvas, above their message. */
+export function chatFindAnnotationsUnitId(messageId: string): string {
+  return `message:${messageId}:annotations`;
+}
+
+/** The next steps a bot's message to the person offers, under it. */
+export function chatFindNextStepsUnitId(segmentId: string): string {
+  return `next-steps:${segmentId}`;
 }
 
 export function chatFindSegmentUnitId(segmentId: string): string {
@@ -509,12 +555,12 @@ function questionAnswerReader(
   };
 }
 
-/** A message drawn by `UserMessageBody` as its content, and a reply's quote above it. */
+/** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
   rendering: ChatFindRendering,
 ): ReadonlyArray<ChatFindUnit> {
-  // Every other user/system message renders its whole body as ONE anchor
+  // Every other user/system message renders its own words as ONE anchor
   // (message:{id}:content) via UserMessageBody - never per-segment anchors. Its
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
@@ -522,7 +568,18 @@ function personMessageSearchUnits(
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
+  const { externalMessage, slackMessage } = message;
   return compactUnits([
+    chatFindUnit({
+      unitId: chatFindMessageSenderUnitId(message.id),
+      text: messageSenderText(message),
+      owningChain: [],
+    }),
+    chatFindUnit({
+      unitId: chatFindAnnotationsUnitId(message.id),
+      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
+      owningChain: [],
+    }),
     replyQuote === null
       ? null
       : chatFindUnit({
@@ -540,7 +597,29 @@ function personMessageSearchUnits(
       ),
       owningChain: [],
     }),
+    slackMessage === undefined || externalMessage !== undefined
+      ? null
+      : chatFindUnit({
+          unitId: chatFindOmittedFilesUnitId(message.id),
+          text: omittedSlackFileNames(slackMessage),
+          owningChain: [],
+        }),
   ]);
+}
+
+function messageSenderText(message: ChatMessageModel): string {
+  if (message.externalMessage !== undefined)
+    return externalSenderName(message.externalMessage.sender);
+  return message.slackMessage === undefined
+    ? ""
+    : slackSenderName(message.slackMessage);
+}
+
+/** A note's card: what the person wrote, and on a canvas what it points at. */
+function annotationText(record: BrowserAnnotationRecord): string {
+  if ("tabId" in record) return searchableLine(record.comment);
+  const { title, label } = canvasAnnotationCardText(record);
+  return [title, label].map(searchableLine).join("\n");
 }
 
 function personMessageText(
@@ -550,7 +629,14 @@ function personMessageText(
 ): string {
   // Drawn as sent, on its own lines (`SlackMessageDisplayView`).
   if (message.slackMessage !== undefined) return message.content;
-  if (content === null) return searchableLine(message.content);
+  if (content === null)
+    return searchableLine(
+      sentMessageParts(message.content, message.attachments)
+        .map((part) =>
+          part.kind === "text" ? part.text : mentionChipLabel(part.mention),
+        )
+        .join(""),
+    );
   return drawnComposerText(
     content,
     rendering.isBotConversationRow(message)
@@ -768,6 +854,7 @@ function segmentSearchUnits(
                 deriveA2ASendCollapsibleKey(reading.tileInstanceId, segment.id),
               ],
       }),
+      nextStepsSearchUnit(segment, parentChain),
     ]);
   }
   const question = segment.kind === "tool" ? segment.request : undefined;
@@ -805,6 +892,7 @@ function segmentSearchUnits(
       text: segmentSearchText(segment, reading).join("\n"),
       owningChain: parentChain,
     }),
+    segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
 }
 

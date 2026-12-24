@@ -35,6 +35,8 @@ interface NextStepsActionGroupProps {
    * (a bot's bubble); `null` keeps the button's own.
    */
   readonly rowCorner: string | null;
+  /** The find unit the steps are, `null` for steps inside a message's own. */
+  readonly findUnitId: string | null;
 }
 
 const COPIED_RESET_MS = 1600;
@@ -57,6 +59,7 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
     <div
       className="not-prose mt-2 flex flex-col items-stretch gap-2"
       data-testid="traycer-next-steps"
+      data-chat-find-unit={props.findUnitId ?? undefined}
       data-next-steps-complete={props.complete ? "true" : "false"}
       data-quote-exclude=""
     >
@@ -113,6 +116,7 @@ function NextStepAction(props: NextStepActionProps) {
           props.corner,
         )}
         disabled={props.disabled}
+        data-find-include="true"
         // Read aloud with the reply: the label is the step's prose.
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}
         onClick={() => {

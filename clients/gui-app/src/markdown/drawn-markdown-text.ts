@@ -1,62 +1,59 @@
-import type { Element, ElementContent, RootContent } from "hast";
+import type { Element, ElementContent, Root, RootContent } from "hast";
 import { SearchableLines } from "@/lib/find-engine/searchable-text";
-import { drawnMarkdownBlocks, drawnMarkdownTree } from "./drawn-markdown";
+import { UNNAMED_AGENT_LABEL } from "./components/agent-chip-label";
+import { artifactReferenceLabel } from "./components/artifact-reference-label";
+import {
+  agentReferenceOf,
+  drawnMarkdownBlocks,
+  drawnMarkdownTree,
+  type ReferenceChipLabels,
+} from "./drawn-markdown";
 import { PARAGRAPH_TAGS } from "./paragraph-tags";
 import {
-  TRAYCER_AGENT_TAG,
   TRAYCER_ARTIFACT_PATH_TAG,
   TRAYCER_CHAT_TAG,
-  TRAYCER_EPIC_TAG,
   TRAYCER_MERMAID_TAG,
-  TRAYCER_SPEC_TAG,
-  TRAYCER_TICKET_TAG,
   TRAYCER_WIREFRAME_TAG,
 } from "./plugins/const";
 import { extractTextContent } from "./plugins/hast-utils";
 
-/** Drawn on a line of their own: paragraphs, and the chips find does not light. */
-const OWN_LINE_TAGS: ReadonlySet<string> = new Set([
-  ...PARAGRAPH_TAGS,
-  TRAYCER_AGENT_TAG,
-  TRAYCER_ARTIFACT_PATH_TAG,
-  TRAYCER_EPIC_TAG,
-  TRAYCER_SPEC_TAG,
-  TRAYCER_TICKET_TAG,
-]);
+const OWN_LINE_TAGS: ReadonlySet<string> = new Set(PARAGRAPH_TAGS);
+
+/** A block's text, or its tree where a chip in it shows a title, which can change. */
+type DrawnBlock = string | Root;
 
 /**
- * The words a reader sees of a reply's Markdown, as the lines chat find counts
- * matches in (`searchable-text.ts`).
- */
-export function drawnMarkdownText(markdown: string): string {
-  return joinLines(drawnMarkdownBlocks(markdown).map(drawnBlockText));
-}
-
-/**
- * {@link drawnMarkdownText} for the searches of one chat, over all the Markdown
- * it has loaded. Parsing that much at once would hold up the window, so a
- * block is parsed only when a search may match in it, and only once. What a
- * search no longer comes across is let go.
+ * The words a reader sees of the Markdown one chat has loaded, as the lines
+ * chat find counts matches in (`searchable-text.ts`).
+ *
+ * Parsing that much at once would hold up the window, so a block is parsed only
+ * when a search may match in it, and only once. What a search no longer comes
+ * across is let go.
  */
 export class DrawnMarkdownTexts {
   private readonly blocks = new KeptAnswers<ReadonlyArray<string>>();
-  private readonly texts = new KeptAnswers<string>();
+  private readonly drawn = new KeptAnswers<DrawnBlock>();
 
   /** The reader for one search; a block that cannot match `query` is left out. */
-  forSearch(query: string): (markdown: string) => string {
+  forSearch(
+    query: string,
+    labels: ReferenceChipLabels,
+  ): (markdown: string) => string {
     this.blocks.startSearch();
-    this.texts.startSearch();
+    this.drawn.startSearch();
     const words = wordsOf(query);
+    const textOf = (block: string): string => {
+      const drawn = mayHoldWords(block, words)
+        ? this.drawn.get(block, () => drawnBlock(block, labels))
+        : (this.drawn.held(block) ?? "");
+      return typeof drawn === "string" ? drawn : treeText(drawn, labels);
+    };
     return (markdown) =>
-      joinLines(
-        this.blocks
-          .get(markdown, () => drawnMarkdownBlocks(markdown))
-          .map((block) =>
-            mayHoldWords(block, words)
-              ? this.texts.get(block, () => drawnBlockText(block))
-              : (this.texts.held(block) ?? ""),
-          ),
-      );
+      this.blocks
+        .get(markdown, () => drawnMarkdownBlocks(markdown))
+        .map(textOf)
+        .filter((text) => text.length > 0)
+        .join("\n");
   }
 }
 
@@ -85,10 +82,6 @@ class KeptAnswers<Answer> {
   }
 }
 
-function joinLines(texts: ReadonlyArray<string>): string {
-  return texts.filter((text) => text.length > 0).join("\n");
-}
-
 /** Marks that can stand inside a word without being drawn: `part**ly** bold`. */
 const MARKS = /[*_~`\\[\]]/g;
 
@@ -96,34 +89,64 @@ function wordsOf(text: string): ReadonlyArray<string> {
   return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+/** HTML, a character reference, a footnote, or the start of an id. */
+const DRAWN_AS_OTHER_WORDS = /[<&]|\[\^|[0-9a-f]{8}/i;
+
 /**
- * Whether the drawn text of `block` can hold every one of `words`. HTML,
- * character references and footnotes are drawn as something other than their
- * source, so a block with any of them is always read.
+ * Whether the drawn text of `block` can hold every one of `words`. A block that
+ * is drawn as something other than its source is always read.
  */
 function mayHoldWords(block: string, words: ReadonlyArray<string>): boolean {
-  if (/[<&]|\[\^/.test(block)) return true;
+  if (DRAWN_AS_OTHER_WORDS.test(block)) return true;
   const source = block.replace(MARKS, "").toLowerCase();
   return words.every((word) => source.includes(word));
 }
 
-function drawnBlockText(block: string): string {
+function drawnBlock(block: string, labels: ReferenceChipLabels): DrawnBlock {
+  const tree = drawnMarkdownTree(block);
+  return showsTitle(tree.children) ? tree : treeText(tree, labels);
+}
+
+function showsTitle(
+  nodes: ReadonlyArray<RootContent | ElementContent>,
+): boolean {
+  return nodes.some(
+    (node) =>
+      node.type === "element" &&
+      (node.tagName === TRAYCER_CHAT_TAG ||
+        agentReferenceOf(node) !== null ||
+        showsTitle(node.children)),
+  );
+}
+
+function treeText(tree: Root, labels: ReferenceChipLabels): string {
   const lines = new SearchableLines();
-  addNodes(drawnMarkdownTree(block).children, lines);
+  addNodes(tree.children, labels, lines);
   return lines.text();
 }
 
 function addNodes(
   nodes: ReadonlyArray<RootContent | ElementContent>,
+  labels: ReferenceChipLabels,
   lines: SearchableLines,
 ): void {
   for (const node of nodes) {
     if (node.type === "text") lines.add(node.value);
-    if (node.type === "element") addElement(node, lines);
+    if (node.type === "element") addElement(node, labels, lines);
   }
 }
 
-function addElement(element: Element, lines: SearchableLines): void {
+function addElement(
+  element: Element,
+  labels: ReferenceChipLabels,
+  lines: SearchableLines,
+): void {
+  const reference = agentReferenceOf(element);
+  if (reference !== null) {
+    const { display, referenceId } = reference;
+    lines.add(labels.ofReference(referenceId, display) ?? referenceId);
+    return;
+  }
   switch (element.tagName) {
     case "br":
       lines.add(" ");
@@ -135,9 +158,18 @@ function addElement(element: Element, lines: SearchableLines): void {
     case TRAYCER_WIREFRAME_TAG:
       lines.addLines(fenceSource(element));
       return;
-    // None draws its own words: a chat's chip shows the chat's title in place of
-    // the text inside the tag, and a picture's description is not on screen.
+    case TRAYCER_ARTIFACT_PATH_TAG:
+      lines.add(
+        artifactReferenceLabel(
+          textProperty(element, "data-artifact-path") ?? "",
+          extractTextContent(element.children),
+        ),
+      );
+      return;
     case TRAYCER_CHAT_TAG:
+      lines.add(chatChipText(element, labels));
+      return;
+    // A picture's description is not on screen.
     case "img":
     case "input":
       lines.endLine();
@@ -146,14 +178,29 @@ function addElement(element: Element, lines: SearchableLines): void {
   if (isForScreenReadersOnly(element)) return;
   const ownLine = OWN_LINE_TAGS.has(element.tagName);
   if (ownLine) lines.endLine();
-  addNodes(element.children, lines);
+  addNodes(element.children, labels, lines);
   if (ownLine) lines.endLine();
+}
+
+/** A chat's chip shows the chat's title in place of the text inside the tag. */
+function chatChipText(element: Element, labels: ReferenceChipLabels): string {
+  const taskId = textProperty(element, "data-epic-id");
+  const chatId = textProperty(element, "data-chat-id");
+  const title =
+    taskId === null || chatId === null ? null : labels.ofChat(taskId, chatId);
+  if (title !== null) return title;
+  const written = extractTextContent(element.children);
+  return written.trim().length === 0 ? UNNAMED_AGENT_LABEL : written;
+}
+
+function textProperty(element: Element, name: string): string | null {
+  const value = element.properties[name];
+  return typeof value === "string" ? value : null;
 }
 
 /** The source of a fence drawn as a block, as `rehypePromoteFence` carries it. */
 function fenceSource(element: Element): string {
-  const code = element.properties["data-code"];
-  return typeof code === "string" ? decodeURIComponent(code) : "";
+  return decodeURIComponent(textProperty(element, "data-code") ?? "");
 }
 
 /** The "Footnotes" heading the parser adds. */
