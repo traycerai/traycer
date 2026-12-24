@@ -71,6 +71,7 @@ import {
   type PersonAvatarHarness,
 } from "@/components/comments/__tests__/person-avatar-test-support";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
+import { historyPinUnavailableTooltip } from "@/components/epics/history-pin-availability";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
@@ -310,6 +311,12 @@ async function rowNamed(title: string): Promise<HTMLElement> {
   const row = link.closest("li");
   if (row === null) throw new Error(`expected a row for ${title}`);
   return row;
+}
+
+async function openMenuOf(title: string): Promise<HTMLElement> {
+  const row = within(await rowNamed(title));
+  fireEvent.contextMenu(row.getByTestId("epics-list-row-card"));
+  return screen.findByRole("menu");
 }
 
 describe("History's page list", () => {
@@ -604,20 +611,42 @@ describe("History's page list", () => {
       throw new Error("Tab never reached the list");
     }
 
-    it("is one Tab stop, which Up and Down move within and Tab leaves", async () => {
+    it("is one Tab stop, which Up and Down move and Tab leaves and returns to", async () => {
+      testState.items = [0, 1, 2].map((index) => task(index, false));
       const user = userEvent.setup();
       renderHistory();
       await tabIntoList(user);
       expect(document.activeElement).toBe(linkOf(0));
 
-      await user.keyboard("{ArrowDown}");
+      await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
       expect(document.activeElement).toBe(linkOf(1));
-      await user.keyboard("{ArrowUp}{ArrowDown}");
+      // From the middle row, so a stop on any other row would be found.
       await user.tab();
-
       expect(
         screen.getByTestId("epics-list-rows").contains(document.activeElement),
       ).toBe(false);
+
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(linkOf(1));
+    });
+
+    it("stays on a row that is pinned below the fold from elsewhere", async () => {
+      testState.items = [task(4, false)];
+      const user = userEvent.setup();
+      renderHistory();
+      // By Tab: jsdom does not match `:focus-visible` after every arrow key.
+      await tabIntoList(user);
+      const link = linkOf(4);
+      expect(document.activeElement).toBe(link);
+
+      publish(() => {
+        testState.items = [0, 1, 2, 3, 4].map((index) => task(index, true));
+      });
+
+      expect(outline()).toEqual([
+        ["Pinned", "Task 0", "Task 1", "Task 2", "Task 4"],
+      ]);
+      expect(document.activeElement).toBe(link);
     });
 
     it("opens the focused task on Enter", async () => {
@@ -742,6 +771,53 @@ describe("History's page list", () => {
     expect(menuItems()).toEqual(fromButton);
   });
 
+  describe("the menu's Pin", () => {
+    it.each([
+      { name: "Pin", isPinned: false },
+      { name: "Unpin", isPinned: true },
+    ])("asks to $name", async ({ name, isPinned }) => {
+      testState.items = [task(0, isPinned)];
+      renderHistory();
+      await openMenuOf("Task 0");
+
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+
+      expect(testState.setPinned).toHaveBeenCalledExactlyOnceWith({
+        epicId: "epic-0",
+        pinned: !isPinned,
+        isLocalHome: false,
+        hostId: null,
+      });
+    });
+
+    it.each([
+      {
+        when: "the task cannot be pinned, saying why",
+        isLocalHome: true,
+        pending: [],
+        text: `Pin${historyPinUnavailableTooltip("local-home")}`,
+      },
+      {
+        when: "a pin is being saved",
+        isLocalHome: false,
+        pending: ["epic-0"],
+        text: "Pin",
+      },
+    ])("is off while $when", async ({ isLocalHome, pending, text }) => {
+      testState.items = [{ ...task(0, false), isLocalHome }];
+      testState.pinPending = new Set(pending);
+      renderHistory();
+      await openMenuOf("Task 0");
+      const pin = screen.getByTestId("epics-list-row-pin-menu");
+
+      fireEvent.click(pin);
+
+      expect(testState.setPinned).not.toHaveBeenCalled();
+      expect(pin.getAttribute("aria-disabled")).toBe("true");
+      expect(pin.textContent).toBe(text);
+    });
+  });
+
   describe("a row in use", () => {
     const day = 24 * 60 * 60_000;
     /** Task 1 last worked on `daysAgo`, above or below its neighbours. */
@@ -754,12 +830,6 @@ describe("History's page list", () => {
       recentAtMs: Date.now() - 40 * day - index,
     }));
     const pinned = [2, 3, 4].map((index) => task(index, true));
-
-    async function openMenuOf(title: string): Promise<HTMLElement> {
-      const row = within(await rowNamed(title));
-      fireEvent.contextMenu(row.getByTestId("epics-list-row-card"));
-      return screen.findByRole("menu");
-    }
 
     async function startRenaming(title: string): Promise<HTMLElement> {
       await openMenuOf(title);
