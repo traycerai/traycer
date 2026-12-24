@@ -2510,6 +2510,83 @@ describe("a setup version past deciding", () => {
     },
   );
 
+  it("gives Undo back after setup is turned off and on between two Settings reads, then stops reading the version", async () => {
+    const discarded = pastRead({
+      discarder: viewer,
+      discardedAt: twoHoursAgo(),
+    });
+    answerVersion(discarded);
+    state.accountResponses.set("restore", {
+      status: 200,
+      body: { versionId, state: "ready" },
+    });
+    const reads = (operation: string) =>
+      state.accountCalls.filter((call) => call.operation === operation).length;
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    // 50 ms: both first reads land.
+    await settle();
+    const undo = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Undo",
+    });
+    const drawn = () => ({
+      settings: reads("settings"),
+      version: reads("version"),
+      shown: undo.isConnected,
+      disabled: undo.disabled,
+    });
+    const at = (
+      settingsReads: number,
+      versionReads: number,
+      disabled: boolean,
+    ) => ({
+      settings: settingsReads,
+      version: versionReads,
+      shown: true,
+      disabled,
+    });
+    expect(drawn()).toEqual(at(1, 1, false));
+
+    const setup = { enabled: true, turnOnCount: 5 };
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup },
+    });
+    answerVersion({ ...discarded, setup });
+    // Settings are read again at 5 s. The version is not.
+    await advance(4_949);
+    expect(drawn()).toEqual(at(1, 1, false));
+    await advance(1);
+    await advance(1);
+    expect(drawn()).toEqual(at(2, 1, true));
+
+    // The version follows one interval after that answer, at 10.001 s.
+    await advance(4_999);
+    expect(drawn()).toEqual(at(3, 1, true));
+    await advance(1);
+    await advance(1);
+    expect(drawn()).toEqual(at(3, 2, false));
+
+    await advance(60_000);
+    expect(drawn()).toEqual(at(15, 2, false));
+
+    fireEvent.click(undo);
+    await settle();
+    expect(
+      state.accountCalls
+        .filter(({ operation }) => operation === "restore")
+        .map(({ body }) => body),
+    ).toEqual([
+      {
+        environmentId: sandboxSetupProposalStamp.environmentId,
+        versionId: sandboxSetupProposalStamp.versionId,
+        turnOnCount: 5,
+      },
+    ]);
+    client.clear();
+  });
+
   it("offers no Undo on a proposal somebody else discarded", async () => {
     answerVersion(pastRead({ discarder: alex, discardedAt: twoHoursAgo() }));
     renderStampedProposal(queryClient());

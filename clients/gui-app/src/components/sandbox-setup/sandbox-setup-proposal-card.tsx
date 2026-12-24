@@ -10,6 +10,7 @@ import {
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
   useSandboxSetupVersion,
+  useSandboxSetupVersionAgrees,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import type {
@@ -169,12 +170,16 @@ function ReadProposalCard(
   },
 ) {
   const { environmentId, read, source, settings } = props;
+  const decidable = useSandboxSetupVersionAgrees(
+    environmentId,
+    props.versionId,
+    settings.setup.enabled ? settings.setup.turnOnCount : null,
+  );
   const failure = props.readFailed ? (
     <SandboxSetupError operation="load" />
   ) : null;
   if (!settings.setup.enabled) return failure;
   const { version, setup } = read;
-  const decidable = setup.turnOnCount === settings.setup.turnOnCount;
   const evidence = "content" in version ? version : null;
   const repositories =
     source.kind === "review" &&
