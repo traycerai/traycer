@@ -5509,6 +5509,7 @@ async function stopPendingSend(
   } catch {
     const failed = pendingStopDecision(id, "stop-failed", "unknown", boundary);
     if (failed?.outcome === "applied") {
+      pressEndedNothing(id);
       // Retain the failure on the existing stage across a new mutation observer.
       useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
         failure: { kind: "settings", code: STOP_FAILED_CODE },
