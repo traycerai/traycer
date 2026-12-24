@@ -780,19 +780,16 @@ describe("sweeping the drafts of closed tabs", () => {
 
   it("neither deletes nor hands over a draft another window takes over meanwhile", async () => {
     const store = await loadStore();
+    await connectWindow(async () => {
+      await sibling.sweepClosedChatDrafts(USER, new Set([unsent.id, sent.id]));
+      return [];
+    });
     const unsent = await inState(store, USER, "unsent");
     const sent = await inState(store, USER, "done");
     await store.saveChatDraftLater(sent, () => ({ type: "doc", content: [] }));
     const sibling = await loadStore();
-    await connectWindow(() => Promise.resolve([]));
-    const showing = new Set([unsent.id, sent.id]);
-    const taken = Promise.withResolvers<unknown>();
-    asClosedTabsAreRead(() => {
-      taken.resolve(sibling.sweepClosedChatDrafts(USER, showing));
-    });
 
     const owed = await store.sweepClosedChatDrafts(USER, new Set());
-    await taken.promise;
 
     expect(owed).toEqual([]);
     for (const { id } of [unsent, sent])
