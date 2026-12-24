@@ -152,22 +152,14 @@ import {
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
-import {
-  draftTakeRecordKey,
-  type DraftTakeSource,
-} from "@traycer-clients/shared/draft-take-operations";
-import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
+import type { DraftTakeSource } from "@traycer-clients/shared/draft-take-operations";
 import {
   currentDesktopClearRevision,
   desktopWriteAdmission,
-  saveDurableDeviceEdit,
 } from "@/lib/persist/preference-storage";
+import { saveRestoredDraft } from "@/lib/persist/restored-draft-save";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
-import {
-  landingDraftContentFingerprint,
-  parseMirroredDraftRow,
-  serializeUnstampedMirroredDraft,
-} from "@traycer-clients/shared/landing-send-operations";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -3429,51 +3421,11 @@ async function saveRestoredComposerDraft(
   send: PendingSandboxSend,
   source: DraftTakeSource | undefined,
 ): Promise<boolean> {
-  if (source === undefined) return false;
-  const field =
-    source.address.kind === "new-chat" ? "draftPatchesByEpicId" : "drafts";
-  const saved = await saveDurableDeviceEdit(
-    draftTakeRecordKey(source.address),
-    {
-      version: CURRENT_PERSIST_VERSION,
-      fields: [
-        {
-          kind: "set",
-          path: [field, source.address.key],
-          value: source.row,
-        },
-      ],
-    },
-    source.clearRevision,
-  );
-  const value = saved?.value;
-  const state = isFieldRecord(value) ? value.state : null;
-  const drafts = isFieldRecord(state) ? state[field] : null;
-  if (!isFieldRecord(drafts)) return false;
-  const stored = drafts[source.address.key];
   return (
-    restoredDraftWasSaved(source, stored) &&
+    source !== undefined &&
+    (await saveRestoredDraft(source)) &&
     boundReturnCurrent(send) &&
     finishDesktopSandboxDraftReturn(send.id, send.userId)
-  );
-}
-
-function restoredDraftWasSaved(
-  source: DraftTakeSource,
-  stored: unknown,
-): boolean {
-  if (source.address.kind === "new-chat") {
-    // Main can move an authored edit onto the restored slot's new draft ID.
-    const row = parseMirroredDraftRow(stored);
-    return (
-      source.observedEditId !== null &&
-      row?.draftId === source.draftId &&
-      row.draftEditId === source.observedEditId
-    );
-  }
-  const expected = serializeUnstampedMirroredDraft(source.row);
-  return (
-    expected !== null && serializeUnstampedMirroredDraft(stored) === expected
   );
 }
 
