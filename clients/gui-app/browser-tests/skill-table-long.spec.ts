@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A few hundred skills in a 600px pane: only the rows near the screen are
 // drawn. The `skill-table-long` fixture mounts the real `SkillListTab` over
@@ -136,4 +136,110 @@ test("goes on with PageDown after the focused row has left the screen", async ({
   expect(await scrolledBy(pane)).toBeGreaterThan(3000);
   await expect(first).toBeFocused();
   await expect(first).not.toBeInViewport();
+});
+
+/**
+ * What others do to the list while somebody is on `skill-123`: by the order of
+ * the table, the newest on top.
+ */
+const CHANGES = [
+  {
+    what: "three skills come in on top",
+    change: { added: 3, dropped: 0, changed: [] },
+  },
+  {
+    what: "a whole repository of skills comes in on top",
+    change: { added: 200, dropped: 0, changed: [] },
+  },
+  {
+    what: "the last four go",
+    change: { added: 0, dropped: 4, changed: [] },
+  },
+  {
+    what: "three come in on top and the last 38 go",
+    change: { added: 3, dropped: 38, changed: [] },
+  },
+  {
+    what: "a skill above the screen is changed and moves to the top",
+    change: { added: 0, dropped: 0, changed: ["skill-105"] },
+  },
+  {
+    what: "skills below it are changed and move to the top",
+    change: { added: 0, dropped: 0, changed: ["skill-125", "skill-126"] },
+  },
+];
+
+for (const { what, change } of CHANGES) {
+  for (const focused of [false, true]) {
+    test(`keeps a row in its place, ${focused ? "with the keyboard on it" : "with nothing focused"}, as ${what}`, async ({
+      page,
+    }) => {
+      const { table, pane } = await openTable(page, "");
+      await pane.evaluate((element) => {
+        element.scrollTop = 5400;
+      });
+      const row = table.getByRole("button", { name: /^skill-123/ });
+      await row.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      if (focused) await row.focus();
+      const before = await boxOf(row);
+
+      await page.evaluate((detail) => {
+        window.dispatchEvent(new CustomEvent("skills-change", { detail }));
+      }, change);
+
+      await expect(table).toHaveAttribute(
+        "aria-rowcount",
+        String(301 + change.added - change.dropped),
+      );
+      // Twice over, as a row that is only passing by would hold once.
+      for (let look = 0; look < 2; look += 1) {
+        await expect
+          .poll(async () => (await boxOf(row)).y)
+          .toBeCloseTo(before.y, 0);
+        await nextFrames(page, 10);
+      }
+      if (focused) await expect(row).toBeFocused();
+    });
+  }
+}
+
+test("goes on with Tab from a row that has left the screen", async ({
+  page,
+}) => {
+  const { table, first, pane } = await openTable(page, "");
+  await first.focus();
+  await pane.evaluate((element) => {
+    element.scrollTop = 6000;
+  });
+  await expect(
+    table.getByRole("button", { name: /^skill-125/ }),
+  ).toBeInViewport();
+
+  await page.keyboard.press("Tab");
+
+  await expect(page.locator(":focus")).toContainText("skill-001");
+  await expect(page.locator(":focus")).toBeInViewport();
+});
+
+test("is as long as it was while a focused row far from the screen stays drawn", async ({
+  page,
+}) => {
+  const { first, pane } = await openTable(page, "");
+  const length = () => pane.evaluate((element) => element.scrollHeight);
+  await pane.evaluate((element) => {
+    element.scrollTop = 3000;
+  });
+  const before = await length();
+  await pane.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await first.focus();
+  await pane.evaluate((element) => {
+    element.scrollTop = 9000;
+  });
+  await nextFrames(page, 10);
+
+  expect(await length()).toBe(before);
 });
