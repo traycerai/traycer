@@ -25,6 +25,12 @@ interface SettingsPanelShellProps {
    */
   fillHeight?: boolean;
   /**
+   * With `fillHeight`, never shorter than the body's own content: in a window
+   * too short for it the settings scroll container scrolls the whole page. For
+   * a body whose inner scroll keeps a least height of its own.
+   */
+  growWithContent?: boolean;
+  /**
    * Widen the column past the standard `max-w-5xl` to `WIDE_PANEL_MAX_WIDTH`,
    * for a two-pane page whose detail beside a list needs the room. Relaxed
    * density only: the compact modal keeps the standard column.
@@ -42,6 +48,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     description,
     headerAction,
     fillHeight,
+    growWithContent,
     wide,
     bodyClassName,
     children,
@@ -57,6 +64,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         // (modal) density has its own, narrower pair.
         compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
         fillHeight && "flex h-full flex-col",
+        growWithContent && "min-h-fit",
       )}
     >
       <header
@@ -98,6 +106,8 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         className={cn(
           "overflow-hidden rounded-xl border border-border/60 bg-card/40",
           fillHeight && "min-h-0 flex-1",
+          // A zero basis would hide the content's height from `min-h-fit`.
+          growWithContent && "flex-auto",
           bodyClassName,
         )}
       >

@@ -33,7 +33,6 @@ const RETIRED: ReadonlyArray<SettingsSectionId> = [
   "agent-definitions",
   "browser-agent-access",
   "notifications",
-  "worktrees",
   "diagnostics",
 ];
 
