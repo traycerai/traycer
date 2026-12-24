@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FakeStreamClient } from "../__testing__/fake-stream-client";
+import type { EpicStateSubscribeServerFrameV20 } from "@traycer/protocol/host/epic/state-subscribe";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamFrameEnvelope } from "../i-stream-session";
 import {
   EpicStateStreamClient,
@@ -61,10 +63,13 @@ function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
   readonly snapshots: EpicStateSnapshotFrame[];
   readonly deltas: EpicStateDeltaFrame[];
+  readonly v2Frames: EpicStateSubscribeServerFrameV20[];
+  readonly setVersion: (version: SchemaVersion | null) => void;
 } {
   const transport = new FakeStreamClient(true);
   const snapshots: EpicStateSnapshotFrame[] = [];
   const deltas: EpicStateDeltaFrame[] = [];
+  const v2Frames: EpicStateSubscribeServerFrameV20[] = [];
   new EpicStateStreamClient({
     wsStreamClient: transport,
     epicId: "epic-1",
@@ -74,15 +79,55 @@ function open(): {
       onResumed: () => {},
       onDelta: (frame) => deltas.push(frame),
       onTrustChanged: () => {},
+      onV2Frame: (frame) => v2Frames.push(frame),
       onConnectionStatus: () => {},
     },
   });
   const session = transport.sessions[0];
   if (session === undefined) throw new Error("nothing subscribed");
-  return { emit: (frame) => session.emit(frame, null), snapshots, deltas };
+  session.negotiatedSchemaVersion = { major: 1, minor: 7 };
+  return {
+    emit: (frame) => session.emit(frame, null),
+    snapshots,
+    deltas,
+    v2Frames,
+    setVersion: (version) => {
+      session.negotiatedSchemaVersion = version;
+    },
+  };
 }
 
 describe("the epic state stream client across host minors", () => {
+  it("uses only the negotiated major to decode a frame, and waits when the version is unknown", () => {
+    const client = open();
+    const v2Snapshot = {
+      kind: "snapshot",
+      authorityEpoch: "epoch-2",
+      position: 17,
+      basis: "cold",
+      reconciledWithCloud: false,
+      epicMeta: SNAPSHOT_V11.epicMeta,
+      commentThreads: [],
+      hasBinaryPayload: false,
+    };
+    client.setVersion(null);
+    client.emit(SNAPSHOT_V11);
+    expect(client.snapshots).toEqual([]);
+    expect(client.v2Frames).toEqual([]);
+
+    client.setVersion({ major: 2, minor: 0 });
+    client.emit(v2Snapshot);
+    expect(client.snapshots).toEqual([]);
+    expect(client.v2Frames).toEqual([v2Snapshot]);
+
+    client.setVersion({ major: 1, minor: 7 });
+    client.emit(v2Snapshot);
+    expect(client.snapshots).toEqual([]);
+    client.emit(SNAPSHOT_V11);
+    expect(client.snapshots).toHaveLength(1);
+    expect(client.v2Frames).toEqual([v2Snapshot]);
+  });
+
   it("decodes a @1.1 host's snapshot and delta", () => {
     const client = open();
 
@@ -332,5 +377,50 @@ describe("the epic state stream client across host minors", () => {
     expect(client.deltas).toMatchObject([
       { artifactUpserts: cancelled, artifactTombstones: cancelled },
     ]);
+  });
+
+  it("refuses a later-only frame on a task-bound @1.3 stream until it declares at a minor that supports it", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: () => {},
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+    const cancelledTicket = {
+      kind: "ticket",
+      id: "ticket-1",
+      folderName: "ticket-1",
+      title: "A ticket",
+      createdAt: 1,
+      updatedAt: 1,
+      createdManually: false,
+      parentId: null,
+      assignee: "",
+      status: 3,
+      revision: 1,
+    };
+    const cancelled = { ...SNAPSHOT_V11, artifactRecords: [cancelledTicket] };
+
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+    session.emit(cancelled, null);
+    expect(snapshots).toEqual([]);
+    session.emit(SNAPSHOT_V11, null);
+    expect(snapshots).toHaveLength(1);
+
+    session.negotiatedSchemaVersion = { major: 1, minor: 7 };
+    session.emit(cancelled, null);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]).toMatchObject({ artifactRecords: [{ status: 3 }] });
   });
 });

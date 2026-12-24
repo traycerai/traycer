@@ -10,9 +10,13 @@ import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
  * Kept apart from `HtmlArtifactLinks` so that file exports only the component,
  * which Vite's react-refresh needs to hot-reload it.
  */
-export const HtmlArtifactLinkContext = createContext<
-  ((link: SandboxArtifactLink) => void) | null
->(null);
+type HtmlArtifactLinkOpener = (
+  link: SandboxArtifactLink,
+  documentSignal: AbortSignal,
+) => void;
+
+export const HtmlArtifactLinkContext =
+  createContext<HtmlArtifactLinkOpener | null>(null);
 
 /** A surface that cannot open the link still answers the click. */
 const linkUnopenable = (): void => {
@@ -20,8 +24,6 @@ const linkUnopenable = (): void => {
 };
 
 /** How a frame opens its page's link out of the artifact, on any surface. */
-export function useHtmlArtifactLinkOpener(): (
-  link: SandboxArtifactLink,
-) => void {
+export function useHtmlArtifactLinkOpener(): HtmlArtifactLinkOpener {
   return use(HtmlArtifactLinkContext) ?? linkUnopenable;
 }

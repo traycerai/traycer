@@ -26,7 +26,10 @@ import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-stor
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { deriveFrameCommentPositions } from "@/lib/comments/frame-comment-positions";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
-import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import {
+  canvasQueryKeys,
+  canvasSourceAuthority,
+} from "@/lib/query-keys/canvas-query-keys";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import { PendingPinChip } from "@/components/comments/pending-comment-notice";
 import {
@@ -134,12 +137,17 @@ function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
  * the file is read again once the host reports it; until then the pins keep
  * drawing from the text they had. They are measured on the live frame, which
  * still has every element they mark, so they stay where they are instead of
- * vanishing for the reload.
+ * vanishing for the reload. Only text read under the same authority
+ * (`canvasSourceAuthority`) is kept.
  */
-function useLastBoardText(text: string | null): string | null {
-  const [last, setLast] = useState(text);
-  if (text !== null && text !== last) setLast(text);
-  return text ?? last;
+function useLastBoardText(
+  text: string | null,
+  authority: number | null,
+): string | null {
+  const [last, setLast] = useState({ text, authority });
+  if (text !== null && (text !== last.text || authority !== last.authority))
+    setLast({ text, authority });
+  return text ?? (last.authority === authority ? last.text : null);
 }
 
 /**
@@ -147,21 +155,25 @@ function useLastBoardText(text: string | null): string | null {
  * anchors keep their places in the comment list meanwhile rather than showing
  * as missing and moving to the end. A changed query key starts a fresh query
  * with no data, so the last text is kept here, by path and only within one
- * artifact.
+ * artifact and one authority (`canvasSourceAuthority`).
  */
 function useLastBoardTexts(
   artifactId: string,
+  authority: number | null,
   loaded: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
-  const [last, setLast] = useState({ artifactId, texts: loaded });
+  const [last, setLast] = useState({ artifactId, authority, texts: loaded });
   const kept =
-    last.artifactId === artifactId ? last.texts : new Map<string, string>();
+    last.artifactId === artifactId && last.authority === authority
+      ? last.texts
+      : new Map<string, string>();
   const texts = new Map([...kept, ...loaded]);
   if (
     last.artifactId !== artifactId ||
+    last.authority !== authority ||
     [...loaded].some(([path, text]) => kept.get(path) !== text)
   )
-    setLast({ artifactId, texts });
+    setLast({ artifactId, authority, texts });
   return texts;
 }
 
@@ -191,7 +203,10 @@ export function CanvasCommentPins(props: {
     props.registry,
     threads.length > 0,
   );
-  const lastBoardText = useLastBoardText(document.data?.text ?? null);
+  const lastBoardText = useLastBoardText(
+    document.data?.text ?? null,
+    canvasSourceAuthority(entry.source),
+  );
   const source = adoptedFrameText(entry) ?? lastBoardText;
   const ordered = useOrderedFrameThreads(
     props.scope.epicId,
@@ -422,9 +437,15 @@ export function CanvasCommentIndex(props: {
   );
   const focused = usePaneFocused();
   const paths = view?.order ?? [];
+  const sources = paths.map((path) => view?.sourceForBoard(path) ?? null);
+  // Every board of a view is read through one reader.
+  const authority =
+    sources
+      .map((source) => canvasSourceAuthority(source))
+      .find((token) => token !== null) ?? null;
   const queries = useQueries({
-    queries: paths.map((path) => {
-      const source = view?.sourceForBoard(path) ?? null;
+    queries: paths.map((path, index) => {
+      const source = sources[index];
       const hash =
         source?.kind === "artifact" &&
         Object.hasOwn(source.manifest.files, source.entryPath)
@@ -446,6 +467,7 @@ export function CanvasCommentIndex(props: {
   });
   const texts = useLastBoardTexts(
     scope.artifactId,
+    authority,
     new Map(
       paths.flatMap((path, index) => {
         const text = queries[index].data?.text;

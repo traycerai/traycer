@@ -36,7 +36,9 @@ export type SandboxSetupImageStatus =
       readonly message: string | null;
     }
   /** Ended for a newer build, which is no failure of this one. */
-  | { readonly kind: "replaced" };
+  | { readonly kind: "replaced" }
+  /** Somebody ended it, so there is no image until one is built. */
+  | { readonly kind: "cancelled" };
 
 export const sandboxSetupStageWords: Record<SandboxSetupWorkStage, string> = {
   "installing-tools": "installing tools",
@@ -75,6 +77,8 @@ export function sandboxSetupImageStatus(
           };
         case "replaced":
           return { kind: "replaced" };
+        case "cancelled":
+          return { kind: "cancelled" };
         case "stopped":
           return null;
       }

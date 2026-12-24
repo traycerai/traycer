@@ -4,6 +4,7 @@ import type {
   PointerFrameSession,
   PointerFramesPort,
 } from "./browser-pointer-frames";
+import { EmbedScroll } from "./embed-scroll";
 import { TouchFingers } from "./touch-fingers";
 
 export type DesktopTouchEventType =
@@ -25,6 +26,11 @@ export interface DesktopTouchInput {
    * matching `BrowserInputDispatcher.toDispatch`.
    */
   readonly touchPoints: readonly DesktopTouchPoint[];
+}
+
+/** A step as Chromium gets it. */
+interface DesktopTouchStep extends DesktopTouchInput {
+  readonly timestamp?: number;
 }
 
 export type DesktopTouchRecipient =
@@ -146,12 +152,17 @@ export class DesktopTouchFrames {
   /** Chromium's number for each finger that is down, by the phone's id. */
   private active: ReadonlyMap<number, number> = new Map();
   private readonly fingers = new TouchFingers();
+  private readonly embedScroll: EmbedScroll;
   private readonly touchEnabledSessions = new Set<string>();
   /** Raised when the contacts are dropped: a plan made before is void. */
   private contactGeneration = 0;
 
   constructor(port: DesktopTouchFramesPort) {
     this.port = port;
+    this.embedScroll = new EmbedScroll(
+      (method, params, sessionId) => port.send(method, params, sessionId),
+      process.platform,
+    );
   }
 
   hasActiveContacts(): boolean {
@@ -161,6 +172,11 @@ export class DesktopTouchFrames {
   /** The page scrolls under the finger. */
   noteScroll(): void {
     this.fingers.noteScroll();
+  }
+
+  /** A script in the embedded page of `sessionId` reports. */
+  noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
+    this.embedScroll.bindingCalled(sessionId, params);
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -243,6 +259,7 @@ export class DesktopTouchFrames {
 
   invalidateSession(sessionId: string): void {
     this.touchEnabledSessions.delete(sessionId);
+    this.embedScroll.forget(sessionId);
     // A page that is gone may never answer.
     this.forgetUnanswered((sent) => sent.sessionId === sessionId);
   }
@@ -259,6 +276,7 @@ export class DesktopTouchFrames {
     // The page loses them with the debugger.
     this.fingers.take("touchCancel", []);
     this.touchEnabledSessions.clear();
+    this.embedScroll.forgetAll();
   }
 
   /**
@@ -323,18 +341,35 @@ export class DesktopTouchFrames {
     }
   }
 
+  /** Whether the embedded page under both fingers leaves a pinch to the tab. */
+  isEmbedPinchFree(): boolean {
+    return this.embedScroll.hasTakenPair();
+  }
+
   /** What to send, in order, for a step whose `points` are the page's own. */
   takeStep(
     type: DesktopTouchEventType,
     points: readonly DesktopTouchPoint[],
     numbers: DesktopTouchPlan["numbers"],
-  ): readonly DesktopTouchInput[] {
-    return this.fingers.take(
-      type,
-      points.map((point) => ({
-        ...point,
-        id: numbers.get(point.id) ?? point.id,
-      })),
+    seconds: number | null,
+    density: number,
+  ): readonly DesktopTouchStep[] {
+    const numbered = points.map((point) => ({
+      ...point,
+      id: numbers.get(point.id) ?? point.id,
+    }));
+    // Once Chromium scrolls, it asks the page nothing about a second finger.
+    const isAnew =
+      type === "touchStart" &&
+      numbered.length === 2 &&
+      this.embedScroll.hasTaken();
+    if (isAnew) this.embedScroll.landAnew();
+    const told = this.embedScroll.tell(type, numbered, seconds, density);
+    const steps = isAnew
+      ? this.fingers.landAnew(told.points)
+      : this.fingers.take(type, told.points);
+    return steps.map((step) =>
+      told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
   }
 
@@ -352,6 +387,7 @@ export class DesktopTouchFrames {
     const previousMapper = this.pinnedLocalMapper;
     const previous = this.active;
     const undoFingers = this.fingers.undo();
+    const undoEmbedScroll = this.embedScroll.undo();
 
     const isFreshFirstFinger =
       input.type === "touchStart" &&
@@ -406,6 +442,7 @@ export class DesktopTouchFrames {
       // embedded pages; this plan must not turn it back on.
       if (this.contactGeneration !== contactGeneration)
         throw new Error("Touch contacts were reset before dispatch.");
+      this.embedScroll.watch(recipient.session.sessionId);
       await this.ensureFrameTouchEmulation(recipient.session);
       if (input.touchPoints.length === 0) {
         localPoints = [];
@@ -430,6 +467,9 @@ export class DesktopTouchFrames {
       }
     }
 
+    const sessionId =
+      recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
+    if (previous.size === 0) this.embedScroll.begin(sessionId);
     const numbers = new Map(previous);
     for (const { id } of input.touchPoints) {
       if (numbers.has(id)) continue;
@@ -446,8 +486,6 @@ export class DesktopTouchFrames {
     const nextPinned = next.size === 0 ? null : recipient;
     const nextHops = next.size === 0 ? [] : hops;
     const nextMapper = next.size === 0 ? null : localMapper;
-    const sessionId =
-      recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
 
     return {
       recipient,
@@ -473,6 +511,7 @@ export class DesktopTouchFrames {
         if (this.contactGeneration !== contactGeneration) return;
         this.active = previous;
         undoFingers();
+        undoEmbedScroll();
         this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
@@ -739,8 +778,10 @@ export class DesktopTouchFrames {
     const scaleY =
       Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
     if (scaleX <= 0 || scaleY <= 0) return null;
-    const acrossLen = Math.hypot(across.x, across.y);
-    const downLen = Math.hypot(down.x, down.y);
+    // A page embedded in another embedded one has pixels of the same size.
+    const zoom = sessionId === undefined ? this.port.embedZoom() : 1;
+    const acrossLen = Math.hypot(across.x, across.y) / zoom;
+    const downLen = Math.hypot(down.x, down.y) / zoom;
     const project = (
       viewPoint: TouchCoord,
       inside: boolean,

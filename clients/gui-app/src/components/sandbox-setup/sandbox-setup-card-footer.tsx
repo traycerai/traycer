@@ -73,7 +73,7 @@ export function SandboxSetupCardFooter(props: {
         <SaveCost facts={hidden ? onSave : null} />
         <div className="flex w-full flex-wrap items-center gap-2">
           {primary === null ? null : (
-            <FooterButton
+            <SandboxSetupFooterButton
               action={primary}
               variant="default"
               className={REQUEST_PRIMARY_TARGET}
@@ -85,14 +85,14 @@ export function SandboxSetupCardFooter(props: {
             <span aria-hidden className="basis-full" />
           ) : null}
           {secondary === null ? null : (
-            <FooterButton
+            <SandboxSetupFooterButton
               action={secondary}
               variant="outline"
-              className="@max-md:min-h-11"
+              className={undefined}
             />
           )}
           {discard === null ? null : (
-            <FooterButton
+            <SandboxSetupFooterButton
               action={discard}
               variant="ghost"
               className={REQUEST_END_TARGET}
@@ -116,10 +116,11 @@ function SaveCost(props: { readonly facts: SandboxSetupSaveFacts | null }) {
   );
 }
 
-function FooterButton(props: {
+/** At least 44px tall on a narrow column, whatever the root font size. */
+export function SandboxSetupFooterButton(props: {
   readonly action: SandboxSetupFooterAction;
   readonly variant: "default" | "outline" | "ghost";
-  readonly className: string;
+  readonly className: string | undefined;
 }) {
   const { label, onPress, working, disabled } = props.action;
   return (
@@ -127,7 +128,7 @@ function FooterButton(props: {
       type="button"
       size="sm"
       variant={props.variant}
-      className={props.className}
+      className={cn(props.className, "@max-md:min-h-[max(2.75rem,44px)]")}
       onClick={onPress}
       disabled={disabled}
       aria-busy={working}

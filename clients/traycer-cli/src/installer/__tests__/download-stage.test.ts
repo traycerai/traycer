@@ -89,6 +89,29 @@ vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   };
 });
 
+// What reached the disk and what moved, in order: a `sync:<path>` once a
+// flush returned, a `rename:<from>><to>` once a rename did.
+const disk = vi.hoisted(() => ({ events: [] as string[] }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        disk.events.push(`sync:${String(args[0])}`);
+      };
+      return handle;
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      await actual.rename(...args);
+      disk.events.push(`rename:${String(args[0])}>${String(args[1])}`);
+    },
+  };
+});
+
 const recoveryEvidenceMock = vi.hoisted(() => ({ observe: vi.fn() }));
 vi.mock("../../host/update-recovery-evidence", async (importOriginal) => {
   const actual =
@@ -529,6 +552,7 @@ describe("downloadAndStageHost", () => {
     // path from an earlier test whose files are already gone - that would
     // make a "the slot was released" check succeed without a release.
     lastFakeArchivePath = "";
+    disk.events = [];
   });
 
   afterEach(() => {
@@ -557,6 +581,54 @@ describe("downloadAndStageHost", () => {
       }),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_NOT_INSTALLED });
   });
+
+  // Windows opens no folder, so it has no folder flush.
+  it.skipIf(process.platform === "win32")(
+    "has the staged files and their record on the disk before the stage takes its name, and the home folder after",
+    async () => {
+      await writeInstall("1.0.0", {});
+
+      await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+
+      const suffix = `>${stagedDirFor(ENV)}`;
+      const published = disk.events.findIndex(
+        (event) => event.startsWith("rename:") && event.endsWith(suffix),
+      );
+      expect(published).toBeGreaterThanOrEqual(0);
+      const temp = disk.events[published].slice(
+        "rename:".length,
+        -suffix.length,
+      );
+      const before = disk.events.slice(0, published);
+      const record = join(temp, "staged.json");
+      const recorded = before.indexOf(`rename:${record}.tmp>${record}`);
+      expect(recorded).toBeGreaterThanOrEqual(0);
+      expect(before.slice(0, recorded)).toContain(
+        `sync:${join(temp, executableBasename())}`,
+      );
+      expect(before.slice(recorded + 1)).toEqual([
+        `sync:${record}`,
+        `sync:${temp}`,
+      ]);
+      expect(disk.events.slice(published + 1)).toContain(
+        `sync:${hostHomeFor(ENV)}`,
+      );
+    },
+  );
 
   it("a delivered restarting attempt is completed before download stages the next version", async () => {
     await writeInstall("1.2.0", {});

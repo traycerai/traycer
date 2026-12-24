@@ -22,6 +22,7 @@ export {
   isProcessStartIdentity,
   parseWindowsDeniedReadFallbackOutput,
   parseWindowsWmiCreationDate,
+  processStartIdentityBootId,
   WINDOWS_DENIED_READ_CREATION_TOLERANCE_MICROS,
   windowsProcessStartIdentityMicros,
   type ObservedProcessStart,

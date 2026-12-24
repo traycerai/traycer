@@ -808,6 +808,17 @@ export class MockRunnerHost implements IRunnerHost {
       approval,
     );
 
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) =>
+    this.sandboxSetupBuildCalls().cancelSandboxSetupBuild(
+      bearer,
+      environmentId,
+      approval,
+    );
+
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
     bearer,
     environmentId,

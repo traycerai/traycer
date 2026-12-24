@@ -2968,8 +2968,8 @@ describe("BrowserDebugSession phone viewport density override", () => {
       {
         sessionId: harness.sessionByFrameId.get("oopif-a"),
         type: "mouseMoved",
-        x: 170,
-        y: 50,
+        x: 113.33,
+        y: 33.33,
       },
     ]);
 
@@ -3679,5 +3679,205 @@ describe("BrowserDebugSession on a zoomed page whose view has moved", () => {
       { sessionId, type: "mouseReleased", x: -1, y: -1 },
     ]);
     releaseLease();
+  });
+});
+
+describe("BrowserDebugSession the mouse in an embedded page of a zoomed tab, under the phone's density", () => {
+  /** A point of the tab's page inside `oopif-a`, which counts it as (170, 50). */
+  const IN_FRAME = { x: 210, y: 250 };
+  /** Off the embed: (-20, -100) from its corner. */
+  const OUTSIDE = { x: 20, y: 100 };
+
+  async function zoomedTab(harness: FrameTreeHarness, isDense: boolean) {
+    await harness.ready();
+    if (isDense)
+      await harness.session.setViewportDensityOverride({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2.5,
+        scale: 2.5,
+        boxScale: 2.5,
+      });
+    vi.spyOn(harness.webContents, "getZoomFactor").mockReturnValue(1.25);
+    return harness;
+  }
+
+  const dispatch = (harness: FrameTreeHarness, command: BrowserCdpCommand) =>
+    harness.session.dispatch(ROOT_TARGET, command);
+
+  /** What the embed `frameId` was sent. */
+  const sentTo = (harness: FrameTreeHarness, frameId: string) =>
+    harness
+      .dispatchedMouseCommands()
+      .filter(
+        ({ sessionId }) => sessionId === harness.sessionByFrameId.get(frameId),
+      )
+      .map(({ params }) => ({
+        type: params["type"],
+        x: Math.round(Number(params["x"]) * 1000) / 1000,
+        y: Math.round(Number(params["y"]) * 1000) / 1000,
+      }));
+
+  const personMouse = (
+    harness: FrameTreeHarness,
+    type: "mouseDown" | "mouseUp",
+    point: { readonly x: number; readonly y: number },
+    isInFrame: boolean,
+  ) =>
+    harness.session.sendPersonMouse(
+      { type, x: 0, y: 0, button: "left", clickCount: 1, modifiers: [] },
+      point,
+      { point, isInFrame },
+      () => true,
+      () => undefined,
+    );
+
+  it.each([
+    { density: "under the density", isDense: true, place: { x: 136, y: 40 } },
+    { density: "without it", isDense: false, place: { x: 170, y: 50 } },
+  ])(
+    "sends a click on an embed to its place in it, $density",
+    async ({ isDense, place }) => {
+      const tab = await zoomedTab(simpleCrossOriginHarness(), isDense);
+
+      await dispatch(tab, mouseCommand("mousePressed", IN_FRAME.x, IN_FRAME.y));
+      await dispatch(
+        tab,
+        mouseCommand("mouseReleased", IN_FRAME.x, IN_FRAME.y),
+      );
+
+      expect(sentTo(tab, "oopif-a")).toEqual([
+        { type: "mousePressed", ...place },
+        { type: "mouseReleased", ...place },
+      ]);
+    },
+  );
+
+  it("divides a drag out of the embed, its press, move and release", async () => {
+    const tab = await zoomedTab(simpleCrossOriginHarness(), true);
+
+    await dispatch(tab, mouseCommand("mousePressed", IN_FRAME.x, IN_FRAME.y));
+    await dispatch(
+      tab,
+      pointerCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y, {
+        button: "left",
+        buttons: 1,
+        clickCount: null,
+        deltaX: null,
+        deltaY: null,
+      }),
+    );
+    await dispatch(tab, mouseCommand("mouseReleased", OUTSIDE.x, OUTSIDE.y));
+
+    expect(sentTo(tab, "oopif-a")).toEqual([
+      { type: "mousePressed", x: 136, y: 40 },
+      { type: "mouseMoved", x: -16, y: -80 },
+      { type: "mouseReleased", x: -16, y: -80 },
+    ]);
+  });
+
+  it("divides the place of a wheel step over the embed, and not its travel", async () => {
+    const tab = await zoomedTab(simpleCrossOriginHarness(), true);
+
+    await dispatch(tab, mouseCommand("mouseWheel", IN_FRAME.x, IN_FRAME.y));
+
+    expect(sentTo(tab, "oopif-a")).toEqual([
+      { type: "mouseWheel", x: 136, y: 40 },
+    ]);
+    expect(tab.dispatchedMouseCommands().at(-1)?.params).toMatchObject({
+      deltaX: 0,
+      // The density's travel, at any zoom.
+      deltaY: 48,
+    });
+  });
+
+  it("divides once on an embed inside an embed", async () => {
+    const harness = simpleCrossOriginHarness();
+    const outer = harness.documents.get("oopif-a");
+    if (outer === undefined) throw new Error("expected the embedded page");
+    outer.nodes = [
+      {
+        kind: "iframe",
+        backendNodeId: 102,
+        frameId: "inner",
+        borderBox: { left: 100, top: 20, width: 200, height: 150 },
+        inset: 0,
+        transform: null,
+        pointerEventsNone: false,
+        shadowHosted: false,
+      },
+    ];
+    harness.documents.set("inner", {
+      frameId: "inner",
+      parentFrameId: "oopif-a",
+      outOfProcess: true,
+      scrollX: 0,
+      scrollY: 0,
+      scale: 1,
+      nodes: [],
+    });
+    const tab = await zoomedTab(harness, true);
+
+    await dispatch(tab, mouseCommand("mousePressed", IN_FRAME.x, IN_FRAME.y));
+
+    // (136, 40) in the outer embed, less the inner one's corner.
+    expect(sentTo(tab, "inner")).toEqual([
+      { type: "mousePressed", x: 36, y: 20 },
+    ]);
+  });
+
+  it("divides the hover move sent to the embed the pointer leaves", async () => {
+    const tab = await zoomedTab(simpleCrossOriginHarness(), true);
+
+    await dispatch(tab, mouseCommand("mouseMoved", IN_FRAME.x, IN_FRAME.y));
+    await dispatch(tab, mouseCommand("mouseMoved", OUTSIDE.x, OUTSIDE.y));
+
+    expect(sentTo(tab, "oopif-a").at(-1)).toEqual({
+      type: "mouseMoved",
+      x: -16,
+      y: -80,
+    });
+  });
+
+  it("sends the release that ends the person's press off the page as it is", async () => {
+    const tab = await zoomedTab(simpleCrossOriginHarness(), true);
+    await personMouse(tab, "mouseDown", IN_FRAME, false);
+
+    await tab.session.endPersonPress(
+      {
+        type: "mouseUp",
+        x: 0,
+        y: 0,
+        button: "left",
+        clickCount: 1,
+        modifiers: [],
+      },
+      () => undefined,
+    );
+
+    expect(sentTo(tab, "oopif-a")).toEqual([
+      { type: "mousePressed", x: 136, y: 40 },
+      { type: "mouseReleased", x: -1, y: -1 },
+    ]);
+  });
+
+  it("sends a release with no press known to an embed that starts where the tab does", async () => {
+    const harness = simpleCrossOriginHarness();
+    const root = harness.documents.get("root");
+    if (root === undefined) throw new Error("expected the tab's page");
+    root.nodes = root.nodes.map((node) =>
+      node.kind === "iframe"
+        ? { ...node, borderBox: { ...node.borderBox, left: 0, top: 0 } }
+        : node,
+    );
+    const tab = await zoomedTab(harness, true);
+
+    await expect(
+      personMouse(tab, "mouseUp", { x: 200, y: 100 }, false),
+    ).resolves.toBe("sent");
+
+    expect(sentTo(tab, "oopif-a")).toEqual([
+      { type: "mouseReleased", x: 160, y: 80 },
+    ]);
   });
 });

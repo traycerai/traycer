@@ -157,6 +157,7 @@ function pickerContext(hostCount: number): ComposerMentionProviderContext {
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount,
   };
 }

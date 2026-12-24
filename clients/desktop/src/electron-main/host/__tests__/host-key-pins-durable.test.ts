@@ -9,6 +9,7 @@ import {
   applyHostKeyPinsGuarded,
   hostVerificationCode,
   clearHostKeyPinStore,
+  type HostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   pqKeyWire,
@@ -30,6 +31,7 @@ const writeFault = vi.hoisted(() => ({
   onSyncEntered: null as (() => void) | null,
 }));
 const strictReadControl = vi.hoisted(() => ({
+  reads: 0,
   nextGate: null as { entered: () => void; wait: Promise<void> } | null,
 }));
 const installedStore = vi.hoisted(() => ({
@@ -67,6 +69,7 @@ vi.mock("../../app/json-file-store", async (importOriginal) => {
       return {
         ...file,
         loadStrict: async () => {
+          strictReadControl.reads += 1;
           const value = await file.loadStrict();
           const gate = strictReadControl.nextGate;
           if (gate !== null) {
@@ -164,6 +167,7 @@ beforeEach(() => {
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
   writeFault.onSyncEntered = null;
+  strictReadControl.reads = 0;
   strictReadControl.nextGate = null;
   installDesktopHostKeyPins();
 });
@@ -173,6 +177,21 @@ afterEach(() => {
   setHostKeyPinMismatchEmitter(() => undefined);
   rmSync(directoryPath, { recursive: true, force: true });
 });
+
+type StoredKeyReading = (
+  store: HostKeyPinStore,
+  hostId: string,
+  publicKey: string,
+) => Promise<string | null>;
+
+const readings: readonly (readonly [string, StoredKeyReading])[] = [
+  ["one host", (store, hostId, publicKey) => store.readPq(hostId, publicKey)],
+  [
+    "every host",
+    async (store, hostId, publicKey) =>
+      (await store.readAllPq()).pqKeyFor(hostId, publicKey),
+  ],
+];
 
 describe("desktop host key pins with the real JSON file store", () => {
   const original = hostRow(null);
@@ -354,6 +373,76 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(await store.readPq(original.hostId, original.publicKey)).toBe(key);
   });
 
+  it("reads the file once to compare a list it has compared before", async () => {
+    const rows = Array.from({ length: 8 }, (_, index) => ({
+      ...hostRow(pqKeyWire(`listed-${index}`)),
+      hostId: `listed-${index}`,
+      publicKey: staticKeyHex(`listed-${index}`),
+    }));
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({
+        pins: Object.fromEntries(
+          rows.map((row) => [row.hostId, row.publicKey]),
+        ),
+        pqPins: Object.fromEntries(
+          rows.map(({ hostId, publicKey, pqPublicKey }) => [
+            hostId,
+            { publicKey, pqPublicKey },
+          ]),
+        ),
+      }),
+    );
+    expect(await applyHostKeyPins(rows)).toEqual(rows);
+    strictReadControl.reads = 0;
+
+    expect(await applyHostKeyPins(rows)).toEqual(rows);
+
+    expect(strictReadControl.reads).toBe(1);
+  });
+
+  it("refuses a host whose stored K was replaced in the file since the last pass", async () => {
+    const row = hostRow(pqKeyWire("held"));
+    const save = (pqPublicKey: string | null): void =>
+      writeFileSync(
+        join(directoryPath, "host-key-pins.json"),
+        JSON.stringify({
+          pins: { [row.hostId]: row.publicKey },
+          pqPins: { [row.hostId]: { publicKey: row.publicKey, pqPublicKey } },
+        }),
+      );
+    save(row.pqPublicKey ?? null);
+    const surfaced: HostKeyPinMismatch[] = [];
+    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
+    expect(await applyHostKeyPins([row])).toEqual([row]);
+    save(pqKeyWire("replaced"));
+
+    expect(await applyHostKeyPins([row])).toEqual([]);
+
+    expect(surfaced.map((entry) => entry.hostId)).toEqual([row.hostId]);
+  });
+
+  it("stops standing by a reading as soon as a pin write is asked for", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    const row = hostRow(null);
+    await store.pin(row.hostId, row.publicKey);
+    const reading = await store.readAllPq();
+    expect(reading.isCurrent()).toBe(true);
+    expect(reading.pqKeyFor(row.hostId, row.publicKey)).toBeNull();
+
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    writeFault.syncGate = gate.promise;
+    writeFault.onSyncEntered = entered.resolve;
+    const writing = store.pinPq(row.hostId, row.publicKey, pqKeyWire("later"));
+    await entered.promise;
+    expect(reading.isCurrent()).toBe(false);
+    gate.resolve();
+    await writing;
+    expect(reading.isCurrent()).toBe(false);
+  });
+
   it("does not report an empty K read overtaken by a committed pin", async () => {
     const store = installedStore.current;
     if (store === null) throw new Error("pin store was not installed");
@@ -374,28 +463,31 @@ describe("desktop host key pins with the real JSON file store", () => {
     );
   });
 
-  it("does not report an empty K read while a pin write is in flight", async () => {
-    const store = installedStore.current;
-    if (store === null) throw new Error("pin store was not installed");
-    const row = hostRow(null);
-    await store.pin(row.hostId, row.publicKey);
-    const gate = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    writeFault.syncGate = gate.promise;
-    writeFault.onSyncEntered = entered.resolve;
-    const writing = store.pin("other-host", staticKeyHex("other-host"));
-    await entered.promise;
-    try {
-      await expect(store.readPq(row.hostId, row.publicKey)).rejects.toThrow(
-        "host key persistence pending",
-      );
-    } finally {
-      gate.resolve();
-      await writing;
-      writeFault.syncGate = null;
-      writeFault.onSyncEntered = null;
-    }
-  });
+  it.each(readings)(
+    "does not read K for %s while a pin write is in flight",
+    async (_, read) => {
+      const store = installedStore.current;
+      if (store === null) throw new Error("pin store was not installed");
+      const row = hostRow(null);
+      await store.pin(row.hostId, row.publicKey);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      writeFault.syncGate = gate.promise;
+      writeFault.onSyncEntered = entered.resolve;
+      const writing = store.pin("other-host", staticKeyHex("other-host"));
+      await entered.promise;
+      try {
+        await expect(read(store, row.hostId, row.publicKey)).rejects.toThrow(
+          "host key persistence pending",
+        );
+      } finally {
+        gate.resolve();
+        await writing;
+        writeFault.syncGate = null;
+        writeFault.onSyncEntered = null;
+      }
+    },
+  );
   it("does not block a hybrid admission on another host's in-flight pin write", async () => {
     const store = installedStore.current;
     if (store === null) throw new Error("pin store was not installed");
@@ -424,26 +516,45 @@ describe("desktop host key pins with the real JSON file store", () => {
       writeFault.onSyncEntered = null;
     }
   });
-  it("does not report a renamed K as durable until the directory sync recovers", async () => {
-    const store = installedStore.current;
-    if (store === null) throw new Error("pin store was not installed");
-    const hostId = "read-sync-host";
-    const staticKey = staticKeyHex("read-sync-host-s");
-    const pqKey = pqKeyWire("read-sync-host-k");
-    await store.pin(hostId, staticKey);
-    writeFault.failSync = true;
-    await expect(store.pinPq(hostId, staticKey, pqKey)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    const writesAfterRename = writeFault.writes;
-    await expect(store.readPq(hostId, staticKey)).rejects.toThrow(
-      "injected directory sync failure",
-    );
-    expect(writeFault.writes).toBe(writesAfterRename);
-    writeFault.failSync = false;
-    await expect(store.readPq(hostId, staticKey)).resolves.toBe(pqKey);
-    expect(writeFault.writes).toBe(writesAfterRename);
-  });
+  it.each(readings)(
+    "does not report a renamed K as durable to a reading for %s until the directory sync recovers",
+    async (_, read) => {
+      const store = installedStore.current;
+      if (store === null) throw new Error("pin store was not installed");
+      const hostId = "read-sync-host";
+      const staticKey = staticKeyHex("read-sync-host-s");
+      const pqKey = pqKeyWire("read-sync-host-k");
+      await store.pin(hostId, staticKey);
+      writeFault.failSync = true;
+      await expect(store.pinPq(hostId, staticKey, pqKey)).rejects.toThrow(
+        "injected directory sync failure",
+      );
+      const writesAfterRename = writeFault.writes;
+      await expect(read(store, hostId, staticKey)).rejects.toThrow(
+        "injected directory sync failure",
+      );
+      expect(writeFault.writes).toBe(writesAfterRename);
+      writeFault.failSync = false;
+      await expect(read(store, hostId, staticKey)).resolves.toBe(pqKey);
+      expect(writeFault.writes).toBe(writesAfterRename);
+    },
+  );
+  it.each(readings)(
+    "finds no K stored under another static key when reading for %s",
+    async (_, read) => {
+      const store = installedStore.current;
+      if (store === null) throw new Error("pin store was not installed");
+      const pqKey = pqKeyWire("held-under-its-key");
+      const row = hostRow(pqKey);
+      await store.pin(row.hostId, row.publicKey);
+      await store.pinPq(row.hostId, row.publicKey, pqKey);
+
+      expect(await read(store, row.hostId, row.publicKey)).toBe(pqKey);
+      expect(
+        await read(store, row.hostId, staticKeyHex("another-key")),
+      ).toBeNull();
+    },
+  );
   it.each(["static", "pq"] as const)(
     "retries a failed directory sync for an incumbent %s pin without rewriting",
     async (kind) => {

@@ -17,42 +17,52 @@ import {
  * it to `details`, where the person learns why.
  */
 export function SandboxSetupSavedLine(props: {
-  /** `null` where the server does not say who saved it. */
-  readonly savedBy: string | null;
+  readonly verdict: string;
   /** `null` for a line that follows no image: `about` ends it instead. */
   readonly image: SandboxSetupImageStatus | null;
   readonly usual: SandboxSetupBuildRun | null;
   readonly here: "waiting" | "has-tools" | null;
+  /** An image of this setup is what new sandboxes start with. */
+  readonly inUse: boolean;
   readonly about: string | null;
   readonly details: ReactNode;
 }) {
-  const { image, savedBy } = props;
+  const { image } = props;
   const narrow = useIsNarrowWindow();
   const failed = image?.kind === "failed";
   const status =
     image === null || image.kind === "replaced" ? null : (
       <SandboxSetupImageWords kind={image.kind}>
-        <LineStatus image={image} usual={props.usual} here={props.here} />
+        <LineStatus
+          image={image}
+          usual={props.usual}
+          here={props.here}
+          inUse={props.inUse}
+        />
       </SandboxSetupImageWords>
     );
   const end =
     status === null || narrow ? (
       props.about
     ) : (
-      <span className="block truncate text-end">{status}</span>
+      <span className="block truncate text-end @max-md:text-start @max-md:whitespace-normal">
+        {status}
+      </span>
     );
   return (
     <OutcomeLine
       icon={failed ? TriangleAlert : Check}
       tone={failed ? "destructive" : "success"}
-      verdict={savedBy === null ? "Setup saved" : `Setup saved by ${savedBy}`}
+      verdict={props.verdict}
       verdictKind="name"
       subject={end}
+      subjectFit="wrap-narrow"
       mono={false}
       at={null}
       details={props.details}
       // A long chat can hold many saved setups.
       detailsMount="when-opened"
+      action={null}
       notice={
         status !== null && narrow ? (
           <p className="text-ui-xs">{status}</p>
@@ -68,6 +78,7 @@ function LineStatus(props: {
   readonly image: Exclude<SandboxSetupImageStatus, { kind: "replaced" }>;
   readonly usual: SandboxSetupBuildRun | null;
   readonly here: "waiting" | "has-tools" | null;
+  readonly inUse: boolean;
 }) {
   const { image, here } = props;
   switch (image.kind) {
@@ -96,5 +107,9 @@ function LineStatus(props: {
       return image.stage === null
         ? "Image did not build"
         : `Image failed while ${sandboxSetupStageWords[image.stage]}`;
+    case "cancelled":
+      return props.inUse
+        ? "Image: not built · the last one is still in use"
+        : "Image: not built · nothing uses this setup yet";
   }
 }

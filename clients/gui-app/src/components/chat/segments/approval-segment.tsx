@@ -37,6 +37,7 @@ export function DecidedApprovalLine(props: {
       verdict={decision.approved ? "Allowed once" : "Denied"}
       verdictKind="words"
       subject={summary}
+      subjectFit="cut"
       mono
       at={null}
       details={
@@ -50,6 +51,7 @@ export function DecidedApprovalLine(props: {
           {decision.approved ? null : <RequestWhy>It did not run.</RequestWhy>}
         </>
       }
+      action={null}
       notice={null}
     />
   );

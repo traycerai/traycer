@@ -176,8 +176,9 @@ each of those as a distinct arm; `decideAttemptClaim` maps all of them to
 `indeterminate`. Repair is a deliberate, separate action.
 
 The same rule governs interruption. `interrupted` requires **all** of: a valid
-record, `execution === "active"`, a stale `updatedAt`, and _positive_ proof that
-no holder exists. A probe failure, an unparseable lock file (which a holder still
+record, `execution === "active"`, a stale `updatedAt` or a `bootId` that names
+another boot of the machine, and _positive_ proof that no holder exists. Where
+either boot is unknown the age decides alone. A probe failure, an unparseable lock file (which a holder still
 inside `open()`→`writeFile()` also produces), a future-dated stamp, or a park of
 any age all resolve to something else.
 
@@ -187,7 +188,7 @@ automatic host start takes) is admitted over a pre-placement `downloading` /
 `preparing` record that `deriveAttemptLiveness` calls `interrupted` - the
 updater died after its pre-swap stop and before `applying`, leaving the host
 down. The holder half is the contention itself (the relaunch won the lock), the
-staleness half is `RECOMMENDED_ATTEMPT_STALENESS_MS`. The start runs the
+other half is `RECOMMENDED_ATTEMPT_STALENESS_MS` or another boot. The start runs the
 installed bytes and leaves the record for `host update` to recover;
 `CONTENDER_INVENTORY.md` has the full row.
 
