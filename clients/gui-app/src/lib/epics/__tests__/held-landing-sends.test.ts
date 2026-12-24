@@ -776,6 +776,30 @@ describe("desktop landing receipts and imported handoffs", () => {
     ]);
   });
 
+  it("asks main about no draft either while the sent draft's task is being placed", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open", "sent-elsewhere", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    window.drive();
+    window.askedAbout.length = 0;
+
+    window.drafts.placeConfirmedLandingDraft(DRAFT, () => {
+      for (const draftId of ["sent-elsewhere", DRAFT])
+        window.port.recordDesktopDraftDelivery({
+          draftId,
+          target: { hostId: HOST, accountId: ALICE },
+        });
+      expect(shownDrafts(window)).toEqual(["open", DRAFT]);
+    });
+
+    expect(window.askedAbout).toEqual([]);
+  });
+
   it("still hands main a receipt only this window holds, and drops its draft", async () => {
     const main = await startMain(null);
     const window = await openWindow(main, {

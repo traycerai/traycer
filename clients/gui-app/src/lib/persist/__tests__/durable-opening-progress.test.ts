@@ -118,9 +118,10 @@ function answer(
   };
 }
 
-/** A window whose new task's create was answered, and saved as committed. */
-async function committedOpening(main: UndeliveredSendsTestMain) {
-  const { handoffs } = await openWindow(main, "w1");
+/** Sends a new task whose create has no answer yet. */
+function sendNewTask(
+  handoffs: typeof import("@/stores/epics/initial-chat-handoff-store"),
+) {
   expect(
     handoffs.registerInitialChatHandoff({
       ...HANDOFF,
@@ -141,8 +142,19 @@ async function committedOpening(main: UndeliveredSendsTestMain) {
         HANDOFF.clientActionId,
         answer(revision, step),
       );
-  expect(record(2, COMMITTED)).toBe(true);
   return { handoffs, record };
+}
+
+async function unansweredOpening(main: UndeliveredSendsTestMain) {
+  const { handoffs } = await openWindow(main, "w1");
+  return sendNewTask(handoffs);
+}
+
+/** A window whose new task's create was answered, and saved as committed. */
+async function committedOpening(main: UndeliveredSendsTestMain) {
+  const opening = await unansweredOpening(main);
+  expect(opening.record(2, COMMITTED)).toBe(true);
+  return opening;
 }
 
 /** The chat's own view, as its tile mounts it. */
@@ -205,6 +217,21 @@ async function openChat(deliveryState: ChatMessageDeliveryState) {
 }
 
 describe("a new task's progress after its saved commit, on the desktop", () => {
+  it("waits only behind a saved commit: the create's own answer is saved with the chat already open", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const { record } = await unansweredOpening(main);
+    await openChat({ phase: "pending" });
+    act(() => {
+      expect(record(2, COMMITTED)).toBe(true);
+    });
+    expect(stored(main, HANDOFFS, RECORD_ID)?.opening).toEqual({
+      draftId: "draft-1",
+      request: REQUEST,
+      intent: { intentId: "intent-1", revision: 2, kind: "chat-committed" },
+      committed: true,
+    });
+  });
+
   it("stays out of storage while the chat is open, which then ends the record", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const { handoffs, record } = await committedOpening(main);
@@ -340,5 +367,26 @@ describe("a new task's progress after its saved commit, on the desktop", () => {
     expect(main.read(RECORD)).toBe(UNDELIVERED_SEND_TOMBSTONE);
     expect(store.getState().handoffs).not.toHaveProperty([RECORD_ID]);
     expect(otherStore.getState().handoffs).not.toHaveProperty([RECORD_ID]);
+  });
+});
+
+describe("a new task's progress after its saved commit, in the browser", () => {
+  it("is saved at once with the chat open, so the held record stays the stored one", async () => {
+    localStorage.clear();
+    vi.resetModules();
+    const { handoffs, record } = sendNewTask(
+      await import("@/stores/epics/initial-chat-handoff-store"),
+    );
+    expect(record(2, COMMITTED)).toBe(true);
+    onTestFinished(handoffs.trackChatView(SCOPE, HANDOFF.chatId));
+
+    expect(record(3, DELIVERED)).toBe(true);
+
+    expect(JSON.parse(localStorage.getItem(RECORD) ?? "null")).toMatchObject({
+      opening: { intent: { revision: 3, kind: "delivered" } },
+    });
+    const held =
+      handoffs.useInitialChatHandoffStore.getState().handoffs[RECORD_ID];
+    expect(handoffs.refreshInitialHandoff(SCOPE, false)).toBe(held);
   });
 });
