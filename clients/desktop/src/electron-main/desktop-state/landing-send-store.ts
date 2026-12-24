@@ -536,7 +536,11 @@ export class LandingSendStore {
     }
   }
 
-  /** The list in the file, or in its copy when the file gives none. */
+  /**
+   * The list in the file, or in its copy when the file gives none. When
+   * neither can be used every saved draft shows, sent ones too: an unsent one
+   * must not stay away.
+   */
   private readList(): ListRead {
     const now = this.options.clock.now();
     const text = this.readText(this.file.path);
@@ -553,9 +557,15 @@ export class LandingSendStore {
     switch (copy.kind) {
       case "missing":
       case "unreadable":
-        return list.kind === "missing"
-          ? { kind: "ok", state: EMPTY_STATE, generation: 0 }
-          : list;
+        if (list.kind === "error") return list;
+        if (list.kind === "unreadable") {
+          this.options.logger.warn(
+            "[landing-sends] could not use the file or a copy; starting an empty list",
+            { file: list.reason },
+          );
+          this.file.copyOnly = true;
+        }
+        return { kind: "ok", state: EMPTY_STATE, generation: 0 };
       case "ok":
         if (!this.file.copyOnly)
           this.options.logger.warn(

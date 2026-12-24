@@ -947,7 +947,7 @@ it("holds a valid ledger that omits a kept receipt and mints no retirement", asy
   }
 });
 
-it("keeps IDs unknown until a damaged retirement ledger is readable again", async () => {
+it("keeps IDs unknown until a retirement ledger that can't be opened is readable again", async () => {
   const clock = new FakeClock(1_000);
   const options = {
     directory,
@@ -959,22 +959,6 @@ it("keeps IDs unknown until a damaged retirement ledger is readable again", asyn
   service = new DesktopStateService(options);
   await service.load();
   const path = join(directory, LANDING_SENDS_FILE_NAME);
-  const invalid =
-    '{"formatVersion":2,"body":{"stamps":{},"deliveries":[],"retirements":{}}}';
-  await writeFile(path, invalid);
-  const store = new LandingSendStore({
-    ...options,
-    fs: nodeUndeliveredSendsFs,
-    ledger: service,
-  });
-  const seen: string[] = [];
-  store.onRetirementChange(() => seen.push(store.retiredState("sent")));
-  store.load();
-  expect(store.retirementReady()).toBe(false);
-  expect(store.retiredState("sent")).toBe("unknown");
-  expect(await readFile(path, "utf8")).toBe(invalid);
-  expect(seen).toEqual([]);
-
   await writeFile(
     path,
     JSON.stringify({
@@ -982,6 +966,26 @@ it("keeps IDs unknown until a damaged retirement ledger is readable again", asyn
       body: { stamps: {}, deliveries: [], retiredDraftIds: ["sent"] },
     }),
   );
+  let locked = true;
+  const store = new LandingSendStore({
+    ...options,
+    fs: {
+      ...nodeUndeliveredSendsFs,
+      readFile: (file) => {
+        if (locked) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+        return nodeUndeliveredSendsFs.readFile(file);
+      },
+    },
+    ledger: service,
+  });
+  const seen: string[] = [];
+  store.onRetirementChange(() => seen.push(store.retiredState("sent")));
+  store.load();
+  expect(store.retirementReady()).toBe(false);
+  expect(store.retiredState("sent")).toBe("unknown");
+  expect(seen).toEqual([]);
+
+  locked = false;
   clock.advance(1_000);
   expect(seen).toEqual(["retired"]);
   expect(store.retiredState("unsent")).toBe("live");

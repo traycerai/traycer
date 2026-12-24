@@ -289,6 +289,22 @@ describe("the copy of the list of sent drafts", () => {
     expect((await launch({})).store.retiredState("sent")).toBe("retired");
   });
 
+  it.each(["missing", "damaged"])(
+    "shows every draft when it is %s and the file is damaged, and starts a new list",
+    async (state) => {
+      await leaveSent("sent");
+      if (state === "missing") await rm(pathOf(COPY));
+      else await writeFile(pathOf(COPY), DAMAGED);
+      await writeFile(pathOf(FILE), DAMAGED);
+
+      const app = await launch({});
+      expect(app.store.retiredState("sent")).toBe("live");
+      expect(await textOf(COPY)).toBe(await textOf(FILE));
+      retire(app, "sent later");
+      expect(await stateAfterDamage("sent later")).toBe("retired");
+    },
+  );
+
   it("is waited for when it can't be opened yet", async () => {
     await leaveSent("sent");
     await rm(pathOf(FILE));

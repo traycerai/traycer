@@ -13,8 +13,8 @@ export interface CopiedFile {
   readonly path: string;
   readonly copyPath: string;
   /**
-   * The file gave no answer and its copy did, so the copy is the only good
-   * text on the disk. It is not deleted before a new file is there.
+   * The file gave no answer, so it is written anew from what was read. The
+   * copy may be the only good text on the disk and is not deleted before that.
    */
   copyOnly: boolean;
 }
