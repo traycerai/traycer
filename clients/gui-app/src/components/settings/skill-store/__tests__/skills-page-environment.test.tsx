@@ -138,7 +138,7 @@ describe("the page and the sidebar's active Environment", () => {
       kind: "team",
       environmentId: "env-unnamed",
     });
-    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Made here" })).toBeNull();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
 
     act(() => {
@@ -146,11 +146,11 @@ describe("the page and the sidebar's active Environment", () => {
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
+    // The page is Acme's now, and with it its Settings.
+    expect(await findListRow("acme-notes")).toBeTruthy();
     await openPageTab("Settings");
     expect(
-      await screen.findByRole("button", {
-        name: "New skills in Acme Self-evolving",
-      }),
+      await screen.findByRole("combobox", { name: "Made here" }),
     ).toBeTruthy();
   });
 });
