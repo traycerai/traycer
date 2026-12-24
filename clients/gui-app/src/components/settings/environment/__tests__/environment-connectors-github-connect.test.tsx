@@ -25,6 +25,7 @@ import {
   mountGithubReturns,
   renderPage,
   githubItem,
+  spinningButtons,
 } from "./environment-connectors-github-test-support";
 import {
   act,
@@ -38,6 +39,7 @@ import {
   deliverConnectorReturn,
   refreshConnectorReturns,
 } from "@/components/settings/environment/connector-return-broker";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
@@ -626,6 +628,44 @@ describe("an account line's Reconnect", () => {
     expect(wire.prepares()).toEqual([]);
     expect(wire.starts()).toEqual([]);
     expect(runtime.opened).toEqual([]);
+  });
+
+  it("shows no spinner on a line whose account turns out suspended while its press is unanswered", async () => {
+    const world = newWorld([offAccount(1)]);
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    const { harness } = await mountGithubReturns(world, "editor", {
+      prepare: () => held.promise,
+    });
+    renderPage(harness);
+    const github = await githubItem();
+    const reconnect = within(accountItem(github, "octo-1")).getByRole(
+      "button",
+      {
+        name: "Reconnect",
+      },
+    );
+    fireEvent.click(reconnect);
+    await waitFor(() => expect(spinningButtons(github)).toEqual([reconnect]));
+
+    world.accounts = [
+      githubAccount(1, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      }),
+    ];
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      }),
+    );
+
+    // Opening GitHub takes no write slot, so only the line is freed.
+    await waitFor(() => expect(reconnect).toHaveProperty("disabled", false));
+    expect(topConnect(github)).toHaveProperty("disabled", true);
+    expect(spinningButtons(github)).toEqual([]);
+
+    held.resolve(json(409, { code: "connector_app_update_required" }));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
   });
 
   it.each([

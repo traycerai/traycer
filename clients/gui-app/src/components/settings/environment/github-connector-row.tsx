@@ -246,6 +246,19 @@ function AccountRow({
   const actions = githubAccountActions(account.status, account.statusReason);
   const start = githubAccountStart(account);
   const manageUrl = repositoriesUrl(account);
+  // An approved request is finished or cancelled; an account that was
+  // connected comes back or is disconnected.
+  const wording = actions.cancel
+    ? {
+        start: COPY.connect,
+        end: COPY.cancelRequest,
+        endName: COPY.cancel(login),
+      }
+    : {
+        start: COPY.reconnect,
+        end: COPY.disconnect,
+        endName: `${COPY.disconnect} ${login}`,
+      };
   return (
     <li className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       <AccountSummary account={account} loginId={loginId} login={login} />
@@ -271,9 +284,10 @@ function AccountRow({
               : () => void open(start.url, "account", null)
           }
         >
-          {pending === "connect" ? <MutedAgentSpinner /> : null}
-          {/* An approved request is finished; an account that was connected comes back. */}
-          {actions.cancel ? COPY.connect : COPY.reconnect}
+          {start.kind === "start" && pending === "connect" ? (
+            <MutedAgentSpinner />
+          ) : null}
+          {wording.start}
         </Button>
       ) : null}
       {canEdit && (actions.cancel || actions.disconnect) ? (
@@ -282,13 +296,11 @@ function AccountRow({
           variant="outline"
           size="sm"
           disabled={connection.busy}
-          aria-label={
-            actions.cancel ? COPY.cancel(login) : `${COPY.disconnect} ${login}`
-          }
+          aria-label={wording.endName}
           onClick={(event) => onDisconnect(account, event.currentTarget)}
         >
           {pending === "disconnect" ? <MutedAgentSpinner /> : null}
-          {actions.cancel ? COPY.cancelRequest : COPY.disconnect}
+          {wording.end}
         </Button>
       ) : null}
     </li>
