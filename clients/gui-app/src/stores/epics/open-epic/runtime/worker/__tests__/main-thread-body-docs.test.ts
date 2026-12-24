@@ -577,6 +577,38 @@ describe("adoptPrepared", () => {
     store.dropAll();
   });
 
+  it("keeps the last version of the text shown while a newer copy is on its way", () => {
+    let version: number | undefined = 7;
+    const typedOn: (number | undefined)[] = [];
+    const store = createMainThreadBodyDocStore({
+      ...NOOP_SINKS,
+      needsLocalCutBasis: () => true,
+      knownSeq: () => version,
+      onLocalDocUpdate: (_key, _update, basis) => typedOn.push(basis?.knownSeq),
+    });
+    const seed = snapshotWith("shown");
+    store.install({
+      docKey: DOC_KEY,
+      update: seed.update,
+      docGuid: seed.guid,
+      seedMode: "full",
+      hostStateVector: null,
+    });
+    const type = () =>
+      store.fragment(DOC_KEY, ARTIFACT)?.insert(0, [new Y.XmlText("a")]);
+
+    type();
+    version = undefined;
+    type();
+    type();
+    version = 8;
+    type();
+    type();
+    // Each edit counts from what was known when the one before it was typed.
+    expect(typedOn).toEqual([7, 7, 7, 7, 8]);
+    store.dropAll();
+  });
+
   it("installs the prepared binding and defers release and notification", () => {
     const events: string[] = [];
     let basisSeen = false;

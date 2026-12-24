@@ -1385,7 +1385,7 @@ export interface ArtifactBodyReplaySource {
    */
   readonly restored?: true | undefined;
   /**
-   * A saved version of the artifact the window had been told of before the
+   * A saved version of the artifact whose text the window showed before the
    * edit was typed, so one that cannot hold it. Absent when it knew none.
    */
   readonly knownSeq?: number | undefined;

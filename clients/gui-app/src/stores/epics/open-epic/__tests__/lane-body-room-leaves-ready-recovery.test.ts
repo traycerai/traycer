@@ -1,3 +1,4 @@
+import { cutKnownSeq } from "../runtime/worker/renderer-body-cut";
 import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subscribe";
 /**
  * A body whose room leaves `ready` while a tile still holds it, and comes
@@ -198,6 +199,8 @@ interface RecoveryRig {
   /** Re-serve a compatible seed from the same Yjs lineage. */
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
   reseedFresh(donor: Y.Doc): Promise<void>;
+  /** A new document replaces the body, saved as `version`. */
+  reseedSaved(donor: Y.Doc, docGuid: string, version: number): Promise<void>;
   /** The task was refused: the computer's own copy, read only, as a new document. */
   serveKeptCopy(donor: Y.Doc): Promise<void>;
   /** From here on the host takes questions about the documents of held edits. */
@@ -733,7 +736,7 @@ function createRecoveryRig(input: {
     donor: Y.Doc,
     docGuid: string,
     authorityEpoch: string,
-    delta: boolean,
+    { delta, version }: { delta: boolean; version: number | undefined },
   ): void {
     const common = {
       kind: "doc",
@@ -742,8 +745,9 @@ function createRecoveryRig(input: {
       artifactId: ARTIFACT,
       docGuid,
       stateVectorBase64: encodeDocStateVectorBase64(donor),
+      ...(version === undefined ? {} : { publishedSeq: version }),
     } as const;
-    const parsed = artifactSubscribeServerFrameSchemaV10.parse(
+    const parsed = artifactSubscribeServerFrameSchemaV15.parse(
       delta ? { ...common, seededFromOffer: true } : common,
     );
     if (parsed.kind !== "doc") {
@@ -933,7 +937,10 @@ function createRecoveryRig(input: {
       docGuid: string,
       authorityEpoch: string,
     ): Promise<void> {
-      sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
+      sendBodySeed(donor, docGuid, authorityEpoch, {
+        delta: docGuid === DOC_GUID,
+        version: undefined,
+      });
       await settle();
     },
     async serveKeptCopy(donor) {
@@ -952,7 +959,14 @@ function createRecoveryRig(input: {
       await settle();
     },
     async reseedFresh(donor) {
-      sendBodySeed(donor, DOC_GUID, EPOCH, false);
+      sendBodySeed(donor, DOC_GUID, EPOCH, {
+        delta: false,
+        version: undefined,
+      });
+      await settle();
+    },
+    async reseedSaved(donor, docGuid, version) {
+      sendBodySeed(donor, docGuid, EPOCH, { delta: false, version });
       await settle();
     },
     writes: () => bodyWrites,
@@ -2436,6 +2450,42 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
       expect(shown(rig)).toBe("<paragraph>base word</paragraph>");
       expect(settled()).toBe("<paragraph>base word</paragraph>");
+      tile.release();
+    });
+
+    it("leaves a word someone put back when it was deleted in the old copy while the new one was on its way", async () => {
+      const rig = rigUnderTest();
+      rig.takeRecordQuestions();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      await rig.seedSaved("base word", SAVED_VERSION);
+      // The new copy has the word as someone else typed it again. The person
+      // still sees the old one, and deletes the word they see. The deletion and
+      // the new copy cross on their way to and from the worker.
+      const loading = rig.holdNextBodyMaterialize();
+      const host = bodyDocument("base word");
+      await rig.reseedSaved(host, "guid-2", SAVED_VERSION + 1);
+      const copy = await loading;
+      await copy.runWorker();
+      const versions: (number | undefined)[] = [];
+      rig.handle.observeBodyCuts?.((event) => {
+        if (event.kind === "owed") versions.push(cutKnownSeq(event.cut));
+      });
+      const sending = rig.holdNextBodyUpdate();
+      await changeBodyText(rig, (text) => text.delete(4, 5));
+      const deletion = await sending;
+      await copy.deliver();
+      await rig.handle.flush();
+      const question = rig.recordQuestions().at(-1);
+      expect(question).toBeDefined();
+      expect(question?.heldSince).toBeUndefined();
+      await rig.answerRecordQuestion(question, new Map());
+      await deletion.deliver().catch(() => undefined);
+      await rig.handle.flush();
+
+      expect(shown(rig)).toBe("<paragraph>base word</paragraph>");
+      // The window knew the new copy's version, but did not show its text.
+      expect(versions).toEqual([undefined]);
       tile.release();
     });
 
