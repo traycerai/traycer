@@ -344,7 +344,13 @@ const interviewHostByKey = new Map<string, string>();
  * remounted. Counted, so the entry outlives every view but the last.
  */
 const interviewBindingRefs = new Map<string, number>();
+/** The host each task's new-chat draft is bound to: its latest live bind's. */
 const newChatHostByEpicId = new Map<string, string>();
+/**
+ * The host of every live bind per task, latest last, so a draft stays bound
+ * until its last holder lets go.
+ */
+const newChatBindsByEpicId = new Map<string, readonly string[]>();
 
 function interviewBindingRefKey(bindingKey: string, hostId: string): string {
   return `${bindingKey}\u0000${hostId}`;
@@ -710,6 +716,8 @@ export function unbindInterviewDraftHost(
 }
 
 export function bindNewChatDraftHost(epicId: string, hostId: string): void {
+  const binds = newChatBindsByEpicId.get(epicId) ?? [];
+  newChatBindsByEpicId.set(epicId, [...binds, hostId]);
   newChatHostByEpicId.set(epicId, hostId);
 }
 
@@ -723,9 +731,18 @@ export function newChatBoundHostId(epicId: string): string | null {
 }
 
 export function unbindNewChatDraftHost(epicId: string, hostId: string): void {
-  if (newChatHostByEpicId.get(epicId) === hostId) {
+  const binds = newChatBindsByEpicId.get(epicId) ?? [];
+  const released = binds.lastIndexOf(hostId);
+  if (released === -1) return;
+  const live = binds.toSpliced(released, 1);
+  const latest = live.at(-1);
+  if (latest === undefined) {
+    newChatBindsByEpicId.delete(epicId);
     newChatHostByEpicId.delete(epicId);
+    return;
   }
+  newChatBindsByEpicId.set(epicId, live);
+  newChatHostByEpicId.set(epicId, latest);
 }
 
 function addHeldStoreDraftIds(ids: Set<string>): void {
@@ -2581,6 +2598,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   interviewHostByKey.clear();
   interviewBindingRefs.clear();
   newChatHostByEpicId.clear();
+  newChatBindsByEpicId.clear();
   landingAdoptionHostId = null;
   cloudIngestSeq = 0;
   cloudIngestSeqByDraft.clear();
