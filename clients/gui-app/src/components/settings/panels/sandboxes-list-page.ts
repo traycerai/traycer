@@ -1,5 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { shallow } from "zustand/shallow";
+import { cssEscape } from "@/lib/dom/css-escape";
 import {
   SANDBOX_ROW_FILTER_NONE,
   type SandboxRowFilter,
@@ -14,6 +21,7 @@ import {
   filterSandboxesList,
   openSandboxesListRow,
   sandboxSettingsRowAnchor,
+  takeSandboxRowPageOpened,
   toggleSandboxesListRow,
   useSandboxesPageView,
 } from "@/stores/sandboxes/sandboxes-page-store";
@@ -88,8 +96,9 @@ export function useSandboxesListPage(input: {
 
 /**
  * Coming back to the page with a row left open goes to the page that row is on
- * now, or folds it in where it no longer matches. Once per visit: from then on
- * the open row holds its place.
+ * now, or folds it in where it no longer matches. Coming back from the page the
+ * row opened on Settings › Hosts also brings the row into view. Once per visit:
+ * from then on the open row holds its place, and nothing scrolls to it.
  */
 export function useReturnToOpenSandboxRow(input: {
   readonly configurationKey: string;
@@ -100,11 +109,24 @@ export function useReturnToOpenSandboxRow(input: {
   readonly listedIds: readonly string[];
   /** The rows known to match Nothing running or not: their hosts answered. */
   readonly answeredIds: ReadonlySet<string>;
+  /** What the rows are drawn in. */
+  readonly listRef: RefObject<HTMLElement | null>;
 }): void {
-  const { configurationKey, read, leading, shownIds, listedIds, answeredIds } =
-    input;
-  const { filter, openRow } = useSandboxesPageView(configurationKey);
+  const {
+    configurationKey,
+    read,
+    leading,
+    shownIds,
+    listedIds,
+    answeredIds,
+    listRef,
+  } = input;
+  const { filter, openRow, page } = useSandboxesPageView(configurationKey);
   const leftOpen = useRef(openRow);
+  const fromItsPage = useRef(false);
+  useLayoutEffect(() => {
+    if (takeSandboxRowPageOpened()) fromItsPage.current = true;
+  }, []);
   useLayoutEffect(() => {
     const row = leftOpen.current;
     if (row === null || !read) return;
@@ -114,8 +136,18 @@ export function useReturnToOpenSandboxRow(input: {
     }
     const index = shownIds.indexOf(row);
     if (index !== -1) {
+      const rowPage = pageOf(leading + index);
+      if (page !== rowPage) {
+        // Runs again once that page is drawn.
+        openSandboxesListRow(configurationKey, row, rowPage);
+        return;
+      }
       leftOpen.current = null;
-      openSandboxesListRow(configurationKey, row, pageOf(leading + index));
+      if (fromItsPage.current) {
+        listRef.current
+          ?.querySelector(`[data-sandbox-row="${cssEscape(row)}"]`)
+          ?.scrollIntoView({ block: "nearest" });
+      }
       return;
     }
     const undecided =
@@ -129,7 +161,9 @@ export function useReturnToOpenSandboxRow(input: {
     filter,
     leading,
     listedIds,
+    listRef,
     openRow,
+    page,
     read,
     shownIds,
   ]);

@@ -62,6 +62,8 @@ interface SandboxesPageStore {
    * For this session only.
    */
   readonly creditsPressedFor: ReadonlySet<number>;
+  /** A row's page on Settings › Hosts was opened, and the list not shown since. */
+  readonly rowPageOpened: boolean;
 }
 
 const INITIAL: SandboxesPageStore = {
@@ -69,6 +71,7 @@ const INITIAL: SandboxesPageStore = {
   requestedAct: 0,
   views: new Map(),
   creditsPressedFor: new Set(),
+  rowPageOpened: false,
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
@@ -164,6 +167,18 @@ export function noteSandboxCreditsPressed(record: number): void {
   useSandboxesPageStore.setState(({ creditsPressedFor }) => ({
     creditsPressedFor: new Set(creditsPressedFor).add(record),
   }));
+}
+
+/** Settings › Hosts shows the page a row of the list opened. */
+export function noteSandboxRowPageOpened(): void {
+  useSandboxesPageStore.setState({ rowPageOpened: true });
+}
+
+/** Whether the list is shown for the first time since a row's page was opened. */
+export function takeSandboxRowPageOpened(): boolean {
+  const { rowPageOpened } = useSandboxesPageStore.getState();
+  if (rowPageOpened) useSandboxesPageStore.setState({ rowPageOpened: false });
+  return rowPageOpened;
 }
 
 /** Goes to a row's page with that row folded out. */

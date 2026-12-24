@@ -735,6 +735,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     shownIds,
     listedIds,
     answeredIds,
+    listRef: listCard,
   });
   useRevealSandboxRow({
     configurationKey,

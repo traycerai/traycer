@@ -1168,8 +1168,10 @@ where that item is the fix. Any other row lists the sessions on it that have a
 name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
 every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
 status, settings diagnostics, history and export, or says why there is none, and
-**Sandboxes** there leads back to the same open row. An Automations row that has
-not started yet does not fold out.
+**Sandboxes** there leads back to the same open row. That page opens at its top,
+and coming back from it scrolls once, just enough to show the row. Any other way
+to either page leaves the scrolling as it is. An Automations row that has not
+started yet does not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
