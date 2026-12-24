@@ -1,6 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { listRows } from "@/components/settings/skill-store/skill-list-model";
+import { NeedsApproval } from "@/components/settings/skill-store/needs-approval";
+import {
+  listRows,
+  waitingRows,
+} from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
 import { OPENING_VIEW } from "@/components/settings/skill-store/skill-list-view";
 import {
@@ -27,6 +31,9 @@ import { createPageQueryClient } from "./page-query-client";
  * under the `@container/skills` 28rem breakpoint is the claim, and jsdom lays
  * out no grid. `?width=<px>` is the list's width; the settings pane gives it
  * about that much beside the sidebar in a narrow window.
+ *
+ * Under it stands the real `NeedsApproval` of the same skills, as the Needs
+ * approval tab shows it at that width.
  */
 
 const NOW = Date.now();
@@ -233,6 +240,15 @@ export function SkillListPage(): ReactNode {
         onSearch={noop}
         onOpen={noop}
       />
+      {list.data === undefined || list.data === null ? null : (
+        <NeedsApproval
+          environment={ENVIRONMENT}
+          rows={waitingRows(ENVIRONMENT, list.data.skills)}
+          newSkillsMode={list.data.newSkillsMode}
+          onChangeNewSkills={noop}
+          onOpenReview={noop}
+        />
+      )}
     </div>
   );
 }
