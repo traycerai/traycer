@@ -35,6 +35,14 @@ async function changeSkills(page: Page, change: SkillsChange): Promise<void> {
   }, change);
 }
 
+/** Tab from the first row, which has the keyboard, to each of the next `rows`. */
+async function tabThroughRows(page: Page, rows: number): Promise<void> {
+  for (let index = 1; index <= rows; index += 1) {
+    await page.keyboard.press("Tab");
+    await expect(page.locator(":focus")).toContainText(skillName(index));
+  }
+}
+
 function scrolledBy(pane: Locator): Promise<number> {
   return pane.evaluate((element) => element.scrollTop);
 }
@@ -120,10 +128,33 @@ test("passes no row over as Tab goes from one to the next", async ({
   const { first } = await openTable(page, "");
   await first.focus();
 
-  for (let index = 1; index <= 90; index += 1) {
-    await page.keyboard.press("Tab");
-    await expect(page.locator(":focus")).toContainText(skillName(index));
-  }
+  await tabThroughRows(page, 90);
+});
+
+test("goes on with Tab to rows the page has not told the list of yet", async ({
+  page,
+}) => {
+  // The browser answers an observer only with a later frame, and on a busy
+  // machine the keyboard gets there first. Here every answer is held back past
+  // the test's own timeout, so that none can arrive in time on a slow walk.
+  await page.addInitScript(() => {
+    const Real = window.IntersectionObserver;
+    window.IntersectionObserver = class extends Real {
+      constructor(
+        callback: IntersectionObserverCallback,
+        options: IntersectionObserverInit | undefined,
+      ) {
+        super((entries, observer) => {
+          setTimeout(() => callback(entries, observer), 600_000);
+        }, options);
+      }
+    };
+  });
+  const { first } = await openTable(page, "");
+  await first.focus();
+
+  // Past the rows drawn at first.
+  await tabThroughRows(page, 40);
 });
 
 test("goes on with PageDown after the focused row has left the screen", async ({

@@ -98,7 +98,14 @@ export function RowsNearScreen(props: {
     observer.observe(list.current);
     return () => observer.disconnect();
   }, [look]);
-  return <div ref={list}>{drawn}</div>;
+  // The rows beside the keyboard's are drawn as it lands on one, before the
+  // next key: the browser tells of a space coming near only with a later
+  // frame, and Tab from the last drawn row would leave the table.
+  return (
+    <div ref={list} onFocus={look}>
+      {drawn}
+    </div>
+  );
 }
 
 /** Where the page is scrolled to is read with each drawing. By itself it calls for none. */
