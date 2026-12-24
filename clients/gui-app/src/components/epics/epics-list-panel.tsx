@@ -17,7 +17,6 @@ import { useWorktreeHostIndexForClient } from "@/hooks/worktree/use-task-worktre
 import { useHostBinding, useOptionalHostClient } from "@/lib/host/runtime";
 import {
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -26,10 +25,8 @@ import {
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
-import { Search, X } from "lucide-react";
 import { useHistoryOpenInNewWindowFlow } from "@/components/epics/use-history-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 import {
@@ -54,12 +51,6 @@ import {
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { withMemberToggled } from "@/lib/immutable-set";
 import { cn } from "@/lib/utils";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
 import type {
   HistoryItem,
@@ -74,16 +65,15 @@ import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { HistoryMessageHitsInputs } from "@/components/epics/history-message-hits";
+import { HistoryPageLayout } from "@/components/epics/history-page-layout";
 import {
-  HistoryScopedResults,
-  type HistoryCount,
-} from "@/components/epics/history-scope-bar";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+  HistorySearchInput,
+  type HistorySearchBoxProps,
+} from "@/components/epics/history-search-input";
 import {
   HistoryTaskControls,
   type HistoryTaskControlsProps,
 } from "@/components/epics/history-task-controls";
-import type { HistoryScope } from "@/lib/history-scope";
 import { useHistoryListKeyboardNav } from "@/components/epics/use-history-list-keyboard-nav";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import {
@@ -104,6 +94,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  clearableHistoryFilterCount,
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
   normalizeTrimmedSortedStrings,
@@ -151,8 +142,6 @@ function clearSelectAllController(
 export type EpicsListPanelVariant = "page" | "picker";
 
 interface EpicsListPanelProps {
-  readonly scope: HistoryScope;
-  readonly onScopeChange: (scope: HistoryScope) => void;
   readonly variant: EpicsListPanelVariant;
   readonly className: string | undefined;
   /**
@@ -178,8 +167,6 @@ interface EpicsListPanelProps {
 }
 
 interface RouteEpicsListPanelProps {
-  readonly scope: HistoryScope;
-  readonly onScopeChange: (scope: HistoryScope) => void;
   readonly variant: EpicsListPanelVariant;
   readonly className: string | undefined;
   readonly onSelectEpic: ((epicId: string) => void) | null;
@@ -190,8 +177,6 @@ interface RouteEpicsListPanelProps {
 }
 
 interface AmbientEpicsListPanelProps {
-  readonly scope: HistoryScope;
-  readonly onScopeChange: (scope: HistoryScope) => void;
   readonly variant: EpicsListPanelVariant;
   readonly className: string | undefined;
   readonly onSelectEpic: ((epicId: string) => void) | null;
@@ -201,8 +186,6 @@ interface AmbientEpicsListPanelProps {
 }
 
 interface EpicsListPanelBodyProps {
-  readonly scope: HistoryScope;
-  readonly onScopeChange: (scope: HistoryScope) => void;
   readonly variant: EpicsListPanelVariant;
   readonly className: string | undefined;
   readonly onSelectEpic: ((epicId: string) => void) | null;
@@ -218,8 +201,6 @@ export function EpicsListPanel(props: EpicsListPanelProps): ReactNode {
     return (
       <AmbientEpicsListPanel
         variant={props.variant}
-        scope={props.scope}
-        onScopeChange={props.onScopeChange}
         className={props.className}
         onSelectEpic={props.onSelectEpic}
         onOpenItem={props.onOpenItem}
@@ -231,8 +212,6 @@ export function EpicsListPanel(props: EpicsListPanelProps): ReactNode {
   return (
     <RouteEpicsListPanel
       variant={props.variant}
-      scope={props.scope}
-      onScopeChange={props.onScopeChange}
       className={props.className}
       onSelectEpic={props.onSelectEpic}
       onOpenItem={props.onOpenItem}
@@ -244,10 +223,7 @@ export function EpicsListPanel(props: EpicsListPanelProps): ReactNode {
 }
 
 export function PickerEpicsListPanel(
-  props: Omit<
-    AmbientEpicsListPanelProps,
-    "variant" | "scope" | "onScopeChange"
-  >,
+  props: Omit<AmbientEpicsListPanelProps, "variant">,
 ): ReactNode {
   const [search, setSearch] = useState(DEFAULT_HISTORY_SEARCH);
   const update = useCallback((patch: HistorySearchPatch) => {
@@ -259,8 +235,6 @@ export function PickerEpicsListPanel(
     <EpicsListPanelBody
       {...props}
       variant="picker"
-      scope="tasks"
-      onScopeChange={() => {}}
       historySearch={historySearch}
     />
   );
@@ -271,8 +245,6 @@ function RouteEpicsListPanel(props: RouteEpicsListPanelProps): ReactNode {
   return (
     <EpicsListPanelBody
       variant={props.variant}
-      scope={props.scope}
-      onScopeChange={props.onScopeChange}
       className={props.className}
       onSelectEpic={props.onSelectEpic}
       onOpenItem={props.onOpenItem}
@@ -288,8 +260,6 @@ function AmbientEpicsListPanel(props: AmbientEpicsListPanelProps): ReactNode {
   return (
     <EpicsListPanelBody
       variant={props.variant}
-      scope={props.scope}
-      onScopeChange={props.onScopeChange}
       className={props.className}
       onSelectEpic={props.onSelectEpic}
       onOpenItem={props.onOpenItem}
@@ -409,7 +379,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // give the compiler an unstable dependency and re-create every handler each
   // render -> the whole chrome re-renders on each list update). Holding the
   // stable functions directly lets the compiler memoize the handlers, so
-  // PanelChromeBar / PanelSearchInput / EpicsSortMenu bail unless their own
+  // PanelChromeBar / HistorySearchInput / EpicsSortMenu bail unless their own
   // data actually changes.
   const { search, update: updateSearch, clear: clearSearch } = historySearch;
   const openInNewWindowFlow = useHistoryOpenInNewWindowFlow();
@@ -1133,12 +1103,8 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     void refreshHistory();
   };
 
-  const showPageSearch = variant === "page";
-  const showToolbarSearch = variant === "picker";
-
   // ArrowDown out of the search box walks the results; ArrowUp off the first
-  // row lands back in the query. At most one of the two search placements is
-  // ever mounted, so a single ref covers whichever one is live.
+  // row lands back in the query.
   const searchInputRef = useRef<HTMLInputElement>(null);
   // The SCROLL CONTAINER, not one `<ul>`: preserved-orphan rows render in a
   // second list above the ordinary results, and arrow traversal has to cover
@@ -1147,36 +1113,28 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const keyboardNav = useHistoryListKeyboardNav(searchInputRef, rowsScopeRef);
 
   // The message-hit section under the list. `null` withholds it entirely:
-  // `picker` is a task picker, where a message is not a destination. Selection
-  // derives Tasks scope below; the message controller still answers its badge.
+  // `picker` is a task picker, where a message is not a destination.
   const messageHits: HistoryMessageHitsInputs | null =
     variant === "picker"
       ? null
       : {
           query: search.query,
-          filtersActive: hasActiveHistoryTaskFilters(search),
+          filtersActive: clearableHistoryFilterCount(search) > 0,
           taskListSettled: !isPending,
           onRowKeyDown: keyboardNav.onRowKeyDown,
         };
 
-  const pageSearch = showPageSearch ? (
-    <PanelSearchInput
-      inputRef={searchInputRef}
-      value={search.query}
-      onChange={(next) => {
-        updateSearch({ query: next });
-      }}
-      onKeyDown={keyboardNav.onSearchKeyDown}
-      clearOnEscape={!selectionMode}
-      isFetching={isFetching}
-      focusOnMount={props.autoFocusSearch}
-      scope={selectionMode ? "tasks" : props.scope}
-      hostId={hostId}
-      placement="page"
-      placeholder="Search by title, repo, branch, or PR"
-      ariaLabel="Search tasks"
-    />
-  ) : null;
+  const searchBox: HistorySearchBoxProps = {
+    inputRef: searchInputRef,
+    value: search.query,
+    onChange: (next) => {
+      updateSearch({ query: next });
+    },
+    onKeyDown: keyboardNav.onSearchKeyDown,
+    clearOnEscape: !selectionMode,
+    isFetching,
+    focusOnMount: props.autoFocusSearch,
+  };
   const controls: HistoryTaskControlsProps = {
     filters: { active: hasActiveFilters, onClear: handleClear },
     showSelection: selectionEnabled,
@@ -1244,88 +1202,52 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
 
   return (
     <TooltipProvider>
-      <section
-        className={cn(
-          "flex min-h-0 w-full flex-col",
-          variant === "page"
-            ? "mx-auto max-w-3xl flex-1 px-4 pt-4 md:px-6 md:pt-6"
-            : "mt-8",
-          props.className,
-        )}
-      >
-        <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
-          <NotificationIndicatorsProvider indicators={notificationIndicators}>
-            <HistoryListBody
-              sort={sort}
-              isCountPending={isCountPending}
-              isBulkSelectionPending={selectAllPending}
-              scope={selectionMode ? "tasks" : props.scope}
-              onScopeChange={selectionMode ? () => {} : props.onScopeChange}
-              pageSearch={pageSearch}
-              chrome={
-                <PanelChromeBar
-                  leading={
-                    showToolbarSearch ? (
-                      <PanelSearchInput
-                        inputRef={searchInputRef}
-                        value={search.query}
-                        onChange={(next) => {
-                          updateSearch({ query: next });
-                        }}
-                        onKeyDown={keyboardNav.onSearchKeyDown}
-                        clearOnEscape={!selectionMode}
-                        isFetching={isFetching}
-                        focusOnMount={props.autoFocusSearch}
-                        scope="tasks"
-                        hostId={hostId}
-                        placement="toolbar"
-                        placeholder="Search by title, repo, branch, or PR"
-                        ariaLabel="Search tasks"
-                      />
-                    ) : null
-                  }
-                  controls={controls}
-                />
-              }
-              controls={controls}
-              variant={variant}
-              search={search}
-              error={error}
-              isPending={isPending}
-              isFetching={isFetching}
-              hasActiveFilters={hasActiveFilters}
-              chatHostFilterUnsupported={chatHostFilterUnsupported}
-              filterUnsupported={filterUnsupported}
-              hostRequiresCloudToList={hostRequiresCloudToList}
-              items={items}
-              onRetry={handleRetry}
-              selectionMode={selectionMode}
-              selectedIds={selectedIds}
-              onToggleSelection={toggleSelection}
-              onRequestDelete={requestDelete}
-              onRequestSweep={requestSweep}
-              onSetPinned={handleSetPinned}
-              pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
-              hasNextPage={hasNextPage}
-              isFetchingNextPage={isFetchingNextPage}
-              onLoadMore={fetchNextPage}
-              onSelectEpic={onSelectEpic}
-              onOpenItem={onOpenItem}
-              onOpenInNewWindow={openInNewWindowFlow.requestOpen}
-              openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
-              worktreesByEpicId={worktreesByEpicId}
-              surfaceHostId={hostId}
-              openEpicIds={openEpicIdSet}
-              completeness={view.completeness}
-              cloudPagePending={cloudPagePending}
-              rowsScopeRef={rowsScopeRef}
-              onRowKeyDown={keyboardNav.onRowKeyDown}
-              messageHits={messageHits}
-              onRefresh={refreshHistory}
-            />
-          </NotificationIndicatorsProvider>
-        </HistoryTitleRenameContext.Provider>
-      </section>
+      <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
+        <NotificationIndicatorsProvider indicators={notificationIndicators}>
+          <HistoryListBody
+            sort={sort}
+            isCountPending={isCountPending}
+            isBulkSelectionPending={selectAllPending}
+            className={props.className}
+            searchBox={searchBox}
+            controls={controls}
+            variant={variant}
+            search={search}
+            error={error}
+            isPending={isPending}
+            isFetching={isFetching}
+            hasActiveFilters={hasActiveFilters}
+            chatHostFilterUnsupported={chatHostFilterUnsupported}
+            filterUnsupported={filterUnsupported}
+            hostRequiresCloudToList={hostRequiresCloudToList}
+            items={items}
+            onRetry={handleRetry}
+            selectionMode={selectionMode}
+            selectedIds={selectedIds}
+            onToggleSelection={toggleSelection}
+            onRequestDelete={requestDelete}
+            onRequestSweep={requestSweep}
+            onSetPinned={handleSetPinned}
+            pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
+            hasNextPage={hasNextPage}
+            isFetchingNextPage={isFetchingNextPage}
+            onLoadMore={fetchNextPage}
+            onSelectEpic={onSelectEpic}
+            onOpenItem={onOpenItem}
+            onOpenInNewWindow={openInNewWindowFlow.requestOpen}
+            openInNewWindowAvailable={openInNewWindowFlow.isAvailable}
+            worktreesByEpicId={worktreesByEpicId}
+            surfaceHostId={hostId}
+            openEpicIds={openEpicIdSet}
+            completeness={view.completeness}
+            cloudPagePending={cloudPagePending}
+            rowsScopeRef={rowsScopeRef}
+            onRowKeyDown={keyboardNav.onRowKeyDown}
+            messageHits={messageHits}
+            onRefresh={refreshHistory}
+          />
+        </NotificationIndicatorsProvider>
+      </HistoryTitleRenameContext.Provider>
       <DeleteTasksDialog
         open={pendingDeleteIds !== null}
         onOpenChange={(open) => {
@@ -1431,154 +1353,6 @@ function historyMatchingSetKey(search: HistorySearchState): string {
   });
 }
 
-/**
- * The narrower question the message-hit section asks: is History showing a
- * SUBSET of the account's tasks right now?
- *
- * Deliberately not {@link hasActiveHistoryFilters}. The query is not a
- * narrowing the hits ignore - it is the thing they are searching for - and a
- * sort reorders the task list without removing anything from it, so neither
- * belongs in a label that says the hits below were not filtered the same way.
- */
-function hasActiveHistoryTaskFilters(search: HistorySearchState): boolean {
-  return (
-    (search.taskKinds?.length ?? 0) > 0 ||
-    (search.labelNames?.length ?? 0) > 0 ||
-    (search.environmentIds?.length ?? 0) > 0 ||
-    search.repos.length > 0 ||
-    search.workspaces.length > 0 ||
-    search.chatHosts.length > 0 ||
-    search.ownershipScopes.length > 0
-  );
-}
-
-interface PanelSearchInputProps {
-  /** Owned by the panel body so ArrowUp off the first row can return here. */
-  readonly inputRef: RefObject<HTMLInputElement | null>;
-  readonly value: string;
-  readonly onChange: (next: string) => void;
-  readonly onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
-  readonly clearOnEscape: boolean;
-  readonly isFetching: boolean;
-  readonly focusOnMount: boolean;
-  readonly placement: "page" | "toolbar";
-  readonly scope: HistoryScope;
-  readonly hostId: string | null;
-  readonly placeholder: string;
-  readonly ariaLabel: string;
-}
-
-function PanelSearchInput(props: PanelSearchInputProps): ReactNode {
-  const isMobileViewport = useIsMobileViewport();
-  if (props.placement === "page" && !isMobileViewport) {
-    return <ScopedPanelSearchInput {...props} />;
-  }
-  return <PanelSearchInputBody {...props} searchesMessages={false} />;
-}
-
-function ScopedPanelSearchInput(props: PanelSearchInputProps): ReactNode {
-  const hostEntry = useHostDirectoryEntry(props.hostId);
-  const labels: Record<HistoryScope, string> = {
-    all: "Search tasks and messages",
-    tasks: "Search by title, repo, branch, or PR",
-    messages: `Search messages on ${hostEntry?.label ?? "this computer"}`,
-  };
-  return (
-    <PanelSearchInputBody
-      {...props}
-      placeholder={labels[props.scope]}
-      ariaLabel={labels[props.scope]}
-      searchesMessages
-    />
-  );
-}
-
-function PanelSearchInputBody(
-  props: PanelSearchInputProps & { readonly searchesMessages: boolean },
-): ReactNode {
-  const { inputRef, searchesMessages } = props;
-  const clearOnEscape = searchesMessages && props.clearOnEscape;
-  // Defer the focus to the next frame so it lands after Radix Dialog's
-  // own mount focus-trap runs (the modal host wraps this surface). A
-  // synchronous focus here would be clobbered by the dialog's
-  // ancestor-level focus scope; the rAF wins the race.
-  const { focusOnMount } = props;
-  useEffect(() => {
-    if (!focusOnMount) return;
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    return () => {
-      window.cancelAnimationFrame(frame);
-    };
-  }, [focusOnMount, inputRef]);
-  return (
-    <div
-      className={cn(
-        "min-w-0",
-        searchesMessages && "w-full flex-1",
-        !searchesMessages && props.placement === "page" && "px-2 pb-3",
-        props.placement === "toolbar" && "flex-1 sm:max-w-sm",
-      )}
-    >
-      <InputGroup>
-        <InputGroupAddon align="inline-start">
-          {props.isFetching ? (
-            <AgentSpinningDots
-              testId="epics-list-search-spinner"
-              variant="orbit"
-              className={undefined}
-              tone="muted"
-            />
-          ) : (
-            <Search />
-          )}
-        </InputGroupAddon>
-        <InputGroupInput
-          ref={inputRef}
-          type="text"
-          role="searchbox"
-          value={props.value}
-          onChange={(event) => {
-            props.onChange(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (
-              clearOnEscape &&
-              event.key === "Escape" &&
-              props.value.length > 0
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              props.onChange("");
-              return;
-            }
-            props.onKeyDown(event);
-          }}
-          data-history-search-clear-on-escape={clearOnEscape ? "" : undefined}
-          aria-keyshortcuts={clearOnEscape ? "Escape" : undefined}
-          placeholder={props.placeholder}
-          aria-label={props.ariaLabel}
-        />
-        {props.value.length > 0 ? (
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              size="icon-xs"
-              tabIndex={searchesMessages ? -1 : 0}
-              aria-label="Clear search"
-              onClick={() => {
-                props.onChange("");
-              }}
-            >
-              <X />
-            </InputGroupButton>
-          </InputGroupAddon>
-        ) : null}
-      </InputGroup>
-    </div>
-  );
-}
-
 function PanelChromeBar(props: {
   readonly leading: ReactNode;
   readonly controls: HistoryTaskControlsProps;
@@ -1633,10 +1407,8 @@ function describeDeleteTitle(
 
 interface HistoryListBodyProps extends EpicsListBodyProps {
   readonly isCountPending: boolean;
-  readonly scope: HistoryScope;
-  readonly onScopeChange: (scope: HistoryScope) => void;
-  readonly pageSearch: ReactNode;
-  readonly chrome: ReactNode;
+  readonly className: string | undefined;
+  readonly searchBox: HistorySearchBoxProps;
   readonly controls: HistoryTaskControlsProps;
   /**
    * The DESKTOP scroll container's ref, and only it. Arrow traversal reads
@@ -1660,7 +1432,8 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
 }
 
 /**
- * Picks the list body the form factor calls for, and owns nothing else.
+ * Picks the layout and the list body the form factor calls for, and owns
+ * nothing else.
  *
  * FORM FACTOR, not product: the phone list is a layout, and a desktop window
  * narrowed past the breakpoint gets it for the same reason it gets the
@@ -1680,9 +1453,14 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   });
   if (isMobileViewport && props.variant !== "picker") {
     return (
-      <>
-        {props.pageSearch}
-        {props.chrome}
+      <section
+        className={cn(
+          "mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 pt-4 md:px-6 md:pt-6",
+          props.className,
+        )}
+      >
+        <HistorySearchInput {...props.searchBox} placement="phone" />
+        <PanelChromeBar leading={null} controls={props.controls} />
         <MobileHistoryList
           sort={props.sort}
           error={props.error}
@@ -1709,7 +1487,7 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
           onOpenItem={openHistoryItem}
           onRefresh={props.onRefresh}
         />
-      </>
+      </section>
     );
   }
   // Destructured rather than read as `props.rowsScopeRef` in the JSX: the
@@ -1756,34 +1534,38 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   );
   if (messageHits === null) {
     return (
-      <>
-        {props.pageSearch}
-        {props.chrome}
+      <section
+        className={cn("mt-8 flex min-h-0 w-full flex-col", props.className)}
+      >
+        <PanelChromeBar
+          leading={
+            <HistorySearchInput {...props.searchBox} placement="picker" />
+          }
+          controls={props.controls}
+        />
         <div
           ref={rowsScopeRef}
           className="min-h-0 flex-1 overflow-y-auto pb-10"
         >
           {taskList}
         </div>
-      </>
+      </section>
     );
   }
   return (
-    <HistoryScopedResults
-      searchInput={props.pageSearch}
-      hostId={props.surfaceHostId}
-      scope={props.scope}
-      onScopeChange={props.onScopeChange}
-      taskCount={historyTaskCount(props)}
+    <HistoryPageLayout
+      className={props.className}
+      searchBox={props.searchBox}
       controls={props.controls}
       taskList={taskList}
+      taskCount={historyTaskCount(props)}
       messageHits={messageHits}
       rowsScopeRef={rowsScopeRef}
     />
   );
 }
 
-function historyTaskCount(props: HistoryListBodyProps): HistoryCount {
+function historyTaskCount(props: HistoryListBodyProps): string | null {
   if (
     props.surfaceHostId === null ||
     props.error !== null ||
@@ -1792,11 +1574,13 @@ function historyTaskCount(props: HistoryListBodyProps): HistoryCount {
     props.filterUnsupported !== null
   )
     return null;
-  if (props.isCountPending) return "pending";
+  if (props.isCountPending) return "Searching tasks…";
   if (
     props.items.length === 0 &&
     props.completeness?.cloudPage === "unavailable"
   )
     return null;
-  return `${props.items.length}${props.hasNextPage ? "+" : ""}`;
+  const count = props.items.length;
+  if (props.hasNextPage) return `${count}+ tasks`;
+  return count === 1 ? "1 task" : `${count} tasks`;
 }

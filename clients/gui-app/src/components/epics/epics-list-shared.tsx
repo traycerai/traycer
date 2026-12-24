@@ -12,9 +12,10 @@
  * layouts, but account-level truth (such as whether a cloud mutation can
  * target a row) must not drift between them.
  */
-import { useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HistoryListRemediesContext } from "@/components/epics/history-list-remedies";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -355,24 +356,44 @@ export function EpicsListHostRequiresCloudToList(): ReactNode {
  * about, and the list is still worth reading.
  */
 export function EpicsListReducedCoverage(): ReactNode {
-  return (
+  const remedies = use(HistoryListRemediesContext);
+  const line = (
     <p
-      className="mb-2 text-ui-xs text-muted-foreground"
+      className={cn(
+        "text-ui-xs text-muted-foreground",
+        remedies === null && "mb-2",
+      )}
       role="status"
       data-testid="epics-list-reduced-coverage"
     >
       Some tasks may be missing from this list.
     </p>
   );
+  if (remedies === null) return line;
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2 px-3">
+      {line}
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        onClick={remedies.onRetry}
+      >
+        Retry
+      </Button>
+    </div>
+  );
 }
 
 export function EpicsListEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"
       data-testid="epics-list-empty"
     >
       <p className="font-medium text-foreground">No tasks yet</p>
+      {remedies === null ? null : <p>Tasks you start show up here.</p>}
     </div>
   );
 }
@@ -479,6 +500,30 @@ export function EpicsListNoRows(props: {
 }
 
 export function EpicsListFilteredEmpty(): ReactNode {
+  const remedies = use(HistoryListRemediesContext);
+  if (remedies !== null) {
+    const { noMatches, onApply } = remedies;
+    // Only a picked sort is on, and it hides nothing.
+    if (noMatches === null) return <EpicsListEmpty />;
+    return (
+      <div
+        className="flex flex-col items-center justify-center gap-2 py-[min(4rem,8vh)] text-center text-ui-sm text-muted-foreground"
+        data-testid="epics-list-filtered-empty"
+      >
+        <p role="status" className="font-medium text-foreground">
+          {noMatches.title}
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => onApply(noMatches.patch)}
+        >
+          {noMatches.action}
+        </Button>
+      </div>
+    );
+  }
   return (
     <div
       className="flex flex-col items-center justify-center gap-2 py-16 text-center text-ui-sm text-muted-foreground"

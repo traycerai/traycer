@@ -5,7 +5,7 @@ import { groupHistoryRows } from "@/components/epics/history-date-groups";
 import type { EpicsListBodyProps } from "@/components/epics/history-list-body";
 import { HistoryPageRow } from "@/components/epics/history-page-row";
 import { Button } from "@/components/ui/button";
-import { hasActiveHistoryFilters } from "@/lib/history-search";
+import { clearableHistoryFilterCount } from "@/lib/history-search";
 import { useSampledNow } from "@/lib/relative-time";
 
 const PINNED_SHOWN = 3;
@@ -34,7 +34,8 @@ export function HistoryPageList(props: {
   // Folding would hide a match, or a task that is selected.
   const foldsPinned =
     !selectionMode &&
-    !hasActiveHistoryFilters({ ...search, taskKinds: [], sortExplicit: false });
+    search.query.trim().length === 0 &&
+    clearableHistoryFilterCount(search) === 0;
   const groups = groupHistoryRows(ordinaryItems, list.sort, nowMs).map(
     (group) => {
       const folds =
@@ -103,7 +104,7 @@ export function HistoryPageList(props: {
             <li
               key={`group:${group.key}`}
               data-testid={`history-group-${group.key}`}
-              className="sticky top-[var(--history-tasks-header-height,0px)] z-10 flex min-h-8.5 items-center gap-2 bg-[var(--history-surface,var(--canvas))] px-2"
+              className="sticky top-0 z-10 flex min-h-8.5 items-center gap-2 bg-[var(--history-surface,var(--canvas))] px-2"
             >
               <h3 className="text-ui-xs font-medium text-muted-foreground">
                 {group.label}

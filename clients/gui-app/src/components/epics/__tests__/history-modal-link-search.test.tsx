@@ -1,13 +1,12 @@
 /**
  * An /epics link while the History modal is already open: the link's search
- * and its scope both reach the open modal. The list panel is a probe that
- * shows the scope the modal hands it and the query the History search memory
- * holds; everything else is the real host, route bridge, controller and modal
- * content.
+ * reaches the open modal. The list panel is a probe that shows the query the
+ * History search memory holds; everything else is the real host, route bridge,
+ * controller and modal content.
  */
 vi.mock("@/components/epics/epics-list-panel", () => ({
-  EpicsListPanel: (props: { readonly scope: HistoryScope }) => (
-    <div data-testid="history-list-probe" data-scope={props.scope}>
+  EpicsListPanel: () => (
+    <div data-testid="history-list-probe">
       <HistoryQueryProbe />
     </div>
   ),
@@ -36,11 +35,6 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import {
-  armHistoryModalScope,
-  useHistoryModalScopeStore,
-} from "@/lib/history-scope-handoff";
-import type { HistoryScope } from "@/lib/history-scope";
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -106,7 +100,6 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -116,12 +109,11 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
 describe("a second /epics link while the History modal is open", () => {
-  it("moves the open modal to the link's scope as well as its query", async () => {
+  it("moves the open modal to the link's query", async () => {
     const epicPath = seedEpicTab();
     const router = buildRouter(epicPath);
     render(
@@ -132,29 +124,24 @@ describe("a second /epics link while the History modal is open", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
 
     act(() => {
-      router.history.push("/epics?historyScope=messages&historyQuery=fresh");
+      router.history.push("/epics?historyQuery=fresh");
     });
     await screen.findByTestId("history-list-probe");
     await waitFor(() => {
-      expect(screen.getByTestId("history-list-probe").dataset.scope).toBe(
-        "messages",
+      expect(screen.getByTestId("history-query-probe").textContent).toBe(
+        "fresh",
       );
     });
-    expect(screen.getByTestId("history-query-probe").textContent).toBe("fresh");
 
     act(() => {
-      router.history.push("/epics?historyScope=tasks&historyQuery=second");
+      router.history.push("/epics?historyQuery=second");
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("history-list-probe").dataset.scope).toBe(
-        "tasks",
+      expect(screen.getByTestId("history-query-probe").textContent).toBe(
+        "second",
       );
     });
-    expect(screen.getByTestId("history-query-probe").textContent).toBe(
-      "second",
-    );
-    expect(useHistoryModalScopeStore.getState().scope).toBe("tasks");
     expect(router.state.location.pathname).toBe(epicPath);
   });
 });
