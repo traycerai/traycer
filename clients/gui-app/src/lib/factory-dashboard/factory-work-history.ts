@@ -8,8 +8,10 @@ import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 
 /** Who did it, as far as the reader may know. */
 export interface TimelineActor {
-  /** An agent of the item's own task, whose name can be read; else `null`. */
+  /** The agent's own task; `null` where the reader may not know it. */
+  readonly epicId: string | null;
   readonly agentId: string | null;
+  /** What to call it when its name cannot be read. */
   readonly fallback: string;
 }
 
@@ -35,7 +37,6 @@ const ACTOR_NAMES: Readonly<
   person: "a person",
 };
 
-/** An actor from another task is named only as that. */
 function timelineActor(
   actor: {
     readonly epicId: string | null;
@@ -44,9 +45,12 @@ function timelineActor(
   },
   epicId: string,
 ): TimelineActor {
-  return actor.epicId === epicId
-    ? { agentId: actor.agentId, fallback: ACTOR_NAMES[actor.kind] }
-    : { agentId: null, fallback: "another task" };
+  return {
+    epicId: actor.epicId,
+    agentId: actor.agentId,
+    fallback:
+      actor.epicId === epicId ? ACTOR_NAMES[actor.kind] : "another task",
+  };
 }
 
 function entryActor(
@@ -145,7 +149,11 @@ function revisionsStep(
 
 interface Fix {
   readonly step: TimelineStep;
-  /** The revision that fixed it, which the fix speaks for. */
+  /**
+   * The revision that fixed it, which the fix speaks for: the one the report
+   * names, else the only one since the report; with several and none named,
+   * the fix names none.
+   */
   readonly revision: WorkItemHistoryEntryV11 | null;
 }
 
@@ -157,15 +165,24 @@ function fixOf(
   const { item, history } = data;
   const epicId = item.producer.epicId;
   const revisions = history.filter((entry) => entry.iterationCounted);
-  const after = revisions.filter((entry) => entry.occurredAt > resolvedAt);
-  const revision =
-    revisions
-      .filter(
-        (entry) =>
-          entry.occurredAt >= report.reportedAt &&
-          entry.occurredAt <= resolvedAt,
-      )
-      .at(-1) ?? null;
+  const { ref } = report;
+  const named =
+    ref === null
+      ? undefined
+      : revisions.find(
+          (entry) =>
+            entry.ref !== null &&
+            JSON.stringify(entry.ref) === JSON.stringify(ref),
+        );
+  const since = revisions.filter(
+    (entry) =>
+      entry.occurredAt >= report.reportedAt && entry.occurredAt <= resolvedAt,
+  );
+  const revision = named ?? (since.length === 1 ? since[0] : null);
+  const after =
+    revision === null
+      ? []
+      : revisions.filter((entry) => entry.version > revision.version);
   const resolved = history.find(
     (entry) =>
       entry.transition === "resolve" && entry.occurredAt === resolvedAt,
@@ -188,11 +205,16 @@ function fixOf(
   };
 }
 
-/** The revision being made now, which counts from its start. */
+const BEING_REVISED = "Being revised.";
+
+/**
+ * The revision being made now, which counts from its start, where the line
+ * for now tells it; under an open defect that line tells the defect.
+ */
 function runningRevision(
   data: HostWorkItemsReadResponseV11,
 ): WorkItemHistoryEntryV11 | undefined {
-  if (data.item.status !== "revising") return undefined;
+  if (workItemNow(data.item) !== BEING_REVISED) return undefined;
   return data.history.findLast(
     (entry) => entry.iterationCounted && entry.statusAfter === "revising",
   );
@@ -266,7 +288,7 @@ export function workItemNow(item: WorkItemSummary): string | null {
     case "draft":
       return "Not delivered yet.";
     case "revising":
-      return "Being revised.";
+      return BEING_REVISED;
     case "delivered":
     case "recalled":
       return null;

@@ -5,9 +5,13 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   defaultFactoryDashboardTab,
+  FACTORY_ITEMS_WIDGET_LIMIT_MAX,
   type FactoryBuiltInTabId,
   type FactoryDashboardTab,
   type FactoryWidgetV2,
+  type HostWorkItemsListRequestV20,
+  type HostWorkItemsListResponseV20,
+  type WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -22,6 +26,8 @@ import {
   usageAnswer,
   usageFigures,
   windowOf,
+  workItemAnswer,
+  workItemsAnswer,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
@@ -29,8 +35,15 @@ import {
   DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
+  negotiateOlderDashboardHost,
+  OLDER_WORK_ANSWERS,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import {
+  customDefinition,
+  customResponse,
+  customWidget,
+} from "@/lib/factory-dashboard/__tests__/factory-work-fixtures";
 import {
   TaskDashboardDialog,
   TaskDashboardTile,
@@ -66,11 +79,16 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * the tabs as a real one does. Set the page's clock to `DASHBOARD_NOW`.
  *
  * - `?tabs=own` a task with only its own tabs; `many` six tabs; `long` twelve
- *   with long titles; `empty` one tab with no charts.
+ *   with long titles; `empty` one tab with no charts; `metrics` one tab of
+ *   agents' own metrics.
  * - `?surface=tile` draws the tile; its width is the page's.
  * - `?answers=loading` nothing is answered; `new` a task with no work yet;
- *   `failed` the work figures never arrive; `lagging` they are behind.
- * - `?computer=old` a computer from before tabs and per-agent figures.
+ *   `failed` the work figures never arrive; `lagging` they are behind;
+ *   `long` 500 more items were delivered today; `longReason` every report is
+ *   ten thousand characters, some of them one word; `longWords` the newest
+ *   item's title and label are each one long word.
+ * - `?computer=old` a computer from before tabs and per-agent figures; `older`
+ *   one that cannot count work or tell a report either.
  *
  * `window.__taskDashboard` changes the tabs as an agent would.
  */
@@ -124,6 +142,52 @@ const COST = ownTab("cost", "Cost", [
   placed("usage", "costPerDay", "Cost per day", 1),
 ]);
 const EMPTY = ownTab("customers", "Customers", []);
+const METRICS = ownTab("metrics", "Metrics", [
+  customWidget({
+    widgetId: "firstRun",
+    title: "Checks passed on first run",
+    query: {
+      name: "first_run_checks",
+      version: 1,
+      bucket: "total",
+      labels: null,
+    },
+    layout: { order: 0, span: 2, hidden: false },
+  }),
+  customWidget({
+    title: "Time to first triage",
+    layout: { order: 1, span: 2, hidden: false },
+  }),
+]);
+
+/** Agents reported the first metric and not the second. */
+const METRIC_ANSWERS: MockHandlerMap<HostRpcRegistry> = {
+  "host.factory.metrics.custom": ({ query, windowDays }) =>
+    customResponse({
+      window: windowOf(windowDays),
+      ...(query.name === "tickets"
+        ? {
+            points: [
+              { dayIndex: 0, value: null, samples: 0, denominator: null },
+            ],
+          }
+        : {
+            definition: customDefinition({
+              name: query.name,
+              version: 1,
+              description: "Share of pull requests whose first run passed.",
+              unit: undefined,
+              kind: "ratio",
+              dimensions: [],
+              target: { direction: "at_least", value: 0.8 },
+            }),
+            points: [
+              { dayIndex: 0, value: 0.74, samples: 50, denominator: 50 },
+            ],
+            lastObservedAt: DASHBOARD_NOW,
+          }),
+    }),
+};
 
 function tabsShown(): readonly FactoryDashboardTab[] {
   switch (PARAMS.get("tabs")) {
@@ -144,6 +208,8 @@ function tabsShown(): readonly FactoryDashboardTab[] {
       ];
     case "empty":
       return [EMPTY];
+    case "metrics":
+      return [METRICS];
     default:
       return BUILT_IN_TABS;
   }
@@ -221,6 +287,42 @@ const NEW_TASK_ANSWERS: MockHandlerMap<HostRpcRegistry> = {
   }),
 };
 
+const LONG_LIST: readonly WorkItemSummary[] = Array.from(
+  { length: 500 },
+  (_, index) => ({
+    ...workItemAnswer("item-1").item,
+    itemId: `long-${String(index + 1)}`,
+    title: `Delivery ${String(index + 1)} of a long day`,
+  }),
+);
+
+function longListAnswer(
+  request: HostWorkItemsListRequestV20,
+): HostWorkItemsListResponseV20 {
+  const { items, counts } = workItemsAnswer({
+    ...request,
+    cursor: null,
+    limit: FACTORY_ITEMS_WIDGET_LIMIT_MAX,
+  });
+  const all =
+    request.state === null && request.search === null
+      ? [...items, ...LONG_LIST]
+      : items;
+  const start = request.cursor === null ? 0 : Number(request.cursor);
+  const end = start + request.limit;
+  return {
+    items: all.slice(start, end),
+    nextCursor: end < all.length ? String(end) : null,
+    counts:
+      counts === null
+        ? null
+        : {
+            ...counts,
+            all: counts.all + (request.search === null ? LONG_LIST.length : 0),
+          },
+  };
+}
+
 function never(): Promise<never> {
   return new Promise(() => undefined);
 }
@@ -241,6 +343,38 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
       return {
         "host.factory.metrics": () => {
           throw new Error("the figures did not arrive");
+        },
+      };
+    case "long":
+      return { "host.work.items.list": longListAnswer };
+    case "longReason":
+      return {
+        "host.work.items.read": ({ itemId }) => {
+          const answer = workItemAnswer(itemId);
+          const reason = `${"o".repeat(1_000)} ${"It broke again. ".repeat(562)}`;
+          return {
+            ...answer,
+            reports:
+              answer.reports?.map((report) => ({ ...report, reason })) ?? null,
+          };
+        },
+      };
+    case "longWords":
+      return {
+        "host.work.items.list": (request) => {
+          const answer = workItemsAnswer(request);
+          return {
+            ...answer,
+            items: answer.items.map((item, index) =>
+              index === 0
+                ? {
+                    ...item,
+                    title: "Canvas".repeat(40),
+                    labels: [{ key: "area", value: "x".repeat(128) }],
+                  }
+                : item,
+            ),
+          };
         },
       };
     case "lagging":
@@ -268,16 +402,28 @@ function answers(): MockHandlerMap<HostRpcRegistry> {
   }
 }
 
-const TASK = createDashboardHost({ tabs: tabsShown(), overrides: answers() });
-negotiateDashboardHost(
-  PARAMS.get("computer") === "old"
-    ? DASHBOARD_METHODS.filter(
-        (method) =>
-          method !== "host.work.agents" &&
-          method !== "host.factory.dashboard.edit",
-      )
-    : DASHBOARD_METHODS,
-);
+const OLDER = PARAMS.get("computer") === "older";
+const TASK = createDashboardHost({
+  tabs: tabsShown(),
+  overrides: {
+    ...METRIC_ANSWERS,
+    ...answers(),
+    ...(OLDER ? OLDER_WORK_ANSWERS : {}),
+  },
+});
+if (OLDER) {
+  negotiateOlderDashboardHost();
+} else {
+  negotiateDashboardHost(
+    PARAMS.get("computer") === "old"
+      ? DASHBOARD_METHODS.filter(
+          (method) =>
+            method !== "host.work.agents" &&
+            method !== "host.factory.dashboard.edit",
+        )
+      : DASHBOARD_METHODS,
+  );
+}
 
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,

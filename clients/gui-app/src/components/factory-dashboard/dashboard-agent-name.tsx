@@ -19,11 +19,22 @@ interface AgentLinkProps extends DashboardAgentNameProps {
   readonly size: "inline" | "inline-xs";
 }
 
+interface OfTask {
+  /** The agent's own task, which work can bring in beside this one. */
+  readonly epicId: string;
+}
+
 /**
  * An agent of this task by the name its viewer may read, opening its chat.
  * Without one it keeps `fallback`: a bot or thread by kind, never an id.
  */
 export function DashboardAgentName(props: AgentLinkProps): ReactNode {
+  const { epicId } = useDashboardTabScope();
+  return <TaskAgentName {...props} epicId={epicId} />;
+}
+
+/** {@link DashboardAgentName} for an agent of any task. */
+export function TaskAgentName(props: AgentLinkProps & OfTask): ReactNode {
   return (
     <AgentName {...props}>
       {(name) => (
@@ -34,11 +45,13 @@ export function DashboardAgentName(props: AgentLinkProps): ReactNode {
 }
 
 /** The same name in words alone, for a control that already does something. */
-export function DashboardAgentLabel(props: DashboardAgentNameProps): ReactNode {
+export function DashboardAgentLabel(
+  props: DashboardAgentNameProps & OfTask,
+): ReactNode {
   return <AgentName {...props}>{(name) => name}</AgentName>;
 }
 
-interface AgentNameProps extends DashboardAgentNameProps {
+interface AgentNameProps extends DashboardAgentNameProps, OfTask {
   readonly children: (name: string) => ReactNode;
 }
 
@@ -54,10 +67,9 @@ function AgentName(props: AgentNameProps): ReactNode {
 function ReadAgentName(
   props: AgentNameProps & { readonly client: HostClient<HostRpcRegistry> },
 ): ReactNode {
-  const { epicId } = useDashboardTabScope();
   const { data } = useEpicChatTitleQuery({
     client: props.client,
-    taskId: epicId,
+    taskId: props.epicId,
     chatId: props.agentId,
   });
   const title = data?.chat?.title ?? "";

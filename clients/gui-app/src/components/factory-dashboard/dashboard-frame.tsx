@@ -178,6 +178,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   );
   // Every way in to a list of work: a count, a "Show all", a defect.
   const workList = useDashboardWorkList({
+    epicId,
     tabId: tab.tabId,
     scroller: panel,
     openWork,

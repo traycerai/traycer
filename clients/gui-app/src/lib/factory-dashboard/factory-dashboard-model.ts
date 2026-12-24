@@ -436,7 +436,6 @@ function breakdownDetail(
 ): string | null {
   const counted = totals.filter((entry) => entry.count > 0);
   if (counted.length === 0) return null;
-  if (groupBy === "kind") return kindsDetail(counted);
   return counted
     .slice(0, 3)
     .map(
@@ -495,9 +494,12 @@ function countStatDetail(
     case "work.firstDeliveries": {
       const kinds =
         companion === null
-          ? null
-          : breakdownDetail(groupTotals(companion, "kind", "all"), "kind");
-      return breakdown ?? kinds ?? "Distinct work items";
+          ? []
+          : groupTotals(companion, "kind", "all").filter(
+              (entry) => entry.count > 0,
+            );
+      if (breakdown !== null) return breakdown;
+      return kinds.length === 0 ? "Distinct work items" : kindsDetail(kinds);
     }
     case "work.openDefects":
       return breakdown ?? "Confirmed and not yet resolved";

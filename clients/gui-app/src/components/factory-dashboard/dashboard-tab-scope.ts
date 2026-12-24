@@ -17,8 +17,8 @@ export type DashboardWorkListOpener = (
 
 /** A widget's own share of the work, which its "Show all" keeps. */
 export interface DashboardWorkRequest {
-  /** What puts an item in the period: its first delivery, or any change. */
-  readonly basis: "delivered" | "updated";
+  /** The widget's own title, for a computer that cannot show its share. */
+  readonly title: string | null;
   readonly state: FactoryWorkItemState | null;
   readonly kinds: readonly FactoryWorkItemKind[] | null;
   readonly labels: readonly FactoryWorkLabel[] | null;

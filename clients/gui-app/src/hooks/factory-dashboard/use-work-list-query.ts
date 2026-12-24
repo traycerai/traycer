@@ -47,7 +47,6 @@ export function useWorkListQuery(input: {
   readonly hostId: string;
   readonly epicId: string;
   readonly windowDays: number;
-  readonly basis: "delivered" | "updated";
   readonly kinds: readonly FactoryWorkItemKind[] | null;
   readonly labels: readonly FactoryWorkLabel[] | null;
   readonly filter: WorkListFilter;
@@ -56,7 +55,8 @@ export function useWorkListQuery(input: {
   const viewerId = useCloudChatViewerId();
   const counted = useWorkItemsCounted(input.hostId);
   const { epicId, windowDays, kinds, labels } = input;
-  const basis = counted ? input.basis : "updated";
+  // As the tiles count; an older computer knows only the last change.
+  const basis = counted ? "delivered" : "updated";
   const { state, producerAgentId, search } = input.filter;
   const params = useMemo(
     (): WorkListRequest => ({

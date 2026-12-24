@@ -18,6 +18,7 @@ import type {
   HostWorkItemsListRequestV20,
   HostWorkItemsListResponseV20,
   HostWorkItemsReadResponseV11,
+  WorkItemHistoryEntryV11,
   WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard";
 import { FACTORY_COST_UNITS_PER_USD } from "@traycer/protocol/host/factory-dashboard";
@@ -536,26 +537,80 @@ export function workItemsAnswer(
   };
 }
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * An item from its delivery on. Reviews reports its defects a day later; the
+ * last revision is the one that fixed them, the others came before.
+ */
 export function workItemAnswer(itemId: string): HostWorkItemsReadResponseV11 {
-  const { summary } =
+  const { item, summary } =
     ITEMS.find((entry) => entry.summary.itemId === itemId) ?? ITEMS[0];
+  const deliveredAt = summary.firstDeliveredAt ?? summary.createdAt;
+  const reportedAt = deliveredAt + 24 * HOUR_MS;
+  const fixedAt = item.fixedReports > 0 ? reportedAt + 2 * HOUR_MS : null;
+  const reporter = {
+    epicId: DASHBOARD_EPIC_ID,
+    agentId: "agent-reviews",
+    kind: "thread",
+  } as const;
+  const made = {
+    actorKind: summary.producer.agentKind,
+    actorEpicId: DASHBOARD_EPIC_ID,
+    actorAgentId: summary.producer.agentId,
+    statusAfter: "delivered",
+    iterationCounted: false,
+    ref: null,
+  } as const;
+  const reported = item.openReports + item.fixedReports > 0;
+  const changes: Omit<WorkItemHistoryEntryV11, "version">[] = [
+    { ...made, transition: "deliver", occurredAt: deliveredAt },
+    ...Array.from({ length: item.revisions }, (_, index) => ({
+      ...made,
+      transition: "iterate" as const,
+      iterationCounted: true,
+      occurredAt:
+        fixedAt !== null && index === item.revisions - 1
+          ? fixedAt - HOUR_MS
+          : deliveredAt + (index + 1) * HOUR_MS,
+    })),
+    ...(reported
+      ? [
+          {
+            ...made,
+            transition: "report" as const,
+            actorKind: reporter.kind,
+            actorAgentId: reporter.agentId,
+            occurredAt: reportedAt,
+          },
+        ]
+      : []),
+    ...(fixedAt === null
+      ? []
+      : [{ ...made, transition: "resolve" as const, occurredAt: fixedAt }]),
+  ];
+  const history = changes
+    .sort((a, b) => a.occurredAt - b.occurredAt)
+    .map((change, index) => ({ ...change, version: index + 1 }));
   return {
     item: summary,
-    history: [
-      {
-        version: 1,
-        transition: "deliver",
-        actorKind: summary.producer.agentKind,
-        actorEpicId: DASHBOARD_EPIC_ID,
-        actorAgentId: summary.producer.agentId,
-        statusAfter: "delivered",
-        occurredAt: summary.firstDeliveredAt ?? summary.createdAt,
-        iterationCounted: false,
-        ref: summary.result,
-      },
-    ],
-    historyTotal: 1,
-    reports: [],
+    history,
+    historyTotal: history.length,
+    reports: reported
+      ? [
+          {
+            reportId: `report-${itemId}`,
+            state: fixedAt === null ? "confirmed_open" : "resolved",
+            reason:
+              "After a restart, the picker forgets the computer you chose and shows the sandbox instead.",
+            reporter,
+            reportedAt,
+            confirmedAt: reportedAt,
+            resolvedAt: fixedAt,
+            ref: null,
+          },
+        ]
+      : [],
   };
 }
 

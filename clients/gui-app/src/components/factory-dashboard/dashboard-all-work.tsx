@@ -87,7 +87,6 @@ export function DashboardAllWork(props: {
     hostId,
     epicId,
     windowDays: range.windowDays,
-    basis: request.basis,
     kinds: share.kinds,
     labels,
     filter,
@@ -118,7 +117,9 @@ export function DashboardAllWork(props: {
         >
           <ArrowLeft aria-hidden />
         </Button>
-        <h3 className="text-ui-sm font-medium">All work</h3>
+        <h3 className="text-ui-sm font-medium">
+          {counted ? "All work" : (request.title ?? "All work")}
+        </h3>
       </div>
       {counted ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -346,7 +347,11 @@ const ALL_AGENTS = "";
 
 const AGENT_FALLBACK = { bot: "Bot", thread: "Thread" } as const;
 
-/** One bot or thread, its workers' items counted in; none to pick, no menu. */
+/**
+ * One bot or thread, its workers' items counted in; none to pick, no menu. A
+ * picked agent stays named, so it can be cleared, while the period has none
+ * of its work or the read is on its way or failed.
+ */
 function AgentFilter(props: {
   readonly agentId: string | null;
   readonly onChange: (agentId: string | null) => void;
@@ -364,8 +369,10 @@ function AgentFilter(props: {
     (row) =>
       row.delivered > 0 || row.openDefects > 0 || row.agentId === agentId,
   );
-  if (agents.length === 0) return null;
+  if (agents.length === 0 && agentId === null) return null;
   const picked = agents.find((row) => row.agentId === agentId);
+  const pickedFallback =
+    picked === undefined ? "Agent" : AGENT_FALLBACK[picked.kind];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -377,12 +384,13 @@ function AgentFilter(props: {
           data-testid="dashboard-all-work-agent"
         >
           <span className="truncate">
-            {picked === undefined ? (
+            {agentId === null ? (
               "All agents"
             ) : (
               <DashboardAgentLabel
-                agentId={picked.agentId}
-                fallback={AGENT_FALLBACK[picked.kind]}
+                epicId={epicId}
+                agentId={agentId}
+                fallback={pickedFallback}
               />
             )}
           </span>
@@ -402,11 +410,21 @@ function AgentFilter(props: {
           {agents.map((row) => (
             <DropdownMenuRadioItem key={row.agentId} value={row.agentId}>
               <DashboardAgentLabel
+                epicId={epicId}
                 agentId={row.agentId}
                 fallback={AGENT_FALLBACK[row.kind]}
               />
             </DropdownMenuRadioItem>
           ))}
+          {agentId !== null && picked === undefined ? (
+            <DropdownMenuRadioItem value={agentId}>
+              <DashboardAgentLabel
+                epicId={epicId}
+                agentId={agentId}
+                fallback={pickedFallback}
+              />
+            </DropdownMenuRadioItem>
+          ) : null}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

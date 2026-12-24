@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   DashboardAgentLabel,
-  DashboardAgentName,
+  TaskAgentName,
 } from "@/components/factory-dashboard/dashboard-agent-name";
 import { useDashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import { WorkItemActions } from "@/components/factory-dashboard/factory-work-item-actions";
@@ -43,7 +43,7 @@ export function WorkItemTitle(props: {
       type="button"
       variant="underlined"
       size="inline"
-      className="max-w-full justify-start text-left whitespace-normal"
+      className="max-w-full justify-start text-left wrap-anywhere whitespace-normal"
       aria-expanded={props.expanded}
       aria-controls={props.controlsId}
       data-testid="factory-work-item-toggle"
@@ -198,10 +198,15 @@ function HistoryStep(props: { readonly step: TimelineStep }): ReactNode {
 }
 
 function StepActor(props: { readonly actor: TimelineActor }): ReactNode {
-  const { agentId, fallback } = props.actor;
-  if (agentId === null) return fallback;
+  const { epicId, agentId, fallback } = props.actor;
+  if (epicId === null || agentId === null) return fallback;
   return (
-    <DashboardAgentName agentId={agentId} fallback={fallback} size="inline" />
+    <TaskAgentName
+      epicId={epicId}
+      agentId={agentId}
+      fallback={fallback}
+      size="inline"
+    />
   );
 }
 
@@ -245,7 +250,11 @@ function AgentAtWork(props: {
   return (
     <span data-testid="factory-work-item-at-work">
       {" "}
-      <DashboardAgentLabel agentId={agentId} fallback={props.fallback} />
+      <DashboardAgentLabel
+        epicId={epicId}
+        agentId={agentId}
+        fallback={props.fallback}
+      />
       {props.onIt ? " is working on it." : " is working."}
     </span>
   );

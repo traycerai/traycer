@@ -12,6 +12,7 @@ import {
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { buildManifestFromRegistry } from "@traycer/protocol/framework/rpc-manifest";
+import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import {
   DEFAULT_FACTORY_DASHBOARD_TABS,
   FACTORY_DASHBOARD_TABS_MAX,
@@ -50,6 +51,7 @@ export const DASHBOARD_METHODS = [
   "host.factory.dashboard.reset",
   "host.factory.dashboard.request",
   "host.factory.metrics",
+  "host.factory.metrics.custom",
   "host.work.agents",
   "host.work.items.list",
   "host.work.items.read",
@@ -280,9 +282,49 @@ export function createDashboardHost(input: {
 export function negotiateDashboardHost(
   methods: readonly (keyof HostRpcRegistry & string)[],
 ): void {
+  recordNegotiatedHostManifest(DASHBOARD_HOST_ID, newestOf(methods));
+}
+
+function newestOf(
+  methods: readonly (keyof HostRpcRegistry & string)[],
+): ConnectionManifest {
   const newest = buildManifestFromRegistry(hostRpcRegistry);
-  recordNegotiatedHostManifest(
-    DASHBOARD_HOST_ID,
-    Object.fromEntries(methods.map((method) => [method, newest[method]])),
-  );
+  return Object.fromEntries(methods.map((method) => [method, newest[method]]));
+}
+
+/**
+ * What a computer from before `host.work.items.list@2` and `read@1.1` answers:
+ * no counts, no reports, and no agent behind a change.
+ */
+export const OLDER_WORK_ANSWERS: MockHandlerMap<HostRpcRegistry> = {
+  "host.work.items.list": (request) => ({
+    ...workItemsAnswer(request),
+    counts: null,
+  }),
+  "host.work.items.read": ({ itemId }) => {
+    const answer = workItemAnswer(itemId);
+    return {
+      ...answer,
+      history: answer.history.map((entry) => ({
+        ...entry,
+        actorAgentId: null,
+      })),
+      reports: null,
+    };
+  },
+};
+
+/** Says the computer is the one {@link OLDER_WORK_ANSWERS} answers for. */
+export function negotiateOlderDashboardHost(): void {
+  recordNegotiatedHostManifest(DASHBOARD_HOST_ID, {
+    ...newestOf(
+      DASHBOARD_METHODS.filter(
+        (method) =>
+          method !== "host.work.agents" &&
+          method !== "host.factory.dashboard.edit",
+      ),
+    ),
+    "host.work.items.list": { major: 1, minor: 0 },
+    "host.work.items.read": { major: 1, minor: 0 },
+  });
 }
