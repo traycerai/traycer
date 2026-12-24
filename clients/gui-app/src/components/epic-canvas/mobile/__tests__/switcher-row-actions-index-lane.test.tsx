@@ -323,6 +323,28 @@ describe("a switcher artifact row on the index lane", () => {
     });
   });
 
+  it("waits for a fresh row pin before restoring single export in an open menu", async () => {
+    if (rig === null || exportStream === null) throw new Error("no index rig");
+    const { lane } = rig;
+    exportStream.setSupport("epic.index.exportSelection", "unsupported");
+    renderOnLane();
+    await screen.findByTestId(`switcher-more-${ROW}`);
+    openMenu();
+    const item = await screen.findByTestId(EXPORT_IDS[0]);
+    await waitFor(() => expect(isDisabled(item)).toBe(false));
+
+    loseConfirmation();
+    expect(isDisabled(item)).toBe(true);
+    lane.mode = "queued";
+    act(() => lane.setIndexConfirmed(true));
+
+    await waitFor(() => expect(pinFrames()).toBe(2));
+    expect(isDisabled(item)).toBe(true);
+    act(() => lane.flush());
+    expect(screen.getByTestId(EXPORT_IDS[0])).toBe(item);
+    expect(isDisabled(item)).toBe(false);
+  });
+
   it("exports the row with its nested Markdown through the plan once the nested answer arrives, and not through the legacy export", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
     exportStream?.servePlan([

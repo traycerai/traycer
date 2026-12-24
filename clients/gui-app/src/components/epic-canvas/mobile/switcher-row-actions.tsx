@@ -47,7 +47,10 @@ import {
   ArtifactRowExport,
   type ArtifactRowExportAction,
 } from "@/components/epic-canvas/artifact-row-export";
-import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
+import {
+  useIndexArtifactExportAvailability,
+  useIndexArtifactExportRow,
+} from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
@@ -56,10 +59,7 @@ import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  useArtifactPin,
-  type ArtifactPinView,
-} from "@/stores/epics/artifact-index/use-artifact-pin";
+import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useTerminalKillFor } from "@/hooks/terminal/use-terminal-kill-for-mutation";
@@ -282,7 +282,10 @@ function LaneArtifactMenuItems(
 ) {
   const { input, open } = props;
   const availability = useIndexArtifactExportAvailability(props.session);
-  const pin = useArtifactPin(open ? input.nodeId : null, "row");
+  const { pin, confirmed } = useIndexArtifactExportRow(
+    props.session,
+    open ? input.nodeId : null,
+  );
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
     session: props.session,
@@ -299,8 +302,7 @@ function LaneArtifactMenuItems(
       entries={rowMenuEntries(
         { ...input, exportable, exportNested },
         {
-          single:
-            availability.body && props.session.pinAnswerConfirmed(input.nodeId),
+          single: availability.body && confirmed,
           nested: availability.plan,
         },
       )}

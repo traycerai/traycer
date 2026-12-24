@@ -663,6 +663,33 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
+  it("waits for a fresh row pin before restoring single export in an open sidebar menu", async () => {
+    stream.setSupport("epic.index.exportSelection", "unsupported");
+    renderPanel();
+    fireEvent.pointerDown(
+      await screen.findByRole("button", {
+        name: "Artifact actions for Spec one",
+      }),
+      { button: 0 },
+    );
+    const id = "epic-sidebar-export-markdown-a-1";
+    const item = await screen.findByTestId(id);
+    await waitFor(() => expect(isDisabled(item)).toBe(false));
+    const pins = () => rig.lane.session.sentOfKind("pin").length;
+    const before = pins();
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(isDisabled(item)).toBe(true);
+    rig.lane.mode = "queued";
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    await waitFor(() => expect(pins()).toBe(before + 1));
+    expect(isDisabled(item)).toBe(true);
+    act(() => rig.lane.flush());
+    expect(screen.getByTestId(id)).toBe(item);
+    expect(isDisabled(item)).toBe(false);
+  });
+
   it("exports one row under its pinned title with no plan on a computer that does not serve the plan", async () => {
     stream.setSupport("epic.index.exportSelection", "unsupported");
     renderPanel();

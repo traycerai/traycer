@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -43,7 +43,11 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { displayTitle } from "@/lib/display-title";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -162,6 +166,35 @@ export function useIndexArtifactExportAvailability(
   const confirmation = useEpicIndexConfirmation(session);
   const body = confirmation !== null && supportsCurrentExportBody(version);
   return { body, plan: body && support === "supported" };
+}
+
+/** A menu can keep its row across a loss of standing, but needs a new answer to export it. */
+export function useIndexArtifactExportRow(
+  session: ArtifactIndexSession,
+  artifactId: string | null,
+): {
+  readonly pin: ArtifactPinView | null;
+  readonly confirmed: boolean;
+} {
+  const pin = useArtifactPinOn(session, artifactId, "row");
+  const confirmation = useEpicIndexConfirmation(session);
+  useEffect(() => {
+    if (
+      artifactId === null ||
+      confirmation === null ||
+      epicIndexConfirmationOf(session) !== confirmation ||
+      session.pinAnswerConfirmed(artifactId) ||
+      readArtifactPin(session, artifactId, "row").state !== "live"
+    ) {
+      return;
+    }
+    session.reanswerPin(artifactId);
+  }, [artifactId, confirmation, session]);
+
+  return {
+    pin,
+    confirmed: artifactId !== null && session.pinAnswerConfirmed(artifactId),
+  };
 }
 
 export function useIndexArtifactExportAvailable(

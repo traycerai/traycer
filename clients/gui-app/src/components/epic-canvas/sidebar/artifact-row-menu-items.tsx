@@ -12,7 +12,10 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
+import {
+  useIndexArtifactExportAvailability,
+  useIndexArtifactExportRow,
+} from "@/hooks/epic/use-index-artifact-export";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   countsNestedMarkdown,
@@ -20,7 +23,6 @@ import {
 } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowMenuInput {
@@ -234,15 +236,14 @@ function LaneArtifactRowMenuItems(
   const availability = useIndexArtifactExportAvailability(session);
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
-  const pin = useArtifactPinOn(
+  const { pin, confirmed } = useIndexArtifactExportRow(
     session,
     open && markdown && availability.body ? nodeId : null,
-    "row",
   );
   const exportAvailable =
     availability.body &&
     pin?.state === "live" &&
-    session.pinAnswerConfirmed(nodeId) &&
+    confirmed &&
     isMarkdownArtifactKind(pin.row.artifact.kind);
   const descendants = useEpicIndexSubtreeDescendants({
     session,
