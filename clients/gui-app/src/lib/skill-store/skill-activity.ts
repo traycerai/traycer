@@ -44,8 +44,61 @@ export function endsRemoved(skill: ActivitySkill): boolean {
   return skill.changes[0].change.kind === "removed" && skill.now === null;
 }
 
-/** What a change did to the skill. One that edited it and moved it did both. */
-export function changeWords({ change }: ActivityChange): string {
+/** What one row tells of a skill, newest first: one change, or several saves in a row. */
+export type ChangeRun = ActivitySkill["changes"];
+
+/**
+ * A skill's changes as Activity's rows, newest first. Saves one bot or person
+ * made of the skill in a row on one day are one run, which its creation can
+ * start.
+ */
+export function changeRuns(changes: ActivitySkill["changes"]): ChangeRun[] {
+  const [newest, ...older] = changes;
+  const runs: [ActivityChange, ...ActivityChange[]][] = [[newest]];
+  for (const change of older) {
+    const run = runs[runs.length - 1];
+    if (isNextSave(run[run.length - 1], change)) run.push(change);
+    else runs.push([change]);
+  }
+  return runs;
+}
+
+/** `later` is the same maker's next save after `earlier`, on the same day of the reader's. */
+function isNextSave(later: ActivityChange, earlier: ActivityChange): boolean {
+  const maker = knownMaker(later);
+  return (
+    maker !== null &&
+    maker === knownMaker(earlier) &&
+    isPlainEdit(later) &&
+    (isPlainEdit(earlier) || earlier.change.kind === "created") &&
+    new Date(later.at).toDateString() === new Date(earlier.at).toDateString()
+  );
+}
+
+function isPlainEdit({ change }: ActivityChange): boolean {
+  return change.kind === "changed" && change.text && !change.places;
+}
+
+/**
+ * Who alone made a change, to know their next one by. Null when a reviewer
+ * decided on it too, for a repository, whose updates are each a version of its
+ * own, and for a maker whose name the reader is not told: joining would tell
+ * them which of the unnamed ones are the same.
+ */
+function knownMaker({ by, approvedBy }: ActivityChange): string | null {
+  if (approvedBy !== null || by.source !== null) return null;
+  if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
+  if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
+  return by.person;
+}
+
+/** What a run of changes did to the skill. A save that edited it and moved it did both. */
+export function runWords(run: ChangeRun): string {
+  const { change } = run[0];
+  if (run.length > 1)
+    return run[run.length - 1].change.kind === "created"
+      ? "Created and edited"
+      : `Edited ${String(run.length)} times`;
   switch (change.kind) {
     case "created":
       return "Created";
@@ -67,16 +120,15 @@ export type ChangeView =
   | { readonly before: string; readonly after: null };
 
 /**
- * What View shows of a change: the skill just before it beside the version it
- * made, or only the skill before one that left nothing of it here (a removal,
- * or a move to where this environment is not). Null for any other change
- * without a `version`, from a store that does not say what it made.
+ * What View shows of a run: the skill just before its first change beside the
+ * version its last one made, or only the skill before one that left nothing of
+ * it here (a removal, or a move to where this environment is not). Null for
+ * any other change without a `version`, from a store that does not say what it
+ * made.
  */
-export function viewOf({
-  change,
-  before,
-  version,
-}: ActivityChange): ChangeView | null {
+export function viewOf(run: ChangeRun): ChangeView | null {
+  const { change, version } = run[0];
+  const { before } = run[run.length - 1];
   if (version !== null) return { before, after: version };
   const leftNothing =
     change.kind === "removed" || (change.kind === "changed" && change.places);

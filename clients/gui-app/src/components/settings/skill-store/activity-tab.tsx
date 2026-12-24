@@ -22,10 +22,11 @@ import {
   ACTIVITY_PERIODS,
   OPENING_PERIOD,
   SINCE_SEEN,
-  changeWords,
+  changeRuns,
   endsRemoved,
   isNewSince,
   noChangesIn,
+  runWords,
   viewOf,
   type ActivityPeriod,
 } from "@/lib/skill-store/skill-activity";
@@ -40,7 +41,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
-  type SkillChange,
+  type SkillRun,
   type ViewedChange,
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
@@ -86,10 +87,10 @@ export function ActivityTab(props: {
   const newAfter = look.shown?.newAfter ?? NEVER_SEEN;
   const happened: Happened[] = [
     ...skills.flatMap((skill) =>
-      skill.changes.map((change) => ({
-        at: change.at,
-        isNew: isNewSince(change, newAfter),
-        changed: { skill, change },
+      changeRuns(skill.changes).map((run) => ({
+        at: run[0].at,
+        isNew: run.some((change) => isNewSince(change, newAfter)),
+        changed: { skill, run },
       })),
     ),
     ...(look.shown?.answer.pullRequests ?? []).map((event) => ({
@@ -153,11 +154,11 @@ export function ActivityTab(props: {
   );
 }
 
-/** One thing that happened: a change to a skill, or to a pull request. */
+/** One thing that happened: to a skill, or to a pull request. */
 type Happened = {
   readonly at: number;
   readonly isNew: boolean;
-} & ({ readonly changed: SkillChange } | { readonly event: PullRequestEvent });
+} & ({ readonly changed: SkillRun } | { readonly event: PullRequestEvent });
 
 /** The answer on screen, and the moment after which a change is new to the person. */
 interface ShownActivity {
@@ -321,17 +322,17 @@ function ActivityTable(props: {
   );
 }
 
-/** One change to one skill; View shows what it changed. */
+/** One change to one skill, or several saves in a row; View shows what changed. */
 function ChangeRow(props: {
   readonly rowIndex: number;
-  readonly changed: SkillChange;
+  readonly changed: SkillRun;
   readonly isNew: boolean;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
-  const { skill, change } = props.changed;
-  const view = viewOf(change);
+  const { skill, run } = props.changed;
+  const view = viewOf(run);
   return (
     <ActivityRow
       rowIndex={props.rowIndex}
@@ -339,17 +340,17 @@ function ChangeRow(props: {
       name={skill.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={changeWords(change)}
-      author={change.by}
+      happened={runWords(run)}
+      author={run[0].by}
       whoLead={null}
-      at={change.at}
+      at={run[0].at}
     >
       {view === null ? null : (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => props.onView({ skill, change, view })}
+          onClick={() => props.onView({ skill, run, view })}
         >
           View
         </Button>

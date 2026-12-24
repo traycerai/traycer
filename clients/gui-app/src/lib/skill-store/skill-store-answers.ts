@@ -548,6 +548,8 @@ const activityChangeSchema = z.object({
   ]),
   /** Who made it; for an accepted change, who asked for it. */
   by: authorSchema,
+  /** The reviewer who accepted it; null for a change nobody had to accept. */
+  approvedBy: z.string().nullable().default(null),
   /** The person made it by hand or accepted it, so it is never new to them. */
   mine: z.boolean(),
   /** It counts for the person's bell line. */

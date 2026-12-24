@@ -1233,9 +1233,10 @@ focus, and when a skill is opened.
 
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill or a pull request raised, merged or
-closed, newest first by time only. A dot marks what is new to the person and
-moves nothing. Every row of a pull request names who proposed it, since nobody
-knows who merged or closed it. Needs approval
+closed, newest first by time only. Saves one bot or person made of one skill in
+a row on one day are one row (`changeRuns`). A dot marks what is new to the
+person and moves nothing. Every row of a pull request names who proposed it,
+since nobody knows who merged or closed it. Needs approval
 (`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
 says both.
 

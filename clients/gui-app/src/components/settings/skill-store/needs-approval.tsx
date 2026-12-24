@@ -51,10 +51,12 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AuthorChatMark } from "./author-chat-mark";
+import { focusOpenTab } from "./focus-open-tab";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 type BulkConfirmKind = "accept" | "decline";
 
@@ -518,11 +520,10 @@ function AdminNeedsApprovalHeader(props: {
   const header = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = header.current;
-    // With nothing left to decide the header goes. The tab keeps the focus,
-    // which the Settings dialog would take.
+    // With nothing left to decide the header goes, and the button that has the
+    // focus with it.
     return () => {
-      if (node?.contains(document.activeElement))
-        node.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+      if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
 
@@ -829,6 +830,7 @@ function BulkSettleConfirmDialog(props: {
     !props.pending && !props.agentAvailable
       ? NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW
       : null;
+  const focusAfterClose = useFocusAfterClose();
 
   return (
     <Dialog
@@ -838,6 +840,7 @@ function BulkSettleConfirmDialog(props: {
       }}
     >
       <DialogContent
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}

@@ -82,6 +82,7 @@ import {
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 /**
  * One skill's waiting review, for its reviewer to end with Decline or Accept;
@@ -104,6 +105,7 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const content = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useFocusAfterClose();
   const skillKey = props.skill.skillId;
   const focusedSkill = useRef(skillKey);
   useLayoutEffect(() => {
@@ -179,6 +181,7 @@ export function SkillChangeReviewDialog(props: {
           event.preventDefault();
           content.current?.focus();
         }}
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}

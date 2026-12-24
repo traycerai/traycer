@@ -10,11 +10,12 @@ import {
 } from "@/components/ui/dialog";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { changeWords, type ChangeView } from "@/lib/skill-store/skill-activity";
-import type {
-  ActivityChange,
-  ActivitySkill,
-} from "@/lib/skill-store/skill-store-answers";
+import {
+  runWords,
+  type ChangeRun,
+  type ChangeView,
+} from "@/lib/skill-store/skill-activity";
+import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
 import { authorName } from "@/lib/skill-store/skill-store-words";
 import {
   HISTORY_DIFF_HEADINGS,
@@ -25,19 +26,19 @@ import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
 import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
-/** One change that took effect, and the skill it changed. */
-export interface SkillChange {
+/** What one row tells of a skill, and the skill. */
+export interface SkillRun {
   readonly skill: ActivitySkill;
-  readonly change: ActivityChange;
+  readonly run: ChangeRun;
 }
 
-/** The change View was pressed on, and what it shows of it. */
-export interface ViewedChange extends SkillChange {
+/** The row View was pressed on, and what it shows of it. */
+export interface ViewedChange extends SkillRun {
   readonly view: ChangeView;
 }
 
 /**
- * One change: the skill just before it beside the skill as it left it, or only
+ * One row: the skill just before it beside the skill as it left it, or only
  * the skill before one that left nothing of it here. Nothing waits, so there is
  * nothing to decide; Open skill opens it while the Skills tab lists it.
  */
@@ -49,8 +50,8 @@ export function ActivityChangeDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { opens } = props;
-  const { skill, change, view } = props.viewed;
-  const age = useCompactRelativeTime(change.at);
+  const { skill, run, view } = props.viewed;
+  const age = useCompactRelativeTime(run[0].at);
   return (
     <Dialog
       open
@@ -71,7 +72,7 @@ export function ActivityChangeDialog(props: {
               {skill.name}
             </DialogTitle>
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {changeWords(change)} · {authorName(change.by)} · {age}
+              {runWords(run)} · {authorName(run[0].by)} · {age}
             </span>
           </div>
           <DialogClose asChild>
