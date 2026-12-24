@@ -251,12 +251,14 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
 };
 /**
  * A task's nested agents in the Activity view (D9): a column under the task's
- * row with a 1px guide down its inline-start edge, in the `agent-guide` token.
+ * row with a 1px guide down its inline-start edge, the Agents panel tree's own
+ * (`bg-border/70`) in dark. In light that border all but vanishes on the
+ * strip's ground, so the guide is a foreground alpha there, a quiet ~1.4:1.
  * The guide sits on the task title's start edge (the row's 8px padding). No
  * elbows, no colour.
  */
 export const STRIP_AGENT_GROUP_CLASS =
-  "flex flex-col ms-2 border-s border-agent-guide";
+  "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
 /**
  * A task list section's rows: flush with the list's own rows under the
  * section's header, a step apart as the list spaces its children.

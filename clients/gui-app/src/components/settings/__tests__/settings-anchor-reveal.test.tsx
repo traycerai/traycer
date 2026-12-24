@@ -691,3 +691,22 @@ function rect(top: number, height: number): DOMRect {
     toJSON: () => ({}),
   };
 }
+
+describe("a target taller than its pane", () => {
+  it("lands with its top at the pane's top", () => {
+    render(<Harness section="general" />);
+    const { pane } = scrollSpies();
+    const paneElement = document.querySelector('[data-testid="pane"]');
+    const row = document.querySelector(`[data-settings-anchor="${ANCHOR}"]`);
+    if (paneElement === null || row === null) throw new Error("harness");
+    Object.defineProperty(paneElement, "scrollTop", { value: 50 });
+    vi.spyOn(paneElement, "getBoundingClientRect").mockReturnValue(
+      rect(100, 400),
+    );
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(rect(800, 900));
+    armReveal(ANCHOR);
+    flushFrame();
+
+    expect(pane).toHaveBeenCalledWith(expect.objectContaining({ top: 750 }));
+  });
+});

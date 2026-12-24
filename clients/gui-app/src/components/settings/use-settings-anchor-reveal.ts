@@ -1,5 +1,6 @@
 import { cssEscape } from "@/lib/dom/css-escape";
 import { useEffect, useRef } from "react";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   useSettingsSearchStore,
   type SettingsRevealRequest,
@@ -92,6 +93,29 @@ export function landOnSettingsRow(row: Element): void {
   scrollPaneToCenter(row);
   row.setAttribute(FLASH_ATTRIBUTE, "true");
   lit = { row, timer: window.setTimeout(putOutLitRow, FLASH_MS) };
+  takeLostFocus(row);
+}
+
+/**
+ * Focuses the row's first control when the landing left focus on nothing: a
+ * link on the page can open another section, which hides the link, and the
+ * browser then drops its focus to the document. Focus still on screen stays
+ * where it is, so a search result keeps the search box's.
+ *
+ * Not under a touch pointer, where focusing a field opens the keyboard over the
+ * row.
+ */
+function takeLostFocus(row: Element): void {
+  const { activeElement, body } = document;
+  const kept = activeElement !== null && activeElement !== body;
+  if ((kept && isVisible(activeElement)) || isCoarsePointer()) return;
+  const controls = row.querySelectorAll<HTMLElement>(
+    `:is(button, input, [tabindex]):not(:disabled, [tabindex="-1"])`,
+  );
+  // Not on one that puts the setting back: the next Enter would press it.
+  [...controls]
+    .find((control) => control.querySelector(".lucide-rotate-ccw") === null)
+    ?.focus({ preventScroll: true });
 }
 
 function putOutLitRow(): void {
@@ -239,10 +263,12 @@ export function useSettingsAnchorReveal(
 function revealIn(pane: HTMLElement, anchor: string | null): boolean {
   if (anchor === null) {
     putOutLitRow();
-    pane.scrollTo({
-      top: 0,
-      behavior: prefersReducedMotion() ? "auto" : "smooth",
-    });
+    for (const box of [pane, shownAreaBody(pane)]) {
+      box?.scrollTo({
+        top: 0,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    }
     return true;
   }
   const row = pane.querySelector(
@@ -254,6 +280,17 @@ function revealIn(pane: HTMLElement, anchor: string | null): boolean {
   if (row === null || !isVisible(row)) return false;
   landOnSettingsRow(row);
   return true;
+}
+
+/**
+ * The body of the area on screen, on a page that shows one at a time
+ * (`SETTINGS_AREA_BODY_PROPS`). Beside the rail it scrolls, not the pane.
+ */
+export function shownAreaBody(root: Element): Element | null {
+  const bodies = root.querySelectorAll("[data-settings-area-body]");
+  // An area can sit inside a panel that is itself hidden, so its own panel
+  // being open does not make it the one on screen.
+  return [...bodies].find((body) => body.closest("[hidden]") === null) ?? null;
 }
 
 /** The attribute a panel puts on anything a search result can land on. */
@@ -271,7 +308,8 @@ export const ANCHOR_ATTRIBUTE = "data-settings-anchor";
  *
  * Centered, not flush to the top: a row scrolled to the top of the pane loses
  * the group heading above it, and the heading is half of what tells the user
- * they landed in the right place.
+ * they landed in the right place. A target taller than the pane has its own
+ * heading at its top, so that is what lands at the pane's.
  */
 function scrollPaneToCenter(target: Element): void {
   const pane = nearestScrollingAncestor(target);
@@ -279,10 +317,9 @@ function scrollPaneToCenter(target: Element): void {
   const paneRect = pane.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const targetTopInPane = targetRect.top - paneRect.top + pane.scrollTop;
-  const centered =
-    targetTopInPane - (pane.clientHeight - targetRect.height) / 2;
+  const above = Math.max(0, (pane.clientHeight - targetRect.height) / 2);
   pane.scrollTo({
-    top: Math.max(0, centered),
+    top: Math.max(0, targetTopInPane - above),
     behavior: prefersReducedMotion() ? "auto" : "smooth",
   });
 }

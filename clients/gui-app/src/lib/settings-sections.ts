@@ -153,6 +153,9 @@ export interface SettingsSection {
 // this computer's host with its process stopped — is a per-panel FALLBACK that
 // keeps those pages working, not a restriction on reaching them.)
 
+/** The `appearance` page's name, wherever the app says it. */
+export const CUSTOMIZATION_LABEL = "Customization";
+
 /**
  * Order is meaningful twice over: it drives the leader-digit shortcuts
  * (`dispatch.ts` indexes positionally, through `visibleSettingsSections()`
@@ -199,7 +202,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   },
   {
     id: "appearance",
-    label: "Customization",
+    label: CUSTOMIZATION_LABEL,
     icon: Palette,
     group: "app",
   },

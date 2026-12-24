@@ -5,6 +5,7 @@ import {
   isZoomRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
+import { CUSTOMIZATION_LABEL } from "@/lib/settings-sections";
 
 const DIFF_LAYOUT_WORDS = [
   "layout",
@@ -18,7 +19,7 @@ const DIFF_LAYOUT_WORDS = [
 export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
-    label: "Customization",
+    label: CUSTOMIZATION_LABEL,
     description: "How Traycer looks, where things sit, and how much shows.",
     keywords: [
       "appearance",

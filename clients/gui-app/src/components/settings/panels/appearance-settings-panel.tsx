@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type Ref,
+  type SetStateAction,
+} from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import {
   LAYOUT_AREAS,
@@ -89,6 +97,9 @@ export function AppearanceSettingsPanel(): ReactNode {
   };
   const layoutArea = layoutAreaOf(section);
   const sectionChanged = useAppearanceSectionChanged();
+  // Above the usage provider, which mounts its children anew when the watched
+  // computer goes offline or comes back.
+  const [openRows, setOpenRows] = useState<ReadonlyArray<string>>([]);
 
   const renderTab = (entry: AppearanceTab): ReactNode =>
     entry.id === "layout" ? (
@@ -102,6 +113,8 @@ export function AppearanceSettingsPanel(): ReactNode {
             section={section}
             onPick={pickSection}
             showPresets={showPresets}
+            openRows={openRows}
+            setOpenRows={setOpenRows}
           />
         </LayoutFormHostContext>
       </LayoutUsageProvider>
@@ -150,9 +163,10 @@ export function AppearanceSettingsPanel(): ReactNode {
             )}
           </TabsRow>
         }
-        // Desktop only, as on Providers: the card fills the settings pane and
-        // the open section's body owns the scroll. A phone has one scroll
-        // container already, so there the card is sized by its contents.
+        // Desktop only, as on Providers: the card fills the settings pane, and
+        // beside the rail the open section's body owns the scroll. In a card
+        // too narrow for the rail the settings pane does, as on a phone, whose
+        // card is sized by its contents.
         fillHeight={!isMobile}
       >
         {APPEARANCE_TABS.map((entry) => (
@@ -164,6 +178,8 @@ export function AppearanceSettingsPanel(): ReactNode {
             // Radix drops its own `hidden` for a panel it is told to keep.
             forceMount
             hidden={entry.id !== tab}
+            // Its section list comes next, so the panel is no stop of its own.
+            tabIndex={-1}
             className="outline-none md:h-full"
           >
             {visited.has(entry.id) ? renderTab(entry) : null}
@@ -244,11 +260,14 @@ function TabSections({
 
 /** The Layout tab, below the watched host's usage that a landing can wait for. */
 function LayoutTabSections(
-  props: TabSectionsProps & { readonly showPresets: () => void },
+  props: TabSectionsProps & {
+    readonly showPresets: () => void;
+    readonly openRows: ReadonlyArray<string>;
+    readonly setOpenRows: Dispatch<SetStateAction<ReadonlyArray<string>>>;
+  },
 ): ReactNode {
-  const { tab, section, onPick, showPresets } = props;
+  const { tab, section, onPick, showPresets, openRows, setOpenRows } = props;
   const snapshot = useLayoutSnapshot();
-  const [openRows, setOpenRows] = useState<ReadonlyArray<string>>([]);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useLayoutRegionLanding({
     rootRef,

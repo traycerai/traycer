@@ -30,6 +30,7 @@ import {
 import { SettingsModalContent } from "@/components/settings/settings-modal-content";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -186,4 +187,76 @@ describe("a settings search result on the mounted modal", () => {
     });
     expect(isSelected("Look")).toBe(true);
   });
+
+  describe("a result for the page already open", () => {
+    it("rewinds Theme, and a Minimap result leaves the search box typing", async () => {
+      const scrollTo = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "scrollTo",
+      );
+      Element.prototype.scrollTo = function scrollTo(
+        this: Element,
+        ...args: readonly unknown[]
+      ): void {
+        const [first] = args;
+        if (isScrollTop(first)) this.scrollTop = first.top;
+      };
+      useSettingsSectionStore.setState({ section: "appearance" });
+      try {
+        await renderModal();
+        const body = themeBody();
+        body.scrollTop = 300;
+        expect(body.scrollTop).toBe(300);
+        typeQuery("customization");
+        choose("settings-search-result-appearance:Customization");
+        await waitFor(() => {
+          expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+          expect(themeBody().scrollTop).toBe(0);
+        });
+
+        searchBox().focus();
+        typeQuery("minimap");
+        choose("settings-search-result-appearance:region:minimap");
+        await waitFor(() => {
+          expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+        });
+        expect(document.activeElement).toBe(searchBox());
+        typeQuery("zzzz-no-such-setting");
+        expect(screen.getByText(/Nothing in settings matches/)).toBeTruthy();
+      } finally {
+        if (scrollTo === undefined) {
+          Reflect.deleteProperty(Element.prototype, "scrollTo");
+        } else {
+          Object.defineProperty(Element.prototype, "scrollTo", scrollTo);
+        }
+      }
+    });
+  });
 });
+
+function themeBody(): HTMLElement {
+  const body = document
+    .querySelector('[role="tabpanel"][aria-label="Theme"]')
+    ?.querySelector("[data-settings-area-body]");
+  if (!(body instanceof HTMLElement)) throw new Error("no theme body");
+  return body;
+}
+
+function choose(testId: string): void {
+  const result = screen.getByTestId(testId);
+  const index = Number(result.getAttribute("data-result-index"));
+  if (!Number.isInteger(index)) throw new Error("no result index");
+  for (let step = 0; step < index; step += 1) {
+    fireEvent.keyDown(searchBox(), { key: "ArrowDown" });
+  }
+  fireEvent.keyDown(searchBox(), { key: "Enter" });
+}
+
+function isScrollTop(value: unknown): value is { readonly top: number } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "top" in value &&
+    typeof value.top === "number"
+  );
+}

@@ -21,8 +21,9 @@ export function ThemeScope(props: {
   return (
     <div
       data-theme-scope={props.appearance}
-      // Text colour is inherited as a colour, not as the token behind it.
-      className="text-foreground"
+      // Text colour is inherited as a colour, not as the token behind it. The
+      // corners are the picture's: the scope has a fill of its own.
+      className="rounded text-foreground"
       style={tokens}
     >
       {props.children}

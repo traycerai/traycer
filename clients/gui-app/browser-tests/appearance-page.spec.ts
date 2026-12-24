@@ -1137,3 +1137,142 @@ test.describe("a settings row's control", () => {
     });
   });
 });
+
+test.describe("landing, focus and fit", () => {
+  const dialog = sharedPage("kind=settings&section=appearance", 1280);
+
+  test.afterEach(async () => {
+    await setMode(dialog(), "dark");
+    await dialog().evaluate(`(async () => {
+      document.getElementById("scrollbar-gap")?.remove();
+      const { useSettingsStore } = await import("/src/stores/settings/settings-store.ts");
+      useSettingsStore.getState().setTerminalFontFamily(null);
+    })()`);
+  });
+
+  test("Enter on the terminal font link focuses its picker", async () => {
+    const page = dialog();
+    await setWindow(page, 1280, 800, 15);
+    await openSection(page, "typography");
+    await page.evaluate(`(async () => {
+      const { useSettingsStore } = await import("/src/stores/settings/settings-store.ts");
+      useSettingsStore.getState().setTerminalFontFamily("Iosevka");
+    })()`);
+    const link = page.getByRole("button", {
+      name: "Terminal font is in Start page & tools",
+    });
+    await link.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("button", { name: "Terminal font", exact: true }),
+    ).toBeFocused();
+  });
+
+  test("Tab from Look reaches Theme", async () => {
+    const page = dialog();
+    await setWindow(page, 1280, 800, 15);
+    await openSection(page, "themes");
+    await page
+      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tab", { name: "Look", exact: true })
+      .focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      page
+        .getByRole("tablist", { name: "Look sections" })
+        .getByRole("tab", { name: "Theme", exact: true }),
+    ).toBeFocused();
+  });
+
+  test("a see-through light picture matches in either window", async () => {
+    const page = dialog();
+    await setWindow(page, 1280, 800, 15);
+    await openSection(page, "themes");
+    await page.evaluate(`(async () => {
+      const { useThemeLibraryStore } = await import("/src/stores/settings/theme-library-store.ts");
+      useThemeLibraryStore.setState({
+        themes: [{
+          version: 1,
+          id: "see-through",
+          name: "See through",
+          appearance: "light",
+          base: "neutral",
+          colors: { background: "#f0f2f6", canvas: "#f0f2f600" },
+          syntax: null,
+        }],
+        selected: { light: "see-through", dark: null },
+      });
+    })()`);
+    await nextFrames(page, 2);
+    const scope = page.locator('[data-theme-scope="light"]');
+    await scope.scrollIntoViewIfNeeded();
+    const box = await scope.boundingBox();
+    if (box === null) throw new Error("no light picture");
+    const inset = 8;
+    const clip = {
+      x: box.x + inset,
+      y: box.y + inset,
+      width: box.width - inset * 2,
+      height: box.height - inset * 2,
+    };
+    await setMode(page, "dark");
+    await nextFrames(page, 2);
+    const dark = await page.screenshot({ clip });
+    await setMode(page, "light");
+    await nextFrames(page, 2);
+    const light = await page.screenshot({ clip });
+    expect(Buffer.compare(dark, light)).toBe(0);
+  });
+
+  test("Traycer Green fits under both pictures", async () => {
+    const page = dialog();
+    await openSection(page, "themes");
+    // The room a scroll bar that always shows would take: headless Chrome
+    // draws none.
+    await page.evaluate(() => {
+      const tag = document.createElement("style");
+      tag.id = "scrollbar-gap";
+      tag.textContent =
+        "[data-settings-area-body]{border-inline-end:10px solid transparent}";
+      document.head.append(tag);
+    });
+    for (const [width, height] of [
+      [1280, 800],
+      [1200, 864],
+    ] as const) {
+      await setWindow(page, width, height, 15);
+      const names = page.getByText("Traycer Green", { exact: true });
+      await expect(names).toHaveCount(2);
+      expect(
+        await names.evaluateAll((nodes) =>
+          nodes.every((node) => node.scrollWidth <= node.clientWidth),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("Composer scrolls in its own body", async () => {
+    const page = dialog();
+    await openSection(page, "composer");
+    for (const [width, height] of [
+      [1500, 1080],
+      [1200, 864],
+    ] as const) {
+      await setWindow(page, width, height, 15);
+      const body = page.locator(
+        '[role="tabpanel"][aria-label="Composer"] [data-settings-area-body]',
+      );
+      await expect(body).toBeVisible();
+      expect(
+        await body.evaluate((node) => {
+          const pane = node.closest("[data-settings-panel-pane]");
+          if (pane === null) throw new Error("no settings pane");
+          return {
+            body: node.scrollHeight > node.clientHeight,
+            pane: pane.scrollHeight === pane.clientHeight,
+          };
+        }),
+      ).toEqual({ body: true, pane: true });
+    }
+  });
+});

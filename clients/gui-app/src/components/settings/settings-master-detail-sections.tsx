@@ -10,7 +10,7 @@ import {
 import { SETTINGS_AREA_BODY_PROPS } from "@/components/settings/settings-master-detail-area";
 import { settingsRailRowClassName } from "@/components/settings/settings-rail-row";
 
-export interface MasterDetailSection<Id extends string> {
+interface MasterDetailSection<Id extends string> {
   readonly id: Id;
   readonly label: string;
   readonly icon: LucideIcon;

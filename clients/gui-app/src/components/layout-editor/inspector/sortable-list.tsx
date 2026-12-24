@@ -359,7 +359,10 @@ export function SortableList<Id extends string>(
   }
 
   return (
-    <>
+    // Positioned for the screen reader's hidden lines in here: against a box
+    // outside the pane that scrolls the list, they would make that box scroll
+    // too.
+    <div className="relative">
       {/* Said before it is needed, not after: the instructions used to reach a
           screen reader only once Space had already been pressed, which left
           every row announced as an unnamed focusable group with no stated
@@ -402,7 +405,7 @@ export function SortableList<Id extends string>(
           {announcement}
         </p>
       ) : null}
-    </>
+    </div>
   );
 }
 

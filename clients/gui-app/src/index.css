@@ -1568,6 +1568,14 @@ html[data-chips-as-twins]
 [data-theme-scope="dark"] {
   color-scheme: dark;
 }
+/*
+ * What the window has under everything: the theme's background, on the page
+ * colour of its scheme. A theme's colours can be see-through, and without this
+ * the surface the scope stands on would show in it.
+ */
+[data-theme-scope] {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
+}
 
 :root.dark {
   --press-scrim: #ffffff1a;
@@ -1873,13 +1881,6 @@ html[data-chips-as-twins]
   --color-usage-track: light-dark(
     color-mix(in oklab, var(--muted-foreground) 35%, transparent),
     color-mix(in oklab, var(--muted-foreground) 40%, transparent)
-  );
-  /* The line down a task's nested agents. In dark it is the Agents panel tree's
-     own; in light that border all but vanishes on the strip's ground, so the
-     line is a foreground alpha there, a quiet ~1.4:1. */
-  --color-agent-guide: light-dark(
-    color-mix(in oklab, var(--foreground) 15%, transparent),
-    color-mix(in oklab, var(--border) 70%, transparent)
   );
   --color-canvas: var(--canvas);
   --color-canvas-foreground: var(--canvas-foreground);

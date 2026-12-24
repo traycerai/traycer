@@ -127,7 +127,7 @@ export function SettingsDetailHeader(props: {
   );
 }
 
-export interface SettingsMasterOption<Value extends string> {
+interface SettingsMasterOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
   /** Drawn before the label, in the list and in the closed trigger alike. */

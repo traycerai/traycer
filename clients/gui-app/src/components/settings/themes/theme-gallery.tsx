@@ -1,6 +1,15 @@
-import type { CSSProperties, ReactNode } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
-import { lazy, Suspense, useId, useRef, useState } from "react";
 import {
   ChevronsUpDown,
   Copy,
@@ -60,7 +69,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
-import { THEME_PRESETS, findThemePreset } from "@/lib/theme-presets";
+import {
+  THEME_PRESETS,
+  findThemePreset,
+  type ThemePreset,
+} from "@/lib/theme-presets";
 import {
   getBuiltinThemeColors,
   resolveThemeColors,
@@ -69,6 +82,7 @@ import {
   createThemeFromPreset,
   exportThemes,
 } from "@/lib/themes/theme-library";
+import type { ThemeLibrary } from "@/lib/themes/theme-library-operations";
 import {
   type ThemeColors,
   type ThemeDefinition,
@@ -78,8 +92,8 @@ import {
   getActiveThemeDefinition,
   getActiveThemePreset,
   getResolvedTheme,
+  subscribeResolvedTheme,
 } from "@/lib/theme-applier";
-import { useThemeRevision } from "@/providers/use-theme-revision";
 import { cn } from "@/lib/utils";
 
 const ThemeImportDialog = lazy(() =>
@@ -104,12 +118,16 @@ const TILE_FRAME: AppMiniatureFrame = {
 };
 
 export function ThemeGallery() {
-  useThemeRevision();
+  const inUse = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getResolvedTheme,
+    getResolvedTheme,
+  );
   const mode = useSettingsStore((state) => state.theme);
   const setMode = useSettingsStore((state) => state.setTheme);
   const library = useThemeLibraryStore(
     useShallow((state) => ({
-      draft: state.draft,
+      drafting: state.draft !== null,
       setDraft: state.setDraft,
       error: state.error,
       resetLibrary: state.resetLibrary,
@@ -121,7 +139,7 @@ export function ThemeGallery() {
   const manageTrigger = useRef<HTMLButtonElement>(null);
   const compact = useSettingsDensity() === "compact";
   const beginCreate = () => {
-    if (library.draft) return;
+    if (library.drafting) return;
     const active = getActiveThemeDefinition();
     library.setDraft(
       active
@@ -179,11 +197,8 @@ export function ThemeGallery() {
             compact ? "gap-2.5 px-4 pt-4 pb-2" : "gap-4 px-5 pt-5 pb-3",
           )}
         >
-          <ThemeTile
-            appearance="light"
-            active={getResolvedTheme() === "light"}
-          />
-          <ThemeTile appearance="dark" active={getResolvedTheme() === "dark"} />
+          <ThemeTile appearance="light" active={inUse === "light"} />
+          <ThemeTile appearance="dark" active={inUse === "dark"} />
         </div>
         <div
           className={cn(
@@ -197,7 +212,7 @@ export function ThemeGallery() {
               variant="ghost"
               size="sm"
               onClick={beginCreate}
-              disabled={library.draft !== null}
+              disabled={library.drafting}
             >
               <Plus />
               Create theme
@@ -265,6 +280,52 @@ export function ThemeGallery() {
   );
 }
 
+/** The theme picked for a mode, one of the person's own or a built-in. */
+function pickedTheme(
+  library: Pick<ThemeLibrary, "themes" | "selected">,
+  fallback: ThemePreset,
+  appearance: "light" | "dark",
+) {
+  const id = library.selected[appearance] ?? fallback;
+  const saved = library.themes.find(
+    (theme) => theme.id === id && theme.appearance === appearance,
+  );
+  const preset =
+    THEME_PRESETS.find((theme) => theme.id === id) ?? findThemePreset(fallback);
+  const colors = resolveThemeColors(
+    saved?.base ?? preset.id,
+    appearance,
+    saved?.colors,
+  );
+  return { id, saved, preset, colors };
+}
+
+/**
+ * The person's layout in the theme picked for a mode. Drawn again only when one
+ * of the two changes, and compared by its colours: every save of the library,
+ * a font size too, reads all its themes anew.
+ */
+const ThemePicture = memo(function ThemePicture({
+  appearance,
+}: {
+  appearance: "light" | "dark";
+}) {
+  const fallback = useSettingsStore((state) => state.themePreset);
+  const colors = useThemeLibraryStore(
+    useShallow((state) => pickedTheme(state, fallback, appearance).colors),
+  );
+  const { basePreset, overrides, arrangement } = useLayoutSnapshot();
+  return (
+    <ThemeScope appearance={appearance} colors={colors}>
+      <AppMiniature
+        values={effectiveLayoutValues(basePreset, overrides)}
+        arrangement={arrangement}
+        frame={TILE_FRAME}
+      />
+    </ThemeScope>
+  );
+});
+
 /**
  * One mode's theme: the person's own layout drawn in it, its name, and the
  * controls that pick and edit it.
@@ -281,21 +342,14 @@ function ThemeTile({
     useShallow((state) => ({
       themes: state.themes,
       selected: state.selected,
-      draft: state.draft,
+      drafting: state.draft !== null,
       setDraft: state.setDraft,
     })),
   );
-  const layout = useLayoutSnapshot();
-  const id = library.selected[appearance] ?? fallback;
-  const saved = library.themes.find(
-    (theme) => theme.id === id && theme.appearance === appearance,
-  );
-  const preset =
-    THEME_PRESETS.find((theme) => theme.id === id) ?? findThemePreset(fallback);
-  const colors = resolveThemeColors(
-    saved?.base ?? preset.id,
+  const { id, saved, preset, colors } = pickedTheme(
+    library,
+    fallback,
     appearance,
-    saved?.colors,
   );
   const definition =
     appearance === "light"
@@ -314,18 +368,7 @@ function ThemeTile({
         id={id}
         name={saved?.name ?? preset.label}
         colors={colors}
-        picture={
-          <ThemeScope appearance={appearance} colors={colors}>
-            <AppMiniature
-              values={effectiveLayoutValues(
-                layout.basePreset,
-                layout.overrides,
-              )}
-              arrangement={layout.arrangement}
-              frame={TILE_FRAME}
-            />
-          </ThemeScope>
-        }
+        picture={<ThemePicture appearance={appearance} />}
         label={
           <span className="text-ui-sm font-medium">
             {definition.label}
@@ -337,7 +380,7 @@ function ThemeTile({
             size="icon-sm"
             variant="ghost"
             aria-label={`Edit ${appearance} theme`}
-            disabled={library.draft !== null}
+            disabled={library.drafting}
             onClick={() =>
               library.setDraft(
                 saved ?? createThemeFromPreset(preset.id, appearance),
@@ -419,16 +462,18 @@ function ThemePicker({
           className="absolute inset-0 cursor-default rounded outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
       </div>
-      <div className="flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-2">
+      {/* Two tiles in a narrow section are snug inside, here and in the select,
+        so a built-in theme's whole name has room. */}
+      <div className="flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-2 md:@min-[28.75rem]/section:@max-[36rem]/section:px-1">
         {label}
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 md:@min-[28.75rem]/section:@max-[36rem]/section:gap-0.5">
           <PopoverTrigger asChild>
             <button
               ref={trigger}
               type="button"
               aria-describedby={`${pickerId}-value`}
               aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
-              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring md:@min-[28.75rem]/section:@max-[36rem]/section:gap-1.5 md:@min-[28.75rem]/section:@max-[36rem]/section:px-1.5"
             >
               <PaletteSwatch colors={colors} />
               {/* One line, ellipsed - a name is user input and can be a single

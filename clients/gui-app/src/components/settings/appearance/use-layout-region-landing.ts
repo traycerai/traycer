@@ -122,7 +122,11 @@ function landOnPlace(
   landOnSettingsRow(row);
   // The scroll is for the eye; the focus is for the hands. A keyboard user
   // would otherwise land with focus wherever navigation had left it, looking
-  // at a flash they could not act on.
-  focusSortableRowGrab(row);
+  // at a flash they could not act on. Not from the search box, which keeps its
+  // focus for every result so typing and the arrows go on working in it.
+  const searching = document.activeElement?.closest(
+    "[data-settings-search-box]",
+  );
+  if (!searching) focusSortableRowGrab(row);
   return true;
 }

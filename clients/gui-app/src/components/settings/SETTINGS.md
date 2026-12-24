@@ -2182,7 +2182,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     theme tokens to its subtree. The light and dark `[data-theme-scope]` CSS
     rules set `color-scheme`; app background, canvas and shell tokens are also
     declared on the scope. This lets `light-dark()` resolve in each miniature,
-    including on the phone build. `layout-editor/inspector/app-miniature.tsx`
+    including on the phone build. The scope also paints the theme's background
+    on its scheme's page colour, so a theme with see-through colours shows
+    nothing of the window. `layout-editor/inspector/app-miniature.tsx`
     shares the drawing with preset cards. A picture toggles its theme picker;
     it does not change the mode.
   - **Changed marks.** `appearance/appearance-changes.ts` compares Look and
@@ -2457,7 +2459,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     redirects here, and `navigateToLayoutRegion` (`lib/settings-navigation.ts`)
     carries the target through: the page takes the pending region, opens that
     row's disclosure, scrolls it to the middle of the pane and leaves the same
-    flash a settings-search result leaves. The row is found by
+    flash a settings-search result leaves. The row takes the focus, unless it is
+    in the search box. The row is found by
     `layoutRegionRowSelector` - `[data-sortable-id="<regionId>"]`, scoped to
     this panel - and NOT by a `data-settings-anchor`, because a region's search
     result carries a region target rather than an anchor on this page.
