@@ -6,17 +6,20 @@ import {
   GIB,
   READY_SENTENCE,
   SERVED_MS,
-  USE_THIS_SHAPE,
-  CHANGE_LABEL,
+  USE_THESE_SETTINGS,
+  GROWS_LINE,
   autoSizingCatalogue,
   catalogueWithShapes,
+  costCell,
+  diskField,
+  expectPeriod,
+  periodField,
+  sizeOption,
   durationSentence,
   growingWithFixedSiblingCatalogue,
   mixedLadderCatalogue,
   servedReadiness,
-  shortPriceLabel,
   SANDBOXES_CANT_BE_CREATED,
-  idleAndRestingLine,
   state,
 } from "./sandbox-shape-sheet.test-fixtures";
 import {
@@ -25,7 +28,7 @@ import {
 } from "./sandbox-shape-sheet.test-render";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 
 describe("<SandboxShapeSheet />", () => {
@@ -91,21 +94,44 @@ describe("<SandboxShapeSheet />", () => {
       ],
     };
     renderSheet(vi.fn());
-    const price = screen.getByTestId("sandbox-shape-sheet-price");
-    expect(price.textContent).toContain("$0.30 an hour while awake");
-    expect(price.textContent).toContain(
-      `Suspended: ${shortPriceLabel(163)} · Stopped: ${shortPriceLabel(13)}`,
+    expect(costCell("Awake")).toBe("Awake$0.30/h");
+    expect(costCell("Asleep")).toBe(
+      "AsleepSuspended $0.16/h · Stopped $0.01/h",
+    );
+    expect(costCell("Paid from")).toBe("Paid fromYour credits");
+  });
+
+  it("shows one asleep rate, as from and under a cent, when older pricing only quotes the smallest shape", () => {
+    renderSheet(vi.fn());
+    expect(costCell("Asleep")).toBe(
+      "Asleepfrom under $0.01/hsuspended or stopped",
     );
   });
 
-  it("labels resting rates as From when older pricing only quotes the smallest shape", () => {
-    renderSheet(vi.fn());
-    expect(
-      screen.getByTestId("sandbox-shape-sheet-price").textContent,
-    ).toContain(
-      `From Suspended: ${shortPriceLabel(4)} · Stopped: ${shortPriceLabel(2)}`,
-    );
-  });
+  it.each([
+    {
+      testId: "sandbox-shape-sheet-cpus",
+      value: "17",
+      message: "vCPU must be between 1 and 16.",
+    },
+    {
+      testId: "sandbox-shape-sheet-memory",
+      value: "17",
+      message: "With 2 vCPU, memory must be between 2 GB and 16 GB.",
+    },
+  ])(
+    "says why $value is refused under its own field ($testId)",
+    ({ testId, value, message }) => {
+      renderSheet(vi.fn());
+      const field = screen.getByTestId(testId);
+
+      fireEvent.change(field, { target: { value } });
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(message);
+      expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    },
+  );
 
   it("insets focusable controls inside the shape form scroll area", () => {
     renderSheet(vi.fn());
@@ -114,52 +140,86 @@ describe("<SandboxShapeSheet />", () => {
       .getByTestId("sandbox-shape-sheet")
       .querySelector("div.overflow-y-auto");
     if (scroller === null) throw new Error("expected the shape form scroller");
-    expectFocusRingInset(scroller, ["-m-1", "p-1"]);
+    expectFocusRingInset(scroller, ["-mx-1", "-mt-1", "px-1", "pt-1"]);
   });
 
-  it("says a cleared resting period keeps the sandbox, not the period it opened with", () => {
-    renderWithQueryClient(
-      <SandboxShapeSheet
-        open
-        onOpenChange={() => undefined}
-        configuration={{ kind: "personal" }}
-        defaults={null}
-        initialShape={{
-          os: "linux",
-          cpus: 2,
-          memoryMb: 4096,
-          diskMb: null,
-          region: "us-east",
-          idleMinutes: 30,
-          destroyAfterRestingMinutes: 10_080,
-        }}
-        initialName=""
-        context={{
-          audience: "private",
-          reachHost: null,
-          unmovedComputer: null,
-        }}
-        onUseShape={() => undefined}
-      />,
-    );
-    expect(screen.getByText(idleAndRestingLine(30, 10_080))).toBeDefined();
+  it("opens each period on the largest unit that divides it and saves never as null", () => {
+    const onUseShape = vi.fn();
+    renderSheetWithInitialShape(onUseShape, {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4 * GIB,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 3_600,
+      destroyAfterRestingMinutes: 10_080,
+    });
+    expectPeriod("Suspend when idle for", "60", "hours");
+    expectPeriod("Destroy when asleep for", "7", "days");
 
-    fireEvent.click(screen.getByRole("button", { name: CHANGE_LABEL }));
-    expect(
-      screen.getByText("Destroyed after suspended or stopped for"),
-    ).toBeDefined();
-    fireEvent.change(screen.getByTestId("sandbox-shape-sheet-resting"), {
-      target: { value: "" },
+    const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
+    fireEvent.click(use);
+    expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
+      idleMinutes: 3_600,
+      destroyAfterRestingMinutes: 10_080,
     });
 
-    expect(screen.getByText(idleAndRestingLine(30, null))).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Destroy when asleep for unit" }),
+    );
+    fireEvent.click(screen.getByRole("option", { name: "never" }));
+    expect(periodField("Destroy when asleep for").disabled).toBe(true);
+    fireEvent.click(use);
+    expect(onUseShape.mock.calls[1]?.[0]).toMatchObject({
+      destroyAfterRestingMinutes: null,
+    });
   });
-  it("introduces the sheet the same way for Personal and a team", () => {
-    const intro = "Used for this sandbox and remembered for your next one.";
-    for (const configuration of [
-      { kind: "personal" },
-      { kind: "team", teamId: "team-1", teamName: "Acme" },
-    ] as const) {
+
+  it.each([
+    {
+      label: "Suspend when idle for",
+      value: "1",
+      message: "At least 2 minutes.",
+    },
+    {
+      label: "Destroy when asleep for",
+      value: "",
+      message: "Enter a whole number.",
+    },
+  ])(
+    "refuses '$value' under $label and does not save it",
+    ({ label, value, message }) => {
+      renderSheet(vi.fn());
+      const field = periodField(label);
+
+      fireEvent.change(field, { target: { value } });
+
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(message);
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+      expect(
+        screen
+          .getByRole("button", { name: USE_THESE_SETTINGS })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    { configuration: { kind: "personal" } as const, disclosure: null },
+    {
+      configuration: {
+        kind: "team",
+        teamId: "team-1",
+        teamName: "Acme",
+      } as const,
+      disclosure:
+        "Everyone in Acme can use it; another member's agent can read what yours can.",
+    },
+  ])(
+    "shows a $configuration.kind private sandbox only the sentences that apply to it",
+    ({ configuration, disclosure }) => {
       renderWithQueryClient(
         <SandboxShapeSheet
           open
@@ -176,25 +236,29 @@ describe("<SandboxShapeSheet />", () => {
           onUseShape={() => undefined}
         />,
       );
+      const dialog = screen.getByRole("dialog");
       expect(
-        document.getElementById(
-          screen.getByRole("dialog").getAttribute("aria-describedby") ?? "",
-        )?.textContent,
-      ).toBe(intro);
-      cleanup();
-    }
-  });
+        document.getElementById(dialog.getAttribute("aria-describedby") ?? "")
+          ?.textContent,
+      ).toBe(
+        "Created when you send your message. Remembered for your next sandbox.",
+      );
+      expect(screen.queryByText(/^Everyone in /)?.textContent ?? null).toBe(
+        disclosure,
+      );
+      expect(dialog.textContent).not.toContain(
+        "Storage while it's suspended or stopped",
+      );
+      expect(dialog.textContent).not.toContain("visible to everyone");
+    },
+  );
 
   it("does not describe empty-catalogue guidance as a remembered choice", () => {
     state.catalogueInUse = { providers: [] };
     renderSheet(vi.fn());
 
     expect(screen.getByText(SANDBOXES_CANT_BE_CREATED)).toBeDefined();
-    expect(
-      screen.queryByText(
-        "Used for this sandbox and remembered for your next one.",
-      ),
-    ).toBeNull();
+    expect(screen.queryByText(/Remembered for your next sandbox/)).toBeNull();
   });
 
   it("offers a provider's listed shapes in one Size list with the default selected", () => {
@@ -203,21 +267,19 @@ describe("<SandboxShapeSheet />", () => {
 
     expect(screen.queryByTestId("sandbox-shape-sheet-cpus")).toBeNull();
     expect(screen.queryByTestId("sandbox-shape-sheet-memory")).toBeNull();
-    expect(screen.queryByTestId("sandbox-shape-sheet-disk")).toBeNull();
+    expect(diskField().disabled).toBe(true);
+    expect(diskField().value).toBe("20");
+    expect(screen.getByText("Set by the size.")).toBeDefined();
     const size = screen.getByRole("combobox", { name: "Size" });
-    expect(size.textContent).toContain("2 vCPU · 4 GB · 20 GB · from $0.08/h");
-    expect(size.textContent).not.toContain("Suspend keeps memory");
+    expect(size.textContent).toBe("2 vCPU · 4 GB");
     expect(screen.getByText("Suspend keeps memory")).toBeTruthy();
     fireEvent.click(size);
     expect(
-      screen.getByRole("option", { name: /1 vCPU · 1 GB · 10 GB/ }).textContent,
-    ).toContain("$0.08/h");
+      screen.getByRole("option", { name: /1 vCPU · 1 GB/ }).textContent,
+    ).toBe(sizeOption("1 vCPU · 1 GB", null, "$0.08/h"));
     expect(
-      screen.getByRole("option", { name: /1 vCPU · 1 GB · 10 GB/ }).textContent,
-    ).not.toContain("from ");
-    expect(
-      screen.getByRole("option", { name: /4 vCPU · 8 GB · 40 GB/ }).textContent,
-    ).toContain("from $0.08/h");
+      screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
+    ).toBe(sizeOption("4 vCPU · 8 GB", null, "from $0.08/h"));
   });
 
   it("shows growing Linux starts and their disk-based prices, keeping a chosen disk across sizes", () => {
@@ -225,56 +287,44 @@ describe("<SandboxShapeSheet />", () => {
     const onUseShape = vi.fn();
     renderSheet(onUseShape);
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    const disk = diskField();
     expect(disk.getAttribute("min")).toBe("10");
     expect(disk.getAttribute("max")).toBe("200");
     expect(disk.getAttribute("step")).toBe("1");
     expect(disk.value).toBe("50");
 
     const size = screen.getByRole("combobox", { name: "Size" });
-    expect(size.textContent).toContain(
-      "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h",
-    );
-    expect(
-      screen.getByTestId("sandbox-shape-sheet-resting-price").textContent,
-    ).toBe("Suspended: $0.01/h · Stopped: $0.01/h");
+    expect(size.textContent).toBe("2 vCPU · 4 GB");
+    expect(screen.getByText(GROWS_LINE)).toBeDefined();
+    expect(costCell("Awake")).toBe("Awake$0.14–$1.44/hmore as it grows");
+    expect(costCell("Asleep")).toBe("Asleep$0.01/hsuspended or stopped");
     fireEvent.click(size);
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
-      "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h",
-      "4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.26–$1.44/h",
-      "8 vCPU · 16 GB, grows to 16 vCPU · 64 GB · $0.52–$1.44/h",
-      "8 vCPU · 32 GB, grows to 16 vCPU · 64 GB · $0.73–$1.44/h",
-      "16 vCPU · 32 GB, grows to 16 vCPU · 64 GB · $1.03–$1.44/h",
-      "16 vCPU · 64 GB · $1.44/h",
+      sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.14–$1.44/h"),
+      sizeOption("4 vCPU · 8 GB", GROWS_LINE, "$0.26–$1.44/h"),
+      sizeOption("8 vCPU · 16 GB", GROWS_LINE, "$0.52–$1.44/h"),
+      sizeOption("8 vCPU · 32 GB", GROWS_LINE, "$0.73–$1.44/h"),
+      sizeOption("16 vCPU · 32 GB", GROWS_LINE, "$1.03–$1.44/h"),
+      sizeOption("16 vCPU · 64 GB", null, "$1.44/h"),
     ]);
 
     fireEvent.change(disk, { target: { value: "200" } });
+    const larger = sizeOption("4 vCPU · 8 GB", GROWS_LINE, "$0.28–$1.47/h");
+    expect(screen.getByRole("option", { name: larger })).toBeTruthy();
     expect(
       screen.getByRole("option", {
-        name: "4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.28–$1.47/h",
+        name: sizeOption("16 vCPU · 64 GB", null, "$1.47/h"),
       }),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("option", { name: "16 vCPU · 64 GB · $1.47/h" }),
-    ).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("option", {
-        name: "4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.28–$1.47/h",
-      }),
-    );
+    fireEvent.click(screen.getByRole("option", { name: larger }));
     expect(disk.value).toBe("200");
 
     fireEvent.change(disk, { target: { value: "30" } });
     expect(disk.value).toBe("30");
-    expect(
-      screen.getByTestId("sandbox-shape-sheet-price").textContent,
-    ).toContain("$0.26–$1.44 an hour while awake");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    expect(costCell("Awake")).toContain("$0.26–$1.44/h");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 4,
       memoryMb: 8 * GIB,
@@ -309,12 +359,13 @@ describe("<SandboxShapeSheet />", () => {
     const size = screen.getByRole("combobox", { name: "Size" });
     fireEvent.click(size);
     const fixedOption = screen.getByRole("option", {
-      name: /2 vCPU · 4 GB · 80 GB/,
+      name: sizeOption("2 vCPU · 4 GB", null, "$0.13/h"),
     });
-    expect(fixedOption.textContent).toContain("$0.13/h");
     fireEvent.click(fixedOption);
-    expect(size.textContent).toContain("2 vCPU · 4 GB · 80 GB · $0.13/h");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    expect(size.textContent).toBe("2 vCPU · 4 GB");
+    expect(diskField().value).toBe("80");
+    expect(costCell("Awake")).toBe("Awake$0.13/h");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 2,
       memoryMb: 4 * GIB,
@@ -336,11 +387,15 @@ describe("<SandboxShapeSheet />", () => {
       fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
       const [option] = screen.getAllByRole("option");
       expect(screen.getAllByRole("option")).toHaveLength(1);
-      expect(option.textContent).toContain("$0.10/h");
-      if (growingFirst) expect(option.textContent).toContain("grows to");
-      else expect(option.textContent).toContain("50 GB");
+      expect(option.textContent).toBe(
+        sizeOption(
+          "2 vCPU · 4 GB",
+          growingFirst ? GROWS_LINE : null,
+          "$0.10/h",
+        ),
+      );
       fireEvent.click(option);
-      fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+      fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
       expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
         cpus: 2,
         memoryMb: 4 * GIB,
@@ -367,13 +422,9 @@ describe("<SandboxShapeSheet />", () => {
     });
 
     const size = screen.getByRole("combobox", { name: "Size" });
-    expect(size.textContent).toContain(
-      "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.45/h",
-    );
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    expect(screen.getByText(GROWS_LINE)).toBeDefined();
+    expect(costCell("Awake")).toContain("$0.14–$1.45/h");
+    const disk = diskField();
     expect(disk.value).toBe("80");
 
     fireEvent.click(size);
@@ -383,14 +434,18 @@ describe("<SandboxShapeSheet />", () => {
     );
     expect(initialOptions).toHaveLength(2);
     expect(new Set(initialOptionLabels).size).toBe(2);
-    const fixedOption = screen.getByRole("option", {
-      name: /2 vCPU · 4 GB · 50 GB · \$0\.10\/h/,
-    });
-    fireEvent.click(fixedOption);
+    fireEvent.click(
+      screen.getByRole("option", {
+        name: sizeOption("2 vCPU · 4 GB", null, "$0.10/h"),
+      }),
+    );
 
-    expect(screen.queryByRole("spinbutton", { name: "Disk (GB)" })).toBeNull();
-    expect(size.textContent).toContain("2 vCPU · 4 GB · 50 GB · $0.10/h");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    expect(diskField()).toBe(disk);
+    expect(disk.disabled).toBe(true);
+    expect(disk.value).toBe("50");
+    expect(screen.getByText("Set by the size.")).toBeDefined();
+    expect(costCell("Awake")).toBe("Awake$0.10/h");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 2,
       memoryMb: 4 * GIB,
@@ -403,13 +458,10 @@ describe("<SandboxShapeSheet />", () => {
     expect(
       new Set(returnOptions.map((option) => option.textContent)).size,
     ).toBe(2);
-    fireEvent.click(screen.getByRole("option", { name: /grows to/ }));
-    const restoredDisk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(restoredDisk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
-    expect(restoredDisk.value).toBe("80");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    fireEvent.click(screen.getByRole("option", { name: /Grows to/ }));
+    expect(disk.disabled).toBe(false);
+    expect(disk.value).toBe("80");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[1]?.[0]).toMatchObject({
       cpus: 2,
       memoryMb: 4 * GIB,
@@ -457,18 +509,18 @@ describe("<SandboxShapeSheet />", () => {
     });
 
     const size = screen.getByRole("combobox", { name: "Size" });
-    expect(size.textContent).toContain("grows to 16 vCPU · 64 GB");
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    expect(screen.getByText(GROWS_LINE)).toBeDefined();
+    const disk = diskField();
     expect(disk.value).toBe("80");
     fireEvent.click(size);
     fireEvent.click(
-      screen.getByRole("option", { name: /2 vCPU · 4 GB · 50 GB/ }),
+      screen.getByRole("option", {
+        name: sizeOption("2 vCPU · 4 GB", null, "$0.10/h"),
+      }),
     );
-    expect(screen.queryByRole("spinbutton", { name: "Disk (GB)" })).toBeNull();
-    expect(size.textContent).toContain("2 vCPU · 4 GB · 50 GB · $0.10/h");
+    expect(disk.disabled).toBe(true);
+    expect(disk.value).toBe("50");
+    expect(costCell("Awake")).toBe("Awake$0.10/h");
 
     fireEvent.click(size);
 
@@ -476,18 +528,12 @@ describe("<SandboxShapeSheet />", () => {
       .getAllByRole("option")
       .map((option) => option.textContent);
     expect(optionLabels).toHaveLength(2);
-    expect(optionLabels[0]).toContain("2 vCPU · 4 GB · 50 GB");
-    expect(optionLabels[1]).toContain("grows to 16 vCPU · 64 GB");
+    expect(optionLabels[0]).toBe(sizeOption("2 vCPU · 4 GB", null, "$0.10/h"));
+    expect(optionLabels[1]).toContain(GROWS_LINE);
 
-    fireEvent.click(
-      screen.getByRole("option", { name: /grows to 16 vCPU · 64 GB/ }),
-    );
-    const restoredDisk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(restoredDisk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
-    expect(restoredDisk.value).toBe("80");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    fireEvent.click(screen.getByRole("option", { name: /Grows to/ }));
+    expect(disk.value).toBe("80");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 2,
       memoryMb: 4 * GIB,
@@ -504,22 +550,20 @@ describe("<SandboxShapeSheet />", () => {
     const onUseShape = vi.fn();
     renderSheet(onUseShape);
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    const disk = diskField();
     disk.focus();
     fireEvent.change(disk, { target: { value: "" } });
     fireEvent.change(disk, { target: { value: "20" } });
-    expect(screen.getByRole("spinbutton", { name: "Disk (GB)" })).toBe(disk);
+    expect(diskField()).toBe(disk);
+    expect(disk.disabled).toBe(false);
     expect(document.activeElement).toBe(disk);
     expect(disk.value).toBe("20");
     fireEvent.change(disk, { target: { value: "200" } });
-    expect(screen.getByRole("spinbutton", { name: "Disk (GB)" })).toBe(disk);
+    expect(diskField()).toBe(disk);
     expect(document.activeElement).toBe(disk);
     expect(disk.value).toBe("200");
 
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 2,
       memoryMb: 4 * GIB,
@@ -536,15 +580,15 @@ describe("<SandboxShapeSheet />", () => {
     const onUseShape = vi.fn();
     renderSheet(onUseShape);
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
+    const disk = diskField();
     fireEvent.change(disk, { target: { value: "20" } });
-    expect(screen.getByRole("spinbutton", { name: "Disk (GB)" })).toBe(disk);
     fireEvent.blur(disk);
-    expect(screen.queryByRole("spinbutton", { name: "Disk (GB)" })).toBeNull();
-    expect(
-      screen.getByRole("combobox", { name: "Size" }).textContent,
-    ).toContain("2 vCPU · 4 GB · 20 GB · $0.22/h");
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    expect(diskField()).toBe(disk);
+    expect(disk.disabled).toBe(true);
+    expect(disk.value).toBe("20");
+    expect(screen.getByText("Set by the size.")).toBeDefined();
+    expect(costCell("Awake")).toBe("Awake$0.22/h");
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({ diskMb: 20 * GIB });
   });
 
@@ -562,17 +606,12 @@ describe("<SandboxShapeSheet />", () => {
     };
     renderSheet(vi.fn());
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    const disk = diskField();
     expect(disk.value).toBe("50");
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-    expect(
-      screen.getByRole("option", {
-        name: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h",
-      }).textContent,
-    ).toBe("2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h");
+    expect(screen.getAllByRole("option")[0].textContent).toBe(
+      sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.14–$1.44/h"),
+    );
   });
 
   it("keeps a chosen growing disk through a fixed rung and back", () => {
@@ -580,18 +619,11 @@ describe("<SandboxShapeSheet />", () => {
     const onUseShape = vi.fn();
     renderSheet(onUseShape);
 
-    const useShape = screen.getByRole("button", { name: USE_THIS_SHAPE });
-    const startingDisk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(startingDisk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
-    fireEvent.change(startingDisk, { target: { value: "30" } });
-    fireEvent.blur(startingDisk);
-    const chosenDisk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(chosenDisk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
-    expect(chosenDisk.value).toBe("30");
+    const useShape = screen.getByRole("button", { name: USE_THESE_SETTINGS });
+    const disk = diskField();
+    fireEvent.change(disk, { target: { value: "30" } });
+    fireEvent.blur(disk);
+    expect(disk.value).toBe("30");
     expect(useShape.hasAttribute("disabled")).toBe(false);
     fireEvent.click(useShape);
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
@@ -601,11 +633,9 @@ describe("<SandboxShapeSheet />", () => {
     });
 
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-    fireEvent.click(
-      screen.getByRole("option", { name: /4 vCPU · 8 GB · 50 GB/ }),
-    );
-    expect(screen.queryByRole("spinbutton", { name: "Disk (GB)" })).toBeNull();
-    expect(screen.getByRole("dialog")).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: /4 vCPU · 8 GB/ }));
+    expect(disk.disabled).toBe(true);
+    expect(disk.value).toBe("50");
     expect(useShape.hasAttribute("disabled")).toBe(false);
     fireEvent.click(useShape);
     expect(onUseShape.mock.calls[1]?.[0]).toMatchObject({
@@ -615,15 +645,12 @@ describe("<SandboxShapeSheet />", () => {
     });
 
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-    const restoredGrowingOption = screen.getByRole("option", {
-      name: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.13–$1.44/h",
-    });
-    fireEvent.click(restoredGrowingOption);
-    const restoredDisk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(restoredDisk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
-    expect(restoredDisk.value).toBe("30");
+    fireEvent.click(
+      screen.getByRole("option", {
+        name: sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.13–$1.44/h"),
+      }),
+    );
+    expect(disk.value).toBe("30");
     expect(useShape.hasAttribute("disabled")).toBe(false);
     fireEvent.click(useShape);
     expect(onUseShape.mock.calls[2]?.[0]).toMatchObject({
@@ -647,16 +674,14 @@ describe("<SandboxShapeSheet />", () => {
     });
 
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-    const defaultGrowingOption = screen.getByRole("option", {
-      name: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h",
-    });
-    fireEvent.click(defaultGrowingOption);
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    fireEvent.click(
+      screen.getByRole("option", {
+        name: sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.14–$1.44/h"),
+      }),
+    );
+    const disk = diskField();
     expect(disk.value).toBe("50");
-    const useShape = screen.getByRole("button", { name: USE_THIS_SHAPE });
+    const useShape = screen.getByRole("button", { name: USE_THESE_SETTINGS });
     expect(useShape.hasAttribute("disabled")).toBe(false);
     fireEvent.click(useShape);
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({

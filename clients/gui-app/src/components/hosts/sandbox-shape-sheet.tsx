@@ -7,8 +7,11 @@ import type {
   SandboxShapeRung,
 } from "@traycer/protocol/host/sandbox-control";
 import { AddCreditsLink } from "@/components/composer/consequences-block";
+import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
+import { SandboxSizeOption } from "@/components/hosts/sandbox-size-option";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import {
   Dialog,
   DialogContent,
@@ -27,15 +30,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
 import {
-  formatMemory,
   roundSandboxShape,
   sandboxShapeProblem,
 } from "@/lib/sandboxes/sandbox-pricing";
+import {
+  SANDBOX_PERIOD_LABEL,
+  sandboxPeriodDraft,
+  sandboxPeriodMinutes,
+  sandboxPeriodRefusal,
+  type SandboxPeriodDraft,
+  type SandboxPeriodKind,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   consequenceClauses,
   defaultShapeRung,
@@ -50,44 +62,43 @@ import {
   stageProviderForShape,
   stageQuotedSize,
   stageRungForSize,
+  type ConsequenceClauseKind,
   type ConsequencesInput,
   type SandboxConfigurationDefaults,
   type StageConfiguration,
+  type StagePrice,
   type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
+  DISK_SET_BY_SIZE,
+  NO_DESKTOP_ON_WINDOWS,
   SANDBOXES_CANT_BE_CREATED,
-  CHANGE_LABEL,
-  SANDBOX_REGION_LABEL,
-  SHAPE_SHEET_DESCRIPTION,
-  USE_THIS_SHAPE,
-  WINDOWS_SANDBOX_LIMITATION,
-  idleAndRestingLine,
+  SHAPE_SHEET_NOTE,
+  USE_THESE_SETTINGS,
+  awakePriceDollars,
+  diskOutOfRangeLine,
+  formatSandboxDollars,
   newSandboxRowLabel,
+  paidFromLabel,
+  restingRateDollars,
+  sandboxGrowthLabel,
+  sandboxOsLabel,
   sandboxShapeLabel,
-  sandboxSizeLabel,
-  shortAwakePriceLabel,
-  shortPriceLabel,
+  sentenceCase,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
+import { cn } from "@/lib/utils";
 
 const MB_PER_GIB = 1024;
 const NAME_MAX_LENGTH = 191;
-/** The idle period's floor, refused below, never clamped. */
-const IDLE_FLOOR_MINUTES = 2;
 
-const OS_LABEL: Record<SandboxOs, string> = {
-  linux: "Linux",
-  windows: "Windows",
-};
-
-type RestingUnit = "minutes" | "hours" | "days";
-
-const UNIT_MINUTES: Record<RestingUnit, number> = {
-  minutes: 1,
-  hours: 60,
-  days: 24 * 60,
-};
+/** The block's sentences this dialog says under its title, in order. */
+const DISCLOSURES: readonly ConsequenceClauseKind[] = [
+  "team",
+  "audience",
+  "reach",
+  "move",
+];
 
 /** What the sheet repeats of the block: everything but what it computes. */
 export type ShapeSheetContext = Pick<
@@ -97,8 +108,8 @@ export type ShapeSheetContext = Pick<
 
 /**
  * The New row's gear (and the staged chip's): the staged create's shape,
- * name, region and idle and resting periods, with its price and the
- * consequences block repeated. `Use this shape` writes the stage and the
+ * name, region and idle and resting periods, with what it costs and the
+ * consequences block repeated. `Use these settings` writes the stage and the
  * person's remembered pick for this configuration; nothing is created, and
  * the configuration's shared defaults are never written from here.
  */
@@ -126,7 +137,15 @@ export function SandboxShapeSheet(props: {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
-        className="flex w-[min(92vw,30rem)] flex-col sm:max-w-[min(92vw,30rem)]"
+        className={cn(
+          "flex w-[min(92vw,31rem)] flex-col sm:max-w-[min(92vw,31rem)]",
+          USAGE_DIALOG_SHEET_CLASSES,
+          // It is typed into, so it stands on the phone's keyboard, and leaves
+          // a gap at the top so it still reads as a sheet.
+          "max-[28rem]:bottom-(--keyboard-inset) max-[28rem]:max-h-[calc(var(--spacing-safe-dvh)-1.75rem)]",
+        )}
+        data-phone-sheet=""
+        data-mobile-shell-touch-scope=""
         data-testid="sandbox-shape-sheet"
         onOpenAutoFocus={(event) => {
           returnFocus.current =
@@ -167,7 +186,7 @@ function ShapeSheetBody(props: {
   const catalogue = useSandboxCatalogue(true);
   if (catalogue.isPending) {
     return (
-      <div className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+      <div className="flex items-center gap-2 text-ui-sm text-muted-foreground max-[28rem]:pb-safe-bottom">
         <AgentSpinningDots
           className={undefined}
           testId="sandbox-shape-sheet-loading"
@@ -179,7 +198,7 @@ function ShapeSheetBody(props: {
   }
   if (catalogue.isError) {
     return (
-      <div className="flex flex-col items-start gap-2">
+      <div className="flex flex-col items-start gap-2 max-[28rem]:pb-safe-bottom">
         <DialogDescription>{catalogue.error.message}</DialogDescription>
         <Button
           type="button"
@@ -198,24 +217,25 @@ function ShapeSheetBody(props: {
     props.defaults,
   );
   if (shape === null) {
-    return <DialogDescription>{SANDBOXES_CANT_BE_CREATED}</DialogDescription>;
+    return (
+      <div className="max-[28rem]:pb-safe-bottom">
+        <DialogDescription>{SANDBOXES_CANT_BE_CREATED}</DialogDescription>
+      </div>
+    );
   }
   return (
-    <>
-      <DialogDescription>{SHAPE_SHEET_DESCRIPTION}</DialogDescription>
-      <ShapeSheetForm
-        catalogue={catalogue.data}
-        initialShape={shape}
-        initialName={props.initialName}
-        configuration={props.configuration}
-        context={props.context}
-        onCancel={() => props.onOpenChange(false)}
-        onUseShape={(next, name, wake) => {
-          props.onUseShape(next, name, wake);
-          props.onOpenChange(false);
-        }}
-      />
-    </>
+    <ShapeSheetForm
+      catalogue={catalogue.data}
+      initialShape={shape}
+      initialName={props.initialName}
+      configuration={props.configuration}
+      context={props.context}
+      onCancel={() => props.onOpenChange(false)}
+      onUseShape={(next, name, wake) => {
+        props.onUseShape(next, name, wake);
+        props.onOpenChange(false);
+      }}
+    />
   );
 }
 
@@ -228,29 +248,8 @@ interface ShapeForm {
   /** Disk to restore after a fixed rung uses its listed disk. */
   readonly growingDiskGb: string;
   readonly region: string;
-  readonly idleMinutes: string;
-  /** Empty: kept until it is destroyed. */
-  readonly restingAmount: string;
-  readonly restingUnit: RestingUnit;
-}
-
-function restingFields(
-  minutes: number | null,
-): Pick<ShapeForm, "restingAmount" | "restingUnit"> {
-  if (minutes === null) return { restingAmount: "", restingUnit: "days" };
-  if (minutes % UNIT_MINUTES.days === 0) {
-    return {
-      restingAmount: String(minutes / UNIT_MINUTES.days),
-      restingUnit: "days",
-    };
-  }
-  if (minutes % UNIT_MINUTES.hours === 0) {
-    return {
-      restingAmount: String(minutes / UNIT_MINUTES.hours),
-      restingUnit: "hours",
-    };
-  }
-  return { restingAmount: String(minutes), restingUnit: "minutes" };
+  readonly idle: SandboxPeriodDraft;
+  readonly resting: SandboxPeriodDraft;
 }
 
 function formOf(
@@ -267,8 +266,8 @@ function formOf(
     diskGb: size === undefined ? "" : String(size.diskMb / MB_PER_GIB),
     growingDiskGb: "",
     region: shape.region,
-    idleMinutes: String(shape.idleMinutes),
-    ...restingFields(shape.destroyAfterRestingMinutes),
+    idle: sandboxPeriodDraft(shape.idleMinutes),
+    resting: sandboxPeriodDraft(shape.destroyAfterRestingMinutes),
   };
 }
 
@@ -281,6 +280,14 @@ function rungFields(
     memoryGb: String(rung.memoryMb / MB_PER_GIB),
     diskGb: String(rung.diskMb / MB_PER_GIB),
   };
+}
+
+/** Why a disk the provider does not offer is refused. */
+function diskProblem(bounds: SandboxCatalogueProvider["shape"]): string {
+  return diskOutOfRangeLine(
+    bounds.diskMinMb / MB_PER_GIB,
+    bounds.diskMaxMb / MB_PER_GIB,
+  );
 }
 
 /**
@@ -298,9 +305,7 @@ function diskOfForm(
     diskMb < provider.shape.diskMinMb ||
     diskMb > provider.shape.diskMaxMb
   ) {
-    return {
-      problem: `Disk must be between ${provider.shape.diskMinMb / MB_PER_GIB} and ${provider.shape.diskMaxMb / MB_PER_GIB} GB.`,
-    };
+    return { problem: diskProblem(provider.shape) };
   }
   return { diskMb };
 }
@@ -318,11 +323,10 @@ interface FormSizeOption {
 /** Only offer sizes their proposed disk can actually select. */
 function selectableFormSizes(
   provider: SandboxCatalogueProvider,
+  shapes: readonly SandboxShapeRung[],
   selected: SandboxShapeRung | null,
   growingDiskGb: string,
-): readonly FormSizeOption[] | null {
-  const shapes = provider.shapes;
-  if (shapes === null) return null;
+): readonly FormSizeOption[] {
   // An active growing input keeps its draft disk while it is invalid.
   const useGrowingDisk =
     selected?.grows !== undefined ||
@@ -347,13 +351,13 @@ function selectableFormSizes(
 
 function resolveRung(
   form: ShapeForm,
-  shapes: readonly SandboxShapeRung[] | null,
+  shapes: readonly SandboxShapeRung[],
 ): {
   readonly rung: SandboxShapeRung | null;
   readonly value: string;
   readonly grows: boolean;
 } {
-  const rung = stageRungForSize(shapes ?? [], {
+  const rung = stageRungForSize(shapes, {
     cpus: Number(form.cpus),
     memoryMb: Math.round(Number(form.memoryGb) * MB_PER_GIB),
     diskMb: Number(form.diskGb) * MB_PER_GIB,
@@ -367,88 +371,124 @@ function resolveRung(
 
 type FormSize = Pick<StageShape, "cpus" | "memoryMb" | "diskMb">;
 
-/**
- * The form's size: an exact rung, or a free-form request within bounds.
- * CPU and memory are rounded here; disk remains a request whose allocated
- * geometry is read through `stageQuotedSize` by pricing and readiness.
- */
-function sizeOfForm(
+/** Why each value is refused, for the line under its own field. */
+interface SizeProblems {
+  readonly size: string | null;
+  readonly cpus: string | null;
+  readonly memory: string | null;
+  readonly disk: string | null;
+}
+
+/** The form's size, `null` while one of its values is refused. */
+interface SizeReading {
+  readonly size: FormSize | null;
+  readonly problems: SizeProblems;
+}
+
+const NO_SIZE_PROBLEMS: SizeProblems = {
+  size: null,
+  cpus: null,
+  memory: null,
+  disk: null,
+};
+
+/** The size of a provider that lists its sizes: the picked rung's. */
+function listedSizeOfForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
   rung: SandboxShapeRung | null,
-): { readonly size: FormSize } | { readonly problem: string } {
-  if (provider.shapes !== null) {
-    if (rung === null) return { problem: "Pick a size." };
-    if (rung.grows === undefined) {
-      return {
-        size: { cpus: rung.cpus, memoryMb: rung.memoryMb, diskMb: rung.diskMb },
-      };
-    }
-    const disk = diskOfForm(form.diskGb, provider);
-    if ("problem" in disk) return disk;
+): SizeReading {
+  if (rung === null) {
     return {
-      size: { cpus: rung.cpus, memoryMb: rung.memoryMb, diskMb: disk.diskMb },
+      size: null,
+      problems: { ...NO_SIZE_PROBLEMS, size: "Pick a size." },
     };
   }
+  const { cpus, memoryMb } = rung;
+  if (rung.grows === undefined) {
+    return {
+      size: { cpus, memoryMb, diskMb: rung.diskMb },
+      problems: NO_SIZE_PROBLEMS,
+    };
+  }
+  const disk = diskOfForm(form.diskGb, provider);
+  return "problem" in disk
+    ? { size: null, problems: { ...NO_SIZE_PROBLEMS, disk: disk.problem } }
+    : {
+        size: { cpus, memoryMb, diskMb: disk.diskMb },
+        problems: NO_SIZE_PROBLEMS,
+      };
+}
+
+/**
+ * A free-form request within the provider's bounds. CPU and memory are
+ * rounded here; disk remains a request whose allocated geometry is read
+ * through `stageQuotedSize` by pricing and readiness.
+ */
+function freeSizeOfForm(
+  form: ShapeForm,
+  provider: SandboxCatalogueProvider,
+): SizeReading {
+  const bounds = provider.shape;
   const requested = {
     cpus: Number(form.cpus),
     memoryMb: Math.round(Number(form.memoryGb) * MB_PER_GIB),
   };
-  const problem = sandboxShapeProblem(provider.shape, requested);
-  if (problem !== null) return { problem };
+  // One sentence for the pair: about the vCPU when that is out of bounds,
+  // else about the memory.
+  const problem = sandboxShapeProblem(bounds, requested);
+  const cpusOffered =
+    requested.cpus >= bounds.cpuMin && requested.cpus <= bounds.cpuMax;
   const diskMb = Math.round(Number(form.diskGb) * MB_PER_GIB);
-  if (
-    !Number.isFinite(diskMb) ||
-    diskMb < provider.shape.diskMinMb ||
-    diskMb > provider.shape.diskMaxMb
-  ) {
-    return {
-      problem: `Disk must be between ${provider.shape.diskMinMb / MB_PER_GIB} and ${provider.shape.diskMaxMb / MB_PER_GIB} GB.`,
-    };
-  }
-  const rounded = roundSandboxShape(provider.shape, requested);
+  const diskOffered = diskMb >= bounds.diskMinMb && diskMb <= bounds.diskMaxMb;
+  const problems: SizeProblems = {
+    size: null,
+    cpus: cpusOffered ? null : problem,
+    memory: cpusOffered ? problem : null,
+    disk: diskOffered ? null : diskProblem(bounds),
+  };
+  if (problem !== null || !diskOffered) return { size: null, problems };
+  const rounded = roundSandboxShape(bounds, requested);
   return {
     size: {
       cpus: rounded.cpus,
       memoryMb: rounded.memoryMb,
-      diskMb: diskMb === provider.shape.diskDefaultMb ? null : diskMb,
+      diskMb: diskMb === bounds.diskDefaultMb ? null : diskMb,
     },
+    problems,
   };
 }
 
-/** The form's shape, or why it is not one the catalogue offers. */
-function shapeOfForm(
+/** The form's shape, `null` while any value is refused, and its size's refusals. */
+function readForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
-  rung: SandboxShapeRung | null,
-): { readonly shape: StageShape } | { readonly problem: string } {
-  const sized = sizeOfForm(form, provider, rung);
-  if ("problem" in sized) return sized;
-  const idleMinutes = Number(form.idleMinutes);
-  if (!Number.isInteger(idleMinutes) || idleMinutes < IDLE_FLOOR_MINUTES) {
-    return {
-      problem: `Idle period must be at least ${IDLE_FLOOR_MINUTES} minutes.`,
-    };
-  }
-  let destroyAfterRestingMinutes: number | null = null;
-  if (form.restingAmount.trim().length > 0) {
-    const amount = Number(form.restingAmount);
-    if (!Number.isInteger(amount) || amount <= 0) {
-      return {
-        problem:
-          '"Destroyed after suspended or stopped for" must be a whole number, or empty.',
-      };
-    }
-    destroyAfterRestingMinutes = amount * UNIT_MINUTES[form.restingUnit];
-  }
+): { readonly shape: StageShape | null; readonly problems: SizeProblems } {
+  const { size, problems } =
+    provider.shapes === null
+      ? freeSizeOfForm(form, provider)
+      : listedSizeOfForm(
+          form,
+          provider,
+          resolveRung(form, provider.shapes).rung,
+        );
+  const idleMinutes = sandboxPeriodMinutes(form.idle);
+  const offered =
+    size !== null &&
+    idleMinutes !== null &&
+    sandboxPeriodRefusal("idle", form.idle) === null &&
+    sandboxPeriodRefusal("resting", form.resting) === null;
   return {
-    shape: {
-      os: form.os,
-      ...sized.size,
-      region: form.region,
-      idleMinutes,
-      destroyAfterRestingMinutes,
-    },
+    shape: offered
+      ? {
+          os: form.os,
+          ...size,
+          region: form.region,
+          idleMinutes,
+          destroyAfterRestingMinutes: sandboxPeriodMinutes(form.resting),
+        }
+      : null,
+    problems,
   };
 }
 
@@ -464,6 +504,12 @@ function shapeSheetProvider(
   return initial ?? stageProviderFor(catalogue, os);
 }
 
+/** The form, and the last shape it had while no value was refused. */
+interface SheetState {
+  readonly form: ShapeForm;
+  readonly offeredShape: StageShape;
+}
+
 function ShapeSheetForm(props: {
   readonly catalogue: SandboxCatalogue;
   readonly initialShape: StageShape;
@@ -477,471 +523,368 @@ function ShapeSheetForm(props: {
     wakeString: string | null,
   ) => void;
 }): ReactNode {
+  const { catalogue, initialShape, configuration } = props;
   const ids = useId();
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
-  const [form, setForm] = useState<ShapeForm>(() => {
-    const provider = shapeSheetProvider(
-      props.catalogue,
-      props.initialShape,
-      props.initialShape.os,
-    );
-    const name = stagedSandboxName(props.initialName);
-    return provider === null
-      ? formOf(props.initialShape, name, props.catalogue.providers[0])
-      : formOf(props.initialShape, name, provider);
-  });
-  const [periodsOpen, setPeriodsOpen] = useState(false);
+  const [{ form, offeredShape }, setState] = useState<SheetState>(() => ({
+    form: formOf(
+      initialShape,
+      stagedSandboxName(props.initialName),
+      shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
+        catalogue.providers[0],
+    ),
+    offeredShape: initialShape,
+  }));
   const [sizeCommitted, setSizeCommitted] = useState(true);
-  const provider = shapeSheetProvider(
-    props.catalogue,
-    props.initialShape,
-    form.os,
-  );
+  const provider = shapeSheetProvider(catalogue, initialShape, form.os);
   if (provider === null) {
     return (
-      <p className="text-ui-sm text-muted-foreground">
+      <DialogDescription>
         That operating system isn&apos;t offered yet.
-      </p>
+      </DialogDescription>
     );
   }
-  const selection = resolveRung(form, provider.shapes);
-  const selectedRungGrows = selection.grows;
-  const growingDiskGb = selectedRungGrows ? form.diskGb : form.growingDiskGb;
-  const sizeOptions = selectableFormSizes(
-    provider,
-    selection.rung,
-    growingDiskGb,
-  );
-  const result = shapeOfForm(form, provider, selection.rung);
-  const shape = "shape" in result ? result.shape : null;
-  const price = shape === null ? null : stagePrice(props.catalogue, shape);
+  const change = (
+    fields: Partial<ShapeForm>,
+    nextProvider: SandboxCatalogueProvider,
+  ) =>
+    setState((current) => {
+      const next = { ...current.form, ...fields };
+      return {
+        form: next,
+        offeredShape:
+          readForm(next, nextProvider).shape ?? current.offeredShape,
+      };
+    });
+  const edit = (fields: Partial<ShapeForm>) => change(fields, provider);
+  const editSize = (fields: Partial<ShapeForm>) => {
+    setSizeCommitted(false);
+    edit(fields);
+  };
+  const commitSize = () => setSizeCommitted(true);
+  const { shape, problems } = readForm(form, provider);
   const wake = wakeString(provider.suspendFidelity);
-  const balance = stageBalanceMc(user, props.configuration, teamBalanceMc);
+  const price = stagePrice(catalogue, offeredShape);
+  const balance = stageBalanceMc(user, configuration, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
   const clauses = consequenceClauses({
-    configuration: props.configuration,
+    configuration,
     price,
     needsCredits,
     billingStarted: false,
     shortfallMc: stageCreditShortfallMc(balance, price),
     ...props.context,
   });
-  const offered = offeredOses(props.catalogue);
+  const disclosures = DISCLOSURES.flatMap((kind) =>
+    clauses.filter((clause) => clause.kind === kind),
+  );
+  const readiness = (
+    <SizeReadiness
+      configuration={configuration}
+      shape={sizeCommitted ? shape : null}
+    />
+  );
   return (
     <form
       noValidate
-      className="flex min-h-0 min-w-0 flex-col gap-4"
+      className="flex min-h-0 min-w-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         if (shape === null) return;
         props.onUseShape(shape, stagedSandboxName(form.name), wake);
       }}
     >
-      <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${ids}-name`}>Name</Label>
+      {/* The sentences stand closer to the title than the first row does. */}
+      <div className={cn(ROWS_CLASS, disclosures.length > 0 && "-mt-3")}>
+        {disclosures.length === 0 ? null : (
+          <div className="col-span-full flex flex-col gap-1 pb-1">
+            {disclosures.map((clause) => (
+              <p
+                key={clause.kind}
+                className="text-ui-sm leading-relaxed text-muted-foreground"
+              >
+                {clause.text}
+              </p>
+            ))}
+          </div>
+        )}
+        <ShapeRow
+          id={`${ids}-name`}
+          label="Name"
+          field
+          refusal={null}
+          hint={null}
+        >
           <Input
             id={`${ids}-name`}
             value={form.name}
             maxLength={NAME_MAX_LENGTH}
             data-testid="sandbox-shape-sheet-name"
-            onChange={(event) => setForm({ ...form, name: event.target.value })}
+            onChange={(event) => edit({ name: event.target.value })}
           />
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <ShapeSelect
-            id={`${ids}-os`}
-            label="Operating system"
-            value={form.os}
-            options={offered.map((os) => ({ value: os, label: OS_LABEL[os] }))}
-            onChange={(value) => {
-              const os = offered.find((candidate) => candidate === value);
-              if (os === undefined) return;
-              const next = shapeSheetProvider(
-                props.catalogue,
-                props.initialShape,
-                os,
-              );
-              if (next === null) return;
-              const rung = defaultShapeRung(next);
-              setSizeCommitted(true);
-              setForm({
-                ...form,
+        </ShapeRow>
+        <SystemRow
+          id={`${ids}-os`}
+          offered={offeredOses(catalogue)}
+          value={form.os}
+          onChange={(os) => {
+            const next = shapeSheetProvider(catalogue, initialShape, os);
+            if (next === null) return;
+            const rung = defaultShapeRung(next);
+            setSizeCommitted(true);
+            change(
+              {
                 os,
                 region: next.regions[0].id,
                 growingDiskGb: "",
                 ...(rung === null
                   ? { diskGb: String(next.shape.diskDefaultMb / MB_PER_GIB) }
                   : rungFields(rung)),
-              });
-            }}
-          />
-          <ShapeSelect
-            id={`${ids}-region`}
-            label={SANDBOX_REGION_LABEL}
-            value={form.region}
-            options={provider.regions.map((region) => ({
-              value: region.id,
-              label: region.label,
-            }))}
-            onChange={(value) => {
-              setSizeCommitted(true);
-              setForm({ ...form, region: value });
-            }}
-          />
-          {sizeOptions === null ? (
-            <>
-              <ShapeNumber
-                id={`${ids}-cpus`}
-                label="vCPU"
-                value={form.cpus}
-                min={provider.shape.cpuMin}
-                max={provider.shape.cpuMax}
-                step={provider.shape.cpuStep}
-                testId="sandbox-shape-sheet-cpus"
-                onChange={(value) => {
-                  setSizeCommitted(false);
-                  setForm({ ...form, cpus: value });
-                }}
-                onCommit={() => setSizeCommitted(true)}
-              />
-              <ShapeNumber
-                id={`${ids}-memory`}
-                label="Memory (GB)"
-                value={form.memoryGb}
-                min={provider.shape.memoryMinMb / MB_PER_GIB}
-                max={provider.shape.memoryMaxMb / MB_PER_GIB}
-                step={provider.shape.memoryStepMb / MB_PER_GIB}
-                testId="sandbox-shape-sheet-memory"
-                onChange={(value) => {
-                  setSizeCommitted(false);
-                  setForm({ ...form, memoryGb: value });
-                }}
-                onCommit={() => setSizeCommitted(true)}
-              />
-              <ShapeNumber
-                id={`${ids}-disk`}
-                label="Disk (GB)"
-                value={form.diskGb}
-                min={provider.shape.diskMinMb / MB_PER_GIB}
-                max={provider.shape.diskMaxMb / MB_PER_GIB}
-                step={1}
-                testId="sandbox-shape-sheet-disk"
-                onChange={(value) => {
-                  setSizeCommitted(false);
-                  setForm({ ...form, diskGb: value });
-                }}
-                onCommit={() => setSizeCommitted(true)}
-              />
-            </>
-          ) : (
-            <>
-              <div className="sm:col-span-2">
-                <ShapeSelect
-                  id={`${ids}-size`}
-                  label="Size"
-                  value={selection.value}
-                  options={sizeOptions.map(({ rung, diskGb }) => ({
-                    value: rungKey(rung),
-                    label: rungLabel(props.catalogue, form, rung, diskGb),
-                  }))}
-                  onChange={(value) => {
-                    const option = sizeOptions.find(
-                      ({ rung }) => rungKey(rung) === value,
-                    );
-                    if (option === undefined) return;
-                    const { rung, diskGb } = option;
-                    setSizeCommitted(true);
-                    const fields = {
-                      ...rungFields(rung),
-                      diskGb,
-                    };
-                    if (rung.grows === undefined) {
-                      setForm({
-                        ...form,
-                        ...fields,
-                        growingDiskGb: selectedRungGrows
-                          ? form.diskGb
-                          : form.growingDiskGb,
-                      });
-                      return;
-                    }
-                    setForm({ ...form, ...fields });
-                  }}
-                />
-              </div>
-              {/* A partial disk value can name a fixed rung before the edit ends. */}
-              {selectedRungGrows || !sizeCommitted ? (
-                <ShapeNumber
-                  id={`${ids}-disk`}
-                  label="Disk (GB)"
-                  value={form.diskGb}
-                  min={provider.shape.diskMinMb / MB_PER_GIB}
-                  max={provider.shape.diskMaxMb / MB_PER_GIB}
-                  step={1}
-                  testId="sandbox-shape-sheet-disk"
-                  onChange={(value) => {
-                    setSizeCommitted(false);
-                    setForm({ ...form, diskGb: value });
-                  }}
-                  onCommit={() => setSizeCommitted(true)}
-                />
-              ) : null}
-            </>
-          )}
-        </div>
-        {form.os === "windows" ? (
-          <p className="m-0 text-ui-xs text-muted-foreground">
-            {WINDOWS_SANDBOX_LIMITATION}
-          </p>
-        ) : null}
-        <ShapeStartupPreview
-          configuration={props.configuration}
-          shape={sizeCommitted ? shape : null}
-          wake={wake}
+              },
+              next,
+            );
+          }}
         />
-        <div className="flex flex-wrap items-baseline gap-x-1.5 text-ui-xs text-muted-foreground">
-          <span>
-            {idleAndRestingLine(
-              Number(form.idleMinutes),
-              // A cleared period is never, the form's own `null`; only a form
-              // that does not parse shows the shape it opened with.
-              shape === null
-                ? props.initialShape.destroyAfterRestingMinutes
-                : shape.destroyAfterRestingMinutes,
-            )}
-          </span>
-          <Button
-            type="button"
-            variant="link"
-            size="inline-xs"
-            aria-expanded={periodsOpen}
-            onClick={() => setPeriodsOpen(!periodsOpen)}
-          >
-            {CHANGE_LABEL}
-          </Button>
-        </div>
-        {periodsOpen ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <ShapeNumber
-              id={`${ids}-idle`}
-              label="Suspends after (idle minutes)"
-              value={form.idleMinutes}
-              min={IDLE_FLOOR_MINUTES}
-              max={null}
-              step={1}
-              testId="sandbox-shape-sheet-idle"
-              onChange={(value) => setForm({ ...form, idleMinutes: value })}
-              onCommit={null}
-            />
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${ids}-resting`}>
-                Destroyed after suspended or stopped for
-              </Label>
-              <div className="flex gap-2">
-                <Input
-                  id={`${ids}-resting`}
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  value={form.restingAmount}
-                  placeholder="Never"
-                  data-testid="sandbox-shape-sheet-resting"
-                  onChange={(event) =>
-                    setForm({ ...form, restingAmount: event.target.value })
-                  }
-                />
-                <Select
-                  value={form.restingUnit}
-                  onValueChange={(value) => {
-                    if (
-                      value === "minutes" ||
-                      value === "hours" ||
-                      value === "days"
-                    ) {
-                      setForm({ ...form, restingUnit: value });
-                    }
-                  }}
-                >
-                  <SelectTrigger aria-label="Idle period unit">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="minutes">minutes</SelectItem>
-                    <SelectItem value="hours">hours</SelectItem>
-                    <SelectItem value="days">days</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </div>
-        ) : null}
-        {"problem" in result ? (
-          <p
-            className="m-0 text-ui-sm text-destructive"
-            role="alert"
-            data-testid="sandbox-shape-sheet-problem"
-          >
-            {result.problem}
-          </p>
-        ) : null}
+        <RegionRow
+          id={`${ids}-region`}
+          provider={provider}
+          value={form.region}
+          onChange={(region) => {
+            setSizeCommitted(true);
+            edit({ region });
+          }}
+        />
+        {provider.shapes === null ? (
+          <FreeSizeRows
+            id={ids}
+            bounds={provider.shape}
+            form={form}
+            problems={problems}
+            readiness={readiness}
+            onEdit={editSize}
+            onCommit={commitSize}
+          />
+        ) : (
+          <ListedSizeRows
+            id={ids}
+            catalogue={catalogue}
+            provider={provider}
+            shapes={provider.shapes}
+            form={form}
+            sizeCommitted={sizeCommitted}
+            problems={problems}
+            readiness={readiness}
+            onPick={(fields) => {
+              setSizeCommitted(true);
+              edit(fields);
+            }}
+            onEdit={editSize}
+            onCommit={commitSize}
+          />
+        )}
+        <Separator className="col-span-full my-1" />
+        <PeriodRow
+          id={`${ids}-idle`}
+          kind="idle"
+          draft={form.idle}
+          hint={wake === null ? null : <RowHint>{wake}</RowHint>}
+          onChange={(idle) => edit({ idle })}
+        />
+        <PeriodRow
+          id={`${ids}-resting`}
+          kind="resting"
+          draft={form.resting}
+          hint={null}
+          onChange={(resting) => edit({ resting })}
+        />
+      </div>
+      <div className="flex shrink-0 flex-col gap-3 pb-4">
         <div
-          className="flex flex-col gap-1 rounded-md border border-border/60 p-3 text-ui-xs text-muted-foreground"
+          className="flex flex-col gap-2"
           data-testid="sandbox-shape-sheet-price"
         >
-          {clauses.map((clause) =>
-            clause.kind === "price" ? (
-              <p
-                key={clause.kind}
-                className="m-0 flex flex-wrap items-baseline gap-x-1.5"
-              >
-                <span className="text-foreground/85">{clause.text}</span>
-                {needsCredits ? (
-                  <AddCreditsLink
-                    configuration={props.configuration}
-                    testId="sandbox-shape-sheet-add-credits"
-                  />
-                ) : null}
-              </p>
-            ) : (
-              <p key={clause.kind} className="m-0">
-                {clause.text}
-              </p>
-            ),
-          )}
-          {price === null ? null : (
-            <p className="m-0" data-testid="sandbox-shape-sheet-resting-price">
-              {price.exact ? "" : "From "}Suspended:{" "}
-              {shortPriceLabel(price.suspendedMcPerHour)}
-              {" · "}Stopped: {shortPriceLabel(price.stoppedMcPerHour)}
+          <CostStrip
+            price={price}
+            stale={shape === null}
+            paidFrom={paidFromLabel(stageConfigurationCopy(configuration))}
+          />
+          {needsCredits || price === null ? (
+            <p
+              className={cn(
+                "flex flex-wrap items-baseline gap-x-1.5 text-ui-xs",
+                needsCredits
+                  ? "text-warning-foreground"
+                  : "text-muted-foreground",
+              )}
+            >
+              <span>
+                {clauses.find((clause) => clause.kind === "price")?.text}
+              </span>
+              {needsCredits ? (
+                <AddCreditsLink
+                  configuration={configuration}
+                  testId="sandbox-shape-sheet-add-credits"
+                />
+              ) : null}
             </p>
-          )}
+          ) : null}
         </div>
+        <DialogDescription asChild>
+          <div>
+            <p className="text-ui-xs">{SHAPE_SHEET_NOTE}</p>
+          </div>
+        </DialogDescription>
       </div>
-      <DialogFooter>
-        <Button type="button" variant="ghost" onClick={props.onCancel}>
+      <DialogFooter className="max-sm:grid max-sm:grid-cols-2 max-[28rem]:rounded-b-none max-[28rem]:pb-safe-bottom-gutter">
+        <Button
+          type="button"
+          variant="ghost"
+          className="max-sm:min-h-11"
+          onClick={props.onCancel}
+        >
           Cancel
         </Button>
         <Button
           type="submit"
+          className="max-sm:min-h-11"
           disabled={shape === null}
           data-testid="sandbox-shape-sheet-use"
         >
-          {USE_THIS_SHAPE}
+          {USE_THESE_SETTINGS}
         </Button>
       </DialogFooter>
     </form>
   );
 }
 
-/** The selected shape's startup time and what a later wake keeps. */
-function ShapeStartupPreview(props: {
-  readonly configuration: StageConfiguration;
-  readonly shape: StageShape | null;
-  readonly wake: string | null;
-}): ReactNode {
-  const readiness = useSandboxGetReadiness(props.configuration, props.shape);
-  const readinessLine =
-    readiness.isSuccess && !readiness.isFetching ? readiness.data : null;
-  return (
-    <>
-      {readinessLine === null ? null : (
-        <p
-          className="m-0 text-ui-xs text-muted-foreground"
-          data-testid="sandbox-shape-sheet-readiness"
-        >
-          {readinessLine}
-        </p>
-      )}
-      {props.wake === null ? null : (
-        <p className="m-0 text-ui-xs text-muted-foreground">{props.wake}</p>
-      )}
-    </>
-  );
-}
-
 /**
- * `2 vCPU · 4 GB · 20 GB · $0.12/h`, priced in the form's region; a start
- * that grows, `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44/h`,
- * priced at the disk selecting the option will use.
+ * One grid for every row, so the labels share a column as wide as the longest
+ * and the controls share both edges. It scrolls over the cost and the buttons,
+ * fading over its own bottom padding: rows under the edge read as more to
+ * scroll to, and the last row is never faded. The fade is taller than the gap
+ * between two rows when narrow, so it always falls on one. Too short a phone
+ * for a few rows scrolls the whole dialog instead.
  */
-function rungLabel(
-  catalogue: SandboxCatalogue,
-  form: ShapeForm,
-  rung: SandboxShapeRung,
-  diskGb: string,
-): string {
-  const size =
-    rung.grows === undefined
-      ? `${sandboxShapeLabel(rung.cpus, rung.memoryMb)} · ${formatMemory(rung.diskMb)}`
-      : sandboxSizeLabel(rung.cpus, rung.memoryMb, rung.grows);
-  const price = stagePrice(catalogue, {
-    os: form.os,
-    region: form.region,
-    cpus: rung.cpus,
-    memoryMb: rung.memoryMb,
-    diskMb: Number(diskGb) * MB_PER_GIB,
-  });
-  if (price === null) return size;
-  const label = shortAwakePriceLabel(price.awakeMcPerHour, price.offer);
-  return `${size} · ${price.exact ? label : `from ${label}`}`;
+const ROWS_CLASS = cn(
+  "-mx-1 -mt-1 grid min-h-0 grid-cols-1 gap-3 overflow-y-auto px-1 pt-1 max-sm:min-h-32 sm:grid-cols-[auto_minmax(0,1fr)]",
+  "scroll-pb-(--rows-fade) pb-(--rows-fade) [--rows-fade:1rem] max-sm:[--rows-fade:1.75rem]",
+  "[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-var(--rows-fade)),transparent)] [mask-image:linear-gradient(to_bottom,black_calc(100%-var(--rows-fade)),transparent)]",
+  "max-sm:**:data-[slot=button]:min-h-11 max-sm:**:data-[slot=input]:min-h-11 max-sm:**:data-[slot=select-trigger]:min-h-11",
+);
+
+function labelId(id: string): string {
+  return `${id}-label`;
 }
 
-function ShapeNumber(props: {
+function refusalId(id: string): string {
+  return `${id}-refusal`;
+}
+
+/** One setting: its label left, its control right, stacked when narrow. */
+function ShapeRow(props: {
   readonly id: string;
   readonly label: string;
-  readonly value: string;
-  readonly min: number;
-  readonly max: number | null;
-  readonly step: number;
-  readonly testId: string;
-  readonly onChange: (value: string) => void;
-  readonly onCommit: (() => void) | null;
+  /** Whether `id` is one field the label can name, or a group of them. */
+  readonly field: boolean;
+  readonly refusal: string | null;
+  readonly hint: ReactNode;
+  readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={props.id}>{props.label}</Label>
-      <Input
-        id={props.id}
-        type="number"
-        inputMode="decimal"
-        min={props.min}
-        max={props.max ?? undefined}
-        step={props.step}
-        value={props.value}
-        data-testid={props.testId}
-        onChange={(event) => props.onChange(event.target.value)}
-        onBlur={props.onCommit ?? undefined}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") props.onCommit?.();
-        }}
-      />
+    <div className="col-span-full grid grid-cols-subgrid items-start gap-y-1">
+      <Label
+        id={labelId(props.id)}
+        htmlFor={props.field ? props.id : undefined}
+        className="min-h-5 sm:min-h-8"
+      >
+        {props.label}
+      </Label>
+      <div className="flex min-w-0 flex-col gap-1">
+        {props.children}
+        {props.refusal === null ? null : (
+          <p
+            id={refusalId(props.id)}
+            role="alert"
+            className="text-ui-xs text-destructive"
+          >
+            {props.refusal}
+          </p>
+        )}
+        {props.hint}
+      </div>
     </div>
   );
 }
 
-function ShapeSelect(props: {
+function RowHint(props: { readonly children: ReactNode }): ReactNode {
+  return <p className="text-ui-xs text-muted-foreground">{props.children}</p>;
+}
+
+function SystemRow(props: {
   readonly id: string;
-  readonly label: string;
-  readonly value: string;
-  readonly options: readonly {
-    readonly value: string;
-    readonly label: string;
-  }[];
-  readonly onChange: (value: string) => void;
+  readonly offered: readonly SandboxOs[];
+  readonly value: SandboxOs;
+  readonly onChange: (os: SandboxOs) => void;
 }): ReactNode {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={props.id}>{props.label}</Label>
+    <ShapeRow
+      id={props.id}
+      label="System"
+      field={false}
+      refusal={null}
+      hint={
+        props.value === "windows" ? (
+          <RowHint>{NO_DESKTOP_ON_WINDOWS}</RowHint>
+        ) : null
+      }
+    >
+      {props.offered.length === 1 ? (
+        <p className="flex items-center text-ui-sm sm:min-h-8">
+          {sandboxOsLabel(props.value)}
+        </p>
+      ) : (
+        <ButtonGroup
+          aria-labelledby={labelId(props.id)}
+          frame="shared"
+          className="h-8 w-full max-sm:h-auto"
+        >
+          {props.offered.map((os) => (
+            <Button
+              key={os}
+              type="button"
+              variant="muted"
+              className="h-full basis-0"
+              aria-pressed={os === props.value}
+              onClick={() => {
+                if (os !== props.value) props.onChange(os);
+              }}
+            >
+              {sandboxOsLabel(os)}
+            </Button>
+          ))}
+        </ButtonGroup>
+      )}
+    </ShapeRow>
+  );
+}
+
+function RegionRow(props: {
+  readonly id: string;
+  readonly provider: SandboxCatalogueProvider;
+  readonly value: string;
+  readonly onChange: (region: string) => void;
+}): ReactNode {
+  const { regions } = props.provider;
+  return (
+    <ShapeRow id={props.id} label="Region" field refusal={null} hint={null}>
       <Select
         value={props.value}
         onValueChange={(value) => {
-          // The OS switch replaces the region and size options in the same
-          // render as their values; Radix's hidden select reads the new
-          // value before its option exists and reports "". Only an offered
-          // value is a pick.
-          if (props.options.some((option) => option.value === value)) {
+          // The system switch replaces the regions in the same render as the
+          // value; Radix's hidden select reads the new value before its option
+          // exists and reports "". Only an offered value is a pick.
+          if (regions.some((region) => region.id === value)) {
             props.onChange(value);
           }
         }}
@@ -949,14 +892,423 @@ function ShapeSelect(props: {
         <SelectTrigger id={props.id} className="w-full">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
-          {props.options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
+        <SelectContent align="end">
+          {regions.map((region) => (
+            <SelectItem key={region.id} value={region.id}>
+              {region.label}
             </SelectItem>
           ))}
         </SelectContent>
       </Select>
+    </ShapeRow>
+  );
+}
+
+function ListedSizeRows(props: {
+  readonly id: string;
+  readonly catalogue: SandboxCatalogue;
+  readonly provider: SandboxCatalogueProvider;
+  readonly shapes: readonly SandboxShapeRung[];
+  readonly form: ShapeForm;
+  readonly sizeCommitted: boolean;
+  readonly problems: SizeProblems;
+  readonly readiness: ReactNode;
+  readonly onPick: (fields: Partial<ShapeForm>) => void;
+  readonly onEdit: (fields: Partial<ShapeForm>) => void;
+  readonly onCommit: () => void;
+}): ReactNode {
+  const { catalogue, provider, shapes, form, problems } = props;
+  const sizeId = `${props.id}-size`;
+  const { rung: selected, value, grows } = resolveRung(form, shapes);
+  const options = selectableFormSizes(
+    provider,
+    shapes,
+    selected,
+    grows ? form.diskGb : form.growingDiskGb,
+  );
+  const growth = selected === null ? null : rungGrowth(selected);
+  // A partial disk value can name a fixed rung before the edit ends.
+  const diskLocked = !grows && props.sizeCommitted;
+  return (
+    <>
+      <ShapeRow
+        id={sizeId}
+        label="Size"
+        field
+        refusal={problems.size}
+        hint={
+          <>
+            {growth === null ? null : <RowHint>{growth}</RowHint>}
+            {props.readiness}
+          </>
+        }
+      >
+        <Select
+          value={value}
+          onValueChange={(picked) => {
+            // As for the region: only an offered value is a pick.
+            const option = options.find(({ rung }) => rungKey(rung) === picked);
+            if (option === undefined) return;
+            const { rung, diskGb } = option;
+            props.onPick({
+              ...rungFields(rung),
+              diskGb,
+              ...(rung.grows === undefined && grows
+                ? { growingDiskGb: form.diskGb }
+                : {}),
+            });
+          }}
+        >
+          <SelectTrigger
+            id={sizeId}
+            className="w-full"
+            aria-invalid={problems.size !== null}
+            aria-describedby={
+              problems.size === null ? undefined : refusalId(sizeId)
+            }
+          >
+            <SelectValue>
+              {selected === null
+                ? null
+                : sandboxShapeLabel(selected.cpus, selected.memoryMb)}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent align="end">
+            {options.map(({ rung, diskGb }) => (
+              <SandboxSizeOption
+                key={rungKey(rung)}
+                value={rungKey(rung)}
+                catalogue={catalogue}
+                // Priced in the form's region, at the disk picking it will use.
+                size={{
+                  os: form.os,
+                  region: form.region,
+                  cpus: rung.cpus,
+                  memoryMb: rung.memoryMb,
+                  diskMb: Number(diskGb) * MB_PER_GIB,
+                }}
+              />
+            ))}
+          </SelectContent>
+        </Select>
+      </ShapeRow>
+      <NumberRow
+        id={`${props.id}-disk`}
+        label="Disk"
+        unit="GB"
+        value={form.diskGb}
+        min={provider.shape.diskMinMb / MB_PER_GIB}
+        max={provider.shape.diskMaxMb / MB_PER_GIB}
+        step={1}
+        disabled={diskLocked}
+        refusal={problems.disk}
+        hint={diskLocked ? <RowHint>{DISK_SET_BY_SIZE}</RowHint> : null}
+        testId="sandbox-shape-sheet-disk"
+        onChange={(diskGb) => props.onEdit({ diskGb })}
+        onCommit={props.onCommit}
+      />
+    </>
+  );
+}
+
+/** The numbers of a provider that lists no sizes. */
+function FreeSizeRows(props: {
+  readonly id: string;
+  readonly bounds: SandboxCatalogueProvider["shape"];
+  readonly form: ShapeForm;
+  readonly problems: SizeProblems;
+  readonly readiness: ReactNode;
+  readonly onEdit: (fields: Partial<ShapeForm>) => void;
+  readonly onCommit: () => void;
+}): ReactNode {
+  const { bounds, form, problems, onEdit, onCommit } = props;
+  return (
+    <>
+      <NumberRow
+        id={`${props.id}-cpus`}
+        label="vCPU"
+        unit={null}
+        value={form.cpus}
+        min={bounds.cpuMin}
+        max={bounds.cpuMax}
+        step={bounds.cpuStep}
+        disabled={false}
+        refusal={problems.cpus}
+        hint={null}
+        testId="sandbox-shape-sheet-cpus"
+        onChange={(cpus) => onEdit({ cpus })}
+        onCommit={onCommit}
+      />
+      <NumberRow
+        id={`${props.id}-memory`}
+        label="Memory"
+        unit="GB"
+        value={form.memoryGb}
+        min={bounds.memoryMinMb / MB_PER_GIB}
+        max={bounds.memoryMaxMb / MB_PER_GIB}
+        step={bounds.memoryStepMb / MB_PER_GIB}
+        disabled={false}
+        refusal={problems.memory}
+        hint={null}
+        testId="sandbox-shape-sheet-memory"
+        onChange={(memoryGb) => onEdit({ memoryGb })}
+        onCommit={onCommit}
+      />
+      <NumberRow
+        id={`${props.id}-disk`}
+        label="Disk"
+        unit="GB"
+        value={form.diskGb}
+        min={bounds.diskMinMb / MB_PER_GIB}
+        max={bounds.diskMaxMb / MB_PER_GIB}
+        step={1}
+        disabled={false}
+        refusal={problems.disk}
+        hint={props.readiness}
+        testId="sandbox-shape-sheet-disk"
+        onChange={(diskGb) => onEdit({ diskGb })}
+        onCommit={onCommit}
+      />
+    </>
+  );
+}
+
+/** The size's startup time, as the server says it. */
+function SizeReadiness(props: {
+  readonly configuration: StageConfiguration;
+  readonly shape: StageShape | null;
+}): ReactNode {
+  const readiness = useSandboxGetReadiness(props.configuration, props.shape);
+  const line =
+    readiness.isSuccess && !readiness.isFetching ? readiness.data : null;
+  return line === null ? null : (
+    <div data-testid="sandbox-shape-sheet-readiness">
+      <RowHint>{line}</RowHint>
+    </div>
+  );
+}
+
+/** `Grows to 16 vCPU · 64 GB`; `null` for a size that stays as it starts. */
+function rungGrowth(rung: SandboxShapeRung): string | null {
+  const growth = sandboxGrowthLabel(
+    rung.cpus,
+    rung.memoryMb,
+    rung.grows ?? null,
+  );
+  return growth === null ? null : sentenceCase(growth);
+}
+
+function NumberRow(props: {
+  readonly id: string;
+  readonly label: string;
+  /** Shown inside the field, or `null` where the label says it. */
+  readonly unit: string | null;
+  readonly value: string;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly disabled: boolean;
+  readonly refusal: string | null;
+  readonly hint: ReactNode;
+  readonly testId: string;
+  readonly onChange: (value: string) => void;
+  readonly onCommit: () => void;
+}): ReactNode {
+  const { id, unit, refusal } = props;
+  return (
+    <ShapeRow
+      id={id}
+      label={props.label}
+      field
+      refusal={refusal}
+      hint={props.hint}
+    >
+      <div className="relative">
+        <Input
+          id={id}
+          type="number"
+          inputMode="decimal"
+          min={props.min}
+          max={props.max}
+          step={props.step}
+          value={props.value}
+          disabled={props.disabled}
+          className={unit === null ? undefined : "pr-10"}
+          aria-invalid={refusal !== null}
+          aria-describedby={refusal === null ? undefined : refusalId(id)}
+          data-testid={props.testId}
+          onChange={(event) => props.onChange(event.target.value)}
+          onBlur={props.onCommit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") props.onCommit();
+          }}
+        />
+        {unit === null ? null : (
+          <span className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-ui-sm text-muted-foreground">
+            {unit}
+          </span>
+        )}
+      </div>
+    </ShapeRow>
+  );
+}
+
+function PeriodRow(props: {
+  readonly id: string;
+  readonly kind: SandboxPeriodKind;
+  readonly draft: SandboxPeriodDraft;
+  readonly hint: ReactNode;
+  readonly onChange: (draft: SandboxPeriodDraft) => void;
+}): ReactNode {
+  const { id, kind } = props;
+  return (
+    <ShapeRow
+      id={id}
+      label={SANDBOX_PERIOD_LABEL[kind]}
+      field
+      // The control says why it is refused itself.
+      refusal={null}
+      hint={props.hint}
+    >
+      <SandboxPeriodInput
+        id={id}
+        kind={kind}
+        draft={props.draft}
+        disabled={false}
+        testId={`sandbox-shape-sheet-${kind}`}
+        onChange={props.onChange}
+      />
+    </ShapeRow>
+  );
+}
+
+/** What the sandbox costs awake and asleep, and whose credits pay. */
+function CostStrip(props: {
+  /** `null` where this server prices no such shape. */
+  readonly price: StagePrice | null;
+  /** The price is the last offered shape's: a value is refused now. */
+  readonly stale: boolean;
+  readonly paidFrom: string;
+}): ReactNode {
+  const { price, stale } = props;
+  return (
+    <dl
+      role="group"
+      aria-label="What it costs"
+      className="grid grid-cols-1 divide-y divide-border/60 rounded-lg border border-border/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+    >
+      <CostCell
+        label="Awake"
+        stale={stale}
+        note={
+          price !== null && awakePriceIsRange(price) ? "more as it grows" : null
+        }
+      >
+        {price === null ? (
+          NO_PRICE
+        ) : (
+          <HourlyPrice>
+            {fromPrice(
+              price,
+              awakePriceDollars(price.awakeMcPerHour, price.offer),
+            )}
+          </HourlyPrice>
+        )}
+      </CostCell>
+      <AsleepCell price={price} stale={stale} />
+      <CostCell label="Paid from" stale={false} note={null}>
+        {props.paidFrom}
+      </CostCell>
+    </dl>
+  );
+}
+
+const NO_PRICE = "—";
+
+/** A range whose ends read the same is shown as one price. */
+function awakePriceIsRange(price: StagePrice): boolean {
+  return (
+    price.offer !== null &&
+    formatSandboxDollars(price.offer.startAwakeMc) !==
+      formatSandboxDollars(price.offer.ceilingAwakeMc)
+  );
+}
+
+function fromPrice(price: StagePrice, dollars: string): string {
+  return price.exact ? dollars : `from ${dollars}`;
+}
+
+/** One figure for suspended and stopped, or both where they read differently. */
+function AsleepCell(props: {
+  readonly price: StagePrice | null;
+  readonly stale: boolean;
+}): ReactNode {
+  const { price, stale } = props;
+  if (price === null) {
+    return (
+      <CostCell label="Asleep" stale={stale} note={null}>
+        {NO_PRICE}
+      </CostCell>
+    );
+  }
+  const suspended = fromPrice(
+    price,
+    restingRateDollars(price.suspendedMcPerHour),
+  );
+  const stopped = fromPrice(price, restingRateDollars(price.stoppedMcPerHour));
+  return suspended === stopped ? (
+    <CostCell label="Asleep" stale={stale} note="suspended or stopped">
+      <HourlyPrice>{suspended}</HourlyPrice>
+    </CostCell>
+  ) : (
+    <CostCell label="Asleep" stale={stale} note={null}>
+      <span className="text-ui-sm">
+        <span className="sm:block">
+          <HourlyPrice>{`Suspended ${suspended}`}</HourlyPrice>
+        </span>
+        <span className="sm:hidden"> · </span>
+        <span className="sm:block">
+          <HourlyPrice>{`Stopped ${stopped}`}</HourlyPrice>
+        </span>
+      </span>
+    </CostCell>
+  );
+}
+
+function HourlyPrice(props: { readonly children: string }): ReactNode {
+  return (
+    <>
+      {props.children}
+      <span className="text-ui-xs font-normal text-muted-foreground">/h</span>
+    </>
+  );
+}
+
+/** A cell of the strip; one line, without its note, when narrow. */
+function CostCell(props: {
+  readonly label: string;
+  readonly stale: boolean;
+  readonly note: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 items-baseline justify-between gap-3 px-3 py-2 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:py-2.5">
+      <dt className="shrink-0 text-ui-xs text-muted-foreground">
+        {props.label}
+      </dt>
+      <dd
+        className={cn(
+          "min-w-0 text-ui-md font-semibold tabular-nums wrap-anywhere max-sm:text-end",
+          props.stale && "text-muted-foreground",
+        )}
+      >
+        {props.children}
+      </dd>
+      {props.note === null ? null : (
+        <dd className="text-ui-xs text-muted-foreground max-sm:hidden">
+          {props.note}
+        </dd>
+      )}
     </div>
   );
 }

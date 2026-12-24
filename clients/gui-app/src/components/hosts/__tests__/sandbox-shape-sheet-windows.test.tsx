@@ -6,11 +6,13 @@ import {
   CATALOGUE,
   GIB,
   LADDER,
-  USE_THIS_SHAPE,
-  CHANGE_LABEL,
-  WINDOWS_SANDBOX_LIMITATION,
+  USE_THESE_SETTINGS,
+  NO_DESKTOP_ON_WINDOWS,
   autoSizingCatalogue,
   catalogueWithShapes,
+  costCell,
+  periodField,
+  sizeOption,
   teamSubscription,
   userSubscription,
   userWith,
@@ -70,12 +72,33 @@ describe("<SandboxShapeSheet />", () => {
       );
     }
 
-    function switchToWindows(): void {
-      fireEvent.click(
-        screen.getByRole("combobox", { name: "Operating system" }),
+    function systemButton(name: "Linux" | "Windows"): HTMLElement {
+      return within(screen.getByRole("group", { name: "System" })).getByRole(
+        "button",
+        { name },
       );
-      fireEvent.click(screen.getByRole("option", { name: "Windows" }));
     }
+
+    function switchToWindows(): void {
+      fireEvent.click(systemButton("Windows"));
+    }
+
+    it("changes nothing when the pressed system is pressed again", () => {
+      withWindowsProvider();
+      renderSheet(vi.fn());
+      fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+      fireEvent.click(screen.getByRole("option", { name: /4 vCPU · 8 GB/ }));
+      expect(systemButton("Linux").getAttribute("aria-pressed")).toBe("true");
+      expect(systemButton("Windows").getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+
+      fireEvent.click(systemButton("Linux"));
+
+      expect(screen.getByRole("combobox", { name: "Size" }).textContent).toBe(
+        "4 vCPU · 8 GB",
+      );
+    });
 
     it("keeps the Windows region and size as offered, priced at the billed rate", () => {
       withWindowsProvider();
@@ -84,36 +107,33 @@ describe("<SandboxShapeSheet />", () => {
       switchToWindows();
 
       expect(
-        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+        screen.getByRole("combobox", { name: "Region" }).textContent,
       ).toContain("United States");
       const size = screen.getByRole("combobox", { name: "Size" });
-      expect(size.textContent).toContain("2 vCPU · 8 GB · 20 GB · $0.50/h");
-      expect(
-        screen.getByTestId("sandbox-shape-sheet-price").textContent,
-      ).toContain("$0.50 an hour while awake · uses your credits");
+      expect(size.textContent).toBe("2 vCPU · 8 GB");
+      expect(costCell("Awake")).toBe("Awake$0.50/h");
+      expect(costCell("Paid from")).toBe("Paid fromYour credits");
       fireEvent.click(size);
       expect(
-        screen.getByRole("option", { name: /1 vCPU · 4 GB · 10 GB/ })
-          .textContent,
-      ).toContain("$0.25/h");
-      expect(
-        screen.getByRole("option", { name: /2 vCPU · 8 GB · 20 GB/ })
-          .textContent,
-      ).toContain("$0.50/h");
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual([
+        sizeOption("1 vCPU · 4 GB", null, "$0.25/h"),
+        sizeOption("2 vCPU · 8 GB", null, "$0.50/h"),
+      ]);
     });
 
     it("says Windows has no desktop or Computer Use as soon as Windows is picked, before anything is staged", () => {
       withWindowsProvider();
       const onUseShape = vi.fn();
       renderSheet(onUseShape);
-      expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
+      expect(screen.queryByText(NO_DESKTOP_ON_WINDOWS)).toBeNull();
 
       switchToWindows();
 
-      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+      expect(screen.getByText(NO_DESKTOP_ON_WINDOWS)).toBeDefined();
       expect(onUseShape).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+      fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
 
       expect(onUseShape).toHaveBeenCalledTimes(1);
       expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({ os: "windows" });
@@ -123,15 +143,20 @@ describe("<SandboxShapeSheet />", () => {
       withWindowsProvider();
       renderSheet(vi.fn());
       switchToWindows();
-      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+      expect(screen.getByText(NO_DESKTOP_ON_WINDOWS)).toBeDefined();
 
-      fireEvent.click(
-        screen.getByRole("combobox", { name: "Operating system" }),
-      );
-      fireEvent.click(screen.getByRole("option", { name: "Linux" }));
+      fireEvent.click(systemButton("Linux"));
 
-      expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
+      expect(screen.queryByText(NO_DESKTOP_ON_WINDOWS)).toBeNull();
     });
+  });
+
+  it("names the only offered system as text, with nothing to switch", () => {
+    renderSheet(vi.fn());
+
+    expect(screen.getByText("Linux")).toBeDefined();
+    expect(screen.queryByRole("group", { name: "System" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Linux" })).toBeNull();
   });
 
   describe("opening on Windows with a staged region", () => {
@@ -227,25 +252,23 @@ describe("<SandboxShapeSheet />", () => {
     it("says Windows has no desktop or Computer Use when the sheet opens on Windows", () => {
       openWithWindowsProvider("us");
 
-      expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
+      expect(screen.getByText(NO_DESKTOP_ON_WINDOWS)).toBeDefined();
     });
 
     it("opens with a region selected and a price when the staged region is not offered", () => {
       openWithWindowsProvider("us-east");
 
       expect(
-        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+        screen.getByRole("combobox", { name: "Region" }).textContent,
       ).not.toBe("");
-      expect(
-        screen.getByTestId("sandbox-shape-sheet-price").textContent,
-      ).toContain("an hour while awake");
+      expect(costCell("Awake")).toContain("/h");
     });
 
     it("keeps a staged region that is offered", () => {
       openWithWindowsProvider("eu");
 
       expect(
-        screen.getByRole("combobox", { name: "Sandbox region" }).textContent,
+        screen.getByRole("combobox", { name: "Region" }).textContent,
       ).toContain("Europe");
     });
   });
@@ -298,6 +321,11 @@ describe("<SandboxShapeSheet />", () => {
       );
       const link = within(box).getByTestId("sandbox-shape-sheet-add-credits");
       expect(link.textContent).toBe("Add credits ↗");
+      expect(
+        screen
+          .getByRole("button", { name: USE_THESE_SETTINGS })
+          .hasAttribute("disabled"),
+      ).toBe(false);
     });
 
     it("asks for the team's credits at a short team balance", () => {
@@ -337,6 +365,7 @@ describe("<SandboxShapeSheet />", () => {
       ).toContain(
         "acme's credits are short $0.21. $0.21 more starts this sandbox for an hour.",
       );
+      expect(costCell("Paid from")).toBe("Paid fromacme's credits");
     });
 
     it("offers no Add credits when the balance covers the price", () => {
@@ -434,7 +463,7 @@ describe("<SandboxShapeSheet />", () => {
       };
       renderSheet(vi.fn());
 
-      fireEvent.click(screen.getByRole("combobox", { name: "Sandbox region" }));
+      fireEvent.click(screen.getByRole("combobox", { name: "Region" }));
       fireEvent.click(screen.getByRole("option", { name: "Europe" }));
 
       expect(questions().map((shape) => shape.region)).toEqual([
@@ -448,9 +477,7 @@ describe("<SandboxShapeSheet />", () => {
       renderSheet(vi.fn());
 
       fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-      fireEvent.click(
-        screen.getByRole("option", { name: /4 vCPU · 8 GB · 40 GB/ }),
-      );
+      fireEvent.click(screen.getByRole("option", { name: /4 vCPU · 8 GB/ }));
 
       expect(questions().map((shape) => shape.cpus)).toEqual([2, 4]);
     });
@@ -459,8 +486,8 @@ describe("<SandboxShapeSheet />", () => {
       renderSheet(vi.fn());
 
       type("sandbox-shape-sheet-name", "My sandbox");
-      fireEvent.click(screen.getByRole("button", { name: CHANGE_LABEL }));
-      const resting = type("sandbox-shape-sheet-resting", "5");
+      const resting = periodField("Destroy when asleep for");
+      fireEvent.change(resting, { target: { value: "5" } });
       fireEvent.blur(resting);
 
       expect(questions().map((shape) => shape.cpus)).toEqual([2]);

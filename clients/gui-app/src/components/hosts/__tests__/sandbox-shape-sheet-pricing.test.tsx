@@ -5,16 +5,21 @@ import {
   CATALOGUE,
   GIB,
   READY_SENTENCE,
-  USE_THIS_SHAPE,
+  USE_THESE_SETTINGS,
   autoSizingAlternateRegion,
   autoSizingCatalogue,
   autoSizingCatalogueWithRegions,
   autoSizingListedNoRatesCatalogue,
   autoSizingScalarNoRatesCatalogue,
+  GROWS_LINE,
   catalogueWithShapes,
+  costCell,
+  costValue,
+  diskField,
+  expectPeriod,
+  sizeOption,
   userSubscription,
   userWith,
-  idleAndRestingLine,
   state,
 } from "./sandbox-shape-sheet.test-fixtures";
 import {
@@ -35,56 +40,58 @@ describe("<SandboxShapeSheet />", () => {
     ]);
     renderSheet(vi.fn());
 
-    fireEvent.click(screen.getByRole("combobox", { name: "Sandbox region" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "Region" }));
     fireEvent.click(screen.getByRole("option", { name: "US West" }));
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
     expect(
-      screen.getByRole("option", {
-        name: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.15–$1.61/h",
-      }).textContent,
-    ).toBe("2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.15–$1.61/h");
-    expect(
-      screen.getByRole("option", {
-        name: "4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.29–$1.61/h",
-      }).textContent,
-    ).toBe("4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.29–$1.61/h");
+      screen
+        .getAllByRole("option")
+        .slice(0, 2)
+        .map((option) => option.textContent),
+    ).toEqual([
+      sizeOption("2 vCPU · 4 GB", GROWS_LINE, "$0.15–$1.61/h"),
+      sizeOption("4 vCPU · 8 GB", GROWS_LINE, "$0.29–$1.61/h"),
+    ]);
   });
 
   function expectNoRatesDiskQuote(
     catalogue: SandboxCatalogue,
-    listedText: string,
+    listedPrice: string,
   ): void {
     state.catalogueInUse = catalogue;
     renderSheet(vi.fn());
+    const disk = diskField();
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+    const listedText = sizeOption("2 vCPU · 4 GB", GROWS_LINE, listedPrice);
     expect(screen.getByRole("option", { name: listedText }).textContent).toBe(
       listedText,
     );
 
     fireEvent.change(disk, { target: { value: "30" } });
-    const unpricedText = "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB";
+    const unpricedText = sizeOption("2 vCPU · 4 GB", GROWS_LINE, null);
     expect(screen.getByRole("option", { name: unpricedText }).textContent).toBe(
       unpricedText,
     );
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    expect(costCell("Awake")).toBe("Awake—");
+    expect(costCell("Asleep")).toBe("Asleep—");
+    expect(
+      screen.getByTestId("sandbox-shape-sheet-price").textContent,
+    ).toContain("Billed by the hour while awake · uses your credits");
+    expect(
+      screen
+        .getByRole("button", { name: USE_THESE_SETTINGS })
+        .hasAttribute("disabled"),
+    ).toBe(false);
   }
 
   it("shows a listed no-rates offer at 50 GB and no price for an unlisted 30 GB disk", () => {
-    expectNoRatesDiskQuote(
-      autoSizingListedNoRatesCatalogue(),
-      "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.50/h",
-    );
+    expectNoRatesDiskQuote(autoSizingListedNoRatesCatalogue(), "$0.14–$1.50/h");
   });
 
   it("shows a scalar exact no-rates quote at 50 GB and no price at 30 GB", () => {
-    expectNoRatesDiskQuote(
-      autoSizingScalarNoRatesCatalogue(),
-      "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14/h",
-    );
+    expectNoRatesDiskQuote(autoSizingScalarNoRatesCatalogue(), "$0.14/h");
   });
 
   it("asks for credits without naming an amount for a larger no-rates disk", () => {
@@ -123,7 +130,7 @@ describe("<SandboxShapeSheet />", () => {
     diskGb: string,
     min: number,
     max: number,
-    pricedLabel: string | null,
+    price: string | null,
   ): void {
     const base = autoSizingCatalogue();
     const [provider] = base.providers;
@@ -143,34 +150,56 @@ describe("<SandboxShapeSheet />", () => {
     };
     renderSheet(vi.fn());
 
-    const disk = screen.getByRole("spinbutton", { name: "Disk (GB)" });
-    if (!(disk instanceof HTMLInputElement)) {
-      throw new Error("Expected Disk (GB) to be an input");
-    }
+    const disk = diskField();
     expect(disk.getAttribute("min")).toBe(String(min));
     expect(disk.getAttribute("max")).toBe(String(max));
     fireEvent.change(disk, { target: { value: diskGb } });
-    const problemLine = screen.queryByTestId("sandbox-shape-sheet-problem");
-    if (pricedLabel === null) {
-      expect(problemLine?.textContent).toBe(
-        `Disk must be between ${min} and ${max} GB.`,
-      );
+    if (price === null) {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(`Between ${min} and ${max} GB.`);
+      expect(disk.getAttribute("aria-invalid")).toBe("true");
+      expect(disk.getAttribute("aria-describedby")).toBe(alert.id);
     } else {
-      expect(problemLine).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     }
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
 
-    if (pricedLabel === null) {
-      const labels = screen
-        .getAllByRole("option")
-        .map((option) => option.textContent);
-      for (const label of labels) expect(label).not.toContain("/h");
+    const [first] = screen.getAllByRole("option");
+    if (price === null) {
+      for (const option of screen.getAllByRole("option")) {
+        expect(option.textContent).not.toContain("/h");
+      }
     } else {
-      expect(
-        screen.getByRole("option", { name: pricedLabel }).textContent,
-      ).toBe(pricedLabel);
+      expect(first.textContent).toBe(
+        sizeOption("2 vCPU · 4 GB", GROWS_LINE, price),
+      );
     }
   }
+
+  it("keeps the last valid prices, dimmed, while the disk is refused, and recovers", () => {
+    state.catalogueInUse = autoSizingCatalogue();
+    renderSheet(vi.fn());
+    const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
+
+    fireEvent.change(diskField(), { target: { value: "5" } });
+
+    expect(use.hasAttribute("disabled")).toBe(true);
+    expect(costCell("Awake")).toContain("$0.14–$1.44/h");
+    expect(costValue("Awake").classList.contains("text-muted-foreground")).toBe(
+      true,
+    );
+    expect(
+      costValue("Paid from").classList.contains("text-muted-foreground"),
+    ).toBe(false);
+
+    fireEvent.change(diskField(), { target: { value: "30" } });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(use.hasAttribute("disabled")).toBe(false);
+    expect(costValue("Awake").classList.contains("text-muted-foreground")).toBe(
+      false,
+    );
+  });
 
   it.each(["5", "", "201", "30.5"])(
     "names the disk bounds and omits growing option rates when the disk input is invalid (%s GB)",
@@ -182,24 +211,24 @@ describe("<SandboxShapeSheet />", () => {
   it.each([
     {
       diskGb: "19",
-      pricedLabel: null,
+      price: null,
     },
     {
       diskGb: "101",
-      pricedLabel: null,
+      price: null,
     },
     {
       diskGb: "20",
-      pricedLabel: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.13–$1.44/h",
+      price: "$0.13–$1.44/h",
     },
     {
       diskGb: "100",
-      pricedLabel: "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.45/h",
+      price: "$0.14–$1.45/h",
     },
   ])(
     "uses narrower catalogue disk bounds for $diskGb GB",
-    ({ diskGb, pricedLabel }) => {
-      expectDiskInput(diskGb, 20, 100, pricedLabel);
+    ({ diskGb, price }) => {
+      expectDiskInput(diskGb, 20, 100, price);
     },
   );
 
@@ -219,17 +248,14 @@ describe("<SandboxShapeSheet />", () => {
     renderSheet(vi.fn());
 
     const size = screen.getByRole("combobox", { name: "Size" });
-    expect(size.textContent).toContain("2 vCPU · 4 GB · 20 GB");
-    expect(size.textContent).not.toContain("$");
-    expect(size.textContent).not.toContain("Suspend keeps memory");
-    expect(screen.getByText("Suspend keeps memory")).toBeTruthy();
+    expect(size.textContent).toBe("2 vCPU · 4 GB");
     fireEvent.click(size);
     expect(
-      screen.getByRole("option", { name: /4 vCPU · 8 GB · 40 GB/ }).textContent,
-    ).toContain("$0.08/h");
+      screen.getByRole("option", { name: /4 vCPU · 8 GB/ }).textContent,
+    ).toBe(sizeOption("4 vCPU · 8 GB", null, "$0.08/h"));
     expect(
-      screen.getByRole("option", { name: /2 vCPU · 4 GB · 20 GB/ }).textContent,
-    ).not.toContain("$");
+      screen.getByRole("option", { name: /2 vCPU · 4 GB/ }).textContent,
+    ).toBe(sizeOption("2 vCPU · 4 GB", null, null));
   });
 
   it("opens on the configuration's defaults, shape and periods, when the person has no pick", () => {
@@ -258,10 +284,13 @@ describe("<SandboxShapeSheet />", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("combobox", { name: "Size" }).textContent,
-    ).toContain("4 vCPU · 8 GB · 40 GB · from $0.08/h");
-    expect(screen.getByText(idleAndRestingLine(2, 120))).toBeDefined();
+    expect(screen.getByRole("combobox", { name: "Size" }).textContent).toBe(
+      "4 vCPU · 8 GB",
+    );
+    expect(diskField().value).toBe("40");
+    expect(costCell("Awake")).toBe("Awakefrom $0.08/h");
+    expectPeriod("Suspend when idle for", "2", "minutes");
+    expectPeriod("Destroy when asleep for", "2", "hours");
   });
 
   it("opens a nondefault rung with unset disk at its own geometry, price and readiness and submits it", () => {
@@ -325,16 +354,15 @@ describe("<SandboxShapeSheet />", () => {
         onUseShape={onUseShape}
       />,
     );
-    expect(
-      screen.getByRole("combobox", { name: "Size" }).textContent,
-    ).toContain("4 vCPU · 8 GB · 40 GB · $0.48/h");
+    expect(screen.getByRole("combobox", { name: "Size" }).textContent).toBe(
+      "4 vCPU · 8 GB",
+    );
+    expect(diskField().value).toBe("40");
     expect(
       screen.getByTestId("sandbox-shape-sheet-readiness").textContent,
     ).toBe(READY_SENTENCE);
-    expect(
-      screen.getByTestId("sandbox-shape-sheet-price").textContent,
-    ).toContain("$0.48 an hour while awake");
-    const use = screen.getByRole("button", { name: USE_THIS_SHAPE });
+    expect(costCell("Awake")).toBe("Awake$0.48/h");
+    const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
     expect(use.hasAttribute("disabled")).toBe(false);
     fireEvent.click(use);
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
@@ -350,10 +378,8 @@ describe("<SandboxShapeSheet />", () => {
     renderSheet(onUseShape);
 
     fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
-    fireEvent.click(
-      screen.getByRole("option", { name: /4 vCPU · 8 GB · 40 GB/ }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: USE_THIS_SHAPE }));
+    fireEvent.click(screen.getByRole("option", { name: /4 vCPU · 8 GB/ }));
+    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
 
     expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({
       cpus: 4,

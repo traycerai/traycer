@@ -24,15 +24,51 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import {
-  shortPriceLabel,
   SANDBOXES_CANT_BE_CREATED,
-  USE_THIS_SHAPE,
-  CHANGE_LABEL,
-  idleAndRestingLine,
+  USE_THESE_SETTINGS,
 } from "@/lib/sandboxes/sandbox-strings";
+import { screen, within } from "@testing-library/react";
+import { expect } from "vitest";
 
-export const WINDOWS_SANDBOX_LIMITATION =
-  "Windows sandboxes have no desktop or Computer Use.";
+export const NO_DESKTOP_ON_WINDOWS = "No desktop or Computer Use on Windows.";
+export const GROWS_LINE = "Grows to 16 vCPU · 64 GB";
+
+/** A Size option's text: the size, what it grows to and its price. */
+export function sizeOption(
+  size: string,
+  growth: string | null,
+  price: string | null,
+): string {
+  return [size, growth, price].filter((part) => part !== null).join("");
+}
+
+export function diskField(): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("spinbutton", { name: "Disk" });
+}
+
+export function periodField(label: string): HTMLInputElement {
+  return screen.getByRole<HTMLInputElement>("textbox", { name: label });
+}
+
+export function expectPeriod(label: string, value: string, unit: string): void {
+  expect(periodField(label).value).toBe(value);
+  expect(
+    screen.getByRole("combobox", { name: `${label} unit` }).textContent,
+  ).toBe(unit);
+}
+
+/** The figure in one cell of the cost strip. */
+export function costValue(label: "Awake" | "Asleep" | "Paid from"): Element {
+  const strip = screen.getByRole("group", { name: "What it costs" });
+  const value = within(strip).getByText(label).nextElementSibling;
+  if (value === null) throw new Error(`Expected a figure under ${label}`);
+  return value;
+}
+
+/** A cost cell's label, figure and note, as one string. */
+export function costCell(label: "Awake" | "Asleep" | "Paid from"): string {
+  return costValue(label).parentElement?.textContent ?? "";
+}
 
 export const CATALOGUE: SandboxCatalogue = {
   providers: [
@@ -196,9 +232,6 @@ export {
   teamSubscription,
   userSubscription,
   userWith,
-  shortPriceLabel,
   SANDBOXES_CANT_BE_CREATED,
-  USE_THIS_SHAPE,
-  CHANGE_LABEL,
-  idleAndRestingLine,
+  USE_THESE_SETTINGS,
 };
