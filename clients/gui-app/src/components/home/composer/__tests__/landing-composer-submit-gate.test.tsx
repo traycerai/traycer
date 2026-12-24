@@ -848,6 +848,9 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
 
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+}));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({
     disabledHint: null,

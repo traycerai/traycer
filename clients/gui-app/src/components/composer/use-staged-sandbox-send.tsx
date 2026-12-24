@@ -68,6 +68,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
+import { noteStartPageStopped } from "@/lib/sandboxes/start-page-opening";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
@@ -449,6 +450,8 @@ export function useStagedSandboxSend(input: {
   ) => StagedRetryAuthority | null;
   /** What the line calls taking the stage off, for this surface's host. */
   readonly chooseAnotherHostLabel: string;
+  /** Choose a model on a refusal; `undefined` opens the active composer's picker. */
+  readonly onChooseModel: (() => void) | undefined;
 }): StagedSandboxSend {
   const {
     surfaceKey,
@@ -459,6 +462,7 @@ export function useStagedSandboxSend(input: {
     retryHandoff,
     captureRetryAuthority,
     chooseAnotherHostLabel,
+    onChooseModel,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
   const verb = useSandboxVerb(stage?.createdSandboxId ?? "");
@@ -603,6 +607,7 @@ export function useStagedSandboxSend(input: {
     const clearCurrentStage = (): void => {
       const current = readStagedSandbox(surfaceKey);
       if (current?.clientRequestId !== stage.clientRequestId) return;
+      noteStartPageStopped(current.ownerId, stage.target.name);
       retireTerminalRequest(surfaceKey, current);
       useStagedSandboxStore.getState().clear(surfaceKey);
     };
@@ -637,6 +642,7 @@ export function useStagedSandboxSend(input: {
                 .pick(surfaceKey, null, null);
             },
             chooseAnotherHostLabel,
+            onChooseModel,
             onRetryCreation: () => runFromLine(true),
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
             onSendAgain,

@@ -67,6 +67,49 @@ export interface OpeningSend {
   readonly ended: "returning" | EndedOpening | null;
 }
 
+/** The task a Start page's create was sent for. The ids are fixed before the task exists. */
+export interface StartPageTask {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly userId: string | null;
+}
+
+/**
+ * Where a Start page's first message stands. The stage alone cannot say: its
+ * `sendTaken` stays after a Cancel, and it is cleared once the create goes
+ * out, not when it is answered.
+ */
+export type StartPagePhase =
+  /** Its sandbox is starting, and no create went out. */
+  | { readonly kind: "starting" }
+  | { readonly kind: "sending"; readonly task: StartPageTask }
+  /** The create's answer was lost: the task may exist. */
+  | { readonly kind: "unanswered"; readonly task: StartPageTask }
+  /** No task came of it, and the message is back in the composer. */
+  | { readonly kind: "ended"; readonly line: string | null };
+
+/**
+ * A first message sent from the Start page with no computer on, and what the
+ * person writes meanwhile for the next one. No task exists to draw it, so its
+ * draft's Start page does. In this window's memory only, as {@link OpeningSend}.
+ */
+export interface StartPageOpening {
+  readonly draftId: string;
+  /** The first message, as it was sent. */
+  readonly content: JsonContent;
+  readonly settings: ChatRunSettings;
+  readonly createdAt: number;
+  /** What the box holds for the next message, and its caret. */
+  readonly typed: JsonContent | null;
+  readonly selection: DraftSelection | null;
+  readonly phase: StartPagePhase;
+  /** The sandbox the person's Stop put out, for the line above the composer. */
+  readonly stopped: string | null;
+  /** The drafts its texts go to: an account change or a clear ends them, and the opening. */
+  readonly drafts: DraftOwnerLifetime | null;
+}
+
 type ReturnableSend = Pick<
   PendingSandboxSend,
   "id" | "epicConfirmed" | "sandboxSetupFixFile"
@@ -74,10 +117,12 @@ type ReturnableSend = Pick<
 
 interface OpeningSendStore {
   readonly byChatId: Readonly<Record<string, OpeningSend>>;
+  readonly byDraftId: Readonly<Record<string, StartPageOpening>>;
 }
 
 export const useOpeningSendStore = create<OpeningSendStore>(() => ({
   byChatId: {},
+  byDraftId: {},
 }));
 
 export function readOpeningSend(chatId: string): OpeningSend | null {
@@ -236,7 +281,69 @@ function changeOpening(
   );
 }
 
+export function readStartPageOpening(draftId: string): StartPageOpening | null {
+  const { byDraftId } = useOpeningSendStore.getState();
+  return Object.hasOwn(byDraftId, draftId) ? byDraftId[draftId] : null;
+}
+
+/** Records a message its Start page's stage has taken. */
+export function recordStartPageOpening(
+  opening: Pick<
+    StartPageOpening,
+    "draftId" | "content" | "settings" | "createdAt"
+  >,
+): void {
+  useOpeningSendStore.setState((state) => ({
+    byDraftId: {
+      ...state.byDraftId,
+      [opening.draftId]: {
+        ...opening,
+        typed: null,
+        selection: null,
+        phase: { kind: "starting" },
+        stopped: null,
+        drafts: captureDraftOwnerLifetime(),
+      },
+    },
+  }));
+}
+
+/** Keeps each edit of the box and its caret, until its text is the draft's. */
+export function holdStartPageText(
+  draftId: string,
+  change: Partial<Pick<StartPageOpening, "typed" | "selection">>,
+): void {
+  if (readStartPageOpening(draftId)?.phase.kind !== "ended")
+    changeStartPageOpening(draftId, change);
+}
+
+export function changeStartPageOpening(
+  draftId: string,
+  change: Partial<
+    Pick<StartPageOpening, "typed" | "selection" | "phase" | "stopped">
+  >,
+): void {
+  useOpeningSendStore.setState((state) =>
+    Object.hasOwn(state.byDraftId, draftId)
+      ? {
+          byDraftId: {
+            ...state.byDraftId,
+            [draftId]: { ...state.byDraftId[draftId], ...change },
+          },
+        }
+      : state,
+  );
+}
+
+export function dropStartPageOpening(draftId: string): void {
+  useOpeningSendStore.setState((state) => {
+    if (!Object.hasOwn(state.byDraftId, draftId)) return state;
+    const { [draftId]: _dropped, ...byDraftId } = state.byDraftId;
+    return { byDraftId };
+  });
+}
+
 /** Forgets the outgoing account's openings. */
 export function clearOpeningSends(): void {
-  useOpeningSendStore.setState({ byChatId: {} });
+  useOpeningSendStore.setState({ byChatId: {}, byDraftId: {} });
 }

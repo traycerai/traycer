@@ -56,7 +56,7 @@ export function deliverOpeningSend(chat: {
       opening.typed,
       opening.selection,
     );
-  handOverComposerFocus(chatId);
+  handOverComposerFocus(chatId, chatId);
   const tile = openingTilePlace(opening);
   if (tile !== null)
     replaceOpeningTile(tile, {

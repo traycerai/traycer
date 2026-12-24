@@ -22,6 +22,7 @@ import {
 } from "@/providers/draft-surface-hooks";
 import { useLandingDraftShell } from "@/stores/home/landing-draft-store";
 import { LandingTerminalPaneAnchor } from "@/components/home/terminal-panel/landing-terminal-host";
+import { useStartPageOpening } from "@/hooks/sandboxes/use-start-page-opening";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -74,10 +75,12 @@ export function LandingDraftSurface() {
     (state) => state.showRecentHistory,
   );
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
-  const layout = startPageLayout(showGreeting, showRecentHistory);
-
   const pendingDraftId = usePendingDraftId(draftId);
   const composerMountId = draftId ?? pendingDraftId;
+  const showsChat = useStartPageOpening(composerMountId) !== null;
+  const layout = showsChat
+    ? CHAT_LAYOUT
+    : startPageLayout(showGreeting, showRecentHistory);
   const composerKey = `${composerMountId}:${draftId === null ? 0 : incarnation}`;
   const systemModalOpen = useRouterState({
     select: (state) => {
@@ -214,11 +217,17 @@ export function LandingDraftSurface() {
         ref={appearanceSurfaceRef}
         className={cn(
           "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
+          layout.surface,
           layout.rows,
         )}
       >
-        <LandingAppearanceWallpaper />
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4">
+        {showsChat ? null : <LandingAppearanceWallpaper />}
+        <div
+          className={cn(
+            "mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 pt-3 max-md:px-4",
+            layout.notices,
+          )}
+        >
           <HostUpdateBanner className={undefined} />
           <AccessCheckNotice />
         </div>
@@ -237,11 +246,11 @@ export function LandingDraftSurface() {
         <div
           data-composer-placement={layout.placement}
           className={cn(
-            "relative mx-auto flex w-full max-w-3xl flex-col px-6 max-md:px-4",
+            "relative mx-auto flex w-full flex-col",
             layout.composer,
           )}
         >
-          <div className="shrink-0">
+          <div className={layout.composerBox}>
             <SurfaceActivityProvider active={surfaceEffectivelyFocused}>
               <LandingComposer
                 key={composerKey}
@@ -255,7 +264,7 @@ export function LandingDraftSurface() {
 
           <FirstTaskLandingGuide
             enabled={firstTaskGuideEnabled(
-              surfaceEffectivelyFocused,
+              surfaceEffectivelyFocused && !showsChat,
               hostStarting,
             )}
             rootRef={surfaceRef}
@@ -289,7 +298,7 @@ export function LandingDraftSurface() {
             </div>
           ) : null}
         </div>
-        <CustomizeStartPageButton />
+        {showsChat ? null : <CustomizeStartPageButton />}
       </div>
       {draftId === null ? null : (
         <LandingTerminalPaneAnchor draftId={draftId} />
@@ -334,9 +343,12 @@ function usePendingDraftId(draftId: string | null): string {
  * keeps its own height so a grown composer is not clipped.
  */
 interface StartPageLayout {
+  readonly surface: string;
   readonly rows: string;
+  readonly notices: string;
   readonly hero: string;
   readonly composer: string;
+  readonly composerBox: string;
   readonly placement: "centered" | "top" | "bottom";
   /** Whether Current tasks (or, on a phone, View history) sit under the composer. */
   readonly recentTasks: boolean;
@@ -346,28 +358,49 @@ interface StartPageLayout {
 const START_PAGE_HERO =
   "items-end pb-10 pt-3 max-md:pb-6 max-md:short-landscape:h-0 max-md:short-landscape:overflow-hidden max-md:short-landscape:p-0";
 
+const START_PAGE_COLUMN = "max-w-3xl px-6 max-md:px-4";
+
+/** A sent message's chat has the page to itself, and stays when it ended. */
+const CHAT_LAYOUT: StartPageLayout = {
+  surface: "bg-canvas",
+  rows: "grid-rows-[auto_0_minmax(0,1fr)]",
+  // With no notice the chat starts at the page's top.
+  notices: "empty:pt-0",
+  hero: "invisible h-0 overflow-hidden",
+  composer: "min-h-0",
+  composerBox: "flex min-h-0 flex-1 flex-col",
+  placement: "bottom",
+  recentTasks: false,
+};
+
 function startPageLayout(
   showGreeting: boolean,
   showRecentHistory: boolean,
 ): StartPageLayout {
   return showGreeting || showRecentHistory
     ? {
+        surface: "",
         rows: cn(
           "md:grid-rows-[auto_minmax(0,1fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
+        notices: "",
         hero: cn(START_PAGE_HERO, !showGreeting && "invisible"),
-        composer: "md:min-h-0",
+        composer: cn(START_PAGE_COLUMN, "md:min-h-0"),
+        composerBox: "shrink-0",
         placement: "top",
         recentTasks: showRecentHistory,
       }
     : {
+        surface: "",
         rows: cn(
           "md:grid-rows-[auto_minmax(0,0fr)_minmax(0,1fr)]",
           "max-md:grid-rows-[auto_0_minmax(min-content,1fr)] max-md:short-landscape:grid-rows-[auto_0_auto]",
         ),
+        notices: "",
         hero: cn(START_PAGE_HERO, "invisible h-0 overflow-hidden"),
-        composer: "justify-center",
+        composer: cn(START_PAGE_COLUMN, "justify-center"),
+        composerBox: "shrink-0",
         placement: "centered",
         recentTasks: false,
       };

@@ -6,14 +6,14 @@
 let handedOverChatId: string | null = null;
 
 /**
- * Called before the old box goes; nothing when focus is elsewhere, on one of
- * the box's buttons too.
+ * Called before the old box, drawn under the id `boxId`, goes; nothing when
+ * focus is elsewhere, on one of the box's buttons too.
  */
-export function handOverComposerFocus(chatId: string): void {
+export function handOverComposerFocus(boxId: string, chatId: string): void {
   const box = document.activeElement
     ?.closest("[data-composer-editor]")
     ?.closest("[data-restored-chat-composer]");
-  if (box?.getAttribute("data-restored-chat-composer") === chatId)
+  if (box?.getAttribute("data-restored-chat-composer") === boxId)
     handedOverChatId = chatId;
 }
 

@@ -110,8 +110,18 @@ export function SandboxStartingLine(props: {
   );
 }
 
-/** The setup line of a start whose stage is not known: nothing to time or press. */
+/** The setup line of a start whose stage is not known. */
 export function SandboxStartUnknownLine(): ReactNode {
+  return <PlainSetupLine said={STARTING_SANDBOX} />;
+}
+
+/** The setup line of a message on its way to its sandbox, its stage already gone. */
+export function SandboxDeliveringLine(): ReactNode {
+  return <PlainSetupLine said={STEP_DELIVERING} />;
+}
+
+/** With no stage there is nothing to time or press. */
+function PlainSetupLine(props: { readonly said: string }): ReactNode {
   return (
     <SandboxSetupLineFrame
       expanded={false}
@@ -124,7 +134,7 @@ export function SandboxStartUnknownLine(): ReactNode {
             testId={undefined}
             variant={undefined}
           />
-          <span className="text-foreground/85">{STARTING_SANDBOX}</span>
+          <span className="text-foreground/85">{props.said}</span>
         </>
       }
     >

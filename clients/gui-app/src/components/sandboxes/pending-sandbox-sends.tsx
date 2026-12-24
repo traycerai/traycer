@@ -102,6 +102,7 @@ import {
   deliverOpeningSend,
   followOpeningSends,
 } from "@/lib/sandboxes/opening-send-delivery";
+import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
 import { afterOpeningComposed } from "@/lib/sandboxes/opening-tile-place";
 import {
   forgetOpeningPress,
@@ -616,6 +617,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
     ),
   );
   useEffect(followOpeningSends, []);
+  useEffect(followStartPageOpenings, []);
   const openingTaskIds = useOpeningSendStore(
     useShallow((state) => [
       ...new Set(Object.values(state.byChatId).map(({ epicId }) => epicId)),
