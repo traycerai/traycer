@@ -2,16 +2,11 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { SKILL_STORE_ROUND_MS } from "@/hooks/skill-store/use-skill-store-reads";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import {
   EVERYWHERE,
-  HOTFIX_BOT,
-  RELEASE_BOT,
   RELEASE_TASK,
-  RELEASE_TASK_ID,
   TEAM_OWNER,
   TRAYCER_SKILLS,
   WHOLE_ENVIRONMENT,
@@ -19,151 +14,37 @@ import {
   skillWithCopy,
 } from "./skill-list-world";
 import {
-  ACME_PLACE,
-  PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byPerson,
   deletedSkill,
   findListRow,
   minutesAgo,
   mountSkillsPage,
-  mountSkillsPageBesideChat,
   searchBoxText,
-  taskBotRow,
   tooltipOf,
   unmountSkillsPage,
-  waitingChange,
-  type ListedSkill,
-  type Place,
 } from "./skill-store-test-support";
+import {
+  box,
+  columnHead,
+  funnel,
+  mountWorld,
+  openFilter,
+  releaseBot,
+  rowNames,
+  searchBox,
+  showsRows,
+  showsRowsInOrder,
+  skill,
+  sortOf,
+  table,
+  ticked,
+} from "./skill-store-list-test-support";
 
 afterEach(() => {
   unmountSkillsPage();
   resetSettingsOpenIntentForTests();
 });
-
-const releaseBot: Place = { ...RELEASE_BOT, taskName: "Release 2.1" };
-const hotfixBot: Place = { ...HOTFIX_BOT, taskName: "Hotfix" };
-
-function skill(
-  name: string,
-  places: readonly Place[],
-  minutes: number,
-): ListedSkill {
-  return skillWithCopy(TEAM_OWNER, name, {
-    places,
-    changedAt: minutesAgo(minutes),
-  });
-}
-
-/** Skills on the environment, Everywhere, a task and bots, newest first as listed here. */
-function world(): ListedSkill[] {
-  return [
-    skill("gamma", [WHOLE_ENVIRONMENT], 5),
-    {
-      ...skill("alpha", [RELEASE_TASK], 10),
-      source: { kind: "repo", label: "acme/skills", home: "git" },
-    },
-    skill("delta", [releaseBot], 15),
-    skill("beta", [EVERYWHERE], 20),
-    skill("epsilon", [hotfixBot], 25),
-  ];
-}
-const WORLD_NAMES = ["gamma", "alpha", "delta", "beta", "epsilon"];
-
-function mountWorld(): UserEvent {
-  const shell = new SkillStoreShell();
-  shell.skills = world();
-  mountSkillsPage(shell, "team", "admin");
-  return userEvent.setup();
-}
-
-function table(): HTMLElement {
-  return screen.getByRole("table", { name: "Skills" });
-}
-
-/** The world's skills on screen, top to bottom. */
-function rowNames(): string[] {
-  return within(table())
-    .getAllByRole("button")
-    .flatMap((button) =>
-      WORLD_NAMES.filter((name) => button.textContent.startsWith(name)),
-    );
-}
-
-/** The rows on screen once they are `names`, in any order: the table follows the search a moment later. */
-async function showsRows(...names: readonly string[]): Promise<void> {
-  await waitFor(() => {
-    expect(rowNames().toSorted()).toEqual(names.toSorted());
-  });
-}
-
-async function showsRowsInOrder(...names: readonly string[]): Promise<void> {
-  await waitFor(() => {
-    expect(rowNames()).toEqual(names);
-  });
-}
-
-function columnHead(name: string): HTMLElement {
-  return within(table()).getByRole("button", { name });
-}
-
-function sortOf(name: string): string | null {
-  const head = columnHead(name).closest('[role="columnheader"]');
-  if (head === null) throw new Error(`no column ${name}`);
-  return head.getAttribute("aria-sort");
-}
-
-function funnel(column: "Who gets it" | "Source"): HTMLElement {
-  return screen.getByRole("button", { name: `Filter ${column}` });
-}
-
-async function openFilter(
-  user: UserEvent,
-  column: "Who gets it" | "Source",
-): Promise<HTMLElement> {
-  await user.click(funnel(column));
-  return screen.findByRole("dialog", { name: `Filter ${column}` });
-}
-
-function startingWith(label: string): RegExp {
-  return new RegExp(`^${label.replaceAll(".", "\\.")}`);
-}
-
-/** The box of a filter's value, by what it starts with. */
-function box(filter: HTMLElement, label: string): HTMLElement {
-  return within(filter).getByRole("checkbox", { name: startingWith(label) });
-}
-
-function ticked(filter: HTMLElement, label: string): string | null {
-  return box(filter, label).getAttribute("aria-checked");
-}
-
-async function groupBy(
-  user: UserEvent,
-  choice: "None" | "Who gets it" | "Source",
-): Promise<void> {
-  await user.click(screen.getByRole("button", { name: /^Group by/ }));
-  await user.click(await screen.findByRole("menuitemradio", { name: choice }));
-}
-
-async function pressInGroupMenu(user: UserEvent, item: string): Promise<void> {
-  await user.click(screen.getByRole("button", { name: /^Group by/ }));
-  await user.click(await screen.findByRole("menuitem", { name: item }));
-}
-
-/** A heading over rows, by what it starts with. */
-function heading(label: string): HTMLElement {
-  return within(table()).getByRole("button", { name: startingWith(label) });
-}
-
-function headingIsOpen(label: string): boolean {
-  return heading(label).getAttribute("aria-expanded") === "true";
-}
-
-function searchBox(): HTMLElement {
-  return screen.getByRole("searchbox", { name: "Search skills" });
-}
 
 describe("sorting", () => {
   it("starts newest first, marked on Last changed, and takes a head through its own order, that turned round, and newest first again, saying the order on hover", async () => {
@@ -278,6 +159,8 @@ describe("the columns' filters", () => {
     await user.click(within(again).getByRole("button", { name: "Clear" }));
     await showsRows("alpha");
     expect(ticked(again, "Release 2.1")).toBe("false");
+    // The button is gone, and the keyboard goes on in the filter.
+    expect(again.contains(document.activeElement)).toBe(true);
     expect(funnel("Source").textContent).toBe("1");
   });
 
@@ -338,124 +221,6 @@ describe("the columns' filters", () => {
     const filter = await openFilter(user, "Who gets it");
 
     expect(within(filter).queryByRole("searchbox")).toBeNull();
-  });
-});
-
-describe("Group by", () => {
-  it("puts the rows under headings by who gets it, each with its count and a dot where something waits, which fold", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      ...world(),
-      {
-        ...skill("zeta", [RELEASE_TASK, hotfixBot], 30),
-        waiting: [waitingChange({ version: "w1" })],
-      },
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await findListRow("gamma");
-
-    await groupBy(user, "Who gets it");
-
-    await waitFor(() => {
-      expect(heading("Release 2.1").textContent).toContain("3");
-    });
-    expect(
-      within(heading("Release 2.1")).getByText("A change is waiting."),
-    ).toBeTruthy();
-    expect(
-      within(heading("All of Acme")).queryByText("A change is waiting."),
-    ).toBeNull();
-    // Where the heading is a row's only place, its cell says nothing more.
-    expect(
-      within(await findListRow("gamma")).queryByText("All of Acme", {
-        selector: "[aria-hidden] *",
-      }),
-    ).toBeNull();
-    for (const row of screen.getAllByRole("button", { name: /zeta/ }))
-      expect(row.textContent).toContain("Hotfix bot");
-
-    await user.click(heading("All of Acme"));
-    await showsRows("alpha", "delta", "beta", "epsilon");
-    expect(headingIsOpen("All of Acme")).toBe(false);
-  });
-
-  it("starts a repository's heading folded, says how it comes in by all its skills, and folds or opens every heading from the menu", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [
-      ...world(),
-      {
-        ...skill("copied", [WHOLE_ENVIRONMENT], 40),
-        source: { kind: "repo", label: "acme/skills", home: "traycer" },
-      },
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await findListRow("gamma");
-
-    await groupBy(user, "Source");
-
-    await waitFor(() => {
-      expect(headingIsOpen("acme/skills")).toBe(false);
-    });
-    expect(headingIsOpen("Made here")).toBe(true);
-    expect(heading("acme/skills").textContent).toContain("Followed");
-    expect(screen.queryByRole("button", { name: /^alpha/ })).toBeNull();
-
-    // A search that leaves only the imported one still says it is followed.
-    await user.type(searchBox(), "copied");
-    await waitFor(() => {
-      expect(heading("acme/skills").textContent).toContain("1");
-    });
-    expect(heading("acme/skills").textContent).toContain("Followed");
-    await user.clear(searchBox());
-
-    await pressInGroupMenu(user, "Open all");
-    await showsRows(...WORLD_NAMES);
-    // The source is in the heading, so the row's cell is empty.
-    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
-
-    await pressInGroupMenu(user, "Fold all");
-    await showsRows();
-    expect(headingIsOpen("Made here")).toBe(false);
-  });
-
-  it("opens a repository's heading that is ticked", async () => {
-    const user = mountWorld();
-    await findListRow("gamma");
-    const source = await openFilter(user, "Source");
-    await user.click(box(source, "acme/skills"));
-    await user.keyboard("{Escape}");
-
-    await groupBy(user, "Source");
-
-    await showsRows("alpha");
-    expect(headingIsOpen("acme/skills")).toBe(true);
-  });
-
-  it("shows Clear while anything is ticked or grouped, which clears both, keeps the search and the sort, and gives the keyboard to the search", async () => {
-    const user = mountWorld();
-    await findListRow("gamma");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-    await user.type(searchBox(), "a");
-    await user.click(columnHead("Name"));
-    await groupBy(user, "Who gets it");
-    const filter = await openFilter(user, "Who gets it");
-    await user.click(box(filter, "All of Acme"));
-    await user.keyboard("{Escape}");
-    await showsRows("gamma");
-
-    await user.click(screen.getByRole("button", { name: "Clear" }));
-
-    // "epsilon" is the one name with no "a".
-    await showsRowsInOrder("alpha", "beta", "delta", "gamma");
-    expect(searchBoxText()).toBe("a");
-    expect(funnel("Who gets it").textContent).toBe("");
-    expect(
-      within(table()).queryByRole("button", { name: /^All of Acme/ }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-    expect(document.activeElement).toBe(searchBox());
   });
 });
 
@@ -531,87 +296,52 @@ describe("the search", () => {
   });
 });
 
-describe("what was set on the list", () => {
-  it("survives a visit to another tab, and another environment starts plain", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = world();
-    shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
-      skillOn(TEAM_OWNER, "personal-one", [WHOLE_ENVIRONMENT]),
-    ]);
-    mountSkillsPage(shell, "team", "admin");
-    // The case goes to Personal too.
-    shell.environmentId = null;
-    const user = userEvent.setup();
+describe("the number beside the search", () => {
+  it("says how many skills there are, and of how many while a search, a tick or both leave some out", async () => {
+    const user = mountWorld();
     await findListRow("gamma");
-    await user.click(columnHead("Name"));
-    await groupBy(user, "Who gets it");
+    expect(screen.getByText("5 skills")).toBeTruthy();
+
+    await user.type(searchBox(), "eps");
+    expect(await screen.findByText("1 of 5")).toBeTruthy();
+
     const filter = await openFilter(user, "Who gets it");
-    await user.click(box(filter, "Release 2.1"));
+    await user.click(box(filter, "All of Acme"));
     await user.keyboard("{Escape}");
-    await user.click(heading("Release 2.1"));
-    await showsRows();
+    expect(await screen.findByText("0 of 5")).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    await user.clear(searchBox());
+    expect(await screen.findByText("1 of 5")).toBeTruthy();
+  });
 
-    expect(sortOf("Name")).toBe("ascending");
-    expect(funnel("Who gets it").textContent).toBe("1");
-    expect(headingIsOpen("Release 2.1")).toBe(false);
+  it("says 1 skill where there is one", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skill("gamma", [WHOLE_ENVIRONMENT], 5)];
+    mountSkillsPage(shell, "team", "admin");
+    await findListRow("gamma");
 
-    act(() => {
-      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
-    });
-
-    await findListRow("personal-one");
-    expect(sortOf("Last changed")).toBe("descending");
-    expect(funnel("Who gets it").textContent).toBe("");
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(screen.getByText("1 skill")).toBeTruthy();
   });
 });
 
-describe("a bot's Browse", () => {
-  it("opens the list on what reaches the bot: the environment, Everywhere, its task and itself, with nothing searched or grouped", async () => {
-    const shell = new SkillStoreShell();
-    shell.places = [
-      taskBotRow({
-        taskId: RELEASE_TASK_ID,
-        taskName: "Release 2.1",
-        chatId: "chat-release",
-        name: "Release bot",
-        appearance: null,
-        environment: ACME_PLACE,
-      }),
-    ];
-    // The bot has no skill of its own, and another bot of its task has one.
-    shell.skills = [
-      ...world().filter(({ skillId }) => skillId !== "delta"),
-      skill(
-        "docs-only",
-        [{ ...releaseBot, chatId: "chat-docs", name: "Docs bot" }],
-        30,
-      ),
-    ];
-    mountSkillsPageBesideChat(
-      shell,
-      "admin",
-      <BotSkillsField taskId={RELEASE_TASK_ID} chatId="chat-release" />,
-    );
-    const user = userEvent.setup();
-    await findListRow("epsilon");
-    await user.type(searchBox(), "eps");
-    await groupBy(user, "Source");
+describe("a task opened in the filter", () => {
+  it("scrolls its bots into view with it, the last task's too", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const user = mountWorld();
+    await findListRow("gamma");
+    const filter = await openFilter(user, "Who gets it");
+    const [, releaseBots] = within(filter).getAllByRole("button", {
+      name: "Its bots",
+    });
+    scrolled.mockClear();
 
-    await user.click(screen.getByRole("button", { name: "Browse" }));
+    await user.click(releaseBots);
 
-    await showsRows("alpha", "beta", "gamma");
-    expect(screen.queryByRole("button", { name: /^docs-only/ })).toBeNull();
-    expect(searchBoxText()).toBe("");
-    expect(
-      within(table()).queryByRole("button", { name: /^Made here/ }),
-    ).toBeNull();
-    expect(await tooltipOf(funnel("Who gets it"))).toBe(
-      "Who gets it: All of Acme, Everywhere, Release 2.1, Release bot",
-    );
+    const [shown] = scrolled.mock.contexts;
+    if (!(shown instanceof Element)) throw new Error("nothing scrolled");
+    expect(shown.contains(box(filter, "Release 2.1"))).toBe(true);
+    expect(shown.contains(box(filter, "Release bot"))).toBe(true);
+    scrolled.mockRestore();
   });
 });
 

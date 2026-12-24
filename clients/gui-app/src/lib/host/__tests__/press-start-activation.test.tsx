@@ -3,18 +3,13 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
 
 /**
- * The half of `usePressStartActivation` that jsdom CAN see.
- *
  * jsdom has no input pipeline: it dispatches whatever event you name, so it
  * cannot reproduce the defect this hook exists for (a press whose element is
- * removed before release, which emits no click in a real browser). That case
- * belongs to `browser-tests/boot-escape-hatch-press.spec.ts` and is asserted
- * there against real Chromium input.
+ * removed before release, which emits no click in a real browser). No test
+ * covers that case.
  *
- * What is testable here is the ACTIVATION ALGEBRA - which combinations of
- * events must produce exactly one call, and which must produce none. Those
- * are decisions this hook makes in plain JavaScript, and pinning them here
- * keeps the browser gate focused on the one thing only it can answer.
+ * What is testable here is which combinations of events must produce exactly
+ * one call, and which must produce none.
  */
 function Probe(props: { readonly onActivate: () => void }) {
   const activation = usePressStartActivation(props.onActivate);

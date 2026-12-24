@@ -166,6 +166,7 @@ export function newSkillWaiting(
         version: `${name}-w`,
         name,
         places,
+        changes: { text: true, places: true },
         at: minutesAgo(minutes),
       }),
     ],

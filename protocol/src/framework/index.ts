@@ -203,6 +203,7 @@ export {
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
+  CLIENT_CAPABILITY_TASK_UNAVAILABLE_V2,
   HOST_RESTARTING_FATAL_CODE,
   HOST_STOPPING_FATAL_CODE,
   HOST_SHUTTING_DOWN_CODE,
@@ -230,6 +231,7 @@ export {
   schemaVersionSchema,
   fatalErrorDetailsSchema,
   hostRestartIntentSchema,
+  taskUnavailableForClient,
 } from "./ws-protocol";
 
 export type { HostDoorReason, HostDoorReasonReading } from "./door-reason";

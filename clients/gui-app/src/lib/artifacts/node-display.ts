@@ -56,6 +56,17 @@ export function isEpicArtifactKind(
   );
 }
 
+/**
+ * The kinds {@link isMarkdownArtifactKind} admits, strictly ascending: the
+ * spelling a set of kinds takes in an `epic.index.*` request.
+ */
+export const MARKDOWN_ARTIFACT_KINDS: readonly MarkdownArtifactKind[] = [
+  "review",
+  "spec",
+  "story",
+  "ticket",
+];
+
 // Markdown editing and sidebar comments require a Markdown body.
 export function isMarkdownArtifactKind(
   value: string | null | undefined,

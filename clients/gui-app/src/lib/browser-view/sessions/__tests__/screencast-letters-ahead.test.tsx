@@ -1,0 +1,499 @@
+import { cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
+import {
+  FRAME_METADATA,
+  fireTap,
+  type MountedController,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import {
+  field,
+  insert,
+  readyMirroredField,
+  timesTold,
+  type TextField,
+} from "@/lib/browser-view/sessions/__tests__/screencast-text-field-mirror-support";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+
+function mirrored(numbered: boolean): MountedController {
+  return readyMirroredField({
+    readHostIsMac: () => null,
+    readNumberedKeys: () => numbered,
+  });
+}
+
+/** A finger's tap on the picture the person sees. */
+function tapPicture(mounted: MountedController): void {
+  const { controller, overlay } = mounted;
+  controller.notePresentedFrame({
+    sequence: 2,
+    run: controller.noteFrameArrived(2, FRAME_METADATA),
+  });
+  fireTap(overlay, { clientX: 200, clientY: 300 });
+}
+
+/** A phone keyboard's key: the press, then the text it types at the caret. */
+function typeLetter(mounted: MountedController, key: string): void {
+  pressLetter(mounted, key, false);
+}
+
+function pressLetter(
+  mounted: MountedController,
+  key: string,
+  repeat: boolean,
+): void {
+  const { controller, imeInput } = mounted;
+  fireEvent.keyDown(imeInput, { key, code: codeOf(key), repeat });
+  const beforeInput = new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data: key,
+  });
+  fireEvent(imeInput, beforeInput);
+  controller.handleBeforeInput(beforeInput);
+  const { value, selectionStart, selectionEnd } = imeInput;
+  imeInput.value =
+    value.slice(0, selectionStart) + key + value.slice(selectionEnd);
+  imeInput.setSelectionRange(selectionStart + 1, selectionStart + 1);
+  fireEvent(imeInput, insert(key, "insertText"));
+}
+
+function codeOf(key: string): string {
+  return `Key${key.toUpperCase()}`;
+}
+
+function releaseLetter(mounted: MountedController, key: string): void {
+  fireEvent.keyUp(mounted.imeInput, { key, code: codeOf(key) });
+}
+
+/** Each letter pressed and let go, in order. */
+function typeWord(mounted: MountedController, word: string): void {
+  for (const key of word) {
+    typeLetter(mounted, key);
+    releaseLetter(mounted, key);
+  }
+}
+
+/** What the page is given, in order; a key's number follows `#`. */
+function operations(sent: readonly BrowserScreencastClientFrame[]): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "keyboard") {
+      const number =
+        frame.editSeq === undefined ? "" : ` #${String(frame.editSeq)}`;
+      return [`${frame.type} ${frame.key}${number}`];
+    }
+    if (frame.kind === "textRead") return [`read ${String(frame.editSeq)}`];
+    if (frame.kind === "textEdit")
+      return [`edit ${String(frame.editSeq)} ${frame.text}`];
+    if (frame.kind === "pointer") return [`pointer ${frame.type}`];
+    if (frame.kind === "navigate") return ["navigate"];
+    return [];
+  });
+}
+
+/** An unnumbered letter, as an older host takes every one. */
+function plainLetter(key: string, seq: number): string[] {
+  return [
+    `rawKeyDown ${key}`,
+    `char ${key}`,
+    `read ${String(seq)}`,
+    `keyUp ${key}`,
+  ];
+}
+
+function numberedLetter(key: string, seq: number): string[] {
+  return [
+    `rawKeyDown ${key} #${String(seq)}`,
+    `char ${key} #${String(seq)}`,
+    `read ${String(seq)}`,
+    `keyUp ${key}`,
+  ];
+}
+
+/** The page's sample of the field, its caret behind `text`. */
+function sample(
+  mounted: MountedController,
+  text: string,
+  answered: Pick<TextField, "appliedSeq" | "refusedSeq" | "targetToken">,
+): void {
+  mounted.controller.noteTextField(
+    field({
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+      sampleSeq: answered.appliedSeq + 1,
+      ...answered,
+    }),
+  );
+}
+
+function applied(
+  mounted: MountedController,
+  text: string,
+  appliedSeq: number,
+): void {
+  sample(mounted, text, {
+    appliedSeq,
+    refusedSeq: null,
+    targetToken: "field-1",
+  });
+}
+
+function refused(
+  mounted: MountedController,
+  text: string,
+  appliedSeq: number,
+  refusedSeq: number,
+): void {
+  sample(mounted, text, { appliedSeq, refusedSeq, targetToken: "field-1" });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("letters that leave ahead of their answers", () => {
+  it("sends letters unanswered, each numbered with its read and released without a number", () => {
+    const mounted = mirrored(true);
+
+    typeWord(mounted, "abc");
+
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...numberedLetter("b", 2),
+      ...numberedLetter("c", 3),
+    ]);
+    expect(mounted.imeInput.value).toBe("abc");
+  });
+
+  it("holds the seventh unanswered letter, then sends the whole held run ahead as answers come in", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "abcdefghi");
+    const first = [
+      ...plainLetter("a", 1),
+      ...numberedLetter("b", 2),
+      ...numberedLetter("c", 3),
+      ...numberedLetter("d", 4),
+      ...numberedLetter("e", 5),
+      ...numberedLetter("f", 6),
+    ];
+    expect(operations(mounted.sent)).toEqual(first);
+
+    applied(mounted, "abc", 3);
+
+    expect(operations(mounted.sent)).toEqual([
+      ...first,
+      ...numberedLetter("g", 7),
+      ...numberedLetter("h", 8),
+      ...numberedLetter("i", 9),
+    ]);
+    expect(mounted.imeInput.value).toBe("abcdefghi");
+  });
+
+  it.each(["soft keyboard", "physical key"] as const)(
+    "keeps a %s Backspace, and the letter after it, until every letter is answered",
+    (keyboard) => {
+      const mounted = mirrored(true);
+      const { imeInput, sent } = mounted;
+      typeWord(mounted, "ab");
+      if (keyboard === "soft keyboard") {
+        imeInput.value = "a";
+        imeInput.setSelectionRange(1, 1);
+        fireEvent(imeInput, insert("", "deleteContentBackward"));
+      } else {
+        fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+        fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      }
+      typeWord(mounted, "c");
+      const ahead = [...plainLetter("a", 1), ...numberedLetter("b", 2)];
+      expect(operations(sent)).toEqual(ahead);
+
+      applied(mounted, "a", 1);
+      expect(operations(sent)).toEqual(ahead);
+
+      applied(mounted, "ab", 2);
+
+      expect(operations(sent)).toEqual(
+        keyboard === "soft keyboard"
+          ? [...ahead, "edit 3 ", ...plainLetter("c", 4)]
+          : [
+              ...ahead,
+              "rawKeyDown Backspace",
+              "keyUp Backspace",
+              ...plainLetter("c", 3),
+            ],
+      );
+    },
+  );
+
+  it("sends a tap behind the letters already out, in an older host's order, and a letter after it with no number", () => {
+    const script = (numbered: boolean): string[] => {
+      const mounted = mirrored(numbered);
+      typeWord(mounted, "ab");
+      tapPicture(mounted);
+      applied(mounted, "a", 1);
+      applied(mounted, "ab", 2);
+      typeWord(mounted, "c");
+      const order = operations(mounted.sent).map((line) =>
+        line.replace(/ #\d+$/, ""),
+      );
+      cleanup();
+      vi.restoreAllMocks();
+      return order;
+    };
+    const older = script(false);
+    const newer = script(true);
+
+    expect(older).toContain("pointer up");
+    expect(newer).toEqual(older);
+
+    const mounted = mirrored(true);
+    typeWord(mounted, "ab");
+    tapPicture(mounted);
+    // The tap leaves behind both letters at once, and its probe behind it.
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...numberedLetter("b", 2),
+      "pointer down",
+      "pointer up",
+      "read 3",
+    ]);
+    const tapped = mounted.sent.length;
+
+    typeWord(mounted, "c");
+    applied(mounted, "a", 1);
+    applied(mounted, "ab", 2);
+    applied(mounted, "ab", 3);
+
+    // The tap may have moved focus, so the key names no read of this field.
+    expect(operations(mounted.sent.slice(tapped))).toEqual([
+      "rawKeyDown c",
+      "char c",
+      "keyUp c",
+    ]);
+  });
+
+  it("sends a navigation behind the letters already out, without dropping one", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "ab");
+
+    mounted.controller.requestNav({
+      kind: "navigate",
+      url: "https://example.test/next",
+    });
+
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...numberedLetter("b", 2),
+      "navigate",
+      "read 3",
+    ]);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("follows the page's rewrite of each letter as it is answered", () => {
+    const mounted = mirrored(true);
+    const { imeInput } = mounted;
+    typeWord(mounted, "abc");
+    expect(operations(mounted.sent)).toHaveLength(12);
+
+    applied(mounted, "A", 1);
+    expect(imeInput.value).toBe("Abc");
+    applied(mounted, "AB", 2);
+    expect(imeInput.value).toBe("ABc");
+    applied(mounted, "ABC", 3);
+
+    expect(imeInput.value).toBe("ABC");
+    expect(imeInput.selectionStart).toBe(3);
+    expect(operations(mounted.sent)).toHaveLength(12);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends the letters behind a refused one again, numbered on from the applied prefix and before held input", () => {
+    const mounted = mirrored(true);
+    const { imeInput, sent } = mounted;
+    typeWord(mounted, "abc");
+    typeLetter(mounted, "d");
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    const before = sent.length;
+
+    refused(mounted, "ab", 1, 2);
+
+    const again = [
+      ...numberedLetter("c", 2),
+      "rawKeyDown d #3",
+      "char d #3",
+      "read 3",
+    ];
+    expect(operations(sent.slice(before))).toEqual(again);
+    expect(imeInput.value).toBe("abcd");
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+
+    releaseLetter(mounted, "d");
+    applied(mounted, "abcd", 3);
+
+    expect(operations(sent.slice(before))).toEqual([
+      ...again,
+      "keyUp d",
+      "rawKeyDown ArrowLeft",
+      "keyUp ArrowLeft",
+    ]);
+  });
+
+  it("sends nothing again, telling once, when the sample is one letter short of the refused one", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "abc");
+    const before = mounted.sent.length;
+
+    refused(mounted, "a", 1, 2);
+
+    expect(operations(mounted.sent.slice(before))).toEqual([]);
+    expect(mounted.imeInput.value).toBe("a");
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
+  });
+
+  it.each(["the refusal", "the new field's sample"] as const)(
+    "sends nothing again, telling once, when the refusal names another field and %s comes first",
+    (order) => {
+      const mounted = mirrored(true);
+      typeWord(mounted, "abc");
+      const before = mounted.sent.length;
+      const other = (refusedSeq: number | null): void => {
+        sample(mounted, "ab", {
+          appliedSeq: 1,
+          refusedSeq,
+          targetToken: "field-2",
+        });
+      };
+
+      if (order === "the new field's sample") other(null);
+      other(2);
+
+      expect(operations(mounted.sent.slice(before))).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    },
+  );
+
+  it("does not send a Backspace held behind a letter that was lost", () => {
+    const mounted = mirrored(true);
+    const { imeInput, sent } = mounted;
+    typeWord(mounted, "abc");
+    fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+    fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+    const before = sent.length;
+
+    refused(mounted, "a", 1, 2);
+
+    expect(operations(sent.slice(before))).toEqual([]);
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
+  });
+
+  it("sends nothing again when a tap has left since, which may have moved focus", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "abc");
+    tapPicture(mounted);
+    const before = mounted.sent.length;
+
+    refused(mounted, "ab", 1, 2);
+
+    expect(
+      operations(mounted.sent.slice(before)).filter((line) =>
+        /^(rawKeyDown|char) /.test(line),
+      ),
+    ).toEqual([]);
+    expect(timesTold(mounted.fieldConflicts)).toBe(1);
+  });
+
+  it("does not show a letter twice when the page reports it before answering its read", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "ab");
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...numberedLetter("b", 2),
+    ]);
+
+    applied(mounted, "ab", 1);
+    expect(mounted.imeInput.value).toBe("ab");
+    applied(mounted, "ab", 2);
+
+    expect(mounted.imeInput.value).toBe("ab");
+    expect(mounted.imeInput.selectionStart).toBe(2);
+  });
+
+  it("sends a held key's repeats ahead and releases it with one keyUp", () => {
+    const mounted = mirrored(true);
+    typeLetter(mounted, "a");
+    pressLetter(mounted, "a", true);
+    pressLetter(mounted, "a", true);
+    releaseLetter(mounted, "a");
+
+    expect(operations(mounted.sent)).toEqual([
+      "rawKeyDown a",
+      "char a",
+      "read 1",
+      "rawKeyDown a #2",
+      "char a #2",
+      "read 2",
+      "rawKeyDown a #3",
+      "char a #3",
+      "read 3",
+      "keyUp a",
+    ]);
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "keyboard" && frame.type === "rawKeyDown"
+          ? [frame.autoRepeat]
+          : [],
+      ),
+    ).toEqual([false, true, true]);
+  });
+
+  it("sends one letter per answer, unnumbered, to a host that does not read numbers", () => {
+    const mounted = mirrored(false);
+    typeWord(mounted, "abc");
+    expect(operations(mounted.sent)).toEqual(plainLetter("a", 1));
+
+    applied(mounted, "a", 1);
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...plainLetter("b", 2),
+    ]);
+    applied(mounted, "ab", 2);
+
+    expect(operations(mounted.sent)).toEqual([
+      ...plainLetter("a", 1),
+      ...plainLetter("b", 2),
+      ...plainLetter("c", 3),
+    ]);
+  });
+
+  it("forgets the letters of a lost stream, sending none of them again", () => {
+    const mounted = mirrored(true);
+    const { controller, sent } = mounted;
+    typeWord(mounted, "abc");
+    controller.noteStreamLost(true);
+    controller.retirePresentedFrame();
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    const reconnected = sent.length;
+    applied(mounted, "abc", 0);
+    controller.setInputAccess("all");
+    controller.notePresentedFrame({
+      sequence: 2,
+      run: controller.noteFrameArrived(2, FRAME_METADATA),
+    });
+    expect(operations(sent.slice(reconnected))).toEqual([]);
+
+    // The new stream numbers from 1: only its own letters answer a refusal.
+    typeWord(mounted, "de");
+    const typed = sent.length;
+    refused(mounted, "abcd", 0, 1);
+
+    expect(operations(sent.slice(typed))).toEqual(numberedLetter("e", 1));
+  });
+});

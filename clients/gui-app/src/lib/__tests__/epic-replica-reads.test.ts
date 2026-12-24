@@ -1,3 +1,4 @@
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import * as Y from "yjs";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -54,6 +55,7 @@ function createHandle(state: FakeState): OpenEpicStoreHandle {
     wakeTransport: () => undefined,
     isClean: () => true,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
@@ -116,6 +118,7 @@ describe("holdArtifactBody", () => {
       createHandle(state),
       "artifact-1",
       "linger",
+      null,
     );
     // Not resident yet - the fragment must not be readable through this same
     // fixture until residency settles.
@@ -143,7 +146,7 @@ describe("holdArtifactBody", () => {
     });
 
     await expect(
-      holdArtifactBody(createHandle(state), "artifact-1", "linger"),
+      holdArtifactBody(createHandle(state), "artifact-1", "linger", null),
     ).rejects.toBeInstanceOf(ArtifactBodyUnavailableError);
     expect(release).toHaveBeenCalledTimes(1);
   });
@@ -158,7 +161,7 @@ describe("holdArtifactBody", () => {
     });
 
     await expect(
-      holdArtifactBody(createHandle(state), "artifact-1", "linger"),
+      holdArtifactBody(createHandle(state), "artifact-1", "linger", null),
     ).rejects.toBe(cause);
     // Nothing to release: the acquire never handed a lease back, and the
     // `catch` must not invent one. Kept from before the resident lease
@@ -181,6 +184,7 @@ describe("holdArtifactBody", () => {
       createHandle(state),
       "artifact-1",
       "linger",
+      null,
     );
     hold.release();
     hold.release();

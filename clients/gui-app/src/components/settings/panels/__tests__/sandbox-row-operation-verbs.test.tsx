@@ -10,6 +10,7 @@ import {
   setup,
   STOP_CASE,
   SUSPEND_CASE,
+  useRowDrawingStore,
 } from "./sandbox-row-operation-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { describe, expect, it } from "vitest";
@@ -24,7 +25,7 @@ import type {
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -377,7 +378,7 @@ describe("sandbox row operations", () => {
     const { answer, client, main } = setup(testCase, null);
     await renderWithRunnerHost(
       <section aria-label="Another view">
-        <SandboxRowActions
+        <DrawnSandboxRowActions
           pod={null}
           summary={main}
           configuration={LISTED_UNDER}
@@ -725,6 +726,119 @@ describe("sandbox row operations", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the force confirmation open and working while its row is not drawn", async () => {
+    const { answer, binding, main } = setup(SUSPEND_CASE, null);
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    const failure = await within(row).findByRole("alert");
+    await userEvent.click(
+      within(failure).getByRole("button", { name: "Suspend anyway" }),
+    );
+
+    act(() => useRowDrawingStore.setState({ drawn: false }));
+    expect(failure.isConnected).toBe(false);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Suspend anyway",
+      }),
+    );
+
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+  });
+
+  it("keeps a capacity wait's Cancel pending, then failed, across its row not being drawn", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+    const setDrawn = (drawn: boolean): void =>
+      act(() => useRowDrawingStore.setState({ drawn }));
+
+    setDrawn(false);
+    expect(within(row).queryByRole("button", { name: "Cancel" })).toBeNull();
+    setDrawn(true);
+    expect(
+      within(row)
+        .getByRole("button", { name: /Cancel/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    setDrawn(false);
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    setDrawn(true);
+
+    expect((await within(row).findByRole("alert")).textContent).toBe(
+      "Couldn't cancel the wait. Try again.",
+    );
+  });
+
+  it("keeps a row held while its capacity wait's Cancel is unanswered, though the list no longer has the wait", async () => {
+    const operationId = "2eb2c9b3-c253-4df7-8758-ae43392a8447";
+    const cancellation = Promise.withResolvers<SandboxCancelWakeFetchResult>();
+    const { client, main, other } = setup(SUSPEND_CASE, {
+      state: "starting",
+      capacityWait: { operationId, since: 1_791_000_020_000 },
+      wakeOperationId: operationId,
+      capacityWaitSupported: true,
+    });
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("Expected the signed-in binding");
+    binding.auth.supportsCapacityWait.mockReturnValue(true);
+    binding.auth.cancelSandboxWake.mockReturnValue(cancellation.promise);
+    const inFlight = (): boolean | undefined =>
+      useRowDrawingStore.getState().facts.getState().get(main.id)?.inFlight;
+    const row = await screen.findByRole("region", { name: "build-box" });
+    await userEvent.click(
+      await within(row).findByRole("button", { name: "Cancel" }),
+    );
+
+    const { capacityWait: _capacityWait, ...activeWake } = main;
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [activeWake, other] },
+    });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(within(row).queryByText("Waiting for room")).toBeNull(),
+    );
+    expect(inFlight()).toBe(true);
+
+    await act(async () => {
+      cancellation.resolve(refusal(503, "provider_unavailable"));
+      await cancellation.promise;
+    });
+    await waitFor(() => expect(inFlight()).toBe(false));
+  });
+
   it("closes force confirmation when a list refresh no longer offers Suspend", async () => {
     const { answer, binding, client, main, other } = setup(SUSPEND_CASE, null);
     const row = await press(SUSPEND_CASE);
@@ -967,7 +1081,7 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <>
         <section aria-label="Settings pod row">
-          <SandboxRowActions
+          <DrawnSandboxRowActions
             pod={{ name: "build-box (Pod 1)", lifecycle: true }}
             summary={main}
             configuration={LISTED_UNDER}

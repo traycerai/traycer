@@ -162,7 +162,10 @@ function answerOldestCreate(): void {
   const oldest = pendingCreates.shift();
   if (oldest === undefined) return;
   answeredCreates += 1;
-  oldest.resolve({ threadId: `thread-${String(answeredCreates)}` });
+  oldest.resolve({
+    threadId: `thread-${String(answeredCreates)}`,
+    commentId: `comment-${String(answeredCreates)}`,
+  });
   notify();
 }
 

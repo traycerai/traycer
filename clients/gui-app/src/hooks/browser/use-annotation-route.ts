@@ -31,10 +31,7 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import {
-  EMPTY_CHATS_SLICE,
-  EMPTY_PROJECTED_SLICES,
-} from "@/stores/epics/open-epic/types";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 
 export type AnnotationRoute = Omit<
   BrowserAnnotationSetTargetChatLabelInput,
@@ -49,8 +46,6 @@ export type AnnotationRoute = Omit<
 const noTask = create<RecipientsState>()(() => ({
   epicId: "",
   chats: EMPTY_CHATS_SLICE,
-  artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-  deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
   chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
 }));
 
@@ -102,8 +97,6 @@ export function useAnnotationRoute(input: {
     useShallow((state: RecipientsState): RecipientsState => ({
       epicId: state.epicId,
       chats: state.chats,
-      artifacts: state.artifacts,
-      deletedArtifacts: state.deletedArtifacts,
       chatMigration: state.chatMigration,
     })),
   );

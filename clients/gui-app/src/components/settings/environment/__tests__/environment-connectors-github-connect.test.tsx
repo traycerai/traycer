@@ -13,14 +13,20 @@ import {
   PROVIDERS_WITHOUT_GITHUB,
   type World,
   newWorld,
+  json,
   rowOf,
   requestsTo,
   servicesReads,
   topConnect,
+  accountItem,
+  answerWithAccounts,
+  comeBack,
   carriesGithubCapability,
   mountGithubReturns,
   renderPage,
+  renderServiceVisit,
   githubItem,
+  spinningButtons,
 } from "./environment-connectors-github-test-support";
 import {
   act,
@@ -34,14 +40,23 @@ import {
   deliverConnectorReturn,
   refreshConnectorReturns,
 } from "@/components/settings/environment/connector-return-broker";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import type { TeamPageHarness } from "./team-configuration-test-support";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
+import {
+  defaultSlackDisconnectedService,
+  settled,
+} from "./environment-connectors-plain-row-support";
 import {
   CONNECTOR_SERVICES_PATH,
   GITHUB_AUTHORIZE_URL,
   GITHUB_LINKED_RESULT,
+  GITHUB_PATHS,
   GITHUB_RETURN_PATHS,
   githubAccount,
   githubConnectedResult,
+  githubRow,
   githubSelection,
 } from "./environment-connectors-support";
 import {
@@ -561,6 +576,257 @@ describe("GitHub Connect over the return wire", () => {
       expect(document.body.textContent).not.toContain(login);
     },
   );
+});
+
+describe("an account line's Reconnect", () => {
+  const offAccount = (n: number) =>
+    githubAccount(n, {
+      status: "disconnected",
+      statusReason: "github_reproving",
+    });
+
+  it("opens a suspended account's page on GitHub and starts nothing, also while another write is unanswered", async () => {
+    const suspended = githubAccount(1, {
+      status: "disconnected",
+      statusReason: "github_installation_suspended",
+    });
+    const requested = githubAccount(2, {
+      status: "awaiting_approval",
+      statusReason: "github_install_requested",
+    });
+    const { harness, wire, runtime } = await mountGithubReturns(
+      newWorld([suspended, requested]),
+      "editor",
+      {},
+    );
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    const cancelPath = GITHUB_PATHS.disconnect(requested.linkId);
+    harness.cloudResponses.set(`POST ${cancelPath}`, () => held.promise);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(github).getByRole("button", {
+        name: "Cancel request for octo-2",
+      }),
+    );
+    await waitFor(() =>
+      expect(requestsTo(harness, "POST", cancelPath)).toHaveLength(1),
+    );
+    expect(topConnect(github)).toHaveProperty("disabled", true);
+    const reconnect = within(accountItem(github, "octo-1")).getByRole(
+      "button",
+      {
+        name: "Reconnect",
+      },
+    );
+    expect(reconnect).toHaveProperty("disabled", false);
+    fireEvent.click(reconnect);
+
+    expect(openConnectorAuthorization).toHaveBeenCalledExactlyOnceWith(
+      suspended.manageUrl,
+      "account",
+      null,
+    );
+    held.resolve(json(200, { status: "disconnected" }));
+    await settled(harness);
+    expect(wire.prepares()).toEqual([]);
+    expect(wire.starts()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
+  });
+
+  const suspendedAccount = githubAccount(1, {
+    status: "disconnected",
+    statusReason: "github_installation_suspended",
+  });
+
+  it("shows a suspension lifted on GitHub once the person returns to the Connectors page", async () => {
+    const { harness } = await mountGithubReturns(
+      newWorld([suspendedAccount]),
+      "editor",
+      {},
+    );
+    renderPage(harness);
+    const line = accountItem(await githubItem(), "octo-1");
+    const reconnect = { name: "Reconnect" };
+    within(line).getByRole("button", reconnect);
+    await settled(harness);
+    expect(within(line).queryByText("Connected")).toBeNull();
+
+    answerWithAccounts(harness, [githubAccount(1, {})], false);
+    fireEvent.focus(window);
+
+    expect(await within(line).findByText("Connected")).toBeTruthy();
+    expect(within(line).queryByRole("button", reconnect)).toBeNull();
+
+    await settled(harness);
+    fireEvent.focus(window);
+    expect(harness.queryClient.isFetching()).toBe(0);
+  });
+
+  it.each([
+    {
+      view: "GitHub's",
+      catalogueId: "github",
+      others: [],
+      expectReady: () => {
+        expect(screen.getByText("octo-1", { exact: true })).toBeTruthy();
+      },
+    },
+    {
+      view: "Slack's",
+      catalogueId: "slack",
+      others: [defaultSlackDisconnectedService()],
+      expectReady: () => {
+        expect(
+          screen.getByRole("button", { name: "Continue in browser" }),
+        ).toHaveProperty("disabled", false);
+      },
+    },
+  ])(
+    "a Connect view reads nothing on return while a GitHub account is suspended: $view view",
+    async ({ catalogueId, others, expectReady }) => {
+      const { harness } = await mountGithubReturns(
+        newWorld([suspendedAccount]),
+        "editor",
+        {},
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+        json(200, {
+          connectors: [githubRow([suspendedAccount], false), ...others],
+        }),
+      );
+      renderServiceVisit(harness, catalogueId);
+      await waitFor(expectReady);
+      await settled(harness);
+      expectReady();
+
+      fireEvent.focus(window);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    },
+  );
+
+  it("shows no spinner on a line whose account turns out suspended while its press is unanswered", async () => {
+    const world = newWorld([offAccount(1)]);
+    const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+    const { harness } = await mountGithubReturns(world, "editor", {
+      prepare: () => held.promise,
+    });
+    renderPage(harness);
+    const github = await githubItem();
+    const reconnect = within(accountItem(github, "octo-1")).getByRole(
+      "button",
+      {
+        name: "Reconnect",
+      },
+    );
+    fireEvent.click(reconnect);
+    await waitFor(() => expect(spinningButtons(github)).toEqual([reconnect]));
+
+    world.accounts = [
+      githubAccount(1, {
+        status: "disconnected",
+        statusReason: "github_installation_suspended",
+      }),
+    ];
+    await act(() =>
+      harness.queryClient.invalidateQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      }),
+    );
+
+    // Opening GitHub takes no write slot, so only the line is freed.
+    await waitFor(() => expect(reconnect).toHaveProperty("disabled", false));
+    expect(topConnect(github)).toHaveProperty("disabled", true);
+    expect(spinningButtons(github)).toEqual([]);
+
+    held.resolve(json(409, { code: "connector_app_update_required" }));
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+  });
+
+  it.each([
+    {
+      press: "a line's press",
+      sent: "that account's link",
+      line: "octo-2",
+      linkId: offAccount(2).linkId,
+    },
+    {
+      press: "the top button's press",
+      sent: "no link",
+      line: null,
+      linkId: undefined,
+    },
+  ])("sends $sent with $press", async ({ line, linkId }) => {
+    const accounts = [offAccount(1), offAccount(2)];
+    const { harness, wire, runtime } = await mountGithubReturns(
+      newWorld(accounts),
+      "editor",
+      {},
+    );
+    answerWithAccounts(harness, accounts, true);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      line === null
+        ? topConnect(github)
+        : within(accountItem(github, line)).getByRole("button", {
+            name: "Reconnect",
+          }),
+    );
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+
+    expect(wire.prepares()).toHaveLength(1);
+    const { selection } = wire.prepares()[0].body;
+    expect(
+      typeof selection === "object" &&
+        selection !== null &&
+        "githubLinkId" in selection
+        ? selection.githubLinkId
+        : undefined,
+    ).toBe(linkId);
+  });
+
+  it("names the pressed line's account when the press is refused", async () => {
+    const accounts = [offAccount(1), offAccount(2)];
+    const { harness, wire, runtime } = await mountGithubReturns(
+      newWorld(accounts),
+      "editor",
+      {
+        attempt: (call, operation) =>
+          operation === "redeem"
+            ? wireEnvelope(
+                call,
+                {
+                  kind: "refused",
+                  reason: null,
+                  code: "github_linked_not_owner",
+                  linkedLogin: "main-user",
+                },
+                WIRE_PHASE_ID,
+              )
+            : null,
+      },
+    );
+    answerWithAccounts(harness, accounts, true);
+    renderPage(harness);
+    const github = await githubItem();
+
+    fireEvent.click(
+      within(accountItem(github, "octo-2")).getByRole("button", {
+        name: "Reconnect",
+      }),
+    );
+    await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+    comeBack(wire.prepares()[0].attemptId);
+
+    expect(
+      await screen.findByText(
+        "Your linked GitHub account, @main-user, doesn't own octo-2. An owner can reconnect it, or you can change your linked account in Account settings.",
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe("the person link over the return wire", () => {

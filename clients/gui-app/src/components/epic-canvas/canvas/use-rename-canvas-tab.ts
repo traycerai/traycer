@@ -6,8 +6,13 @@ import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
@@ -20,6 +25,54 @@ function matchesProjectedChatHost(
 ): boolean {
   const projectedHostId = state.chats.byId[tab.id]?.hostId ?? tab.hostId;
   return projectedHostId === tab.hostId;
+}
+
+/**
+ * Whether the artifact's authoritative row carries `title` now, for a rename
+ * that settled without committing.
+ *
+ * Where the tab's task is read through the index lane, that row is the
+ * artifact's row pin in the tab's session, which never carries this device's
+ * writes in flight. A pin that does not answer live cannot tell, and reads as
+ * not landed.
+ *
+ * Otherwise it is the PROJECTED slice, which carries the optimistic overlay
+ * (`projection-helpers.ts` lands it on the union outputs components read). It
+ * is authoritative here only because the overlay entry is already retired by
+ * the time this microtask runs - by the dead sweep on `superseded`, by the
+ * rollback on `rejected`. If either retirement were ever deferred past
+ * settlement, a REJECTED rename would read back its own optimistic title and
+ * persist a title the host refused into the durable tab snapshot. That
+ * ordering is pinned by test.
+ */
+function artifactTitleLanded(
+  handle: OpenEpicStoreHandle,
+  rename: {
+    readonly epicId: string;
+    readonly viewTabId: string;
+    readonly artifactId: string;
+    readonly title: string;
+  },
+): boolean {
+  const { artifactIndexSession } = getEpicSessionController().readTabSnapshot(
+    rename.epicId,
+    rename.viewTabId,
+  );
+  if (artifactIndexSession !== null) {
+    const view = readArtifactPin(
+      artifactIndexSession,
+      rename.artifactId,
+      "row",
+    );
+    return view.state === "live" && view.row.artifact.title === rename.title;
+  }
+  // `noUncheckedIndexedAccess` is off, so the own-key check is what
+  // distinguishes a missing row from a present one.
+  const artifacts = handle.store.getState().artifacts.byId;
+  return (
+    Object.hasOwn(artifacts, rename.artifactId) &&
+    artifacts[rename.artifactId].title === rename.title
+  );
 }
 
 /**
@@ -107,16 +160,15 @@ export function useRenameCanvasTabCommit(
           title: trimmed,
         }).then(
           (result) => result.updated,
-          () => {
-            // A host echo can supersede the mutation before its RPC returns.
-            // Only persist the title if the row agrees. This read depends on
-            // rejection or supersession retiring the optimistic overlay before
-            // settlement, or a refused title could confirm itself.
-            const artifacts = epicHandle.store.getState().artifacts.byId;
-            return (
-              Object.hasOwn(artifacts, id) && artifacts[id].title === trimmed
-            );
-          },
+          // A host echo can supersede the mutation before its RPC returns.
+          // Only persist the title if the row agrees.
+          () =>
+            artifactTitleLanded(epicHandle, {
+              epicId,
+              viewTabId,
+              artifactId: id,
+              title: trimmed,
+            }),
         );
         settleDetachedEpicMutation(
           written.then((landed) => {

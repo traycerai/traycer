@@ -79,6 +79,7 @@ import {
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
@@ -549,6 +550,7 @@ import {
   queueWithOpeningFollowUps,
   sessionDrawsOpening,
   useChatTileOpening,
+  useRetiredSentDraft,
   useKeptOpeningFollowUps,
   useOpeningBinding,
   useOpeningWorktreeIntent,
@@ -610,6 +612,7 @@ import {
   makeSnapshotCumulativeBundleDiffTile,
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
+  makeSnapshotTextDiffTile,
   makeSnapshotSegmentDiffTile,
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
@@ -3553,6 +3556,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       },
       hash: (request) =>
         rowTarget(makeSnapshotHashDiffTile({ ...chat, ...request })),
+      text: (request) =>
+        rowTarget(makeSnapshotTextDiffTile({ ...chat, ...request })),
     };
   }, [
     diffChatHostId,
@@ -5007,6 +5012,7 @@ function useChatTileSessionViewModel(
     handle.store,
     useShallow(selectUserMessageIds),
   );
+  useRetiredSentDraft(openingChat, userMessageIds);
   const transcriptEmpty = useStore(handle.store, selectTranscriptEmpty);
   // An added bot whose own live session loads empty never showed the fixed
   // greeting it was recorded with, in either view: none is drawn above the
@@ -7054,11 +7060,17 @@ function useChatTileSessionViewModel(
   const workspaceControls = useMemo(
     () => (
       <ChatDockWorkspaceControls
-        hostWorkspaceSelector={hostWorkspaceSelector}
+        hostWorkspaceSelector={
+          <div
+            className={cn("contents", drawsOpening && STARTING_CONTROLS_CLASS)}
+          >
+            {hostWorkspaceSelector}
+          </div>
+        }
         usageChip={usageChip}
       />
     ),
-    [hostWorkspaceSelector, usageChip],
+    [drawsOpening, hostWorkspaceSelector, usageChip],
   );
 
   const lowerRuntime = useMemo(

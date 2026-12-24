@@ -50,7 +50,7 @@ import {
   useComposerDropScopeTarget,
 } from "@/components/chat/composer/composer-drop-scope";
 import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timeline-follow-latch";
-import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
+import type { SetupWorkspaceState } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";

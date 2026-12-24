@@ -39,6 +39,15 @@ const approvalSchema = z.object({
   turnOnCount: z.int().nonnegative(),
   approvalNumber: z.int().positive(),
 });
+export type SandboxSetupApprovedVersion = z.infer<typeof approvalSchema>;
+
+const versionReferenceSchema = z.object({
+  versionId: z.uuid(),
+  versionNumber: z.int().positive().optional(),
+});
+export type SandboxSetupVersionReference = z.infer<
+  typeof versionReferenceSchema
+>;
 
 export const sandboxSetupVersionStatusSchema = z.object({
   versionId: z.uuid(),
@@ -49,6 +58,20 @@ export const sandboxSetupVersionStatusSchema = z.object({
   sender: authorSchema.nullable(),
   approver: authorSchema.nullable(),
   discarder: authorSchema.nullable(),
+  // An older account service sends none of the fields below, and a proposal
+  // written before versions were counted has no number.
+  versionNumber: z.int().positive().optional(),
+  /** The proposal the same chat made before this one. */
+  previousVersion: versionReferenceSchema.optional(),
+  /**
+   * The version that took this one's place, after which it can be neither
+   * saved nor restored. An open one is then `discarded` with no `discarder`,
+   * and a saved one stays `approved`.
+   */
+  replacedBy: versionReferenceSchema.optional(),
+  approvedAt: z.iso.datetime().optional(),
+  /** When somebody discarded it, or a newer version took its place. */
+  discardedAt: z.iso.datetime().optional(),
 });
 export type SandboxSetupVersionStatus = z.infer<
   typeof sandboxSetupVersionStatusSchema
@@ -61,18 +84,54 @@ const versionViewSchema = z.object({
   author: authorSchema.nullable(),
   proposalRepositories: z.array(repositorySchema),
   baseScript: z.string().nullable(),
+  /** Absent without a previous version, or with one the viewer cannot read. */
+  previousScript: z.string().optional(),
   content: z.object({
     script: z.string(),
     needsSecrets: z.boolean(),
     repositories: z.array(repositorySchema),
+    /** Which repository asked for each tool, one entry per repository. */
+    repositoryVersions: z.array(
+      z.object({
+        tool: z.string(),
+        version: z.string(),
+        repository: repositorySchema,
+      }),
+    ),
     card: z.object({
       summary: z.string(),
-      installed: z.array(z.object({ tool: z.string(), version: z.string() })),
+      /** What this version adds to the one before it. */
+      changeSummary: z.string().optional(),
+      // A proposal written before the optional fields below carries none.
+      installed: z.array(
+        z.object({
+          tool: z.string(),
+          version: z.string(),
+          /** As `owner/repo`: whose checkouts resolve this tool. */
+          repositories: z.array(z.string()).optional(),
+          unpinned: z.boolean().optional(),
+          versionFrom: z.string().nullable().optional(),
+          /**
+           * The version the proposing sandbox had: `null` for none, absent
+           * where its host could not tell.
+           */
+          onSandbox: z.string().nullable().optional(),
+        }),
+      ),
+      /** Absent where the host could not read the sandbox's packages. */
+      systemPackages: z.array(z.string()).optional(),
       checks: z.array(
         z.object({
           name: z.string(),
           // Shown as written, so a value a later service adds reads as itself.
           outcome: z.string(),
+          detail: z.string().nullable(),
+          /** `agent`, `host`, or a value a later service adds. */
+          ranBy: z.string().optional(),
+          command: z.string().nullable().optional(),
+          output: z.string().nullable().optional(),
+          /** What failed, and what fixed it, for a check that passes now. */
+          earlierFailure: z.string().nullable().optional(),
         }),
       ),
       toCommit: z.array(z.string()),
@@ -120,13 +179,15 @@ const versionDecisionResponses = {
   approve: approvalSchema,
   send: z.object({ versionId: z.uuid(), state: z.literal("sent") }),
   discard: z.object({ versionId: z.uuid(), state: z.literal("discarded") }),
+  restore: z.object({ versionId: z.uuid(), state: z.literal("ready") }),
 };
 
 export interface SandboxSetupVersionDecision {
   readonly environmentId: string;
   readonly versionId: string;
   readonly turnOnCount: number;
-  readonly expectedState: "ready" | "sent";
+  /** Left out of a restore, which only a discarded version takes. */
+  readonly expectedState: "ready" | "sent" | undefined;
 }
 
 const approvedSummary = z.object({
@@ -171,8 +232,10 @@ type AccountOperation =
   | "decline"
   | "approve"
   | "edit"
+  | "repositories"
   | "send"
-  | "discard";
+  | "discard"
+  | "restore";
 
 export class SandboxSetupAccountError extends Error {
   constructor(
@@ -181,6 +244,14 @@ export class SandboxSetupAccountError extends Error {
   ) {
     super(`Setup request failed (HTTP ${status})`);
   }
+}
+
+/** The write named an approved version that is no longer the approved one. */
+export function isStaleSetupError(error: unknown): boolean {
+  return (
+    error instanceof SandboxSetupAccountError &&
+    error.code === "setup_out_of_date"
+  );
 }
 
 function hasStringCode(body: unknown): boolean {
@@ -265,6 +336,28 @@ export function editSandboxSetupScript(
   return accountSetup(cloud, "edit", input, approvalSchema);
 }
 
+const repositoriesSchema = z.object({ approvals: z.array(approvalSchema) });
+
+export interface SandboxSetupRepositoriesChange {
+  readonly environmentId: string;
+  readonly turnOnCount: number;
+  /** The approved version of every platform that has one. */
+  readonly bases: readonly {
+    readonly os: SandboxSetupOs;
+    readonly baseVersionId: string;
+  }[];
+  readonly add: readonly SandboxSetupRepository[];
+  readonly remove: readonly SandboxSetupRepository[];
+}
+
+/** Answers the version approved on each platform the change reached. */
+export function changeSandboxSetupRepositories(
+  cloud: EnvironmentCloud,
+  input: SandboxSetupRepositoriesChange,
+) {
+  return accountSetup(cloud, "repositories", input, repositoriesSchema);
+}
+
 const declineSchema = z.object({ setup: setupSchema, declined: z.boolean() });
 
 export function readSandboxSetupDecline(
@@ -296,7 +389,7 @@ export function declineSandboxSetup(
 
 export async function actOnSandboxSetupVersion(
   cloud: EnvironmentCloud,
-  action: "approve" | "send" | "discard",
+  action: "approve" | "send" | "discard" | "restore",
   input: SandboxSetupVersionDecision,
 ): Promise<SandboxSetupVersionStatus | null> {
   const { status, body } = await requestAccountSetup(cloud, action, input);

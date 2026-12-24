@@ -33,6 +33,7 @@ import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
+import { LiveBoardRevisions } from "../live-board-revisions";
 import {
   useCanvasSelectionStore,
   type CanvasSelection,
@@ -213,6 +214,7 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
           tileId="canvas-tile-1"
           boardPath={BOARD_PATH}
           registry={registry}
+          revisions={new LiveBoardRevisions(registry)}
           pointerInPage={false}
           onPick={() => undefined}
           onRetire={() => undefined}

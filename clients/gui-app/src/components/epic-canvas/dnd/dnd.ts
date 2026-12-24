@@ -50,6 +50,13 @@ export const PANEL_NODE_FAMILY: Readonly<
   artifacts: "artifact",
 };
 
+/**
+ * How far (px) a finger may drift while it holds a task panel row and still
+ * lift it (`EpicCanvasTouchSensor`). It lives here, apart from the sensor, so
+ * a row reads it without loading the sensor.
+ */
+export const TOUCH_HOLD_DRAG_TOLERANCE = 8;
+
 export const ARTIFACT_TAB_DND_TYPE = "artifact-tab";
 export const SIDEBAR_NODE_DND_TYPE = "sidebar-node";
 export const TERMINAL_TILE_DND_TYPE = "terminal-tile";

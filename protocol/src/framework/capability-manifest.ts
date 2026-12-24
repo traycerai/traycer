@@ -4,12 +4,14 @@ import {
   highestSharedMajor,
   type MajorKeyedLineRegistry,
 } from "@traycer/protocol/framework/compat-helpers";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type {
   ConnectionManifest,
   ManifestMethodEntry,
 } from "@traycer/protocol/framework/ws-protocol";
 
 export type ManifestRegistry = Readonly<Record<string, MajorKeyedLineRegistry>>;
+const EPIC_STATE_STREAM = "epic.state.subscribe";
 
 /**
  * Per method, the majors THIS PEER can actually serve. A method absent from
@@ -116,6 +118,25 @@ export function mergeConnectionManifests(
   return { ...manifest, ...optionalManifest };
 }
 
+/** The advertised maximum for an explicit line, with no inference from a major list. */
+export function offeredStreamVersion(
+  entry: ManifestMethodEntry,
+  major: number,
+): SchemaVersion | null {
+  const majors = advertisedMajors(entry);
+  if (!majors.includes(major)) return null;
+  if (entry.major === major) return { major, minor: entry.minor };
+  const versions = entry.nonCanonicalVersions;
+  if (
+    majors.length !== 2 ||
+    !majors.includes(entry.major) ||
+    versions?.length !== 1
+  )
+    return null;
+  const other = versions[0];
+  return other.major === major ? other : null;
+}
+
 /**
  * Selects the newest installed minor on the highest major both peers offer.
  *
@@ -147,6 +168,23 @@ export function selectConnectionManifestForPeer(
       selected[method] = hostCanonical;
       continue;
     }
+    if (
+      method === EPIC_STATE_STREAM &&
+      hostCanonical.nonCanonicalVersions !== undefined
+    ) {
+      const chosen = offeredStreamVersion(hostCanonical, sharedMajor);
+      if (chosen === null || sharedMajor === hostCanonical.major) {
+        selected[method] = hostCanonical;
+      } else {
+        selected[method] = {
+          ...withSupportedMajors(chosen, advertisedMajors(hostCanonical)),
+          nonCanonicalVersions: [
+            { major: hostCanonical.major, minor: hostCanonical.minor },
+          ],
+        };
+      }
+      continue;
+    }
     selected[method] = withSupportedMajors(
       { major: sharedMajor, minor: line.latestMinor },
       advertisedMajors(hostCanonical),
@@ -165,7 +203,16 @@ function manifestEntryForMethodVersionLine(
     .map(Number)
     .filter(Number.isInteger)
     .sort((left, right) => left - right);
-  return withSupportedMajors(canonical, supportedMajors);
+  const entry = withSupportedMajors(canonical, supportedMajors);
+  if (method !== EPIC_STATE_STREAM || supportedMajors.length !== 2)
+    return entry;
+  const otherMajor = supportedMajors[0];
+  return {
+    ...entry,
+    nonCanonicalVersions: [
+      { major: otherMajor, minor: methodRegistry[otherMajor].latestMinor },
+    ],
+  };
 }
 
 /**

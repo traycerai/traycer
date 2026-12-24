@@ -3,6 +3,7 @@ import {
   useQueryClient,
   type MutationKey,
   type Query,
+  type QueryClient,
   type UseMutateFunction,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -16,6 +17,7 @@ import {
   sendOnPress,
   useWritePress,
   writePressEnded,
+  writePressTold,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -43,19 +45,23 @@ import {
   type SkillMode,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
+  type SkillRepositorySource,
   type SkillSetting,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  followSkillRepository,
   importSkillRepository,
   scanSkillRepository,
+  writeNewSkillsSetting,
   writeSkillStore,
 } from "@/lib/skill-store/skill-store-call";
 import {
   sayChangedWhileLooking,
   skillModeLabel,
   sourceUpdateName,
+  whyNotRaised,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -79,10 +85,16 @@ export type SkillWriteResult =
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records. */
   readonly operation: object;
-  /** What the app says once it is written; null for an answer this write cannot give. */
+  /**
+   * What the app says once it is written; null for an answer this write cannot
+   * give. It throws for an answer that says why nothing was written.
+   */
   readonly notice: (answer: SkillWritten) => string | null;
   readonly settles?: readonly string[];
 }
+
+/** Tells of a write that failed: `said` is its first line, and the error has the cause, if any. */
+type ShowWriteFailure = (error: Error, said: string) => void;
 
 /**
  * Ordinary store actions go through here, so each says that it worked or
@@ -101,10 +113,12 @@ function useSkillStoreWrite<TVariables>(
   mutationKey: MutationKey,
   options: {
     readonly failure: (variables: TVariables) => string;
+    /** Where a failure is told, with its first line; a notice when left out. */
+    readonly showFailure?: ShowWriteFailure;
     readonly prepare: (variables: TVariables) => SkillWrite;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
-  const { prepare, failure } = options;
+  const { prepare, failure, showFailure = toastFromAuthError } = options;
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
@@ -150,7 +164,7 @@ function useSkillStoreWrite<TVariables>(
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failure(variables));
+      showFailure(error, failure(variables));
     },
     onSettled: async (result) => {
       const isList = (query: Query): boolean =>
@@ -226,6 +240,8 @@ function changedNotice(
         return `${done}. Sent for approval.`;
       case "waiting":
         return "Sent for approval";
+      case "raised":
+      case "not_raised":
       case "mode_set":
         return null;
     }
@@ -500,6 +516,7 @@ export type SkillBulkSettleInput =
 
 export interface SkillBulkSettleResult {
   readonly choice: "accept" | "decline";
+  /** The changes to settle. A skill can hold several. */
   readonly total: number;
   readonly settled: readonly {
     readonly skill: ListedSkill;
@@ -605,7 +622,7 @@ export function useSkillBulkSettle(
           }
           return {
             choice: input.choice,
-            total: items.length,
+            total: items.flatMap(({ skill }) => skill.waiting).length,
             settled,
             stale,
             failed,
@@ -616,16 +633,14 @@ export function useSkillBulkSettle(
     onSuccess: (result) => {
       const { choice, total, settled, stale, failed, firstError } = result;
       if (total === 0) return;
-      if (settled.length === total) {
-        if (total === 1) {
-          toast.success(settledNotice(settled[0].skill, settled[0].settlement));
-        } else {
-          toast.success(
-            choice === "accept"
-              ? `Accepted ${String(settled.length)} changes.`
-              : `Declined ${String(settled.length)} changes.`,
-          );
-        }
+      const verb = choice === "accept" ? "Accepted" : "Declined";
+      const changes = settled.flatMap(({ versions }) => versions).length;
+      if (changes === total) {
+        toast.success(
+          settled.length === 1
+            ? settledNotice(settled[0].skill, settled[0].settlement)
+            : `${verb} ${String(changes)} changes.`,
+        );
         return;
       }
       if (settled.length === 0 && stale > 0 && failed === 0) {
@@ -641,9 +656,8 @@ export function useSkillBulkSettle(
         else toast.error(fallback);
         return;
       }
-      const verb = choice === "accept" ? "Accepted" : "Declined";
       toast.info(
-        `${verb} ${String(settled.length)} of ${String(total)}. The rest changed or couldn't be saved.`,
+        `${verb} ${String(changes)} of ${String(total)}. The rest changed or couldn't be saved.`,
       );
     },
     onError: (error, input) => {
@@ -749,6 +763,8 @@ function liveOrSentNotice(
       case "live_here":
       case "waiting":
         return "Sent for approval";
+      case "raised":
+      case "not_raised":
       case "mode_set":
         return null;
     }
@@ -800,14 +816,17 @@ export interface SkillAdd {
   readonly skill: DroppedSkill;
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode | null;
+  /** New skills here become pull requests, so a failure is one that was not opened. */
+  readonly becomesPullRequest: boolean;
 }
 
 /**
  * Add a skill by hand into `environmentId`: its first version, made by the
- * person. The answer names the new skill.
+ * person. The answer names the new skill, or the pull request that adds it.
  */
 export function useSkillAdd(
   environmentId: string,
+  showFailure: ShowWriteFailure,
 ): UseMutationResult<SkillWriteResult, Error, SkillAdd> {
   // A new skill has no id until the store answers, so the environment stands
   // in for it: one add at a time there.
@@ -817,7 +836,11 @@ export function useSkillAdd(
     adding,
     skillStoreMutationKeys.write(adding, "add"),
     {
-      failure: ({ skill }: SkillAdd) => `Couldn't add ${skill.name}.`,
+      failure: ({ skill, becomesPullRequest }: SkillAdd) =>
+        becomesPullRequest
+          ? "Couldn't open the pull request."
+          : `Couldn't add ${skill.name}.`,
+      showFailure,
       prepare: ({ skill, appliesTo, mode }: SkillAdd) => ({
         operation: {
           kind: "create",
@@ -829,7 +852,17 @@ export function useSkillAdd(
           reason: "Added",
           mode,
         },
-        notice: liveOrSentNotice("Added"),
+        notice: (answer) => {
+          if (answer.outcome === "raised") {
+            const opened = `Pull request #${String(answer.number)} opened`;
+            return answer.isPublic
+              ? `${opened} in ${answer.repository}, which is public.`
+              : `${opened}.`;
+          }
+          if (answer.outcome === "not_raised")
+            throw new Error(whyNotRaised(answer, skill.name));
+          return liveOrSentNotice("Added")(answer);
+        },
       }),
     },
   );
@@ -864,14 +897,7 @@ export function useSkillRepositoryScan(
 }
 
 export interface SkillRepositoryImportInput {
-  readonly source: {
-    readonly owner: string;
-    readonly repo: string;
-    readonly refKind: "branch" | "pinned";
-    readonly ref: string;
-    readonly commitSha: string;
-    readonly subpath: string;
-  };
+  readonly source: SkillRepositorySource;
   readonly skillNames: readonly string[];
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode;
@@ -880,6 +906,7 @@ export interface SkillRepositoryImportInput {
 /** Imports selected skills from a scanned GitHub repository commit. */
 export function useSkillRepositoryImport(
   environmentId: string,
+  showFailure: ShowWriteFailure,
 ): UseMutationResult<
   SkillRepositoryImportAnswer,
   Error,
@@ -903,11 +930,12 @@ export function useSkillRepositoryImport(
         if (writePressEnded(write))
           throw pressEndedError(write, "skills.repository.import", null, null);
         if (auth === null || userId === null) throw new Error("Sign in again.");
+        const { owner, repo, refKind, ref, commitSha, subpath } = input.source;
         return sendOnPress(write, "skills.repository.import", null, () =>
           importSkillRepository(
             { auth, environmentId, userId },
             {
-              source: input.source,
+              source: { owner, repo, refKind, ref, commitSha, subpath },
               skillNames: input.skillNames,
               appliesTo: appliesToWire(input.appliesTo),
               mode: input.mode,
@@ -915,43 +943,178 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: (result) => {
-      const count = result.skills.length;
+    onSuccess: ({ skills, tooLarge }) => {
+      const leftOut = {
+        description:
+          tooLarge.length === 0
+            ? undefined
+            : `Not added, too large for a skill: ${tooLarge.join(", ")}.`,
+      };
+      const count = skills.length;
       if (count === 0) {
-        toast.info("All selected skills are already here.");
+        toast.info(
+          tooLarge.length === 0
+            ? "All selected skills are already here."
+            : "No skills were added.",
+          leftOut,
+        );
         return;
       }
-      const anyWaiting = result.skills.some((s) => s.status === "waiting");
+      const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
-        toast.success("Sent for approval");
+        toast.success("Sent for approval", leftOut);
       } else {
         toast.success(
-          count === 1
-            ? "Imported 1 skill."
-            : `Imported ${String(count)} skills.`,
+          count === 1 ? "Added 1 skill." : `Added ${String(count)} skills.`,
+          leftOut,
         );
       }
     },
     onError: (error) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, "Couldn't import these skills.");
+      showFailure(error, "Couldn't import these skills.");
     },
-    onSettled: async () => {
-      const isList = (query: Query): boolean =>
-        isSkillListOf(userId, query.queryKey);
-      await queryClient.cancelQueries({ predicate: isList });
-      const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: changing }),
-        queryClient.invalidateQueries({
-          predicate: (query) =>
-            isList(query) && !matchQuery({ queryKey: changing }, query),
-        }),
-      ]);
-      const rounds = skillStoreQueryKeys.reviewRounds(userId);
-      void queryClient
-        .cancelQueries({ queryKey: rounds })
-        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
-    },
+    onSettled: () =>
+      rereadAfterRepositoryWrite(queryClient, userId, environmentId),
   });
+}
+
+export interface SkillRepositoryFollowInput {
+  readonly source: SkillRepositorySource;
+  /** What tells it apart from those followed already. */
+  readonly name: string;
+  readonly appliesTo: AppliesTo;
+  readonly setting: SkillSetting;
+  /** New skills are to be raised as pull requests in this repository from now on. */
+  readonly newSkillsHere: boolean;
+}
+
+export interface SkillRepositoryFollowed {
+  /** The repository's id in `repository/list`; null when the store did not say it. */
+  readonly sourceId: string | null;
+  readonly added: number;
+  /** New skills were to be raised there, and the request for that failed. */
+  readonly newSkillsFailed: boolean;
+}
+
+/**
+ * Follows a scanned GitHub repository and, when asked, has new skills raised
+ * there. Once it is followed, that second request failing leaves it so.
+ */
+export function useSkillRepositoryFollow(
+  environmentId: string,
+  showFailure: ShowWriteFailure,
+): UseMutationResult<
+  SkillRepositoryFollowed,
+  Error,
+  SkillRepositoryFollowInput
+> {
+  const { auth, userId } = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const press = useWritePress();
+  return usePressCapturedMutation<
+    SkillRepositoryFollowed,
+    Error,
+    SkillRepositoryFollowInput,
+    WritePress
+  >(press, {
+    mutationKey: skillStoreMutationKeys.write(
+      `follow:${environmentId}`,
+      "repository-follow",
+    ),
+    mutationFn: (input: SkillRepositoryFollowInput, write: WritePress) =>
+      failedOnPress(write, "skills.repository.follow", null, async () => {
+        if (writePressEnded(write))
+          throw pressEndedError(write, "skills.repository.follow", null, null);
+        if (auth === null || userId === null) throw new Error("Sign in again.");
+        const caller = { auth, environmentId, userId };
+        const { owner, repo, ref, subpath } = input.source;
+        const { added, sourceId } = await sendOnPress(
+          write,
+          "skills.repository.follow",
+          null,
+          () =>
+            followSkillRepository(caller, {
+              source: { owner, repo, ref, subpath },
+              appliesTo: appliesToWire(input.appliesTo),
+              ...skillSettingFields(input.setting),
+            }),
+        );
+        if (!input.newSkillsHere)
+          return { sourceId, added, newSkillsFailed: false };
+        const newSkillsFailed = await sendOnPress(
+          write,
+          "skills.newSkills",
+          null,
+          async () => {
+            if (sourceId === null) throw new Error();
+            await writeNewSkillsSetting(caller, {
+              mode: undefined,
+              createdIn: { sourceId, folder: null },
+              followedSkillsPropose: undefined,
+            });
+          },
+        ).then(
+          () => false,
+          (error: unknown) => {
+            // Another account is signed in by now, and this is not its follow.
+            if (!writePressTold(write)) throw error;
+            return true;
+          },
+        );
+        return { sourceId, added, newSkillsFailed };
+      }),
+    onSuccess: ({ added, newSkillsFailed }, { name }) => {
+      toast.success(
+        added === 0
+          ? `Following ${name}. Its skills arrive in a minute.`
+          : `Following ${name}.`,
+      );
+      if (newSkillsFailed)
+        toast.error("Couldn't set where new skills go. Set it in Settings.");
+      if (added === 0)
+        for (const seconds of SKILLS_ARRIVE_AFTER_SECONDS)
+          window.setTimeout(
+            () =>
+              void rereadAfterRepositoryWrite(
+                queryClient,
+                userId,
+                environmentId,
+              ),
+            seconds * 1000,
+          );
+    },
+    onError: (error, { name }) => {
+      if (error instanceof SupersededAuthEraError) return;
+      showFailure(error, `Couldn't follow ${name}.`);
+    },
+    onSettled: () =>
+      rereadAfterRepositoryWrite(queryClient, userId, environmentId),
+  });
+}
+
+/** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
+const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60, 90];
+
+/** Everything a write about a repository changes is read again, and with it the bell's rounds. */
+export async function rereadAfterRepositoryWrite(
+  queryClient: QueryClient,
+  userId: string | null,
+  environmentId: string,
+): Promise<void> {
+  const isList = (query: Query): boolean =>
+    isSkillListOf(userId, query.queryKey);
+  await queryClient.cancelQueries({ predicate: isList });
+  const changing = skillStoreQueryKeys.changing(userId, environmentId);
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: changing }),
+    queryClient.invalidateQueries({
+      predicate: (query) =>
+        isList(query) && !matchQuery({ queryKey: changing }, query),
+    }),
+  ]);
+  const rounds = skillStoreQueryKeys.reviewRounds(userId);
+  void queryClient
+    .cancelQueries({ queryKey: rounds })
+    .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
 }

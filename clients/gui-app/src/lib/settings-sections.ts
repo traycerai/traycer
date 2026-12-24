@@ -355,9 +355,9 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Plug,
     group: "personal",
   },
-  // Skills belong to the active environment: the cloud skill store (and that
-  // environment's tasks and bots) on Personal or a team, or local provider
-  // folder skills on a Local computer.
+  // Skills belong to the active environment: the cloud skill store, and that
+  // environment's tasks and bots. A Local computer is in none, and shows
+  // Personal's.
   {
     id: "skills",
     label: "Skills",
@@ -618,6 +618,13 @@ export function retiredHostTabState(
   retiredHostTab: RetiredHostTab,
 ): HistoryState & { readonly retiredHostTab: RetiredHostTab } {
   return { retiredHostTab };
+}
+
+/** The same for the retired Machine setup page, now the Setup tab of Sandboxes. */
+export function retiredMachineSetupState(): HistoryState & {
+  readonly retiredMachineSetup: true;
+} {
+  return { retiredMachineSetup: true };
 }
 
 /**

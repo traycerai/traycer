@@ -347,6 +347,15 @@ describe("settings search", () => {
     },
   );
 
+  it("lands Sandboxes' setup and defaults words on their own tabs", () => {
+    expect(landingFor("setup script", DESKTOP)).toBe(
+      "sandboxes#sandboxes-tab-setup",
+    );
+    expect(landingFor("sandbox defaults", DESKTOP)).toBe(
+      "sandboxes#sandboxes-tab-defaults",
+    );
+  });
+
   it("no longer offers Machine setup as a page of its own", () => {
     expect(
       searchSettings("machine setup", DESKTOP).some(

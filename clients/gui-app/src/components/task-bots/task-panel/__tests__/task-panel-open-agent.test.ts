@@ -47,6 +47,7 @@ function agentRow(overrides: Partial<TaskChatRow>): TaskChatRow {
     id: "agent-1",
     title: "Reviewer",
     parentId: "bot-1",
+    parentKind: "chat",
     threadOf: null,
     chatKind: "agent",
     appearance: undefined,

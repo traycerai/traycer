@@ -44,7 +44,9 @@ import {
   reachableHost,
 } from "./mcp-skills-test-support";
 import {
+  HELD_INSTALL_SNAPSHOT,
   headingOver,
+  mountHeldServiceRow,
   rowActions,
   settled,
 } from "./environment-connectors-plain-row-support";
@@ -1678,82 +1680,6 @@ describe("environment-scoped service-only connector rows", () => {
 
 const TEAMS_ADD_URL =
   "https://teams.microsoft.com/l/app/7c9e6679-7425-40de-944b-e07fc1f90ae7?tenantId=tenant-1";
-
-const HELD_INSTALL_SNAPSHOT = {
-  tools: null,
-  install: {
-    installKey: "ee0a1111-2222-4333-8444-555566667777",
-    ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
-    credentialRevision: 7,
-  },
-} as const;
-
-/** A Discord or Teams row holding one install, until its disconnect lands. */
-function mountHeldServiceRow(options: {
-  readonly provider: "discord" | "teams";
-  readonly status: "connected" | "awaiting_approval";
-  readonly teamsAddUrl: string | null;
-  readonly role: "editor" | "viewer";
-}): { readonly harness: TeamPageHarness; readonly connect: () => void } {
-  negotiateMethods(ALL_METHODS);
-  const { provider, teamsAddUrl } = options;
-  let status = options.status;
-  let held = true;
-  const harness = mountSignedInTeamPage(
-    poolSource(options.role),
-    handlers({ servers: () => [], hostServers: [] }),
-  );
-  const heldRow = () => ({
-    catalogueId: provider,
-    tools: null,
-    events: {
-      status,
-      installs: [
-        {
-          id: HELD_INSTALL_SNAPSHOT.install.installKey,
-          environmentId: "env-a",
-          provider,
-          vendorAccountId: "tenant-1",
-          vendorAccountLabel: null,
-          botAddress: null,
-          status,
-          statusReason: null,
-        },
-      ],
-    },
-    actionSnapshot: HELD_INSTALL_SNAPSHOT,
-    ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
-  });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-    status: 200,
-    text: JSON.stringify({
-      connectors: [
-        held
-          ? heldRow()
-          : {
-              catalogueId: provider,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-            },
-      ],
-    }),
-  }));
-  harness.cloudResponses.set(
-    `POST ${BASE}/connector-services/${provider}/disconnect`,
-    () => {
-      held = false;
-      return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
-    },
-  );
-  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-  return {
-    harness,
-    connect: () => {
-      status = "connected";
-    },
-  };
-}
 
 function serviceReads(harness: TeamPageHarness): number {
   return harness.cloudRequests.filter(

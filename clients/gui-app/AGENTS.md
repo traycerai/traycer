@@ -172,10 +172,10 @@ inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
 Every host RPC / AuthService / RunnerHost request goes through Query. No
 `useState` loading flags or ad-hoc `toast.error` in components.
 
-| Kind     | Use                                                                               |
-| -------- | --------------------------------------------------------------------------------- |
-| Host RPC | `useHostQuery` / `useHostMutation` / `useHostQueries` (owns host key + null gate) |
-| Non-host | bare `useQuery` / `useMutation` + key from `src/lib/query-keys/`                  |
+| Kind     | Use                                                                                                                        |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Host RPC | `useHostQuery` / `useHostMutation` / `useHostQueries` (owns host key + null gate); `useHostInfiniteQuery` for a paged list |
+| Non-host | bare `useQuery` / `useMutation` + key from `src/lib/query-keys/`                                                           |
 
 - Return full `UseQueryResult` / `UseMutationResult` — don't narrow.
 - Hook names: `use<Namespace><Verb><Noun>` (e.g. `useEpicCreate`).

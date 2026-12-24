@@ -10,6 +10,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -18,6 +19,7 @@ import { Fragment, type ComponentType, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import { parseHtmlSource } from "@traycer/html-source";
+import type { ArtboardEdit } from "@traycer/protocol/host/epic/artboard-edit";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -47,6 +49,14 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
+import { useCanvasEditAction } from "../use-canvas-edit-action";
+import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import { LiveBoardRevisions } from "../live-board-revisions";
+import {
+  forgetInsertedId,
+  joinBoardOrder,
+  recordInsertedId,
+} from "@/lib/comments/board-file-order";
 import {
   CanvasArtifactFixtureProvider,
   type CanvasArtifactFixture,
@@ -65,6 +75,7 @@ import {
   canvasElement,
   disposeBridges,
   realBridge,
+  useReportedSource,
 } from "./canvas-edit-test-support";
 
 const mocks = vi.hoisted(() => ({
@@ -182,6 +193,7 @@ const frames = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     frames.set(props.title, props);
+    useReportedSource(props);
     return <div data-testid={`frame-${props.title}`} />;
   },
 }));
@@ -463,5 +475,133 @@ describe.each([
       y: 40,
     });
     expect(editFrames()).toEqual([]);
+  });
+});
+
+describe("an element edit while a comment is being saved into its board", () => {
+  const FILE = { artifactId: ARTIFACT_ID, boardPath: HOME };
+  /** The id a comment writes above the headline, on the served revision. */
+  const INSERTED = {
+    shifts: [{ at: 20, length: 17 }],
+    sha256After: "c".repeat(64),
+    textAfter: "",
+    authority: null,
+  };
+  let leave: (changed: boolean) => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    startHost(COMPUTER.hostId);
+    recordNegotiatedHostMethods(COMPUTER.hostId, ["epic.editArtboard"]);
+    // A save's place in its board's line, as the sender takes it.
+    leave = joinBoardOrder(FILE, "save", () => undefined);
+  });
+
+  afterEach(() => {
+    leave(true);
+    forgetInsertedId(FILE, SHA);
+    vi.useRealTimers();
+  });
+
+  function editor() {
+    const queryClient = new QueryClient();
+    // No board has a page here, so a saved text has nowhere to show.
+    const revisions = new LiveBoardRevisions(new CanvasFrameRegistry());
+    return renderHook(() => useCanvasEditAction(ARTIFACT_ID, revisions), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+  }
+
+  interface CanvasEditActionShape {
+    readonly attempt: (
+      selection: CanvasSelection,
+      edit: ArtboardEdit,
+    ) => Promise<unknown>;
+  }
+
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  function send(
+    action: Pick<CanvasEditActionShape, "attempt">,
+    selection: CanvasSelection,
+  ): Promise<unknown> {
+    let sent: Promise<unknown> = Promise.resolve();
+    act(() => {
+      sent = action.attempt(selection, { kind: "insert-tid-only" });
+    });
+    return sent;
+  }
+
+  it.each([
+    {
+      by: "position",
+      element: canvasElement({ tid: null, marker: H1_MARKER, tagName: "h1" }),
+      locator: {
+        kind: "position",
+        startTagOffset: H1_MARKER + INSERTED.shifts[0].length,
+        tagName: "h1",
+      },
+      servedSha256: INSERTED.sha256After,
+    },
+    {
+      by: "id",
+      element: canvasElement({ tid: "headline", marker: H1_MARKER }),
+      locator: { kind: "tid", tid: "headline" },
+      servedSha256: INSERTED.sha256After,
+    },
+  ])("waits for it, then goes out by $by", async (row) => {
+    recordInsertedId(FILE, SHA, INSERTED);
+    const { result } = editor();
+
+    const sent = send(result.current, selectionOf(row.element));
+    await advance(1_000);
+    expect(editFrames()).toEqual([]);
+    expect(result.current.pending).toBe(true);
+
+    leave(true);
+    await advance(0);
+    await act(() => sent);
+
+    expect(messenger.calls.map(({ params }) => params)).toMatchObject([
+      { locator: row.locator, servedSha256: row.servedSha256 },
+    ]);
+  });
+
+  it("fails after 15 s and is not sent later", async () => {
+    const { result } = editor();
+
+    const sent = send(result.current, selectionOf(headline()));
+    await advance(14_999);
+    expect(result.current.message).toBeNull();
+    await advance(1);
+    await act(() => sent);
+    expect(result.current.message).toBe(
+      "A comment on this screen is still saving. Try again.",
+    );
+
+    leave(true);
+    await advance(60_000);
+    expect(editFrames()).toEqual([]);
+  });
+
+  it("is not held on another board of the artifact", async () => {
+    const { result } = editor();
+
+    const sent = send(result.current, {
+      ...selectionOf(headline()),
+      boardPath: "boards/other.html",
+    });
+    await advance(0);
+
+    expect(editFrames()).toHaveLength(1);
+    await act(() => sent);
   });
 });

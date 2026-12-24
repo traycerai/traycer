@@ -5,6 +5,8 @@ import {
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
+  githubRefusalNames,
+  validGithubRefusal,
 } from "./connector-installs";
 
 export const connectorReturnProviderSchema = lazySchema(() =>
@@ -112,6 +114,8 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       actionSnapshot: connectorServiceActionSnapshotSchema,
       serverId: z.uuid().nullable(),
       selectionVersion: selectionVersion.optional(),
+      /** Connects this link's GitHub account or refuses. Without it, any. */
+      githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
     })
@@ -119,7 +123,8 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
       if (catalogueId === "github") {
         return (
-          (part === "events" || part === "person") &&
+          (part === "events" ||
+            (part === "person" && selection.githubLinkId === undefined)) &&
           selection.selectionVersion !== undefined &&
           serverId === null &&
           offer.tools === null &&
@@ -128,7 +133,11 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
           actionSnapshot.install === null
         );
       }
-      if (selection.selectionVersion !== undefined || part === "person")
+      if (
+        selection.selectionVersion !== undefined ||
+        selection.githubLinkId !== undefined ||
+        part === "person"
+      )
         return false;
       const combined =
         catalogueId === "slack" &&
@@ -362,15 +371,9 @@ function resultSchema(reader: boolean) {
       code: refusalKey,
       reason: refusalKey.nullable(),
       linkedLogin: login,
+      signedInLogin: login,
       accountLogin: login,
-    }).refine(
-      (value) =>
-        reader ||
-        ((value.linkedLogin === undefined ||
-          value.code === "github_identity_mismatch") &&
-          (value.accountLogin === undefined ||
-            value.code === "github_owner_required")),
-    ),
+    }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
       actionSnapshot: reader
@@ -435,12 +438,15 @@ export const connectorReturnEnvelopeReaderSchema = lazySchema(() =>
   connectorReturnEnvelopeSchema.strip().extend({
     result: connectorReturnResultReaderSchema.transform((result) => {
       if (result.kind !== "refused") return result;
-      const { linkedLogin, accountLogin, ...refusal } = result;
-      if (result.code === "github_identity_mismatch" && linkedLogin)
-        return { ...refusal, linkedLogin };
-      if (result.code === "github_owner_required" && accountLogin)
-        return { ...refusal, accountLogin };
-      return refusal;
+      const { linkedLogin, signedInLogin, accountLogin, ...refusal } = result;
+      const names = githubRefusalNames(result.code);
+      return {
+        ...refusal,
+        ...(linkedLogin && names.includes("linkedLogin") && { linkedLogin }),
+        ...(signedInLogin &&
+          names.includes("signedInLogin") && { signedInLogin }),
+        ...(accountLogin && names.includes("accountLogin") && { accountLogin }),
+      };
     }),
   }),
 );

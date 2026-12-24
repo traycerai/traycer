@@ -2,6 +2,8 @@
  * Schema for chat snapshot diff tiles. Snapshot payloads are chat-owned:
  * they reference file_change blocks or accumulated file paths by chat id,
  * then re-read before/after content from the chat session at render time.
+ * `snapshot-text` alone carries its content, of any size, so it is never
+ * saved: its tab lasts as long as the window that opened it.
  */
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import {
@@ -10,7 +12,11 @@ import {
 } from "@/lib/chat/snapshot-diff-tile";
 import { readSnapshotSourceBlockIds } from "@/lib/chat/snapshot-source-block-ids";
 import { TILE_KIND_SNAPSHOT_DIFF } from "../tile-kinds";
-import type { SnapshotDiffTilePayload, SnapshotDiffTileRef } from "../types";
+import type {
+  SnapshotDiffTilePayload,
+  SnapshotDiffTileRef,
+  SnapshotTextDiffTilePayload,
+} from "../types";
 import type { TileSchema } from "./index";
 import {
   parseDiffTileViewState,
@@ -101,7 +107,7 @@ function parseSnapshotDiffTileRef(value: unknown): SnapshotDiffTileRef | null {
 }
 
 function serializeSnapshotDiffPayload(
-  diff: SnapshotDiffTileRef["diff"],
+  diff: Exclude<SnapshotDiffTilePayload, SnapshotTextDiffTilePayload>,
 ): DesktopJsonValue {
   switch (diff.kind) {
     case "snapshot-segment":
@@ -140,6 +146,7 @@ function serializeSnapshotDiffPayload(
 function serializeSnapshotDiffTileRef(
   ref: SnapshotDiffTileRef,
 ): DesktopJsonValue {
+  if (ref.diff.kind === "snapshot-text") return null;
   return {
     id: ref.id,
     instanceId: ref.instanceId,

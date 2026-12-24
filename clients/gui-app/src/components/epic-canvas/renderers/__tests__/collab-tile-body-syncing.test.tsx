@@ -10,7 +10,7 @@
  * marker that counts mounts and unmounts, which is what "never remounted"
  * means for a component tree.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -18,6 +18,15 @@ import { useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
@@ -25,6 +34,8 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import { EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { CollabTileBody } from "../collab-tile-body";
 
 const { editorLife, queryHash } = vi.hoisted(() => ({
@@ -140,6 +151,10 @@ vi.mock("@/lib/comments/start-comment-draft", () => ({
 vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
 }));
+vi.mock(
+  "@/components/epic-canvas/tile-find/artifact-editor-find-adapter",
+  () => ({ createArtifactEditorFindAdapter: () => null }),
+);
 vi.mock("../use-artifact-doc-title-follow", () => ({
   useArtifactDocTitleFollow: () => undefined,
 }));
@@ -159,6 +174,8 @@ type StoreState = Pick<
   | "deletedArtifacts"
   | "artifactRooms"
   | "isArtifactBodyReconnecting"
+  | "tree"
+  | "indexWrites"
 >;
 
 interface TestHandle {
@@ -178,6 +195,8 @@ function makeHandle(): TestHandle {
       stateByArtifactId: { [ARTIFACT_ID]: "ready" },
       bodySyncingByArtifactId: {},
     },
+    tree: EMPTY_TREE_SLICE,
+    indexWrites: NO_INDEX_WRITES,
   }));
   return { store, epicId: "epic-1" };
 }
@@ -293,5 +312,165 @@ describe("CollabTileBody syncing strip", () => {
     mountTile(handle);
     expect(screen.getByTestId(STRIP_ID)).toBeTruthy();
     expect(screen.getByTestId("editor-content")).toBeTruthy();
+  });
+});
+
+describe("CollabTileBody record loss through the index lane", () => {
+  const sessions: ArtifactIndexSession[] = [];
+
+  const SPEC_NODE: EpicNodeRef = {
+    id: ARTIFACT_ID,
+    type: "spec",
+    name: "Spec",
+    instanceId: "instance-2",
+    hostId: "host-1",
+  };
+
+  function laneSession(lane: FakeEpicIndexLane): ArtifactIndexSession {
+    const session = indexSessionOnLane("epic-1", lane);
+    sessions.push(session);
+    return session;
+  }
+
+  function mountSpec(session: ArtifactIndexSession | null, handle: TestHandle) {
+    return render(
+      <ArtifactIndexSessionContext.Provider value={session}>
+        <EpicSessionContext.Provider value={asOpenEpicHandle(handle)}>
+          <CollabTileBody
+            node={SPEC_NODE}
+            viewTabId="view-1"
+            tileId="tile-2"
+            isActive
+            testId={TEST_ID}
+          />
+        </EpicSessionContext.Provider>
+      </ArtifactIndexSessionContext.Provider>,
+    );
+  }
+
+  beforeEach(() => {
+    editor = new Editor({ extensions: [StarterKit], content: "<p>Notes</p>" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const session of sessions.splice(0)) session.dispose();
+    editor?.destroy();
+    editor = null;
+  });
+
+  it("keeps the body editable for a live pin of its kind, and while the pin has no answer", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    const session = laneSession(lane);
+    session.acquirePin("warm-up", "row");
+    await waitFor(() => expect(lane.sessions).toHaveLength(1));
+    lane.session.hold();
+    mountSpec(session, makeHandle());
+    await waitFor(() =>
+      expect(
+        lane.session
+          .sentOfKind("pin")
+          .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+      ).toContain(ARTIFACT_ID),
+    );
+    expect(editor?.isEditable).toBe(true);
+
+    lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+    act(() => lane.session.resume());
+
+    await waitFor(() =>
+      expect(readArtifactPin(session, ARTIFACT_ID, "row").state).toBe("live"),
+    );
+    expect(editor?.isEditable).toBe(true);
+  });
+
+  it("makes the body read-only when the pin turns live as another kind", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+    mountSpec(laneSession(lane), makeHandle());
+    await waitFor(() =>
+      expect(lane.sessions[0]?.sentOfKind("pin")).toHaveLength(1),
+    );
+    expect(editor?.isEditable).toBe(true);
+
+    act(() => lane.upsert([entryOf(ARTIFACT_ID, { kind: "ticket" })]));
+
+    await waitFor(() => expect(editor?.isEditable).toBe(false));
+  });
+
+  it("makes the body read-only when the pin is answered deleted", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(ARTIFACT_ID, { kind: "spec" })]);
+    mountSpec(laneSession(lane), makeHandle());
+    await waitFor(() =>
+      expect(lane.sessions[0]?.sentOfKind("pin")).toHaveLength(1),
+    );
+    expect(editor?.isEditable).toBe(true);
+
+    act(() => lane.remove([markerOf(ARTIFACT_ID)]));
+
+    await waitFor(() => expect(editor?.isEditable).toBe(false));
+  });
+  describe("where the task has no index session", () => {
+    const record = (kind: "spec" | "ticket") => ({
+      id: ARTIFACT_ID,
+      kind,
+      title: "Doc",
+      folderName: "doc",
+      parentId: null,
+      artifactRoomId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      status: null,
+      createdManually: true,
+    });
+
+    it("makes the body read-only when the projection's record has another kind", () => {
+      const handle = makeHandle();
+      handle.store.setState({
+        artifacts: {
+          byId: { [ARTIFACT_ID]: record("spec") },
+          allIds: [ARTIFACT_ID],
+        },
+      });
+      mountSpec(null, handle);
+      expect(editor?.isEditable).toBe(true);
+
+      act(() =>
+        handle.store.setState({
+          artifacts: {
+            byId: { [ARTIFACT_ID]: record("ticket") },
+            allIds: [ARTIFACT_ID],
+          },
+        }),
+      );
+
+      expect(editor?.isEditable).toBe(false);
+    });
+
+    it("makes the body read-only when the projection tombstones the artifact", () => {
+      const handle = makeHandle();
+      mountSpec(null, handle);
+      expect(editor?.isEditable).toBe(true);
+
+      act(() =>
+        handle.store.setState({
+          deletedArtifacts: {
+            byId: {
+              [ARTIFACT_ID]: {
+                id: ARTIFACT_ID,
+                kind: "spec",
+                title: "Doc",
+                deletedAt: "2026-12-04T00:00:00.000Z",
+                status: null,
+              },
+            },
+            allIds: [ARTIFACT_ID],
+          },
+        }),
+      );
+
+      expect(editor?.isEditable).toBe(false);
+    });
   });
 });

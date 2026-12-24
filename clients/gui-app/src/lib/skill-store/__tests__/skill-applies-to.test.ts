@@ -7,6 +7,7 @@ import {
   createPlaces,
   isTicked,
   openablePart,
+  placesByTask,
   sameAppliesTo,
   tick,
   type AppliesTo,
@@ -56,6 +57,33 @@ const HIDDEN_BOT: TaskOrBotPlace = {
 
 const ENVIRONMENT: AppliesTo = { kind: "environment" };
 const EVERYWHERE: AppliesTo = { kind: "all_users" };
+
+describe("the tasks and bots a skill applies to, by task", () => {
+  it("sets each bot under its task, by the task's name where the skill applies to the bot alone, and under a task where the person cannot open it", () => {
+    const planner = {
+      ...RELEASE_BOT,
+      taskId: "task-roadmap",
+      chatId: "chat-1",
+    };
+    const review = { ...REVIEW_BOT, taskName: "Code review" };
+
+    expect(
+      placesByTask({
+        kind: "only",
+        places: [planner, review, HIDDEN_BOT, ROADMAP_TASK],
+      }),
+    ).toEqual([
+      { under: null, places: [ROADMAP_TASK, planner] },
+      { under: "Code review", places: [review] },
+      { under: "A task", places: [HIDDEN_BOT] },
+    ]);
+  });
+
+  it("are none while it applies to more", () => {
+    expect(placesByTask(ENVIRONMENT)).toEqual([]);
+    expect(placesByTask(EVERYWHERE)).toEqual([]);
+  });
+});
 
 describe("ticking Applies to boxes", () => {
   it("makes All of and Everywhere each stand alone and clears them when a task or bot is ticked", () => {

@@ -5,6 +5,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const GITLAB_PROJECT_LIMIT = 1_000;
 /** The most projects a choices read lists: every one that is on, then GitLab's most recent. */
 export const GITLAB_PROJECT_CHOICES_LIMIT = 1_100;
+/** The most projects one search answers. */
+export const GITLAB_PROJECT_SEARCH_LIMIT = 20;
 
 const handle = lazySchema(() => z.string().regex(/^[A-Za-z0-9_-]{43}$/));
 const projectId = lazySchema(() => z.string().regex(/^[1-9][0-9]{0,19}$/));
@@ -63,6 +65,38 @@ export const gitlabProjectChoicesResponseReaderSchema = lazySchema(() =>
 export type GitlabProjectChoicesResponse = z.infer<
   typeof gitlabProjectChoicesResponseSchema
 >;
+
+/** Text a search takes: a part of a project's full path. */
+export const gitlabProjectSearchTextSchema = lazySchema(() =>
+  z.string().min(2).max(255),
+);
+/** Looks for projects that the list `handle` names leaves out. */
+export const gitlabProjectSearchBodySchema = lazySchema(() =>
+  z.strictObject({ handle, search: gitlabProjectSearchTextSchema }),
+);
+export type GitlabProjectSearchBody = z.infer<
+  typeof gitlabProjectSearchBodySchema
+>;
+
+const gitlabFoundProjectSchema = lazySchema(() =>
+  gitlabProjectChoiceSchema.omit({ selected: true }),
+);
+export type GitlabFoundProject = z.infer<typeof gitlabFoundProjectSchema>;
+/**
+ * Projects the list leaves out, most recently active first. A save with that
+ * list's handle takes them too.
+ */
+export const gitlabProjectSearchResponseSchema = lazySchema(() =>
+  z.strictObject({
+    projects: z
+      .array(gitlabFoundProjectSchema)
+      .max(GITLAB_PROJECT_SEARCH_LIMIT),
+  }),
+);
+/** Takes any number of projects, as the reader of the list does. */
+export const gitlabProjectSearchResponseReaderSchema = lazySchema(() =>
+  z.object({ projects: z.array(gitlabFoundProjectSchema.strip()) }),
+);
 
 const gitlabProjectSelectionSchema = lazySchema(() =>
   z.discriminatedUnion("mode", [

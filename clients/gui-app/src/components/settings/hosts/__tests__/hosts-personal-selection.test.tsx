@@ -38,11 +38,15 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 
-function renderSavedPersonalMac(
+const SAVED_MAC = { hostId: WINDOW_HOST_ID, name: MAC_NAME };
+const SAVED_OTHER = { hostId: OTHER_HOST_ID, name: "D name" };
+
+function renderSavedPersonal(
+  saved: { readonly hostId: string; readonly name: string } | null,
   computers: readonly string[],
   holdStatus: boolean,
-): void {
-  const { tree } = mountShell(undefined);
+): () => Promise<void> {
+  const { tree, refresh } = mountShell(undefined);
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
@@ -59,16 +63,13 @@ function renderSavedPersonalMac(
     JSON.stringify({
       state: {
         pick: { kind: "personal" },
-        host: {
-          environment: "personal",
-          hostId: WINDOW_HOST_ID,
-          name: MAC_NAME,
-        },
+        host: saved === null ? null : { environment: "personal", ...saved },
       },
       version: 1,
     }),
   );
   render(tree());
+  return refresh;
 }
 
 describe("Settings after the window's computer moved out of a team", () => {
@@ -284,7 +285,7 @@ describe("Settings after the window's computer moved out of a team", () => {
   it("opens a requested host tab from the phone list and lets Back return to both computers", async () => {
     setPhoneLayoutOnly(true);
     machine.place = { kind: "personal" };
-    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    renderSavedPersonal(SAVED_MAC, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
     await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`);
 
     act(() => {
@@ -580,7 +581,11 @@ describe("Settings after the window's computer moved out of a team", () => {
 
   it("keeps the other Personal computers selectable while the saved Mac is unread", async () => {
     machine.place = { kind: "personal" };
-    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID], true);
+    renderSavedPersonal(
+      SAVED_MAC,
+      [WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID],
+      true,
+    );
     const other = await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
     const chosen = await findSettingsElement(`hosts-list-row-${AWAY_HOST_ID}`);
     expect(screen.queryByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)).toBeNull();
@@ -618,11 +623,15 @@ describe("Settings after the window's computer moved out of a team", () => {
     machine.place = { kind: "personal" };
     refuseInitialStatusReads();
     const frames = watchPage();
-    renderSavedPersonalMac([WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    renderSavedPersonal(SAVED_MAC, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
     const retry = await findSettingsElement("host-overview-offline-retry");
+    const macRow = screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`);
+    expect(macRow.textContent).toContain("Can't reach");
     expect(
-      screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`).textContent,
-    ).toContain("Can't reach");
+      macRow.compareDocumentPosition(
+        within(screen.getByTestId("hosts-list-pane")).getByText("Still local"),
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(shownHostName()).toBe(MAC_NAME);
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
@@ -646,8 +655,112 @@ describe("Settings after the window's computer moved out of a team", () => {
     expectNoDeadEnd();
   });
 
+  it("opens the unreachable Mac from its Personal row while another computer is saved, keeps the row through Retry, then restores it", async () => {
+    machine.place = { kind: "personal" };
+    refuseInitialStatusReads();
+    renderSavedPersonal(SAVED_OTHER, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    const mac = await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`);
+    await waitFor(() => expect(mac.textContent).toContain("Can't reach"));
+    fireEvent.click(mac);
+    const retry = await findSettingsElement("host-overview-offline-retry");
+    expect(shownHostName()).toBe(MAC_NAME);
+    expect(savedHost()).toMatchObject({ hostId: WINDOW_HOST_ID });
+    machine.failStatus = () => false;
+    const held = deferred();
+    machine.restart = held;
+    fireEvent.click(retry);
+    // The page has rendered the retry in flight: Try again is busy or gone.
+    await waitFor(() =>
+      expect(
+        retry.isConnected && retry.getAttribute("aria-busy") !== "true",
+      ).toBe(false),
+    );
+    expect(
+      screen
+        .getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`)
+        .compareDocumentPosition(
+          within(screen.getByTestId("hosts-list-pane")).getByText(
+            "Still local",
+          ),
+        ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+    await showsMac("restored after retrying from its unreachable row");
+    await findSettingsElement("host-settings-source");
+    expectNoDeadEnd();
+  });
+
+  it("keeps a pending open of another computer when the unreachable Mac is chosen", async () => {
+    machine.place = { kind: "personal" };
+    refuseInitialStatusReads();
+    renderSavedPersonal(SAVED_OTHER, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    const mac = await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`);
+    await waitFor(() => expect(mac.textContent).toContain("Can't reach"));
+    // D has no status client here, so its named open stays pending.
+    act(() => {
+      useSettingsHostScopeStore.getState().requestHost(OTHER_HOST_ID);
+    });
+    fireEvent.click(
+      await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
+    );
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      OTHER_HOST_ID,
+    );
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe(OTHER_HOST_ID);
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+  });
+
+  it("shows a one-computer account its unreachable Mac with Try again, then restores it", async () => {
+    machine.place = { kind: "personal" };
+    refuseInitialStatusReads();
+    renderSavedPersonal(null, [WINDOW_HOST_ID], false);
+    const retry = await findSettingsElement("host-overview-offline-retry");
+    expect(shownHostName()).toBe(MAC_NAME);
+    machine.failStatus = () => false;
+    fireEvent.click(retry);
+    await showsMac("restored on a one-computer account");
+    await findSettingsElement("host-settings-source");
+    expectNoDeadEnd();
+  });
+
+  it("moves the unreachable Mac to Still local once Personal's list drops it", async () => {
+    machine.place = { kind: "personal" };
+    machine.failStatus = () => true;
+    const refresh = renderSavedPersonal(
+      SAVED_OTHER,
+      [WINDOW_HOST_ID, OTHER_HOST_ID],
+      false,
+    );
+    const listed = await findSettingsElement(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    await waitFor(() => expect(listed.textContent).toContain("Can't reach"));
+    expect(
+      listed.compareDocumentPosition(
+        within(screen.getByTestId("hosts-list-pane")).getByText("Still local"),
+      ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    await refresh();
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("hosts-list-pane"))
+          .getByText("Still local")
+          .compareDocumentPosition(
+            screen.getByTestId(`hosts-list-row-${WINDOW_HOST_ID}`),
+          ),
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING),
+    );
+    expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+  });
+
   it("offers Forget when Personal no longer lists the saved Mac even before status returns", async () => {
-    renderSavedPersonalMac([OTHER_HOST_ID], true);
+    renderSavedPersonal(SAVED_MAC, [OTHER_HOST_ID], true);
     const notice = await findSettingsElement("host-scope-vanished");
     expect(notice.textContent).toContain(MAC_NAME);
     fireEvent.click(screen.getByTestId("host-scope-forget-vanished"));

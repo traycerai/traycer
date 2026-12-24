@@ -1,4 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from "react";
+import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -177,13 +178,13 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
         usageSummaryRequests.push(request);
         return pricedUsageSummaryResponse();
       },
-      "host.usage.sandboxSummary": () => {
+      "host.usage.sandboxSummary": (request) => {
         sandboxSummaryCallCount.current += 1;
-        return {
+        return taskSandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
-        };
+        });
       },
       "worktree.listAllForHost": () => emptyWorktreeListResponse(),
     },
@@ -394,18 +395,20 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       epicId: EPIC_ID,
       sandboxId: "sandbox-selected",
     });
+    // The sandbox reads are the task's list and the selected sandbox.
     await waitFor(() => {
-      for (const method of [
-        "host.usage.summary",
-        "host.usage.sandboxSummary",
+      for (const { method, reads } of [
+        { method: "host.usage.summary", reads: 1 },
+        { method: "host.usage.sandboxSummary", reads: 2 },
       ]) {
         const observed = queryClient.getQueryCache().findAll({
           predicate: (query) =>
             hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method) &&
             query.getObserversCount() > 0,
         });
-        expect(observed).toHaveLength(1);
-        expect(observed[0]?.isActive()).toBe(false);
+        expect(observed.map((query) => query.isActive())).toEqual(
+          Array.from({ length: reads }, () => false),
+        );
       }
     });
     expect(usageSummaryCallCount.current).toBe(0);

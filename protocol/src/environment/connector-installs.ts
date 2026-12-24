@@ -104,7 +104,11 @@ const githubDashboardStart = lazySchema(() =>
   }),
 );
 export const githubConnectorInstallStartBodySchema = lazySchema(() =>
-  githubDashboardStart.extend({ actionSnapshot: githubSnapshotSchema }),
+  githubDashboardStart.extend({
+    actionSnapshot: githubSnapshotSchema,
+    /** Connects this link's account or refuses. Without it, any account. */
+    linkId: z.string().uuid().optional(),
+  }),
 );
 export const githubPersonLinkStartBodySchema = githubDashboardStart;
 export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
@@ -532,6 +536,7 @@ const THIS_ACCOUNT = "this account";
 
 export const GITHUB_ACCOUNT_COPY = {
   connect: "Connect",
+  reconnect: "Reconnect",
   disconnect: "Disconnect",
   connected: "Connected",
   account: "GitHub account",
@@ -650,6 +655,123 @@ export function githubAccountActions(
   }
 }
 
+/**
+ * Whether GitHub stands with the connected services: by an account that is
+ * connected or off. A request alone doesn't hold it.
+ */
+export function githubStandsConnected(
+  accounts: readonly Pick<GithubConnectorAccount, "status" | "statusReason">[],
+): boolean {
+  return accounts.some(
+    (account) =>
+      account.status === "connected" ||
+      githubAccountActions(account.status, account.statusReason).disconnect,
+  );
+}
+
+/**
+ * What the button on an account's own line does: start with that account, or
+ * open its page on GitHub, where an owner can lift a suspension. Null: no
+ * button.
+ */
+export function githubAccountStart(
+  account: Pick<
+    GithubConnectorAccount,
+    "linkId" | "status" | "statusReason" | "viewerCanFinish" | "manageUrl"
+  >,
+): { kind: "start"; linkId: string } | { kind: "open"; url: string } | null {
+  const { linkId, status, statusReason, viewerCanFinish, manageUrl } = account;
+  if (
+    status === "disconnected" &&
+    statusReason === "github_installation_suspended"
+  )
+    return manageUrl === null ? null : { kind: "open", url: manageUrl };
+  return githubAccountActions(status, statusReason).connect &&
+    viewerCanFinish !== false
+    ? { kind: "start", linkId }
+    : null;
+}
+
+/** Why a press on an account's own line connected nothing. */
+export type GithubAccountRefusalCode =
+  | "github_linked_not_owner"
+  | "github_linked_other_account"
+  | "github_linked_no_access"
+  | "github_no_access";
+
+/**
+ * `linkedLogin` is the person's linked GitHub account, `signedInLogin` the one
+ * their browser used, and `accountLogin` the one they wanted to connect.
+ */
+export type GithubRefusalLogin =
+  | "linkedLogin"
+  | "signedInLogin"
+  | "accountLogin";
+export type GithubRefusalLogins = {
+  readonly [name in GithubRefusalLogin]?: string | undefined;
+};
+
+/** The names a refusal may carry. Its code alone is always valid. */
+export function githubRefusalNames(
+  code: string,
+): readonly GithubRefusalLogin[] {
+  switch (code) {
+    case "github_identity_mismatch":
+      return ["linkedLogin"];
+    case "github_owner_required":
+      return ["accountLogin"];
+    case "github_linked_not_owner":
+    case "github_linked_other_account":
+    case "github_linked_no_access":
+      return ["linkedLogin", "accountLogin"];
+    case "github_no_access":
+      return ["signedInLogin", "accountLogin"];
+    default:
+      return [];
+  }
+}
+
+/** Whether every login the refusal carries is one its code may name. */
+export function validGithubRefusal(
+  code: string,
+  { linkedLogin, signedInLogin, accountLogin }: GithubRefusalLogins,
+): boolean {
+  const names = githubRefusalNames(code);
+  return (
+    (linkedLogin === undefined || names.includes("linkedLogin")) &&
+    (signedInLogin === undefined || names.includes("signedInLogin")) &&
+    (accountLogin === undefined || names.includes("accountLogin"))
+  );
+}
+
+/**
+ * The line for a refused press on an account's own line, null for another
+ * refusal and without the account's name. Only the first answer names the
+ * accounts, so a caller fills `accountLogin` in from the pressed line.
+ */
+export function githubAccountRefusalLine(
+  code: string,
+  { linkedLogin, signedInLogin, accountLogin }: GithubRefusalLogins,
+): string | null {
+  if (!accountLogin) return null;
+  const linked = linkedLogin
+    ? `Your linked GitHub account, @${linkedLogin},`
+    : "Your linked GitHub account";
+  const change = "change your linked account in Account settings.";
+  switch (code) {
+    case "github_linked_not_owner":
+      return `${linked} doesn't own ${accountLogin}. An owner can reconnect it, or you can ${change}`;
+    case "github_linked_other_account":
+      return `${linked} isn't @${accountLogin}. @${accountLogin} can reconnect it, or you can ${change}`;
+    case "github_linked_no_access":
+      return `${linked} has no access to ${accountLogin}. Get access on GitHub, or ${change}`;
+    case "github_no_access":
+      return `${signedInLogin ? `@${signedInLogin}` : "This GitHub account"} has no access to ${accountLogin}. Get access on GitHub, then press Reconnect again.`;
+    default:
+      return null;
+  }
+}
+
 export const githubCommittedLinkSchema = lazySchema(() =>
   githubConnectorDisconnectBodySchema.extend({
     linkId: z.string().uuid(),
@@ -662,6 +784,8 @@ const githubAccountsSchema = lazySchema(() =>
     selectionVersion: githubSelectionVersion,
     personLinked: z.boolean(),
     viewerLogin: z.string().min(1).optional(),
+    /** A start may name the account to connect. Older servers refuse one. */
+    connectsAccount: z.literal(true).optional(),
     accounts: z.array(githubConnectorAccountSchema),
   }),
 );
@@ -716,6 +840,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         events: githubEventsSchema.strip(),
         actionSnapshot: githubSnapshotSchema.strip(),
         github: githubAccountsSchema.strip().extend({
+          connectsAccount: z.literal(true).optional().catch(undefined),
           accounts: z.array(githubConnectorAccountSchema.strip()),
         }),
       })

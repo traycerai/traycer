@@ -427,6 +427,8 @@ export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       requestId: idSchema,
       requestKind: z.enum(["input", "permission", "secret"]),
+      /** The block that draws the request; absent on a row written before it. */
+      blockId: idSchema.optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })

@@ -890,7 +890,7 @@ describe("accepting an agent or member change on a skill that follows its source
     async ({ change, reviewer, role }) => {
       mountSkillsPage(following(change, { reviewer }), "team", role);
       const review = await openReview(userEvent.setup(), "review-rules");
-      await within(review).findByText(/Change from Scribe/);
+      await within(review).findByText(/(Change|Removal) from Scribe/);
 
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();

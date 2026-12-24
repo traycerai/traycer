@@ -16,7 +16,6 @@ import type {
   ChatSearchPageError,
 } from "@/hooks/chats/use-chat-search-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TaskBotSummary } from "./task-bots-model";
 import {
@@ -115,8 +114,7 @@ export function useTaskBotsSearch(input: {
     lists: "messages",
   });
   const chats = useOpenTaskChatRows();
-  const { artifacts, deletedArtifacts, uncheckedChatIds } =
-    useOpenTaskHoldings();
+  const { uncheckedChatIds } = useOpenTaskHoldings();
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const ownMatches = readyMatches(ownWords.status);
@@ -125,23 +123,13 @@ export function useTaskBotsSearch(input: {
     () =>
       taskSearchIndex({
         chats,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,
         bots,
         teammates,
         threadsOfOwnBots,
         showArchived,
       }),
-    [
-      artifacts,
-      bots,
-      chats,
-      deletedArtifacts,
-      showArchived,
-      teammates,
-      threadsOfOwnBots,
-      uncheckedChatIds,
-    ],
+    [bots, chats, showArchived, teammates, threadsOfOwnBots, uncheckedChatIds],
   );
   const results = useMemo(
     () =>
