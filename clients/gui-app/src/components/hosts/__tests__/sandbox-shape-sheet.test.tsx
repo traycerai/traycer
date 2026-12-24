@@ -175,6 +175,32 @@ describe("<SandboxShapeSheet />", () => {
     });
   });
 
+  it("opens a stored idle time of 0 as an empty number of minutes to fill in", () => {
+    const onUseShape = vi.fn();
+    renderSheetWithInitialShape(onUseShape, {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4 * GIB,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 0,
+      destroyAfterRestingMinutes: 10_080,
+    });
+    const idle = periodField("Suspend when idle for");
+    expect(idle.disabled).toBe(false);
+    expectPeriod("Suspend when idle for", "", "minutes");
+    expect(screen.getByRole("alert").textContent).toBe("Enter a whole number.");
+    const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
+    expect(use.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(idle, { target: { value: "10" } });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(use.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(use);
+    expect(onUseShape.mock.calls[0]?.[0]).toMatchObject({ idleMinutes: 10 });
+  });
+
   it.each([
     {
       label: "Suspend when idle for",

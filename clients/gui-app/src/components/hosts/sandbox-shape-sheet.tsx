@@ -252,6 +252,12 @@ interface ShapeForm {
   readonly resting: SandboxPeriodDraft;
 }
 
+/** Idle has no never, so a stored `0` opens as an empty number to fill in. */
+function idleDraft(idleMinutes: number): SandboxPeriodDraft {
+  const draft = sandboxPeriodDraft(idleMinutes);
+  return draft.unit === "never" ? { value: "", unit: "minutes" } : draft;
+}
+
 function formOf(
   shape: StageShape,
   name: string,
@@ -266,7 +272,7 @@ function formOf(
     diskGb: size === undefined ? "" : String(size.diskMb / MB_PER_GIB),
     growingDiskGb: "",
     region: shape.region,
-    idle: sandboxPeriodDraft(shape.idleMinutes),
+    idle: idleDraft(shape.idleMinutes),
     resting: sandboxPeriodDraft(shape.destroyAfterRestingMinutes),
   };
 }

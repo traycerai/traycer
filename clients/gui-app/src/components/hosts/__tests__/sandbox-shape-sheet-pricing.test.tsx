@@ -181,10 +181,17 @@ describe("<SandboxShapeSheet />", () => {
     renderSheet(vi.fn());
     const use = screen.getByRole("button", { name: USE_THESE_SETTINGS });
 
+    fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+    fireEvent.click(screen.getByRole("option", { name: /4 vCPU · 8 GB/ }));
+    expect(costCell("Awake")).toContain("$0.26–$1.44/h");
+    expect(costValue("Awake").classList.contains("text-muted-foreground")).toBe(
+      false,
+    );
+
     fireEvent.change(diskField(), { target: { value: "5" } });
 
     expect(use.hasAttribute("disabled")).toBe(true);
-    expect(costCell("Awake")).toContain("$0.14–$1.44/h");
+    expect(costCell("Awake")).toContain("$0.26–$1.44/h");
     expect(costValue("Awake").classList.contains("text-muted-foreground")).toBe(
       true,
     );
