@@ -1277,11 +1277,14 @@ page holds what the person set on the list (`skill-list-view.ts`), so a visit
 to another tab keeps it, and what Add skill is open on. From elsewhere on the
 page, `showList` opens the list with given ticks, `openAddSkill` opens Add
 skill on a repository, and `moveToTab` shows another tab with the keyboard on
-its button. A bot's **Browse** (`task-bots/bot-skills-field.tsx`) opens the
-list of the bot's environment with "Who gets it" ticked to what reaches the
-bot. The page follows the environment picked in the sidebar and reads its lists
-again every three minutes while it is on screen, when the window gets the
-focus, and when a skill is opened.
+its button. A bot's **Browse** in its settings and **Skills** in its row's menu
+(`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
+of the list: the same table with only what reaches the bot, "Inherited from"
+for "Who gets it", and the way back to the whole list above it, which is then
+as the person left it (`useSkillTables`). Add skill pressed there starts on the
+bot and comes back to its table. The page follows the environment picked in the
+sidebar and reads its lists again every three minutes while it is on screen,
+when the window gets the focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
