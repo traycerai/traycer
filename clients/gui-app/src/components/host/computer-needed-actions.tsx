@@ -458,10 +458,10 @@ function StartSandbox(props: {
 
   const pressStart = async (
     row: NewRowFacts,
-    beganPriced: boolean,
+    answersOffer: boolean,
   ): Promise<void> => {
     if (catalogue === null || row.price === null) return loadPrice(row);
-    if (!beganPriced) return;
+    if (!answersOffer) return;
     setPriceLoadedByPress(false);
     const operation = auth.environmentCloud();
     const lifetime = captureAccountWriteLifetime();
@@ -487,8 +487,8 @@ function StartSandbox(props: {
       onPointerDown={() => press.begin(personal)}
       onKeyDown={(event) => press.key(event, personal)}
       onClick={(event) => {
-        const beganPriced = press.beganPriced(personal);
-        if (!isRepeatClick(event)) void pressStart(personal, beganPriced);
+        const answersOffer = press.answersOffer(personal);
+        if (!isRepeatClick(event)) void pressStart(personal, answersOffer);
       }}
     >
       {readingPrice ? (
@@ -567,10 +567,11 @@ function StartSandbox(props: {
                     if (isRepeatClick(event)) event.preventDefault();
                   }}
                   onSelect={(event) => {
-                    const beganPriced = press.beganPriced(row);
-                    // The menu stays open to show the price a press brings up.
-                    if (!beganPriced) event.preventDefault();
-                    void pressStart(row, beganPriced);
+                    const answersOffer = press.answersOffer(row);
+                    // The menu stays open to show the price a press brings up,
+                    // or the offer that took the place of the pressed one.
+                    if (!answersOffer) event.preventDefault();
+                    void pressStart(row, answersOffer);
                   }}
                 >
                   <Plus aria-hidden />
@@ -602,25 +603,39 @@ interface PricedPress {
   /** A key that is held down begins no press and makes no click. */
   readonly key: (event: KeyboardEvent, row: NewRowFacts) => void;
   readonly isBegun: () => boolean;
-  /** Whether the press that ends now began with the price on screen. */
-  readonly beganPriced: (row: NewRowFacts) => boolean;
+  /** Whether the press that ends now began on the offer this row shows. */
+  readonly answersOffer: (row: NewRowFacts) => boolean;
   readonly priceBroughtUp: () => void;
   /** Forgets a press that was let go elsewhere. */
   readonly reset: () => void;
 }
 
+/** What a row offers: whose sandbox, which one, and its price. */
+function offerKey(row: NewRowFacts): string {
+  return JSON.stringify([
+    stageConfigurationKey(row.configuration),
+    row.shape,
+    row.grows,
+    row.price,
+  ]);
+}
+
 /**
- * Tells a press that answers a price from one that was already under way, or
- * already coming, when the price appeared. Only the first may start anything.
+ * Tells a press that answers an offer from one that was already under way, or
+ * already coming, when the offer appeared. Only the first may start anything,
+ * and only the row and offer it began on: a refresh can put another one under
+ * a held press, and a press can be let go over another row.
  */
 function usePricedPress(): PricedPress {
   const [press] = useState((): PricedPress => {
-    let began: { readonly priced: boolean } | null = null;
+    let began: { readonly offer: string | null } | null = null;
     let broughtUpAt = Number.NEGATIVE_INFINITY;
-    const isPriced = (row: NewRowFacts): boolean =>
-      row.price !== null && Date.now() - broughtUpAt >= PRICE_SEEN_MS;
+    const seenOffer = (row: NewRowFacts): string | null =>
+      row.price !== null && Date.now() - broughtUpAt >= PRICE_SEEN_MS
+        ? offerKey(row)
+        : null;
     const begin = (row: NewRowFacts): void => {
-      began = { priced: isPriced(row) };
+      began = { offer: seenOffer(row) };
     };
     return {
       begin,
@@ -629,11 +644,11 @@ function usePricedPress(): PricedPress {
         else begin(row);
       },
       isBegun: () => began !== null,
-      beganPriced: (row) => {
+      answersOffer: (row) => {
         // A screen reader's click has no pointer or key before it.
-        const priced = began === null ? isPriced(row) : began.priced;
+        const offer = began === null ? seenOffer(row) : began.offer;
         began = null;
-        return priced;
+        return offer !== null && offer === offerKey(row);
       },
       priceBroughtUp: () => {
         broughtUpAt = Date.now();

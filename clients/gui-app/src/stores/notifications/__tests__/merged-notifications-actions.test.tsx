@@ -3449,7 +3449,7 @@ describe("bulk actions over chosen rows", () => {
     vi.mocked(toastFromHostError).mockClear();
     vi.mocked(toast.error).mockClear();
     __resetHostNotificationsStoreForTests();
-    useCloudNotificationsStore.getState().reset();
+    resetCloudStore();
     // An opened session for the signed-in account owns the rows seeded below.
     useCloudNotificationsStore.setState({ accountId: "user-actions" });
     __resetAppLocalNotificationsStoreForTests();
@@ -3547,10 +3547,17 @@ describe("bulk actions over chosen rows", () => {
       // The one failed send is what is left of a clear. A failed read is owed
       // to the cloud, and its row stays read.
       await expect(left).resolves.toBe(verb === "clearRows" ? 1 : 0);
-      if (verb === "markRowsAsRead")
-        expect(result.current.rows.every((row) => row.readAt !== null)).toBe(
-          true,
-        );
+      if (verb === "markRowsAsRead") {
+        const failedId = String(sentIds[0]);
+        expect(
+          result.current.rows.find(
+            (row) => row.feedId === cloudNotificationFeedId(failedId),
+          )?.readAt,
+        ).toBeTypeOf("number");
+        expect(
+          useCloudNotificationsStore.getState().occurrenceReads[failedId],
+        ).toMatchObject({ accountId: "user-actions", delivery: "pending" });
+      }
       expect([...sentIds].sort()).toEqual(ids);
       expect(mostInFlight).toBe(4);
     },
@@ -3598,10 +3605,163 @@ describe("bulk actions over chosen rows", () => {
       });
     });
     await act(async () => {
-      await result.current.actions.clearRows(chosen);
+      await expect(result.current.actions.clearRows(chosen)).resolves.toBe(1);
     });
 
     expect(result.current.rows).toHaveLength(1);
+  });
+
+  it.each(["a-done", "b-done"])(
+    "markRowsAsRead waits for every host's answer and counts a refused %s without its own toast",
+    async (refusedId) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 7,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      applyHostSnapshot([hostDone("a-done", 100, null)], {
+        unreadCount: 1,
+        attentionCount: 0,
+      });
+      useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+      useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+        rows: [hostDone("b-done", 100, null)],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+      const sends = new Map<string, PromiseWithResolvers<unknown>>();
+      hostRequestMock.mockImplementation((method: string, params: unknown) => {
+        if (method !== "host.notifications.markRead")
+          return defaultHostRequest(method);
+        const send = Promise.withResolvers<unknown>();
+        const ids = isRecord(params) ? params["ids"] : undefined;
+        sends.set(String(ids), send);
+        return send.promise;
+      });
+      const result = renderChosen();
+
+      let answered = false;
+      let left: Promise<number> | null = null;
+      act(() => {
+        left = result.current.actions
+          .markRowsAsRead(result.current.rows)
+          .finally(() => {
+            answered = true;
+          });
+      });
+      await waitFor(() =>
+        expect([...sends.keys()].sort()).toEqual(["a-done", "b-done"]),
+      );
+      expect(answered).toBe(false);
+      const acceptedId = refusedId === "a-done" ? "b-done" : "a-done";
+      await act(async () => {
+        sends.get(acceptedId)?.resolve({ ok: true });
+        await sends.get(acceptedId)?.promise;
+      });
+      expect(answered).toBe(false);
+      await act(async () => {
+        sends.get(refusedId)?.reject(new Error("refused"));
+        await expect(left).resolves.toBe(1);
+      });
+
+      const readAt = (id: string) =>
+        result.current.rows.find((row) => row.sourceId.endsWith(id))?.readAt;
+      expect(readAt(refusedId)).toBeNull();
+      expect(readAt(acceptedId)).toBeTypeOf("number");
+      expect(toastFromHostError).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("markRowsAsRead counts a host row as left, unsent, with the notification host disconnected", async () => {
+    applyHostSnapshot([hostDone("a-done", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    const result = renderChosen();
+    expect(result.current.rows).toHaveLength(1);
+
+    await act(async () => {
+      await expect(
+        result.current.actions.markRowsAsRead(result.current.rows),
+      ).resolves.toBe(1);
+    });
+
+    expect(hostRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("markAsRead on one host row still says its refusal", async () => {
+    bindHostClient();
+    applyHostSnapshot([hostDone("a-done", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.markRead"
+        ? Promise.reject(new Error("refused"))
+        : defaultHostRequest(method),
+    );
+    const result = renderChosen();
+
+    act(() => {
+      result.current.actions.markAsRead(result.current.rows[0]);
+    });
+
+    await waitFor(() =>
+      expect(toastFromHostError).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Error),
+        "Couldn't mark the notification as read.",
+      ),
+    );
+  });
+
+  it("reads an ordinary cloud row, never a server-ended one, while the cloud is not connected", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? Promise.reject(new Error("relay unreachable"))
+        : defaultHostRequest(method),
+    );
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudDone("entry-a", 1, null),
+        cloudReviewPending("review-pending"),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+      version: 10,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        targets: useFilteredNotificationTargets(true),
+        row: useMergedNotificationRow(cloudNotificationFeedId("entry-a")),
+      }),
+      { wrapper: createWrapper() },
+    );
+    expect(result.current.targets.unread.map((row) => row.sourceId)).toEqual([
+      "entry-a",
+    ]);
+    expect(result.current.targets.clearable).toEqual([]);
+
+    await act(async () => {
+      await expect(
+        result.current.actions.markRowsAsRead(result.current.targets.unread),
+      ).resolves.toBe(0);
+    });
+
+    expect(result.current.row?.readAt).toBeTypeOf("number");
+    expect(
+      Object.keys(useCloudNotificationsStore.getState().occurrenceReads),
+    ).toEqual(["entry-a"]);
+    expect(hostRequestMock.mock.calls).toEqual([
+      ["host.notifications.cloudFeed.markRead", { entryId: "entry-a" }],
+    ]);
   });
 
   it("counts no cloud row while the session is not verified", () => {

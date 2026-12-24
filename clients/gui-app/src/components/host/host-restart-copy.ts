@@ -30,8 +30,12 @@ export const HOST_CHANGED_DESCRIPTION =
  */
 export const SERVICE_RESTART_BUSY_MESSAGE =
   "This host has work in progress, so it wasn't restarted. Nothing was " +
-  "interrupted; try again when the work finishes. Force restart ends it " +
-  "immediately.";
+  "interrupted; try again when the work finishes.";
+
+/** A busy answer beside a Force restart button. */
+export function withForceOffer(busyMessage: string): string {
+  return `${busyMessage} Force restart ends it immediately.`;
+}
 
 /**
  * The service restart is fenced to this machine's host by id, and there was
@@ -185,9 +189,7 @@ export function busyRestartMessage(
   forceOffered: boolean,
 ): string {
   const message = `${busyRestartVerdictSentence(verdict)} Nothing was interrupted; try again when the work finishes.`;
-  return forceOffered
-    ? `${message} Force restart ends it immediately.`
-    : message;
+  return forceOffered ? withForceOffer(message) : message;
 }
 
 function breakdownSubjects(breakdown: HostBusyBreakdown): BusySubject[] {

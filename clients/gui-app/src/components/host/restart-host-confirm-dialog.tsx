@@ -152,9 +152,9 @@ function AnswerAction(props: {
 }
 
 /**
- * One pointer press forces. A key only arms it, and says so; the next key
- * press forces. So one stray Enter or Space ends nothing, and the button can
- * still be used without a pointer. Leaving it disarms it.
+ * One pointer press forces. Enter, which answers a window without a look at
+ * it, does nothing here. Space arms it, and it says so; the next Space forces,
+ * so the button can still be used without a pointer. Leaving it disarms it.
  */
 function ForceRestartButton(props: {
   readonly disabled: boolean;
@@ -174,7 +174,7 @@ function ForceRestartButton(props: {
       onBlur={() => setArmed(false)}
       onKeyDown={(event) => {
         // A key still held from the press before is no answer to this.
-        if (event.repeat) event.preventDefault();
+        if (event.key === "Enter" || event.repeat) event.preventDefault();
       }}
       onClick={(event) => {
         if (onForce === null) return;

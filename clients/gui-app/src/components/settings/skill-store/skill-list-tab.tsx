@@ -7,9 +7,11 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { SETTINGS_STICKY_TOOLBAR } from "@/components/settings/settings-row-layout";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { cn } from "@/lib/utils";
 import { SkillGroupByMenu } from "./skill-group-by-menu";
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
@@ -86,34 +88,39 @@ function SkillList(
     view.groupBy !== null || view.ticks.who.size + view.ticks.source.size > 0;
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <SkillSearch
-          field={searchField}
-          value={view.search}
-          onChange={(search) => onView((set) => ({ ...set, search }))}
-        />
-        <SkillGroupByMenu
-          groupBy={view.groupBy}
-          onGroupBy={(groupBy) =>
-            onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
-          }
-          onFold={(folding) => onView((set) => ({ ...set, folding }))}
-        />
-        {narrowed ? (
-          <ClearFiltersButton
-            onClick={() =>
-              clear((set) => ({
-                ...set,
-                ticks: NO_TICKS,
-                groupBy: null,
-                folding: AS_GROUPED,
-              }))
-            }
+      <div
+        {...SETTINGS_STICKY_TOOLBAR}
+        className={cn(SETTINGS_STICKY_TOOLBAR.className, "md:top-0")}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
+          <SkillSearch
+            field={searchField}
+            value={view.search}
+            onChange={(search) => onView((set) => ({ ...set, search }))}
           />
-        ) : null}
-        <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
-          {countWords(matching.length, table.rows.length)}
-        </span>
+          <SkillGroupByMenu
+            groupBy={view.groupBy}
+            onGroupBy={(groupBy) =>
+              onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
+            }
+            onFold={(folding) => onView((set) => ({ ...set, folding }))}
+          />
+          {narrowed ? (
+            <ClearFiltersButton
+              onClick={() =>
+                clear((set) => ({
+                  ...set,
+                  ticks: NO_TICKS,
+                  groupBy: null,
+                  folding: AS_GROUPED,
+                }))
+              }
+            />
+          ) : null}
+          <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
+            {countWords(matching.length, table.rows.length)}
+          </span>
+        </div>
       </div>
       {bot === null ? null : (
         <p className="text-ui-sm wrap-anywhere text-muted-foreground">
@@ -149,7 +156,7 @@ function SkillSearch(props: {
 }): ReactNode {
   const { field, value, onChange } = props;
   return (
-    <InputGroup className="h-8 w-full sm:max-w-60">
+    <InputGroup className="h-8 w-full min-w-0 sm:max-w-60">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>

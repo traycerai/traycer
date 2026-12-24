@@ -23,6 +23,7 @@ import {
   HOST_CHANGED_DESCRIPTION,
   SERVICE_RESTART_BUSY_MESSAGE,
   SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE,
+  withForceOffer,
 } from "@/components/host/host-restart-copy";
 import { useHostRestart } from "@/components/settings/panels/host-overview-rpc";
 import { newTransitionId } from "@/components/settings/panels/host-overview-transition-id";
@@ -150,26 +151,47 @@ const UNREACHABLE_CLIENT_MESSAGE =
   "be signed out, or its credentials may be refreshing. Restarting without " +
   "asking ends whatever it is running.";
 
-/** The answer as the window draws it, with what each of its buttons does. */
-function shownAnswer(
-  answer: UnrestartedHost | null,
-  isForcing: boolean,
-  respawn: (hostId: string) => void,
-  dontAsk: (hostId: string) => void,
-): RestartHostAnswer | null {
+/**
+ * The answer as the window draws it, with what each of its buttons does.
+ *
+ * Force is offered only over the host that said it is busy. With no local host
+ * known, whichever one runs by then may be another. A respawn on its way takes
+ * the host off the list itself, so its button stays until it is answered.
+ */
+function shownAnswer(input: {
+  readonly answer: UnrestartedHost | null;
+  readonly localHostId: string | null;
+  readonly isForcing: boolean;
+  readonly onForce: (hostId: string) => void;
+  readonly onDontAsk: (hostId: string) => void;
+}): RestartHostAnswer | null {
+  const { answer, localHostId, isForcing } = input;
   if (answer === null) return null;
   const { hostId, message } = answer;
-  return answer.kind === "busy"
-    ? {
-        kind: "busy",
-        message,
-        force: { isForcing, onForce: () => respawn(hostId) },
-      }
-    : { kind: "unanswered", message, onDontAsk: () => dontAsk(hostId) };
+  if (answer.kind === "unanswered")
+    return {
+      kind: "unanswered",
+      message,
+      onDontAsk: () => input.onDontAsk(hostId),
+    };
+  const forceOffered = isForcing || localHostId === hostId;
+  return {
+    kind: "busy",
+    message: forceOffered ? withForceOffer(message) : message,
+    force: forceOffered
+      ? { isForcing, onForce: () => input.onForce(hostId) }
+      : null,
+  };
 }
 
 /**
  * The forced bridge respawn, shared by both arms of the flow.
+ *
+ * Given the host that said it is busy, it goes as the fenced repair: that waits
+ * its turn on the desktop as the plain respawn does, and the desktop checks
+ * that this machine's host is still that one when its turn comes. `null` is a
+ * respawn of whichever host is local, which is how a stopped or hung one comes
+ * back.
  *
  * Under the SAME mutation key as the Settings force offer, so every
  * cache-derived restart gate (`useIsMutatingOf` on this key) sees a menu/tray
@@ -191,7 +213,7 @@ function useForceHostRespawn(
   readonly forceRestart: UseMutationResult<
     HostRestartRequestResult,
     Error,
-    void
+    { readonly busyHostId: string | null }
   >;
   readonly announceRestartRequested: () => void;
 } {
@@ -219,9 +241,22 @@ function useForceHostRespawn(
       queryKey: runnerQueryKeys.hostRegistryUpdate(management),
     });
   };
-  const forceRestart = useMutation<HostRestartRequestResult>({
+  const forceRestart = useMutation<
+    HostRestartRequestResult,
+    Error,
+    { readonly busyHostId: string | null }
+  >({
     mutationKey: runnerMutationKeys.hostRestart(),
-    mutationFn: () => runnerHost.requestHostRespawn(),
+    mutationFn: async ({ busyHostId }) => {
+      const management = runnerHost.hostManagement;
+      if (busyHostId === null || management === null)
+        return runnerHost.requestHostRespawn();
+      const result = await management.runDoctorRepairQueued({
+        repair: "restart",
+        expectedHostId: busyHostId,
+      });
+      return result.kind === "declined" ? result : { kind: "restarted" };
+    },
     onSuccess: (result) => {
       close();
       // `declined` resolves (rather than rejecting) because it is not an
@@ -359,7 +394,7 @@ function ForceOnlyRestartFlow(props: LocalHostRestartFlowProps): ReactNode {
         if (!open) props.onClose();
       }}
       isPending={forceRestart.isPending}
-      onConfirm={() => forceRestart.mutate()}
+      onConfirm={() => forceRestart.mutate({ busyHostId: null })}
     />
   );
 }
@@ -562,9 +597,7 @@ function CooperativeFirstRestartFlow(
             setAnswer({
               hostId,
               kind: "busy",
-              // Always `true` on this arm: the window this sets draws the Force
-              // button the sentence promises.
-              message: busyRestartMessage(response.verdict, true),
+              message: busyRestartMessage(response.verdict, false),
             });
             return;
           }
@@ -586,12 +619,18 @@ function CooperativeFirstRestartFlow(
   };
 
   const askPending = restart.isPending || serviceRestart.isPending;
-  const respawn = (askedHostId: string): void => {
-    if (isAnotherHost(askedHostId, liveHostIdNow())) {
+  const respawn = (askedHostId: string, isBusy: boolean): void => {
+    const liveHostId = liveHostIdNow();
+    if (liveHostId === null) {
+      close();
+      toastHostRestartDeclined(SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE);
+      return;
+    }
+    if (liveHostId !== askedHostId) {
       refuseForHostChange();
       return;
     }
-    forceRestart.mutate();
+    forceRestart.mutate({ busyHostId: isBusy ? askedHostId : null });
   };
   return (
     <RestartHostConfirmDialog
@@ -600,20 +639,21 @@ function CooperativeFirstRestartFlow(
       onOpenChange={(open) => {
         if (!open) close();
       }}
-      answer={shownAnswer(
+      answer={shownAnswer({
         answer,
+        localHostId,
         // The service ask runs under the respawn's mutation key too.
-        (forceRestart.isPending || respawnInFlight) && !askPending,
-        respawn,
-        (askedHostId) => {
+        isForcing: (forceRestart.isPending || respawnInFlight) && !askPending,
+        onForce: (busyHostId) => respawn(busyHostId, true),
+        onDontAsk: (askedHostId) => {
           setAnswer(null);
           setUnaskedHostId(askedHostId);
         },
-      )}
+      })}
       isPending={askPending || (answer === null && forceRestart.isPending)}
       onConfirm={() => {
         if (unaskedHostId !== null) {
-          respawn(unaskedHostId);
+          respawn(unaskedHostId, false);
           return;
         }
         const action = decideConfirmAction(
@@ -655,7 +695,7 @@ function CooperativeFirstRestartFlow(
           });
           return;
         }
-        forceRestart.mutate();
+        forceRestart.mutate({ busyHostId: null });
       }}
     />
   );

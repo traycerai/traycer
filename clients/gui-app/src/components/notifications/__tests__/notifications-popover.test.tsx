@@ -4173,7 +4173,7 @@ describe("Mark read and Clear under a filter", () => {
     expect(sent("host.notifications.clearAll")).toBe(false);
   });
 
-  it("disables both buttons, plainly named, when the filter shows nothing they reach", async () => {
+  it("disables both buttons, named for zero, when the filter shows nothing they reach", async () => {
     notificationFeedMode.value = "local";
     applyHostSnapshot([hostDone("read-row", 100, 90)], {
       unreadCount: 0,
@@ -4183,7 +4183,7 @@ describe("Mark read and Clear under a filter", () => {
     renderFiltered();
 
     await screen.findByTestId("notification-entry");
-    for (const name of ["Mark all read", "Clear all…"])
+    for (const name of ["Mark 0 read", "Clear 0…"])
       expect(bulkButtonNamed(name).hasAttribute("disabled")).toBe(true);
   });
 

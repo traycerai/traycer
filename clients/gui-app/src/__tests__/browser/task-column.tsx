@@ -22,6 +22,7 @@ import {
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -315,6 +316,23 @@ SESSION.store.setState({
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
 });
+
+/** `unread=notes` leaves "Rollout notes" unread, `unread=none` nothing. */
+const UNREAD = PAGE_PARAMS.get("unread");
+if (UNREAD !== null) {
+  // Set, not `seedEpicArtifacts`: a reload in the same tab keeps the earlier
+  // seed, whose versions are older than this load's artifacts.
+  useArtifactReadStateStore.setState({
+    seedAtByEpic: { [EPIC_ID]: NOW },
+    lastSeenByArtifact: {
+      [EPIC_ID]: Object.fromEntries(
+        ARTIFACTS.filter(
+          (entry) => UNREAD !== "notes" || entry.id !== "task-column-notes",
+        ).map((entry) => [entry.id, entry.updatedAt]),
+      ),
+    },
+  });
+}
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.

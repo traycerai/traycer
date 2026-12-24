@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test("terminal row and Git menus clear either task-panel edge", async ({
@@ -238,12 +238,37 @@ test("artifact selection controls fit a narrow panel at large text", async ({
   });
 });
 
+/** The open menu's rows in order, "---" for a separator. */
+function menuRows(menu: Locator): Promise<ReadonlyArray<string | null>> {
+  return menu
+    .locator(":scope > *")
+    .evaluateAll((rows) =>
+      rows.map((row) =>
+        row.getAttribute("role") === "separator" ? "---" : row.textContent,
+      ),
+    );
+}
+
+test("artifact actions omit mark all as read when nothing is unread", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("task-column")}?unread=none`);
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.setActivePanel("artifacts");
+  });
+  await page.getByRole("button", { name: "More artifact actions" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  expect(await menuRows(menu)).toEqual(["Select artifacts", "Collapse all"]);
+});
+
 test("artifact actions open beyond either task panel edge", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const side of ["left", "right"] as const) {
-    await page.goto(`${fixture("task-column")}?side=${side}`);
+    await page.goto(`${fixture("task-column")}?side=${side}&unread=notes`);
     await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
     await page.evaluate(() => {
       window.__taskColumnProbe?.setSidebarWidthPx(280);
@@ -254,14 +279,12 @@ test("artifact actions open beyond either task panel edge", async ({
     await trigger.click();
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
-    // "Mark all as read" follows these, under a line of its own, while
-    // something is unread.
-    const rows = menu.getByRole("menuitem");
-    await expect(rows.nth(0)).toHaveText("Select artifacts");
-    await expect(rows.nth(1)).toHaveText("Collapse all");
-    await expect(menu.getByRole("separator")).toHaveCount(
-      (await rows.count()) - 2,
-    );
+    expect(await menuRows(menu)).toEqual([
+      "Select artifacts",
+      "Collapse all",
+      "---",
+      "Mark all as read (1)",
+    ]);
     await nextFrames(page, 2);
     const [panelBox, menuBox] = await Promise.all([
       panel.boundingBox(),

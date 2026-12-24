@@ -174,9 +174,10 @@ export interface AppLocalNotificationsState {
   mergeForegroundDisplayed: (entry: AppLocalNotificationInput) => void;
   /**
    * Clears each id as it stood at that `updatedAt`. A failure that recurs
-   * keeps its id, and the one that happened since is left.
+   * keeps its id, and the one that happened since is left. Answers how many
+   * were cleared.
    */
-  clear: (updatedAtById: ReadonlyMap<string, number>) => void;
+  clear: (updatedAtById: ReadonlyMap<string, number>) => number;
   clearAll: () => void;
   resetForTests: () => void;
 }
@@ -877,6 +878,7 @@ export function createAppLocalNotificationsStore(initialName: string) {
         },
 
         clear: (updatedAtById) => {
+          const before = Object.keys(get().byId).length;
           set((state) => {
             const byId = Object.fromEntries(
               Object.entries(state.byId).filter(
@@ -890,6 +892,7 @@ export function createAppLocalNotificationsStore(initialName: string) {
               unreadCount: projection.unreadCount,
             };
           });
+          return before - Object.keys(get().byId).length;
         },
 
         clearAll: () => {

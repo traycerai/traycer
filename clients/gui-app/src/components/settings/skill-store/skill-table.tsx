@@ -253,7 +253,11 @@ function ColumnHead(props: {
   );
 }
 
-/** A heading over the rows with one value. It stays in view over them, and folds them. */
+/**
+ * A heading over the rows with one value. It stays in view over them, and folds
+ * them. Where the list's search bar stays too (`SETTINGS_STICKY_TOOLBAR`), it
+ * stops at that bar's lower edge, 3.25rem down, and passes under it.
+ */
 function GroupHeading(props: {
   readonly group: RowGroup;
   readonly folded: boolean;
@@ -265,7 +269,7 @@ function GroupHeading(props: {
     <TableSpan
       columns={COLUMNS}
       rowIndex={props.rowIndex}
-      className="sticky top-0 z-10 bg-background"
+      className="sticky top-0 z-5 bg-background in-data-[slot=dialog-content]:bg-popover md:[@media(min-height:30rem)]:top-13"
     >
       <button
         type="button"

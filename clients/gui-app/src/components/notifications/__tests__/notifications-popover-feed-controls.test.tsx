@@ -3047,11 +3047,11 @@ describe("skill news under a filter", () => {
   }
 
   /** Renders the center and answers the moves of the seen moment it starts. */
-  function renderForMoves(severity: HostNotificationSeverity): () => unknown[] {
+  function renderForMoves(
+    severities: ReadonlyArray<HostNotificationSeverity>,
+  ): () => unknown[] {
     useNotificationsPopoverStore.setState({
-      severities: new Set(
-        [...ALL_NOTIFICATION_SEVERITIES].filter((each) => each !== severity),
-      ),
+      severities: new Set(severities),
     });
     const queryClient = createTestQueryClient();
     render(
@@ -3071,44 +3071,60 @@ describe("skill news under a filter", () => {
         .filter((variables) => isSeenMove(variables));
   }
 
-  it("leaves a shown line unread when reading it would read a hidden older row", async () => {
-    useSkillReviewRequestsStore.setState({
-      userId: "user-a",
-      requests: [waitingRequestOf("notes", 100)],
-      seenUpTo: new Map(),
-    });
+  it("reads no skill line under Info only while the waiting list has yet to load", async () => {
     useSkillChangeLinesStore.setState({
       userId: "user-a",
-      lines: [teamLine(500), changedWithoutApprovalLine(1, 500)],
+      lines: [teamLine(500)],
     });
-    const moves = renderForMoves("needs_action");
+    renderForMoves(["info"]);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
-
-    await waitFor(() =>
-      expect(moves()).toEqual([{ environmentId: "env-1", upTo: 500 }]),
-    );
+    await screen.findByTestId("skill-change-line");
+    expect(
+      screen
+        .getByRole("button", { name: "Mark 0 read" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
-  it("leaves a shown waiting row unread when reading it would read a hidden older line", async () => {
+  it("reads no waiting row under Needs action only, with an older request grouped behind the newest", async () => {
     useSkillReviewRequestsStore.setState({
       userId: "user-a",
       requests: [
         waitingRequestOf("notes", 300),
-        personalWaitingRequestOf("journal", 300),
+        waitingRequestOf("journal", 100),
       ],
+      seenUpTo: new Map(),
+    });
+    renderForMoves(["needs_action"]);
+
+    await screen.findByTestId("skill-review-environment-item");
+    expect(
+      screen
+        .getByRole("button", { name: "Mark 0 read" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("reads lines and waiting rows under Unread only, which hides neither kind", async () => {
+    useSkillReviewRequestsStore.setState({
+      userId: "user-a",
+      requests: [personalWaitingRequestOf("journal", 300)],
       seenUpTo: new Map(),
     });
     useSkillChangeLinesStore.setState({
       userId: "user-a",
-      lines: [teamLine(100)],
+      lines: [teamLine(500)],
     });
-    const moves = renderForMoves("info");
+    useNotificationsPopoverStore.setState({ unreadOnly: true });
+    const moves = renderForMoves([...ALL_NOTIFICATION_SEVERITIES]);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 2 read" }));
 
     await waitFor(() =>
-      expect(moves()).toEqual([{ environmentId: "env-personal", upTo: 300 }]),
+      expect(moves()).toEqual([
+        { environmentId: "env-team", upTo: 500 },
+        { environmentId: "env-personal", upTo: 300 },
+      ]),
     );
   });
 
@@ -3129,7 +3145,9 @@ describe("skill news under a filter", () => {
       lines: [changedWithoutApprovalLine(1, 500)],
     });
     // `done` off: a filter that hides none of the rows here.
-    const moves = renderForMoves("done");
+    const moves = renderForMoves(
+      [...ALL_NOTIFICATION_SEVERITIES].filter((each) => each !== "done"),
+    );
 
     fireEvent.click(await screen.findByRole("button", { name: "Clear 1…" }));
     expect(screen.getByRole("dialog").textContent).toContain(

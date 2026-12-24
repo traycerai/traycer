@@ -257,23 +257,48 @@ describe("RestartHostConfirmDialog - the answers", () => {
     expect(on.onForce).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["Enter", "{Enter}"],
-    ["Space", " "],
-  ])("only arms on one %s, and forces on the next", async (_key, keys) => {
-    const user = userEvent.setup();
-    const on = handlers();
+  /** A busy window with the focus moved onto Force restart. */
+  async function focusForce(on: Handlers): Promise<HTMLElement> {
     render(dialogWith(on, busyAnswer(on, false)));
     const force = screen.getByTestId("host-busy-force");
     await expectFocusOnCancel();
     act(() => force.focus());
+    return force;
+  }
 
-    await user.keyboard(keys);
+  it("never forces and never arms on Enter, however many times", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const force = await focusForce(on);
+
+    await user.keyboard("{Enter}{Enter}{Enter}");
+
+    expect(force.textContent).toBe("Force restart");
+    expect(on.onForce).not.toHaveBeenCalled();
+  });
+
+  it("only arms on one Space, and forces once on the next", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const force = await focusForce(on);
+
+    await user.keyboard(" ");
     expect(force.textContent).toBe("Press again to force restart");
     expect(on.onForce).not.toHaveBeenCalled();
 
-    await user.keyboard(keys);
+    await user.keyboard(" ");
     expect(on.onForce).toHaveBeenCalledTimes(1);
+  });
+
+  it("forces nothing on Enter after a Space armed it", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const force = await focusForce(on);
+
+    await user.keyboard(" {Enter}");
+
+    expect(force.textContent).toBe("Press again to force restart");
+    expect(on.onForce).not.toHaveBeenCalled();
   });
 
   it("disarms on blur, and ignores a held key", async () => {
@@ -283,12 +308,10 @@ describe("RestartHostConfirmDialog - the answers", () => {
     const force = screen.getByTestId("host-busy-force");
     await expectFocusOnCancel();
     act(() => force.focus());
-    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
 
     // A prevented keydown is what stops the button's native click.
-    expect(fireEvent.keyDown(force, { key: "Enter", repeat: true })).toBe(
-      false,
-    );
+    expect(fireEvent.keyDown(force, { key: " ", repeat: true })).toBe(false);
     act(() => screen.getByTestId("confirm-cancel").focus());
 
     expect(force.textContent).toBe("Force restart");

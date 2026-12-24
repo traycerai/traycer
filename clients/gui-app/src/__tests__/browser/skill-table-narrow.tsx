@@ -1,12 +1,19 @@
 import { useMemo, type ReactNode } from "react";
+import { SETTINGS_STICKY_TOOLBAR_CLEARANCE } from "@/components/settings/settings-row-layout";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { listRows } from "@/components/settings/skill-store/skill-list-model";
 import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
-import { OPENING_VIEW } from "@/components/settings/skill-store/skill-list-view";
+import {
+  ALL_OPEN,
+  OPENING_VIEW,
+  type SkillListView,
+} from "@/components/settings/skill-store/skill-list-view";
+import { SkillsPageShell } from "@/components/settings/skill-store/skills-page-shell";
 import {
   skillListSchema,
   type SkillList,
 } from "@/lib/skill-store/skill-store-answers";
+import { cn } from "@/lib/utils";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -25,6 +32,10 @@ import { createPageQueryClient } from "./page-query-client";
  * factory and a bot with long names, and a long repository name. The row's grid
  * under the `@container/skills` 36rem breakpoint is the claim, and jsdom lays
  * out no grid. `?width=<px>` is the list's width.
+ *
+ * `?pane=page|dialog` is the Skills page instead: sixty skills grouped by
+ * source, in `SkillsPageShell`, in a pane built as `SettingsModalContent`
+ * builds it, on the surface Settings is drawn on there.
  */
 
 const NOW = Date.now();
@@ -35,9 +46,9 @@ const ENVIRONMENT = {
   personal: false,
 } as const;
 
-const WIDTH_PX = Number(
-  new URLSearchParams(window.location.search).get("width"),
-);
+const PARAMS = new URLSearchParams(window.location.search);
+const WIDTH_PX = Number(PARAMS.get("width"));
+const PANE_SURFACE = PARAMS.get("pane");
 
 /** The answer the list reads, as the server sends it. */
 const SKILLS: SkillList = skillListSchema.parse({
@@ -81,13 +92,40 @@ const SKILLS: SkillList = skillListSchema.parse({
   ],
 });
 
+const PANE_SOURCES = ["acme/alpha", "acme/beta", "acme/gamma"] as const;
+
+const PANE_SKILLS: SkillList = skillListSchema.parse({
+  ...SKILLS,
+  skills: PANE_SOURCES.flatMap((label) =>
+    Array.from({ length: 20 }, (_unused, index) => {
+      const skill = SKILLS.skills[0];
+      const name = `${label.slice("acme/".length)}-skill-${String(index)}`;
+      return {
+        ...skill,
+        skillId: name,
+        source: { kind: "repo", label },
+        inUse: { ...skill.inUse, name },
+      };
+    }),
+  ),
+});
+
+const PANE_VIEW: SkillListView = {
+  ...OPENING_VIEW,
+  groupBy: "source",
+  folding: ALL_OPEN,
+};
+
 function noop(): void {
   // The table is only looked at.
 }
 
 const SKILL_LIST_QUERY = queryOptions({
   queryKey: ["skill-table-narrow"],
-  queryFn: () => Promise.resolve<SkillList | null>(SKILLS),
+  queryFn: () =>
+    Promise.resolve<SkillList | null>(
+      PANE_SURFACE === null ? SKILLS : PANE_SKILLS,
+    ),
   staleTime: Infinity,
 });
 
@@ -100,18 +138,47 @@ export function SkillTablePage(): ReactNode {
         : listRows(ENVIRONMENT, list.data),
     [list.data],
   );
+  const tab = (
+    <SkillListTab
+      environment={ENVIRONMENT}
+      rows={rows}
+      failed={false}
+      onRetry={noop}
+      view={PANE_SURFACE === null ? OPENING_VIEW : PANE_VIEW}
+      onView={noop}
+      onOpen={noop}
+    />
+  );
+  if (PANE_SURFACE === null)
+    return (
+      <div
+        style={{ width: WIDTH_PX }}
+        className="bg-background text-foreground"
+      >
+        {tab}
+      </div>
+    );
+  const dialog = PANE_SURFACE === "dialog";
   return (
-    <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
-      <SkillListTab
-        environment={ENVIRONMENT}
-        rows={rows}
-        failed={false}
-        onRetry={noop}
-        view={OPENING_VIEW}
-        onView={noop}
-        onOpen={noop}
-      />
-    </div>
+    <main
+      data-testid="surface"
+      data-slot={dialog ? "dialog-content" : undefined}
+      className={cn(
+        "flex h-screen text-foreground",
+        dialog ? "bg-popover" : "bg-background",
+      )}
+    >
+      <div
+        data-testid="pane"
+        data-settings-panel-pane
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto",
+          SETTINGS_STICKY_TOOLBAR_CLEARANCE,
+        )}
+      >
+        <SkillsPageShell actions={null}>{tab}</SkillsPageShell>
+      </div>
+    </main>
   );
 }
 

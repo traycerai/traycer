@@ -411,17 +411,13 @@ function bulkButton(input: {
   readonly filteredCount: number;
   readonly filteredLabel: string;
 }): BulkButton {
-  const { allLabel, filteredLabel, isFiltered } = input;
-  if (!isFiltered || input.filteredCount === 0)
-    return {
-      label: allLabel,
-      tooltip: allLabel,
-      disabled: isFiltered || input.allDisabled,
-    };
+  const { allLabel, filteredLabel } = input;
+  if (!input.isFiltered)
+    return { label: allLabel, tooltip: allLabel, disabled: input.allDisabled };
   return {
     label: filteredLabel,
     tooltip: `${filteredLabel} (only what the filter shows)`,
-    disabled: false,
+    disabled: input.filteredCount === 0,
   };
 }
 
@@ -1928,25 +1924,6 @@ function seenMovesLeft(
 }
 
 /**
- * Whether reading up to `at` leaves the hidden news of that environment
- * unread: the one seen moment reads everything older with it.
- */
-function reachesNoHidden(
-  hiddenLines: readonly SkillChangeLine[],
-  hiddenRows: readonly SkillReviewRow[],
-): (environmentId: string, at: number) => boolean {
-  const oldest = new Map<string, number>();
-  const take = (environmentId: string, at: number): void => {
-    oldest.set(environmentId, Math.min(oldest.get(environmentId) ?? at, at));
-  };
-  for (const line of hiddenLines) take(line.environmentId, line.at);
-  for (const row of hiddenRows)
-    take(skillReviewRowEnvironmentId(row), skillReviewRowAt(row));
-  return (environmentId, at) =>
-    at < (oldest.get(environmentId) ?? Number.POSITIVE_INFINITY);
-}
-
-/**
  * The skill news the bell reads from the person's seen moment in each
  * environment, and how the feed reads it: the changed-without-approval lines,
  * and the waiting rows, unread when asked for after that moment. Reading
@@ -1988,9 +1965,13 @@ function useSkillNewsInFeed(
   // `useBellState`). A line is always unread, so Unread only also hides a read
   // waiting row.
   const collaboration = categories.has("collaboration");
-  const shown =
-    collaboration && severities.has("info") ? lines : NO_CHANGE_LINES;
+  const showsLines = collaboration && severities.has("info");
+  const shown = showsLines ? lines : NO_CHANGE_LINES;
   const needsAction = collaboration && severities.has("needs_action");
+  // An environment has one seen moment for both kinds, and an older one can
+  // still be loading or stand behind the newest in its row. So a filter that
+  // hides either kind leaves both to their own Mark read.
+  const hidesAKind = !showsLines || !needsAction;
   const unreadRowsShown =
     WAITING_ROWS_IN_RECENT && needsAction ? rows.unread : NO_SKILL_ROWS;
   const readRowsShown = needsAction && !unreadOnly ? rows.read : NO_SKILL_ROWS;
@@ -2000,22 +1981,13 @@ function useSkillNewsInFeed(
     const reading = readingUpTo(movesOnTheirWay);
     const isReading = (environmentId: string, at: number): boolean =>
       (reading.get(environmentId) ?? Number.NEGATIVE_INFINITY) >= at;
-    const readable = reachesNoHidden(
-      shown.length === 0 ? lines : NO_CHANGE_LINES,
-      needsAction ? NO_SKILL_ROWS : rows.unread,
+    const linesLeft = (hidesAKind ? NO_CHANGE_LINES : lines).filter(
+      (line) => !isReading(line.environmentId, line.at),
     );
-    const linesLeft = shown.filter(
-      (line) =>
-        readable(line.environmentId, line.at) &&
-        !isReading(line.environmentId, line.at),
+    const rowsLeft = (hidesAKind ? NO_SKILL_ROWS : rows.unread).filter(
+      (row) =>
+        !isReading(skillReviewRowEnvironmentId(row), skillReviewRowAt(row)),
     );
-    const rowsLeft = needsAction
-      ? rows.unread.filter((row) => {
-          const environmentId = skillReviewRowEnvironmentId(row);
-          const at = skillReviewRowAt(row);
-          return readable(environmentId, at) && !isReading(environmentId, at);
-        })
-      : NO_SKILL_ROWS;
     const movesLeft = seenMovesLeft(linesLeft, rowsLeft);
     return {
       shown,
@@ -2051,6 +2023,7 @@ function useSkillNewsInFeed(
     };
   }, [
     clearEverySeen,
+    hidesAKind,
     isClearing,
     isMarkingAllRead,
     lines,

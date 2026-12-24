@@ -116,11 +116,12 @@ import {
 import {
   SERVICE_RESTART_BUSY_MESSAGE,
   SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE,
+  withForceOffer,
 } from "@/components/host/host-restart-copy";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const PRESENT_BINDING: HostBindingFixture = {
-  directory: { getLocalEntry: () => null },
+  directory: { getLocalEntry: () => localEntry("host-a") },
 };
 
 function localEntry(hostId: string): HostDirectoryEntry {
@@ -923,6 +924,34 @@ describe("<LocalHostRestartFlow /> - host runtime binding present, local host re
     });
   });
 
+  it("Restart without asking still uses the plain respawn where there is a host management bridge", async () => {
+    hostBindingMock.current = PRESENT_BINDING;
+    directoryListMock.current = { data: [localEntry("host-a")] };
+    clientForHostIdMock.current = () => null;
+    const requestHostRespawn = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const runDoctorRepairQueued = vi.fn(() =>
+      Promise.resolve({ kind: "applied" as const }),
+    );
+    renderFlow(
+      createFakeRunnerHost({
+        requestHostRespawn,
+        hostManagement: buildOverviewManagement({ runDoctorRepairQueued }),
+      }),
+      "cooperative",
+    );
+
+    await openAndConfirm();
+    await findUnansweredWindow();
+    restartWithoutAsking();
+
+    await waitFor(() => {
+      expect(requestHostRespawn).toHaveBeenCalledTimes(1);
+    });
+    expect(runDoctorRepairQueued).not.toHaveBeenCalled();
+  });
+
   it("falls back to requestHostRespawn directly when no local directory entry resolves", async () => {
     hostBindingMock.current = {
       directory: { getLocalEntry: () => null },
@@ -1119,6 +1148,167 @@ describe("<LocalHostRestartFlow /> - a local host identity change under an open 
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
   });
+});
+
+describe("<LocalHostRestartFlow /> - the local host is lost under an open answer", () => {
+  function busyHostFixture() {
+    return buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.restart": () =>
+          Promise.resolve({
+            outcome: "busy" as const,
+            verdict: {
+              busySessionCount: 1,
+              blockers: null,
+              busyBreakdown: null,
+            },
+          }),
+      },
+    });
+  }
+
+  /** A busy window whose local host can be taken away and given back. */
+  async function openBusyWindow(
+    requestHostRespawn: IRunnerHost["requestHostRespawn"],
+  ): Promise<(entry: HostDirectoryEntry | null) => void> {
+    let liveEntry: HostDirectoryEntry | null = localEntry("host-a");
+    hostBindingMock.current = {
+      directory: { getLocalEntry: () => liveEntry },
+    };
+    directoryListMock.current = { data: [liveEntry] };
+    const fixture = busyHostFixture();
+    clientForHostIdMock.current = (hostId) =>
+      hostId === "host-a" ? fixture.client : null;
+    const runnerHost = createFakeRunnerHost({ requestHostRespawn });
+    const queryClient = makeQueryClient();
+    const tree = (): ReactNode => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <RestartFlowHarness firstLeg="cooperative" />
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
+    await openAndConfirm();
+    await findBusyWindow();
+    return (entry) => {
+      liveEntry = entry;
+      directoryListMock.current = { data: entry === null ? [] : [entry] };
+      view.rerender(tree());
+    };
+  }
+
+  it("stops offering Force while there is no local host, and offers it again when the same one is back", async () => {
+    const requestHostRespawn = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const setLocalHost = await openBusyWindow(requestHostRespawn);
+
+    setLocalHost(null);
+
+    const dialog = screen.getByTestId("confirm-destructive-dialog");
+    expect(dialog.textContent).toContain("Host is busy");
+    expect(dialog.textContent).not.toContain(
+      "Force restart ends it immediately.",
+    );
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    expect(requestHostRespawn).not.toHaveBeenCalled();
+
+    setLocalHost(localEntry("host-a"));
+
+    expect(screen.getByTestId("host-busy-force")).not.toBeNull();
+  });
+
+  it("keeps the Force button working while a forced restart takes the host off the list", async () => {
+    const respawn = Promise.withResolvers<{ readonly kind: "restarted" }>();
+    const setLocalHost = await openBusyWindow(() => respawn.promise);
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-busy-force").hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    setLocalHost(null);
+
+    expect(screen.getByTestId("host-busy-force").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Try again" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await act(async () => {
+      respawn.resolve({ kind: "restarted" });
+      await respawn.promise;
+    });
+  });
+
+  it.each([
+    {
+      press: "Force restart",
+      answer: () => busyHostFixture(),
+      untilPress: async () => {
+        await findBusyWindow();
+        return screen.getByTestId("host-busy-force");
+      },
+    },
+    {
+      press: "the confirm after Restart without asking",
+      answer: () =>
+        buildOverviewHostFixture({
+          hostId: "host-a",
+          isLocalMachine: true,
+          overrideHandlers: {
+            "host.restart": () => Promise.reject(new Error("no answer")),
+          },
+        }),
+      untilPress: async () => {
+        await findUnansweredWindow();
+        fireEvent.click(screen.getByTestId("host-restart-dont-ask"));
+        return screen.getByRole("button", { name: "Restart host" });
+      },
+    },
+  ])(
+    "$press dispatches nothing when the host was lost after the render",
+    async ({ answer, untilPress }) => {
+      const binding: {
+        directory: { getLocalEntry: () => HostDirectoryEntry | null };
+      } = { directory: { getLocalEntry: () => localEntry("host-a") } };
+      hostBindingMock.current = binding;
+      directoryListMock.current = { data: [localEntry("host-a")] };
+      const fixture = answer();
+      clientForHostIdMock.current = (hostId) =>
+        hostId === "host-a" ? fixture.client : null;
+      const requestHostRespawn = vi.fn(() =>
+        Promise.resolve({ kind: "restarted" as const }),
+      );
+      const runDoctorRepairQueued = vi.fn(() =>
+        Promise.resolve({ kind: "applied" as const }),
+      );
+      renderFlow(
+        createFakeRunnerHost({
+          requestHostRespawn,
+          hostManagement: buildOverviewManagement({ runDoctorRepairQueued }),
+        }),
+        "cooperative",
+      );
+      await openAndConfirm();
+      const button = await untilPress();
+
+      binding.directory.getLocalEntry = () => null;
+      fireEvent.click(button, { detail: 1 });
+
+      expect(toast.info).toHaveBeenCalledWith("Host not restarted", {
+        description: SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE,
+      });
+      expect(requestHostRespawn).not.toHaveBeenCalled();
+      expect(runDoctorRepairQueued).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("<LocalHostRestartFlow /> - confirm re-reads the live local host (Finding 1)", () => {
@@ -1384,7 +1574,7 @@ describe('<LocalHostRestartFlow /> - firstLeg="service" (the lifecycle card idle
     expect(requestHostRespawn).not.toHaveBeenCalled();
   });
 
-  it("host-busy opens the busy dialog with SERVICE_RESTART_BUSY_MESSAGE; Force runs the bridge respawn once, Cancel is the other way out", async () => {
+  it("host-busy opens the busy dialog with SERVICE_RESTART_BUSY_MESSAGE; Force queues the restart fenced to that host", async () => {
     hostBindingMock.current = PRESENT_BINDING;
     directoryListMock.current = { data: [localEntry("host-a")] };
     clientForHostIdMock.current = () => null;
@@ -1394,10 +1584,14 @@ describe('<LocalHostRestartFlow /> - firstLeg="service" (the lifecycle card idle
     const requestHostRespawn = vi.fn(() =>
       Promise.resolve({ kind: "restarted" as const }),
     );
+    const runDoctorRepairQueued = vi.fn(() =>
+      Promise.resolve({ kind: "applied" as const }),
+    );
     const runnerHost = createFakeRunnerHost({
       requestHostRespawn,
       hostManagement: buildOverviewManagement({
         restartHostServiceIfHostIdle,
+        runDoctorRepairQueued,
       }),
     });
     renderFlow(runnerHost, "service");
@@ -1405,14 +1599,50 @@ describe('<LocalHostRestartFlow /> - firstLeg="service" (the lifecycle card idle
     await openAndConfirm();
 
     const busyDialog = await findBusyWindow();
-    expect(busyDialog.textContent).toContain(SERVICE_RESTART_BUSY_MESSAGE);
+    expect(busyDialog.textContent).toContain(
+      withForceOffer(SERVICE_RESTART_BUSY_MESSAGE),
+    );
     expect(requestHostRespawn).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
-      expect(requestHostRespawn).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith("Host restart requested");
     });
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    expect(runDoctorRepairQueued).toHaveBeenCalledExactlyOnceWith({
+      repair: "restart",
+      expectedHostId: "host-a",
+    });
+    expect(requestHostRespawn).not.toHaveBeenCalled();
+  });
+
+  it("a declined forced restart of the busy host shows the declined toast", async () => {
+    hostBindingMock.current = PRESENT_BINDING;
+    directoryListMock.current = { data: [localEntry("host-a")] };
+    const runnerHost = createFakeRunnerHost({
+      hostManagement: buildOverviewManagement({
+        restartHostServiceIfHostIdle: () =>
+          Promise.resolve({ kind: "host-busy" as const }),
+        runDoctorRepairQueued: () =>
+          Promise.resolve({
+            kind: "declined" as const,
+            message: "This computer's host is no longer that one.",
+          }),
+      }),
+    });
+    renderFlow(runnerHost, "service");
+
+    await openAndConfirm();
+    await findBusyWindow();
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith("Host not restarted", {
+        description: "This computer's host is no longer that one.",
+      });
+    });
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("Cancel on the busy window closes without ever calling requestHostRespawn", async () => {

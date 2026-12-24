@@ -3588,7 +3588,8 @@ export interface IHostManagement {
   /**
    * The down-host recovery console's four lifecycle repairs, identity-fenced
    * and QUEUEING. See {@link QueuedDoctorRepair} for why those two properties
-   * belong together rather than being traded off.
+   * belong together rather than being traded off. The menu's and tray's Force
+   * restart over a host that said it is busy takes `restart` for both too.
    */
   readonly runDoctorRepairQueued: (input: {
     readonly repair: QueuedDoctorRepair;

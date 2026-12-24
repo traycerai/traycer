@@ -112,7 +112,7 @@ function renderActions() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <PoolComposerActions
         epicId={null}
@@ -124,7 +124,39 @@ function renderActions() {
       />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
+
+/** One provider listing a single size, at the same price whatever the size. */
+function listedCatalogue(
+  cpus: number,
+  memoryMb: number,
+): Extract<SandboxCatalogueFetchResult, { readonly kind: "ok" }> {
+  return {
+    kind: "ok",
+    catalogue: {
+      providers: budgetCatalogue(480_000).providers.map((provider) => ({
+        ...provider,
+        shapes: [{ cpus, memoryMb, diskMb: 20480, default: true }],
+      })),
+    },
+  };
+}
+
+const LISTED = listedCatalogue(2, 4096);
+const REPRICED: SandboxCatalogueFetchResult = {
+  kind: "ok",
+  catalogue: {
+    providers: LISTED.catalogue.providers.map((provider) => ({
+      ...provider,
+      regions: provider.regions.map((region) => ({
+        ...region,
+        fromPriceMcPerHour: { awakeMc: 8000, suspendedMc: 4, stoppedMc: 2 },
+      })),
+    })),
+  },
+};
+const RESIZED = listedCatalogue(4, 8192);
 
 /** Moves the clock past the half second a press-loaded price takes to count. */
 function seePrice(): void {
@@ -229,6 +261,91 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     fireEvent.click(startButton(), { detail: 1 });
 
     expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      change: "price",
+      via: "Space",
+      refreshed: REPRICED,
+      down: () => fireEvent.keyDown(startButton(), { key: " " }),
+      up: () => {
+        fireEvent.keyUp(startButton(), { key: " " });
+        fireEvent.click(startButton(), { detail: 0 });
+      },
+    },
+    {
+      change: "price",
+      via: "the pointer",
+      refreshed: REPRICED,
+      down: () => fireEvent.pointerDown(startButton()),
+      up: () => {
+        fireEvent.pointerUp(startButton());
+        fireEvent.click(startButton(), { detail: 1 });
+      },
+    },
+    {
+      change: "size at the same price",
+      via: "Space",
+      refreshed: RESIZED,
+      down: () => fireEvent.keyDown(startButton(), { key: " " }),
+      up: () => {
+        fireEvent.keyUp(startButton(), { key: " " });
+        fireEvent.click(startButton(), { detail: 0 });
+      },
+    },
+  ])(
+    "creates nothing when a refresh changes the $change while $via is down, and once on a fresh press",
+    async ({ refreshed, down, up }) => {
+      harness.getSandboxCatalogue.mockResolvedValue(LISTED);
+      const queryClient = renderActions();
+      await waitFor(() => expect(offerText()).toContain("an hour"));
+      const before = offerText();
+
+      down();
+      harness.getSandboxCatalogue.mockResolvedValue(refreshed);
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(offerText()).not.toBe(before));
+      const after = offerText();
+      up();
+
+      // A start turns the button off at once, before its request goes out.
+      expect(startButton().hasAttribute("disabled")).toBe(false);
+      expect(harness.createSandbox).not.toHaveBeenCalled();
+      expect(offerText()).toBe(after);
+      down();
+      up();
+      await waitFor(() =>
+        expect(harness.createSandbox).toHaveBeenCalledTimes(1),
+      );
+    },
+  );
+
+  it("creates nothing for a pointer dragged from the Personal row to a team's row, and once on a fresh press there", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+    renderActions();
+    await waitFor(() => expect(offerText()).toContain("an hour"));
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Host: none selected" }),
+      { button: 0 },
+    );
+    const [personalRow, teamRow] = await screen.findAllByRole("menuitem");
+
+    fireEvent.pointerDown(personalRow);
+    // The menu itself picks the row the pointer is let go over.
+    fireEvent.pointerUp(teamRow);
+
+    expect(harness.getTeamEnvironment).not.toHaveBeenCalled();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+    expect(teamRow.isConnected).toBe(true);
+    fireEvent.pointerDown(teamRow);
+    fireEvent.pointerUp(teamRow);
+    fireEvent.click(teamRow);
+    await waitFor(() =>
+      expect(harness.createSandbox).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ environmentId: "team-env" }),
+      ),
+    );
   });
 
   it.each(["Enter", " "])(
