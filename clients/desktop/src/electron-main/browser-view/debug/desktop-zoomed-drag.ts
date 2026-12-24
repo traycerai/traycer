@@ -505,10 +505,6 @@ export class DesktopZoomedDrag {
     }
     drag.phase = "taken";
     const cancelled = this.port.cancelTouch(under.sessionId);
-    // An embedded page whose process is busy answers only when it yields.
-    if (under.sessionId === undefined) await cancelled;
-    drag.judged.resolve();
-    if (this.drag !== drag) return;
     // The page follows from where the drag was judged, as after any slop.
     const left = Math.max(
       0,
@@ -518,6 +514,10 @@ export class DesktopZoomedDrag {
       x: (drag.start.x - finger.x) * left,
       y: (drag.start.y - finger.y) * left,
     });
+    // Not after the cancel is answered: a lift would get past the steps that wait.
+    drag.judged.resolve();
+    // An embedded page whose process is busy answers only when it yields.
+    if (under.sessionId === undefined) await cancelled;
   }
 
   private isJudging(drag: ZoomedDrag): boolean {

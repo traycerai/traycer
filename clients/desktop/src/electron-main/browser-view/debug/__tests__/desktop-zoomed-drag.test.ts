@@ -569,6 +569,29 @@ describe("a finger that drags a zoomed page", () => {
     expect(scrolled).toBe(23);
   });
 
+  it("scrolls all of the way, and sends the page no more, when the finger lifts while the cancel is unanswered", async () => {
+    const page = new DragPage();
+    const cancel = Promise.withResolvers<void>();
+    page.cancelAnswer = cancel.promise;
+    await page.start(300);
+    const judged = await page.dispatch("touchMove", [at(280)]);
+    const waited = page.move(250);
+    await vi.advanceTimersByTimeAsync(0);
+    const taking = judged.answered();
+    await page.cancelAsked.promise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const lifted = page.lift();
+    await vi.advanceTimersByTimeAsync(0);
+    cancel.resolve();
+    await Promise.all([taking, waited, lifted]);
+
+    expect(page.heights()).toEqual([300, 268]);
+    // 50px of finger less the first 15, at half size: 17.5 in whole pixels.
+    const scrolled = page.wheels.reduce((sum, wheel) => sum + wheel.deltaY, 0);
+    expect(scrolled).toBe(18);
+  });
+
   it("stays raw over a list with room that way, and no place goes back", async () => {
     const page = new DragPage();
     page.under = child(scroller(document.body, LIST, 0));
