@@ -13,6 +13,11 @@ import {
   recordTileCrashes,
   wheelsDelivered,
 } from "./support/fixtures.ts";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -291,11 +296,41 @@ test("keys pressed right behind a switch land in the arriving task's message box
   await expect(second.box).toHaveText("abc");
   await expectFocusIn(second);
   await expect(first.box).toHaveText("kept");
+  // The box these keys reach is the one the record holds beside its chat, as
+  // it does for a restored draft.
+  await expect(
+    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+  ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
   await expect(first.box).toHaveText("keptxyz");
   await expectFocusIn(first);
   await expect(second.box).toHaveText("abc");
+});
+
+test("keys pressed right behind a switch to a task in which something still fades land in its message box", async () => {
+  await first.record
+    .locator("[data-row-key]")
+    .last()
+    .evaluate((row) => {
+      const fading = document.createElement("p");
+      fading.dataset.testid = "fading";
+      fading.textContent = "Fading";
+      fading.style.transition = "opacity 60s";
+      row.append(fading);
+    });
+  const fading = first.record.getByTestId("fading");
+  await show(second);
+  await fading.evaluate((line) => {
+    line.style.opacity = "0.5";
+  });
+  // Nothing in it can be reached while it is hidden.
+  await expect(first.record).toHaveAttribute("inert");
+  await switchAndTypeAtOnce(first, "abc");
+  await expect(first.box).toHaveText("abc");
+  await expectFocusIn(first);
+  expect(await fading.evaluate((line) => line.getAnimations().length)).toBe(1);
+  await fading.evaluate((line) => line.parentNode?.removeChild(line));
 });
 
 test("keys pressed while passing through a task land in the one the person ends on", async () => {
@@ -506,4 +541,24 @@ test("a task whose message box gained a queued message while hidden comes back a
   expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
   await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
   expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+});
+
+test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
+  // The bubble under the pointer restyles as a whole whenever the pointer
+  // enters or leaves it, also without a switch.
+  await page.mouse.move(0, 0);
+  await nextFrames(page, 20);
+  const roundTrip = async (): Promise<readonly [number, number]> => {
+    await show(second);
+    await show(first);
+    const there = await restyledDuring(keys, () => show(second));
+    return [there, await restyledDuring(keys, () => show(first))];
+  };
+  const whole = await roundTrip();
+  const empty = await page.addStyleTag({ content: NOTHING_IN_CHATS });
+  const around = await roundTrip();
+  await empty.evaluate((style) => style.parentNode?.removeChild(style));
+  const counts = JSON.stringify({ whole, around });
+  expect(whole[0] - around[0], counts).toBeLessThan(RESTYLED_IN_CHATS);
+  expect(whole[1] - around[1], counts).toBeLessThan(RESTYLED_IN_CHATS);
 });

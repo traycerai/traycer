@@ -55,6 +55,8 @@ interface Fades {
   readonly arrived: number;
   /** The height of a part that opens over time. */
   readonly opened: number;
+  /** The opacity of an element in a shadow root, which fades for longest. */
+  readonly shadowed: number;
 }
 
 declare global {
@@ -72,6 +74,8 @@ const LONG_STEPS = 40;
 /** Frames after the first painted one that must still show the same thing. */
 const WATCHED_FRAMES = 20;
 const FADE_MS = 300;
+/** That of the fade in a shadow root: the last one to end. */
+const SHADOWED_FADE_MS = 450;
 const OPENED_PX = 120;
 
 const DEVICES = [
@@ -149,11 +153,19 @@ async function framesOfReturn(
       const colour = part("colour");
       const arrived = part("arrived");
       const opened = part("opened");
-      if (colour === null || arrived === null || opened === null) return null;
+      const shadowed = part("shadowed")?.shadowRoot?.querySelector("p") ?? null;
+      if (
+        colour === null ||
+        arrived === null ||
+        opened === null ||
+        shadowed === null
+      )
+        return null;
       return {
         color: getComputedStyle(colour).color,
         arrived: Number(getComputedStyle(arrived).opacity),
         opened: opened.offsetHeight,
+        shadowed: Number(getComputedStyle(shadowed).opacity),
       };
     };
     const channel = new MessageChannel();
@@ -318,16 +330,59 @@ for (const device of DEVICES) {
       );
       expectAtTheEnd(frames);
     });
+
+    // A part that opens moves the transcript in every frame, so the chat is laid
+    // out until all fades are over. One that changes no size does not do that.
+    for (const { when, opens, leave } of [
+      {
+        when: "fades that change no size and ran out while hidden",
+        opens: false,
+        leave: async (page: Page) => {
+          await show(page, "short");
+          await startFadesOf(page, false);
+        },
+      },
+      ...[true, false].map((opens) => ({
+        when: `fades that began just before the chat was left${opens ? "" : " and change no size"}`,
+        opens,
+        leave: async (page: Page) => {
+          await startFadesOf(page, opens);
+          await show(page, "short");
+        },
+      })),
+    ]) {
+      test(`${when} are over in the first frame`, async ({ page }) => {
+        await open(page, device, "");
+        await putFades(page);
+        await leave(page);
+        await page.waitForTimeout(SHADOWED_FADE_MS * 1.5);
+        const frames = await framesOfReturn(page, { rowKey: "", marker: "" });
+        const last = frames.at(-1)?.fades ?? null;
+        expect(last).toMatchObject({
+          arrived: 1,
+          opened: opens ? OPENED_PX : 0,
+          shadowed: 0.5,
+        });
+        const late = frames.filter(
+          (frame) => JSON.stringify(frame.fades) !== JSON.stringify(last),
+        );
+        expect(late, "every painted frame shows the end of the fades").toEqual(
+          [],
+        );
+        expectAtTheEnd(frames);
+      });
+    }
   });
 }
 
 /**
- * Three elements in the last row that change over `FADE_MS`, with the app's own
- * classes: a colour, an entry animation, and a part that opens.
+ * Elements in the last row that change over time: with the app's own classes a
+ * colour, an entry animation and a part that opens, and one in a shadow root,
+ * as a code comparison has.
  */
 async function putFades(page: Page): Promise<void> {
   await page.evaluate(
-    ({ ms, height }) => {
+    ({ ms, shadowedMs, height }) => {
       const row = Array.from(
         document.querySelectorAll<HTMLElement>(
           '[data-thread="long"] [data-row-key]',
@@ -346,30 +401,55 @@ async function putFades(page: Page): Promise<void> {
         <div data-testid="fade-opened" style="display:grid;grid-template-rows:0fr;transition:grid-template-rows ${String(ms)}ms">
           <div style="overflow:hidden;min-height:0"><div style="height:${String(height)}px"></div></div>
         </div>`;
+      const shadowed = place.appendChild(document.createElement("div"));
+      shadowed.dataset.testid = "fade-shadowed";
+      shadowed.attachShadow({
+        mode: "open",
+      }).innerHTML = `<p style="transition:opacity ${String(shadowedMs)}ms">shadowed</p>`;
       row.append(place);
     },
-    { ms: FADE_MS, height: OPENED_PX },
+    { ms: FADE_MS, shadowedMs: SHADOWED_FADE_MS, height: OPENED_PX },
   );
   await nextFrames(page, 3);
 }
 
-async function startFades(page: Page): Promise<void> {
-  await page.evaluate((ms) => {
-    const place = document.querySelector('[data-testid="fades"]');
-    const colour = place?.querySelector('[data-testid="fade-colour"]') ?? null;
-    const opened =
-      place?.querySelector<HTMLElement>('[data-testid="fade-opened"]') ?? null;
-    if (place === null || colour === null || opened === null)
-      throw new Error("the fades are not there");
-    colour.classList.replace("text-foreground", "text-destructive");
-    opened.style.gridTemplateRows = "1fr";
-    const arrived = document.createElement("p");
-    arrived.dataset.testid = "fade-arrived";
-    arrived.className = "animate-in fade-in";
-    arrived.style.animationDuration = `${String(ms)}ms`;
-    arrived.textContent = "arrived";
-    place.append(arrived);
-  }, FADE_MS);
+function startFades(page: Page): Promise<void> {
+  return startFadesOf(page, true);
+}
+
+/** Starts the fades of `putFades`: all, or those that change no size. */
+async function startFadesOf(page: Page, opens: boolean): Promise<void> {
+  await page.evaluate(
+    ({ ms, opens: withPart }) => {
+      const place = document.querySelector('[data-testid="fades"]');
+      const colour =
+        place?.querySelector('[data-testid="fade-colour"]') ?? null;
+      const opened =
+        place?.querySelector<HTMLElement>('[data-testid="fade-opened"]') ??
+        null;
+      const shadowed =
+        place
+          ?.querySelector('[data-testid="fade-shadowed"]')
+          ?.shadowRoot?.querySelector("p") ?? null;
+      if (
+        place === null ||
+        colour === null ||
+        opened === null ||
+        shadowed === null
+      )
+        throw new Error("the fades are not there");
+      colour.classList.replace("text-foreground", "text-destructive");
+      if (withPart) opened.style.gridTemplateRows = "1fr";
+      shadowed.style.opacity = "0.5";
+      const arrived = document.createElement("p");
+      arrived.dataset.testid = "fade-arrived";
+      arrived.className = "animate-in fade-in";
+      arrived.style.animationDuration = `${String(ms)}ms`;
+      arrived.textContent = "arrived";
+      place.append(arrived);
+    },
+    { ms: FADE_MS, opens },
+  );
 }
 
 /**

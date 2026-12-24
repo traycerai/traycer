@@ -27,16 +27,27 @@
  * would erase every future visible hosted body from the accessibility tree.
  * Visibility is a per-RECORD concern only. A record that is not PRESENTED
  * (`isTileSurfacePresented`: its top level is hidden, or its pane has another
- * tab selected while it is merely retained) is `aria-hidden`, `inert`,
- * AND non-painted via `visibility:hidden` (Tailwind's `invisible`) rather
- * than `display:none`: `visibility:hidden` keeps the box's layout - and
- * this module's own geometry-coordinator-applied `transform`/`width`/
- * `height` - intact while hidden, so a later re-show needs no re-measure or
- * reflow; `display:none` would collapse the box out of layout entirely and
- * force one on re-show. The explicit focus-relinquishment protocol
- * (`runPresentationLossBlur`) is the
- * "presentation-loss blur" - `inert` alone does not reliably force a browser
- * to blur a focused descendant, so this module does not claim it does.
+ * tab selected while it is merely retained) is `aria-hidden` and hidden in
+ * one of two ways. Both keep the box's layout - and this module's own
+ * geometry-coordinator-applied `transform`/`width`/`height` - so a later
+ * re-show needs no re-measure or reflow, which `display:none` would force.
+ *
+ * - It RESTS (`data-resting`): `content-visibility:hidden` takes its content
+ *   out of drawing, focus, find and the accessibility tree, and an empty clip
+ *   and `opacity:0` cover it whenever it is laid out: in a measuring frame,
+ *   and, `inert` then, while a fade runs in it (`tile-surface-rest.ts`). A
+ *   descendant inherits none of the three, so a
+ *   switch restyles the record and nothing in it. For the same reason no
+ *   class changes on a record that goes to rest or returns: a rule that names
+ *   an ancestor's class would restyle the transcript under it.
+ * - A record that holds a live frame, and every record in the phone app, is
+ *   `inert` and `invisible` instead. An engine stops a page in a frame it does
+ *   not draw, and a hidden chat's app or video plays on; and the phones'
+ *   engines are not known to keep focus, taps and scroll through a rest.
+ *
+ * The explicit focus-relinquishment protocol (`runPresentationLossBlur`) is
+ * the "presentation-loss blur" - neither way of hiding reliably makes a
+ * browser blur a focused descendant, so this module does not claim it does.
  */
 import {
   useCallback,
@@ -50,7 +61,9 @@ import {
   Suspense,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
@@ -76,9 +89,13 @@ import {
 import {
   getTileSurfaceEnvironment,
   hasLiveTileEnvironment,
+  hasTileSurfaceFade,
+  hasTileSurfaceLiveFrame,
   isTileSurfacePaintHeld,
   isTileSurfacePresented,
   subscribeTileSurfaceEnvironment,
+  subscribeTileSurfaceFades,
+  subscribeTileSurfaceLiveFrames,
   subscribeTileSurfacePaintHold,
   type ReadyTileSurfaceEnvironment,
   type TileSurfaceEnvironment,
@@ -91,6 +108,11 @@ import {
   requestTileSurfaceGeometryPass,
   type TileSurfaceRect,
 } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
+import {
+  measureRestingTileSurface,
+  restTileSurface,
+} from "@/components/epic-canvas/surface-host/tile-surface-rest";
 import {
   HOSTED_TILE_RECORD_SELECTOR,
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -300,6 +322,53 @@ function viewTabIdOf(environment: TileSurfaceEnvironment): string | null {
   return environment?.placement.viewTabId ?? null;
 }
 
+interface RecordHiding {
+  readonly resting: boolean;
+  readonly unpainted: boolean;
+  readonly inert: boolean;
+}
+
+/** Which of the two ways, named at the top of this module, hides the record. */
+function useRecordHiding(
+  instanceId: string,
+  hidden: boolean,
+  elementRef: RefObject<HTMLElement | null>,
+): RecordHiding {
+  const resting = useRecordRests(instanceId, hidden);
+  const fadesAtRest = useFadesAtRest(instanceId, resting);
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (element === null || !resting) return undefined;
+    return restTileSurface(element);
+  }, [elementRef, resting]);
+  const unpainted = hidden && !resting;
+  return { resting, unpainted, inert: unpainted || fadesAtRest };
+}
+
+function useRecordRests(instanceId: string, hidden: boolean): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribeTileSurfaceLiveFrames(instanceId, listener),
+    [instanceId],
+  );
+  // A frame that comes or goes in a record on screen changes nothing here,
+  // so it renders nothing.
+  const holdsLiveFrame = (): boolean =>
+    hidden && hasTileSurfaceLiveFrame(instanceId);
+  const live = useSyncExternalStore(subscribe, holdsLiveFrame, holdsLiveFrame);
+  return hidden && !live && !isMobileApp();
+}
+
+/** Whether a record that rests is laid out at the moment, for a fade in it. */
+function useFadesAtRest(instanceId: string, resting: boolean): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeTileSurfaceFades(instanceId, listener),
+    [instanceId],
+  );
+  const fades = (): boolean => resting && hasTileSurfaceFade(instanceId);
+  return useSyncExternalStore(subscribe, fades, fades);
+}
+
 const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
@@ -354,6 +423,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const presented = isTileSurfacePresented(environment);
   const visible = presented || restoreFocused;
+  const hiding = useRecordHiding(instanceId, !visible, elementRef);
 
   useLayoutEffect(() => {
     if (slotElement === null) return undefined;
@@ -378,6 +448,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       // record's layout for nothing.
       if (!sameTileSurfaceRect(appliedRectRef.current, rect)) {
         applyRectToElement(element, rect);
+        measureRestingTileSurface(element);
         appliedRectRef.current = rect;
       }
       setCanMountBody(true);
@@ -424,8 +495,9 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     <div
       ref={elementRef}
       aria-hidden={!visible}
+      data-resting={hiding.resting || undefined}
       inert={
-        !visible ||
+        hiding.inert ||
         heldReadOnly(
           environment,
           restored === null && opening === null,
@@ -439,14 +511,13 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         // inset so panel height units resolve against the same content box.
         (ownsDock || opening !== null) &&
           "[anchor-scope:--restored-chat-pane] [&:has([data-chat-pane].pt-12)>[data-restored-chat-dock-pane]]:pt-12",
-        presented && hasLiveTileEnvironment(environment)
-          ? "pointer-events-auto"
-          : "pointer-events-none",
-        // `visibility: hidden` can leave independently composited descendant
+        pointerClassName(environment, presented || hiding.resting),
+        // Either way of hiding can leave independently composited descendant
         // layers painted for several frames in Electron. Opacity makes the
         // retained record an atomic invisible compositor group while keeping
         // its last usable geometry available to the mounted body.
-        !visible && "invisible opacity-0",
+        "data-[resting]:opacity-0 data-[resting]:[clip-path:inset(50%)] data-[resting]:[content-visibility:hidden]",
+        hiding.unpainted && "invisible opacity-0",
         // A held paint only skips drawing: the record stays visible, focusable
         // and readable so its body lays out under it. It sets nothing a
         // descendant inherits: an inherited value (`pointer-events`) restyles
@@ -467,25 +538,36 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         : {})}
     >
       {canMountBody && (environment !== null || ownsDock) ? (
-        <HostedTileRecordBody
-          instanceId={instanceId}
-          environment={environment}
-          restored={restored}
-          onRestoreSettled={props.onRestoreSettled}
-          restoreRequested={props.restored !== null}
-          ownsDock={ownsDock}
-          opening={opening}
-          presented={presented}
-          restoreFocused={restoreFocused}
-          restoreMayConfirm={restoreMayConfirm}
-          composing={composing}
-          appliedRectHasArea={appliedRectHasArea}
-          renderBody={props.renderBody}
-        />
+        <RecordRestsContext value={hiding.resting}>
+          <HostedTileRecordBody
+            instanceId={instanceId}
+            environment={environment}
+            restored={restored}
+            onRestoreSettled={props.onRestoreSettled}
+            restoreRequested={props.restored !== null}
+            ownsDock={ownsDock}
+            opening={opening}
+            presented={presented}
+            restoreFocused={restoreFocused}
+            restoreMayConfirm={restoreMayConfirm}
+            composing={composing}
+            appliedRectHasArea={appliedRectHasArea}
+            renderBody={props.renderBody}
+          />
+        </RecordRestsContext>
       ) : null}
     </div>
   );
 });
+
+function pointerClassName(
+  environment: TileSurfaceEnvironment,
+  presentedOrResting: boolean,
+): string {
+  return presentedOrResting && hasLiveTileEnvironment(environment)
+    ? "pointer-events-auto"
+    : "pointer-events-none";
+}
 
 /**
  * A read-only session makes the record inert, a word being composed first
@@ -674,10 +756,11 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   // body's tree position even when the restored draft loses its binding.
   if (!ownsDock && opening === null) return body;
   const readOnly = environment?.presentation.readOnly === true;
-  const inert = !presented || (readOnly && !props.composing);
+  const unpainted = !presented && !use(RecordRestsContext);
+  const inert = unpainted || (readOnly && !props.composing);
   const surface = (
     <div
-      className={cn("relative h-full min-h-0", !presented && "invisible")}
+      className={cn("relative h-full min-h-0", unpainted && "invisible")}
       inert={inert}
     >
       {body}

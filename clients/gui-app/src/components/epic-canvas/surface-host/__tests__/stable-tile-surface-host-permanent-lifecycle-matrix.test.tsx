@@ -1835,7 +1835,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
     const tracked = queryHostedRecord(container, CHAT_TRACKED.instanceId);
     expect(tracked?.getAttribute("aria-hidden")).toBe("false");
-    expect(tracked?.hasAttribute("inert")).toBe(false);
+    expect(tracked?.hasAttribute("data-resting")).toBe(false);
 
     act(() => {
       useEpicCanvasStore
@@ -1849,16 +1849,14 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     const retained = queryHostedRecord(container, CHAT_TRACKED.instanceId);
     expect(retained).not.toBeNull();
     expect(retained?.getAttribute("aria-hidden")).toBe("true");
-    expect(retained?.hasAttribute("inert")).toBe(true);
-    expect(retained?.classList.contains("invisible")).toBe(true);
-    expect(retained?.classList.contains("opacity-0")).toBe(true);
+    expect(retained?.hasAttribute("data-resting")).toBe(true);
     expect(mountCount(CHAT_TRACKED.instanceId)).toBe(1);
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
 
     // ...and the sibling that took the foreground IS painting.
     const sibling = queryHostedRecord(container, CHAT_SIBLING.instanceId);
     expect(sibling?.getAttribute("aria-hidden")).toBe("false");
-    expect(sibling?.hasAttribute("inert")).toBe(false);
+    expect(sibling?.hasAttribute("data-resting")).toBe(false);
   });
 
   it("row 11 - NEGATIVE CONTROL: an inner tab switch is no longer a remount; falling past the pane's chat retention cap still is", async () => {

@@ -32,6 +32,7 @@ import {
   type TombstonedProfileResolver,
 } from "@/components/chat/use-tombstoned-profile-label";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { RecordRestsContext } from "@/components/epic-canvas/surface-host/record-rests-context";
 import {
   TabHostContext,
   useTabHostId,
@@ -290,11 +291,11 @@ export function RestoredChatComposerOwner(
     placement,
     refused,
   ]);
-  const { input, hideDock, liveInert, dockInert } = restoredDockPresentation(
+  const { input, hideDock, rowsInert, dockInert } = restoredDockPresentation(
     props,
     placement,
     live,
-    verdict,
+    { verdict, resting: use(RecordRestsContext) },
   );
   return (
     <RestoredComposerContext value={owner}>
@@ -304,7 +305,7 @@ export function RestoredChatComposerOwner(
           binding={binding}
           hidden={hideDock}
           dockInert={dockInert}
-          rowsInert={liveInert}
+          rowsInert={rowsInert}
           onDock={setDock}
           onDockRows={setDockRows}
           contexts={live?.contexts ?? inherited}
@@ -459,6 +460,10 @@ function ComposerDockPane(props: {
     onDock,
     onDockRows,
   } = props;
+  // A record that rests is `aria-hidden` for its dock too. The dock's own would
+  // restyle the whole record with each switch: the record's class looks into
+  // it with `:has()`, and other rules look for an `aria-hidden` that way.
+  const hiddenByItself = hidden && !use(RecordRestsContext);
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -470,10 +475,10 @@ function ComposerDockPane(props: {
     <div
       data-chat-pane=""
       data-restored-chat-dock-pane=""
-      aria-hidden={hidden || undefined}
+      aria-hidden={hiddenByItself || undefined}
       className={cn(
         "pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]",
-        hidden && "invisible",
+        hiddenByItself && "invisible",
       )}
       style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
     >
@@ -580,18 +585,24 @@ function restoredDockPresentation(
   props: RestoredChatComposerOwnerProps,
   placement: RestoredComposerPlacement | null,
   live: LiveRestoredComposerSlot | null,
-  verdict: "pending" | "confirmed" | "refused",
+  state: {
+    readonly verdict: "pending" | "confirmed" | "refused";
+    readonly resting: boolean;
+  },
 ) {
-  const { binding, livePresented, showPending } = props;
+  const { binding, livePresented, liveReadOnly, showPending } = props;
+  const { verdict, resting } = state;
   const pending = verdict === "pending";
-  const liveReadOnly = props.liveReadOnly || !livePresented;
   // Let a composed word finish while the live write controls are held.
-  const liveInert =
-    (liveReadOnly || (pending && !props.maySettle)) && !props.composing;
+  const rowsInert =
+    (liveReadOnly ||
+      (!livePresented && !resting) ||
+      (pending && !props.maySettle)) &&
+    !props.composing;
   return {
     hideDock: !pending && !livePresented,
-    liveInert,
-    dockInert: liveInert && !pending,
+    rowsInert,
+    dockInert: rowsInert && !pending,
     input:
       binding === null || placement === null
         ? null
@@ -601,8 +612,8 @@ function restoredDockPresentation(
             verdict,
             pendingDraft: placement.pendingDraft,
             showPending,
-            liveReadOnly,
-            inertForHostChange: livePresented && liveInert,
+            liveReadOnly: liveReadOnly || !livePresented,
+            inertForHostChange: livePresented && rowsInert,
           }),
   };
 }

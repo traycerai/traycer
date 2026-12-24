@@ -75,6 +75,10 @@ import {
   getTileSurfaceMembership,
   subscribeTileSurfaceMembership,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import {
+  HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+  HOSTED_TILE_RECORD_SELECTOR,
+} from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -335,14 +339,56 @@ export function subscribeTileSurfaceEnvironment(
   };
 }
 
-const paintHolds = new Map<string, number>();
-const paintHoldListeners = new Map<string, Set<() => void>>();
-
-function notifyPaintHold(instanceId: string): void {
-  const listeners = paintHoldListeners.get(instanceId);
-  if (listeners === undefined) return;
-  for (const listener of listeners) listener();
+/** Counted holds on a record, with the record's own listeners. */
+interface TileSurfaceHolds {
+  /** Counts one more until the returned release runs (idempotent). */
+  readonly hold: (instanceId: string) => () => void;
+  readonly isHeld: (instanceId: string) => boolean;
+  readonly subscribe: (instanceId: string, listener: () => void) => () => void;
+  readonly clear: () => void;
 }
+
+function createTileSurfaceHolds(): TileSurfaceHolds {
+  const counts = new Map<string, number>();
+  const listenersOf = new Map<string, Set<() => void>>();
+  const add = (instanceId: string, change: 1 | -1): void => {
+    const count = (counts.get(instanceId) ?? 0) + change;
+    if (count > 0) counts.set(instanceId, count);
+    else counts.delete(instanceId);
+    for (const listener of listenersOf.get(instanceId) ?? []) listener();
+  };
+  return {
+    hold: (instanceId) => {
+      add(instanceId, 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        add(instanceId, -1);
+      };
+    },
+    isHeld: (instanceId) => counts.has(instanceId),
+    subscribe: (instanceId, listener) => {
+      const listeners = listenersOf.get(instanceId) ?? new Set();
+      listenersOf.set(instanceId, listeners);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && listenersOf.get(instanceId) === listeners) {
+          listenersOf.delete(instanceId);
+        }
+      };
+    },
+    clear: () => {
+      counts.clear();
+      listenersOf.clear();
+    },
+  };
+}
+
+const paintHolds = createTileSurfaceHolds();
+const liveFrames = createTileSurfaceHolds();
+const fades = createTileSurfaceHolds();
 
 /**
  * Keeps a presented record from painting until the returned release runs
@@ -352,42 +398,70 @@ function notifyPaintHold(instanceId: string): void {
  * and its body sees itself visible, so it lays out, takes focus and releases.
  */
 export function holdTileSurfacePaint(instanceId: string): () => void {
-  paintHolds.set(instanceId, (paintHolds.get(instanceId) ?? 0) + 1);
-  notifyPaintHold(instanceId);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const remaining = (paintHolds.get(instanceId) ?? 1) - 1;
-    if (remaining > 0) paintHolds.set(instanceId, remaining);
-    else paintHolds.delete(instanceId);
-    notifyPaintHold(instanceId);
-  };
+  return paintHolds.hold(instanceId);
 }
 
 export function isTileSurfacePaintHeld(instanceId: string): boolean {
-  return paintHolds.has(instanceId);
+  return paintHolds.isHeld(instanceId);
 }
 
 export function subscribeTileSurfacePaintHold(
   instanceId: string,
   listener: () => void,
 ): () => void {
-  let listeners = paintHoldListeners.get(instanceId);
-  if (listeners === undefined) {
-    listeners = new Set();
-    paintHoldListeners.set(instanceId, listeners);
-  }
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (
-      listeners.size === 0 &&
-      paintHoldListeners.get(instanceId) === listeners
-    ) {
-      paintHoldListeners.delete(instanceId);
-    }
-  };
+  return paintHolds.subscribe(instanceId, listener);
+}
+
+/**
+ * Counts `frame`, an embedded page, for the record it stands in until the
+ * returned release runs. A record that holds one stays drawn while hidden
+ * (`StableTileSurfaceHost`): an engine stops a page whose place is not drawn,
+ * and a hidden chat's app, artifact page or video plays on. A frame outside
+ * every record counts for none.
+ */
+export function holdTileSurfaceLiveFrame(frame: Element): () => void {
+  return holdForRecordOf(frame, liveFrames);
+}
+
+function holdForRecordOf(
+  element: Element,
+  holds: TileSurfaceHolds,
+): () => void {
+  const instanceId = element
+    .closest(HOSTED_TILE_RECORD_SELECTOR)
+    ?.getAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE);
+  if (instanceId === null || instanceId === undefined) return () => undefined;
+  return holds.hold(instanceId);
+}
+
+export function hasTileSurfaceLiveFrame(instanceId: string): boolean {
+  return liveFrames.isHeld(instanceId);
+}
+
+export function subscribeTileSurfaceLiveFrames(
+  instanceId: string,
+  listener: () => void,
+): () => void {
+  return liveFrames.subscribe(instanceId, listener);
+}
+
+/**
+ * Says that `record`, which rests, stays laid out for the fades in it until
+ * the returned release runs (`tile-surface-rest.ts`).
+ */
+export function holdTileSurfaceFade(record: Element): () => void {
+  return holdForRecordOf(record, fades);
+}
+
+export function hasTileSurfaceFade(instanceId: string): boolean {
+  return fades.isHeld(instanceId);
+}
+
+export function subscribeTileSurfaceFades(
+  instanceId: string,
+  listener: () => void,
+): () => void {
+  return fades.subscribe(instanceId, listener);
 }
 
 function reconcileAgainstMembership(): void {
@@ -403,7 +477,8 @@ export function resetTileSurfaceEnvironmentRegistryForTesting(): void {
   environments.clear();
   listenersByInstance.clear();
   paintHolds.clear();
-  paintHoldListeners.clear();
+  liveFrames.clear();
+  fades.clear();
   previousMembers = getTileSurfaceMembership();
 }
 

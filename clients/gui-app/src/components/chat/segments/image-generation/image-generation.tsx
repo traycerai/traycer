@@ -185,7 +185,8 @@ function DitherField(props: {
     const visibilityObserver =
       typeof IntersectionObserver === "undefined"
         ? null
-        : new IntersectionObserver((entries) => {
+        : // A hidden chat that rests counts as off screen: nothing is drawn.
+          new IntersectionObserver((entries) => {
             const nextVisible = entries.some((entry) => entry.isIntersecting);
             if (nextVisible === visible) return;
             visible = nextVisible;

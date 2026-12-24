@@ -1,4 +1,10 @@
-import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type CDPSession,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import { z } from "zod";
 import {
   centreOf,
@@ -6,6 +12,11 @@ import {
   nextFrames,
   wheelsDelivered,
 } from "./support/fixtures";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements";
 
 /**
  * Switching between two kept threads (two task tabs, each holding a hosted
@@ -48,7 +59,7 @@ declare global {
       readonly putLateContent: (
         name: ThreadName,
         rowKey: string,
-        kind: "picture" | "comparison" | "pair",
+        kind: "picture" | "comparison" | "pair" | "page",
       ) => void;
       readonly deliverLateContent: () => void;
       readonly paint: (name: ThreadName) => {
@@ -122,12 +133,17 @@ async function switchTo(page: Page, name: ThreadName): Promise<ThreadView> {
 const LONG_STEPS = 40;
 
 /** Loads the page with both bodies mounted, the short thread shown. */
-async function open(page: Page, warm: boolean): Promise<void> {
+/** The page with the short thread shown and the long one not opened yet. */
+async function loadShort(page: Page, query: string): Promise<void> {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
-    `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}`,
+    `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}${query}`,
   );
   await page.waitForFunction(() => window.__switchProbe.ready());
+}
+
+async function load(page: Page, query: string): Promise<void> {
+  await loadShort(page, query);
   // The long body mounts on its first show, as a retained tab's does; once it
   // has shown its tail, both bodies are mounted.
   await clickSwitch(page, "long");
@@ -140,6 +156,10 @@ async function open(page: Page, warm: boolean): Promise<void> {
     )
     .toBe(true);
   await clickSwitch(page, "short");
+}
+
+async function open(page: Page, warm: boolean): Promise<void> {
+  await load(page, "");
   if (!warm) return;
   // A warm-up round trip: the claim is about switches after the first. Each
   // leg settles, so no landing is still in flight when the timed switch shows
@@ -384,6 +404,271 @@ test("a switch between two kept threads forces no layout and no style recalc", a
   ).toEqual([0, 0]);
 });
 
+/** One part of a long answer: a heading, prose, a list, code and a table. */
+function answerPart(part: number): string {
+  const n = String(part);
+  return [
+    `## Section ${n}`,
+    `The \`handler${n}\` reads the **body** first and then [checks it](https://example.test/${n}).`,
+    Array.from(
+      { length: 5 },
+      (_unused, i) => `- **step ${String(i)}** calls \`run${n}\``,
+    ).join("\n"),
+    `\`\`\`ts\n${`const value = await run${n}(input.items[0], { retry: 1 });\n`.repeat(20)}\`\`\``,
+    `| Name | Before | After |\n|---|---:|---:|\n${"| row | 7 | 9 |\n".repeat(5)}`,
+  ].join("\n\n");
+}
+
+/** Gives the shown thread an answer of 15 such parts, and waits until it is drawn. */
+async function giveLongAnswer(page: Page, name: ThreadName): Promise<void> {
+  const text = Array.from({ length: 15 }, (_unused, i) => answerPart(i)).join(
+    "\n\n",
+  );
+  await page.evaluate(
+    ([thread, answer]) => window.__switchProbe.appendTurn(thread, answer, 0),
+    [name, `${text}\n\nLONG-ANSWER-END`] as const,
+  );
+  await page.waitForFunction(
+    (thread) => window.__switchProbe.hasText(thread, "LONG-ANSWER-END"),
+    name,
+  );
+}
+
+/** What a round trip restyles: to the long thread, and back to the short one. */
+async function restyledByRoundTrip(
+  page: Page,
+  cdp: CDPSession,
+): Promise<readonly [number, number]> {
+  await switchTo(page, "long");
+  await switchTo(page, "short");
+  const toLong = await restyledDuring(cdp, () => clickSwitch(page, "long"));
+  await settle(page);
+  const toShort = await restyledDuring(cdp, () => clickSwitch(page, "short"));
+  return [toLong, toShort];
+}
+
+for (const { threads, query, longAnswers } of [
+  { threads: "threads with short answers", query: "", longAnswers: false },
+  { threads: "threads with long answers", query: "", longAnswers: true },
+  {
+    threads: "chats of one task with long answers",
+    query: "&samePane",
+    longAnswers: true,
+  },
+]) {
+  test(`a switch between two kept ${threads} restyles next to nothing in them`, async ({
+    page,
+  }) => {
+    await load(page, query);
+    if (longAnswers) {
+      for (const name of ["long", "short"] as const) {
+        await clickSwitch(page, name);
+        await giveLongAnswer(page, name);
+      }
+    }
+    const cdp = await page.context().newCDPSession(page);
+    const whole = await restyledByRoundTrip(page, cdp);
+    // The same switches with nothing in either chat to style: the difference
+    // is what they restyle inside the chats.
+    await page.addStyleTag({ content: NOTHING_IN_CHATS });
+    const around = await restyledByRoundTrip(page, cdp);
+    const counts = JSON.stringify({ whole, around });
+    expect(whole[0] - around[0], counts).toBeLessThan(RESTYLED_IN_CHATS);
+    expect(whole[1] - around[1], counts).toBeLessThan(RESTYLED_IN_CHATS);
+  });
+}
+
+test("a chat opened for the first time restyles next to nothing in the long chat of its task that it replaces", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const firstShow = async (leftIsEmpty: boolean): Promise<number> => {
+    await loadShort(page, "&samePane");
+    await giveLongAnswer(page, "short");
+    if (leftIsEmpty) {
+      await page.addStyleTag({
+        content:
+          '[data-testid="stable-tile-surface-record-tile-short"] > * { display: none !important; }',
+      });
+    }
+    await nextFrames(page, STILL_FRAMES);
+    return restyledDuring(cdp, () => clickSwitch(page, "long"));
+  };
+  const whole = await firstShow(false);
+  const around = await firstShow(true);
+  expect(whole - around, JSON.stringify({ whole, around })).toBeLessThan(
+    RESTYLED_IN_CHATS,
+  );
+});
+
+/** Counts the frames in which the hidden long thread is laid out, from now on. */
+async function countMeasuringFrames(
+  page: Page,
+): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const record = document.querySelector<HTMLElement>(
+      '[data-testid="stable-tile-surface-record-tile-long"]',
+    );
+    if (record === null) throw new Error("the long thread has no record");
+    window.__measuringFrames = 0;
+    new MutationObserver(() => {
+      if (record.style.contentVisibility === "visible")
+        window.__measuringFrames += 1;
+    }).observe(record, { attributes: true, attributeFilter: ["style"] });
+  });
+  return () => page.evaluate(() => window.__measuringFrames);
+}
+
+test("a hidden thread is laid out after a change until nothing in it moves, and a still one never", async ({
+  page,
+}) => {
+  await open(page, false);
+  await switchTo(page, "long");
+  await putLateContent(page, "pair");
+  const record = page.getByTestId("stable-tile-surface-record-tile-long");
+  // An animation without an end, as a running turn's, is no change.
+  await record
+    .locator("[data-row-key]")
+    .last()
+    .evaluate((row) => {
+      const spinner = document.createElement("div");
+      spinner.className = "animate-spin";
+      row.append(spinner);
+    });
+  await clickSwitch(page, "short");
+  // Past the one frame that every thread just left is laid out in.
+  await nextFrames(page, STILL_FRAMES);
+  const measured = await countMeasuringFrames(page);
+  await nextFrames(page, STILL_FRAMES);
+  expect(await measured(), "a still thread").toBe(0);
+  await expect(record).toHaveCSS("content-visibility", "hidden");
+  await expect(record).not.toHaveAttribute("inert");
+
+  await page.evaluate(() => window.__switchProbe.deliverLateContent());
+  // The picture's size, and then that of the box that takes it.
+  await expect.poll(measured).toBeGreaterThanOrEqual(2);
+  await nextFrames(page, STILL_FRAMES);
+  const settled = await measured();
+  expect(settled).toBeLessThanOrEqual(6);
+  await nextFrames(page, STILL_FRAMES);
+  expect(await measured(), "the thread is still again").toBe(settled);
+});
+
+test("a hidden thread of the pane on screen is laid out at the pane's new size", async ({
+  page,
+}) => {
+  await load(page, "&samePane");
+  await nextFrames(page, STILL_FRAMES);
+  const measured = await countMeasuringFrames(page);
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await expect.poll(measured).toBeGreaterThanOrEqual(1);
+});
+
+for (const { when, leave } of [
+  {
+    when: "that was there when the thread was left",
+    leave: async (page: Page) => {
+      await page.evaluate(() => window.__switchProbe.deliverLateContent());
+      await expect(countIn(page)).not.toHaveText("0");
+      await clickSwitch(page, "short");
+    },
+  },
+  {
+    when: "that arrives in a hidden thread",
+    leave: async (page: Page) => {
+      await clickSwitch(page, "short");
+      await nextFrames(page, STILL_FRAMES);
+      await page.evaluate(() => window.__switchProbe.deliverLateContent());
+    },
+  },
+]) {
+  test(`a page ${when} runs on there`, async ({ page }) => {
+    await open(page, false);
+    await switchTo(page, "long");
+    await putLateContent(page, "page");
+    await leave(page);
+    await nextFrames(page, STILL_FRAMES);
+    const count = async (): Promise<number> =>
+      Number(await countIn(page).textContent());
+    const before = await count();
+    await expect.poll(count).toBeGreaterThan(before + STILL_FRAMES);
+  });
+}
+
+/** What the page put in the thread has counted. */
+function countIn(page: Page): Locator {
+  return page
+    .frameLocator('iframe[title="A page in the chat"]')
+    .locator("#count");
+}
+
+/** Puts content that has not arrived yet in the shown long thread's last row. */
+async function putLateContent(
+  page: Page,
+  kind: "pair" | "page",
+): Promise<void> {
+  await page.evaluate((content) => {
+    const rowKey = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-thread="long"] [data-row-key]',
+      ),
+    ).at(-1)?.dataset.rowKey;
+    if (rowKey === undefined) throw new Error("the long thread has no row");
+    window.__switchProbe.putLateContent("long", rowKey, content);
+  }, kind);
+}
+
+test("nothing in a hidden thread takes the focus, a click or a find hit while a fade runs in it", async ({
+  page,
+}) => {
+  await open(page, false);
+  await switchTo(page, "long");
+  await page.evaluate(() => {
+    const row = document.querySelector('[data-thread="long"] [data-row-key]');
+    if (row === null) throw new Error("the long thread has no row");
+    const button = document.createElement("button");
+    button.dataset.testid = "fading-button";
+    button.textContent = "Fading";
+    // Over the thread's whole box, for as long as this test looks at it.
+    button.style.cssText =
+      "position:fixed;inset:0;z-index:50;transition:opacity 60s";
+    row.append(button);
+  });
+  await clickSwitch(page, "short");
+  await nextFrames(page, STILL_FRAMES);
+  const reached = await page.evaluate(async (count) => {
+    const button = document.querySelector<HTMLElement>(
+      '[data-testid="fading-button"]',
+    );
+    const shown = document.querySelector(
+      '[data-testid="stable-tile-surface-record-tile-short"]',
+    );
+    if (button === null || shown === null) throw new Error("no fade to watch");
+    button.style.opacity = "0.5";
+    const { left, top, width, height } = shown.getBoundingClientRect();
+    const taken = new Set<string>();
+    const reach = (from: string): void => {
+      button.focus();
+      if (document.activeElement === button) taken.add(`focus, ${from}`);
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      if (hit === button) taken.add(`click, ${from}`);
+      if (window.find("Fading")) taken.add(`find, ${from}`);
+    };
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => reach("between frames");
+    for (let i = 0; i < count; i += 1) {
+      await new Promise(requestAnimationFrame);
+      reach("in a frame");
+      channel.port2.postMessage(null);
+    }
+    return {
+      taken: [...taken],
+      fading: button.getAnimations().length,
+    };
+  }, STILL_FRAMES);
+  expect(reached).toEqual({ taken: [], fading: 1 });
+});
+
 test("content arriving while hidden: a following thread shown again is at the new strict bottom", async ({
   page,
 }) => {
@@ -496,6 +781,9 @@ interface PaintFrame {
 
 declare global {
   interface Window {
+    __measuringFrames: number;
+    /** The browser's own find; `lib.dom.d.ts` leaves it out. */
+    readonly find: (text: string) => boolean;
     __paintFrames: PaintFrame[];
     __stopPaintFrames: () => void;
   }
