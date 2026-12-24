@@ -1206,6 +1206,7 @@ import {
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
+import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
@@ -17469,6 +17470,19 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: loopbackTunnelOpenForSessionV10,
+        },
+      },
+    },
+  },
+  // The rest of such a tab's traffic, out through its computer. Offered only
+  // by a computer whose own gateway governs what leaves it; rationale in
+  // `page-egress.ts`'s file-level doc.
+  "pageEgress.openForSession": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: pageEgressOpenForSessionV10,
         },
       },
     },

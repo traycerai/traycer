@@ -1182,6 +1182,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "nativeCapture.open": "target-host",
   "notifications.subscribe": "target-host",
   "organization.subscribe": "account-wide",
+  "pageEgress.openForSession": "target-host",
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",
