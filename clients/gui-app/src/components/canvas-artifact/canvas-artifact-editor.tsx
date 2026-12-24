@@ -25,6 +25,7 @@ import {
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
+import { shallow } from "zustand/shallow";
 import type {
   CanvasBoardMoveWire,
   CanvasDragItemWire,
@@ -737,6 +738,30 @@ function buildNoteFlowNode(input: {
   };
 }
 
+/** Each board's or note's node as last built, with what it was built from. */
+type BuiltNodes = WeakMap<
+  CanvasBoard | CanvasNote,
+  { readonly input: object; readonly node: CanvasFlowNode }
+>;
+
+/**
+ * The node as last built, while nothing it is built from has changed. React
+ * Flow draws a node again for every new object, so a change to one board must
+ * leave the others theirs.
+ */
+function reuseNode<Input extends object>(
+  built: BuiltNodes,
+  item: CanvasBoard | CanvasNote,
+  input: Input,
+  build: (input: Input) => CanvasFlowNode,
+): CanvasFlowNode {
+  const last = built.get(item);
+  if (last !== undefined && shallow(last.input, input)) return last.node;
+  const node = build(input);
+  built.set(item, { input, node });
+  return node;
+}
+
 function CanvasWriteStatusBanner({
   tooLarge,
   hasRefusal,
@@ -999,35 +1024,47 @@ function CanvasEditorSurface({
     viewport,
   );
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
+  const [builtNodes] = useState<BuiltNodes>(() => new WeakMap());
   const nodes = useMemo<CanvasFlowNode[]>(
     () => [
       ...renderedBoards.map(([path, board], index): CanvasFlowNode =>
-        buildBoardFlowNode({
-          path,
+        reuseNode(
+          builtNodes,
           board,
-          index,
-          local: interactions[`board:${path}`],
-          remoteDrag: remoteBoardDrags.get(path),
-          editingDisabled,
-          activeFullscreen,
-          pageBoards: items.boards,
-          live: liveBoards.has(path),
-          play: playingBoard === path,
-        }),
+          {
+            path,
+            board,
+            index,
+            local: interactions[`board:${path}`],
+            remoteDrag: remoteBoardDrags.get(path),
+            editingDisabled,
+            activeFullscreen,
+            pageBoards: items.boards,
+            live: liveBoards.has(path),
+            play: playingBoard === path,
+          },
+          buildBoardFlowNode,
+        ),
       ),
       ...items.notes.map(([path, note]): CanvasFlowNode =>
-        buildNoteFlowNode({
-          path,
+        reuseNode(
+          builtNodes,
           note,
-          zIndex: items.boards.length + 1,
-          local: interactions[`note:${path}`],
-          remoteDrag: remoteNoteDrags.get(path),
-          editingDisabled,
-          activeFullscreen,
-        }),
+          {
+            path,
+            note,
+            zIndex: items.boards.length + 1,
+            local: interactions[`note:${path}`],
+            remoteDrag: remoteNoteDrags.get(path),
+            editingDisabled,
+            activeFullscreen,
+          },
+          buildNoteFlowNode,
+        ),
       ),
     ],
     [
+      builtNodes,
       items,
       renderedBoards,
       interactions,

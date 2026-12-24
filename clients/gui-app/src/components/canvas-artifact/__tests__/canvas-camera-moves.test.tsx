@@ -1,8 +1,10 @@
 /**
  * What moving the camera costs, and which view the canvas keeps when something
  * else moves it. The real React Flow runs, and wheel events reach the editor's
- * own handlers. Only the sandboxed page inside a board is a stand-in.
+ * own handlers. The sandboxed page inside a board is a stand-in, and comments
+ * are left out.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -26,9 +28,17 @@ import type {
 } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
+import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
+import { CanvasSelectionProvider } from "../canvas-selection-provider";
+import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { applyWheelStep } from "../canvas-wheel";
+import {
+  disposeBridges,
+  realBridge,
+  useReportedSource,
+} from "./canvas-edit-test-support";
 import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
 
 const drawn = vi.hoisted((): string[] => []);
@@ -38,8 +48,24 @@ const pages = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     pages.set(props.title, props);
+    useReportedSource(props);
     return <iframe title={props.title} ref={props.ref} />;
   },
+}));
+vi.mock("../use-artboard-edit", async () =>
+  (await import("./canvas-edit-test-support")).artboardEditModule(),
+);
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => false,
+}));
+vi.mock("../canvas-comments", () => ({
+  CanvasCommentAction: () => null,
+  CanvasCommentIndex: () => null,
+  CanvasCommentPins: () => null,
+  CanvasCommentPointPins: () => null,
 }));
 // Counted inside the components: a Profiler does not report a draw that only a
 // context caused, and a changed context draws every node at once. Not memo
@@ -71,11 +97,37 @@ vi.mock("../canvas-frame", async (importOriginal) => {
     },
   };
 });
+vi.mock("../canvas-editing-overlay", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../canvas-editing-overlay")>();
+  const drawOverlay = actual.CanvasEditingOverlay;
+  return {
+    ...actual,
+    CanvasEditingOverlay: (props: Parameters<typeof drawOverlay>[0]) => {
+      drawn.push(`editing:${props.boardPath}`);
+      return drawOverlay(props);
+    },
+  };
+});
+vi.mock("../canvas-selection-overlay", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../canvas-selection-overlay")>();
+  const drawOverlay = actual.CanvasSelectionOverlay;
+  return {
+    ...actual,
+    CanvasSelectionOverlay: (props: Parameters<typeof drawOverlay>[0]) => {
+      drawn.push(`selection:${props.boardPath}`);
+      return drawOverlay(props);
+    },
+  };
+});
 
 const HOME = "boards/home.html";
 const CHECKOUT = "boards/checkout.html";
 const RECEIPT = "boards/receipt.html";
 const BOARDS = [HOME, CHECKOUT, RECEIPT];
+const REFUND = "boards/refund.html";
+const HELP = "boards/help.html";
 const DETAILS = "boards/details.html";
 
 const readSpan = vi.fn();
@@ -96,7 +148,13 @@ interface Mounted {
   readonly onCanvasView: Mock<(view: CanvasCommentView | null) => void>;
 }
 
-function mountEditor(): Mounted {
+function mountEditor({
+  boards,
+  liveSlotBudget,
+}: {
+  readonly boards: readonly string[];
+  readonly liveSlotBudget: number;
+}): Mounted {
   const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
   const store = storeFromFixture({
     pages: [
@@ -105,7 +163,7 @@ function mountEditor(): Mounted {
     ],
     boards: {
       ...Object.fromEntries(
-        BOARDS.map((path, index) => [
+        boards.map((path, index) => [
           path,
           { x: index * 700, y: 0, w: 640, h: 480 },
         ]),
@@ -116,26 +174,45 @@ function mountEditor(): Mounted {
       first: { type: "sticky", x: 0, y: 600, text: "start here" },
       second: { type: "sticky", x: 300, y: 600, text: "then here" },
     },
-    order: [...BOARDS, DETAILS],
+    order: [...boards, DETAILS],
   });
+  const frameEvents: CanvasFrameEvents = {
+    onBridge: vi.fn(),
+    onStatus: vi.fn(),
+    onEditPointer: vi.fn(),
+    onCanvasView,
+  };
   render(
-    <TooltipProvider>
-      <CanvasArtifactEditor
-        artifactId={ARTIFACT_ID}
-        store={store}
-        user={{ name: "Ada", color: "#112233" }}
-        sourceForBoard={sourceForBoard}
-        boardFiles={null}
-        frameEvents={{
-          onBridge: vi.fn(),
-          onStatus: vi.fn(),
-          onEditPointer: vi.fn(),
-          onCanvasView,
-        }}
-        liveSlotBudget={BOARDS.length}
-        boardByteLengths={null}
-      />
-    </TooltipProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <CanvasFrameEventsContext value={frameEvents}>
+          <CanvasSelectionProvider
+            draftOwner="camera-tile"
+            epicId="epic-1"
+            artifactId={ARTIFACT_ID}
+            artifactTitle="Camera"
+            artifactType="canvas"
+            hostId="host-1"
+            viewTabId="tab-1"
+          >
+            <CanvasFrameEventsContext.Consumer>
+              {(events) => (
+                <CanvasArtifactEditor
+                  artifactId={ARTIFACT_ID}
+                  store={store}
+                  user={{ name: "Ada", color: "#112233" }}
+                  sourceForBoard={sourceForBoard}
+                  boardFiles={null}
+                  frameEvents={events}
+                  liveSlotBudget={liveSlotBudget}
+                  boardByteLengths={null}
+                />
+              )}
+            </CanvasFrameEventsContext.Consumer>
+          </CanvasSelectionProvider>
+        </CanvasFrameEventsContext>
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
   // React Flow hands its instance over in a timer, and no wheel moves the
   // camera before that.
@@ -169,6 +246,29 @@ function viewOf({ onCanvasView }: Mounted): CanvasCommentView {
 function press(name: string): void {
   fireEvent.click(screen.getByRole("button", { name }));
 }
+/** Pans by `deltaX` and lets the gesture settle, which picks the live boards. */
+function panAndSettle(deltaX: number): void {
+  fireEvent.wheel(element(".react-flow__pane"), { deltaX, deltaY: 0 });
+  nextFrame();
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
+}
+/** The page of the board called `name` arrives and is ready. */
+function load(name: string): void {
+  const page = pages.get(name);
+  if (page === undefined) throw new Error(`${name} has no page`);
+  act(() => page.onBridge?.(realBridge()));
+  act(() => page.onStatus("ready"));
+}
+/** Every part of a canvas that has been drawn since `drawn` was emptied. */
+function partsDrawn(): string[] {
+  return [...new Set(drawn)].sort();
+}
+/** The parts of one board over its frame, which follow its page. */
+function overlaysOf(path: string): string[] {
+  return [`editing:${path}`, `selection:${path}`];
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -178,6 +278,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  disposeBridges();
   pages.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -195,7 +296,10 @@ describe("moving the camera over a canvas of boards and notes", () => {
   ])(
     "draws no board, note or frame again for $move, and sets no new canvas view",
     ({ wheel, quietMs }) => {
-      const { onCanvasView } = mountEditor();
+      const { onCanvasView } = mountEditor({
+        boards: BOARDS,
+        liveSlotBudget: BOARDS.length,
+      });
       expect(pages.size).toBe(BOARDS.length);
       drawn.length = 0;
       onCanvasView.mockClear();
@@ -219,6 +323,50 @@ describe("moving the camera over a canvas of boards and notes", () => {
       expect(onCanvasView).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("a change in which boards are live", () => {
+  it("draws only the boards that came or went when a pan settles", () => {
+    mountEditor({ boards: BOARDS, liveSlotBudget: 2 });
+    expect([...pages.keys()].sort()).toEqual(["checkout", "home"]);
+    drawn.length = 0;
+
+    panAndSettle(300);
+
+    expect([...pages.keys()].sort()).toEqual(["checkout", "home", "receipt"]);
+    expect(partsDrawn()).toEqual(
+      [
+        `board:${HOME}`,
+        `board:${RECEIPT}`,
+        `frame:${RECEIPT}`,
+        ...overlaysOf(HOME),
+        ...overlaysOf(RECEIPT),
+      ].sort(),
+    );
+  });
+
+  it("draws only the board that loaded and the one that takes its turn", () => {
+    // Three boards load at a time, so the fourth waits for one to be ready.
+    mountEditor({ boards: [...BOARDS, REFUND, HELP], liveSlotBudget: 4 });
+    expect([...pages.keys()].sort()).toEqual(["checkout", "home", "receipt"]);
+    drawn.length = 0;
+
+    load("home");
+
+    expect(partsDrawn()).toEqual(
+      [
+        `board:${REFUND}`,
+        `frame:${REFUND}`,
+        ...overlaysOf(HOME),
+        ...overlaysOf(REFUND),
+      ].sort(),
+    );
+    drawn.length = 0;
+
+    load("checkout");
+
+    expect(partsDrawn()).toEqual(overlaysOf(CHECKOUT).sort());
+  });
 });
 
 describe("a move to another page in the middle of a zoom", () => {
@@ -247,7 +395,10 @@ describe("a move to another page in the middle of a zoom", () => {
   };
 
   function moveWhileZooming(go: (mounted: Mounted) => void): void {
-    const mounted = mountEditor();
+    const mounted = mountEditor({
+      boards: BOARDS,
+      liveSlotBudget: BOARDS.length,
+    });
     const before = drawnCamera();
     fireEvent.wheel(element(".react-flow__pane"), ZOOM);
     nextFrame();
