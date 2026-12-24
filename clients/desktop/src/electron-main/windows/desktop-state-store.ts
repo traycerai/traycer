@@ -44,6 +44,7 @@ import {
   clearClosedLandingSelection,
   isLandingDraftOpenHere,
   isLandingDraftRoute,
+  keepFrontLandingDraftOpen,
   projectLandingLayout,
   retainLandingPlacements,
   stripShowsTabs,
@@ -935,7 +936,11 @@ export class DesktopStateStore {
     const windows: Record<string, AccountLandingWindow> = {};
     for (const [id, snapshot] of Object.entries(this.unclaimedLanding)) {
       if (!hasLandingRows(snapshot)) continue;
-      const landing = splitLandingSnapshot(snapshot).landing;
+      // The build that wrote these rows opened a tab for every draft the
+      // account held, so its open rows are not the person's own tabs.
+      const landing = keepFrontLandingDraftOpen(
+        splitLandingSnapshot(snapshot).landing,
+      );
       const neutralRoute = this.payload.windows[id]?.activeRoute;
       windows[id] = {
         ...landing,

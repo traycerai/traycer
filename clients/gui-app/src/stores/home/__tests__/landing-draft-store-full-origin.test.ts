@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 describe("the landing draft store on a full origin", () => {
-  it("loads all eight saved open rows with one open though the flags no longer fit", async () => {
+  it("loads all eight saved open rows when the origin is full", async () => {
     const seed = await import("@/stores/home/landing-draft-store");
     const rows = Array.from({ length: 8 }, (_, index) => ({
       id: `saved-${String(index)}`,
@@ -95,7 +95,7 @@ describe("the landing draft store on a full origin", () => {
     expect(drafts.map(({ id }) => id).sort()).toEqual(
       rows.map(({ id }) => id).sort(),
     );
-    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(1);
+    expect(drafts.filter(cold.isOpenLandingDraft)).toHaveLength(8);
     for (const draft of drafts) {
       expect(draft.content).toEqual(rows[Number(draft.id.slice(-1))].content);
     }

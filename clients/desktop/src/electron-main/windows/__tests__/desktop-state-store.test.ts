@@ -2508,6 +2508,155 @@ describe("task tabs saved before account sections", () => {
   });
 });
 
+describe("the first 1.5.4 multi-draft desktop start", () => {
+  const alice = credentialAccountHash("alice");
+
+  const landingRows = (prefix: string, activeId: string | null) => {
+    const landingDrafts = Array.from({ length: 5 }, (_, index) => ({
+      ...draft(`${prefix}-${String(index)}`),
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: `${prefix} content ${String(index)}` },
+            ],
+          },
+        ],
+      },
+      lastTouchedAt: index + 1,
+      closed: false,
+    }));
+    return { landingDrafts, activeLandingDraftId: activeId };
+  };
+
+  async function seedLegacyWindows(): Promise<void> {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      seed.setWindowSnapshots(
+        {
+          "window-front": {
+            ...snapshotWithTab("front-tab", "Front"),
+            epicTabs: [],
+            activeTabId: null,
+            ...landingRows("front", "front-2"),
+          },
+          "window-newest": {
+            ...snapshotWithTab("newest-tab", "Newest"),
+            epicTabs: [],
+            activeTabId: null,
+            ...landingRows("newest", null),
+          },
+        },
+        [],
+        null,
+      ),
+    );
+    expect(
+      seed
+        .getWindowSnapshots()
+        ["window-front"]?.landingDrafts.map(({ id }) => id),
+    ).toEqual(
+      Array.from({ length: 5 }, (_, index) => `front-${String(index)}`),
+    );
+  }
+
+  async function startAndClaim(): Promise<{
+    store: DesktopStateStore;
+    windows: PerWindowState;
+    stop: () => void;
+  }> {
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    await afterBatch(
+      store.mountLandingAccount(
+        alice,
+        () => true,
+        () => true,
+      ),
+    );
+    const windows = new PerWindowState(store);
+    return { store, windows, stop };
+  }
+
+  it("keeps the front draft per window and folds every other legacy tab with content intact", async () => {
+    await seedLegacyWindows();
+    const { windows, stop } = await startAndClaim();
+    try {
+      for (const [windowId, frontId] of [
+        ["window-front", "front-2"],
+        ["window-newest", "newest-4"],
+      ] as const) {
+        const projection = windows.get(windowId);
+        expect(
+          projection.landingDrafts.find(({ id }) => id === frontId),
+        ).not.toHaveProperty("closedOnThisDevice");
+        for (const row of projection.landingDrafts) {
+          expect(row.content).toEqual({
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "text",
+                    text: `${windowId === "window-front" ? "front" : "newest"} content ${row.id.slice(-1)}`,
+                  },
+                ],
+              },
+            ],
+          });
+          if (row.id !== frontId) {
+            expect(row.closedOnThisDevice).toBe(true);
+          }
+        }
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it("does not fold two drafts the person opened after the first start on the second start", async () => {
+    await seedLegacyWindows();
+    const first = await startAndClaim();
+    const reopened = ["front-1", "front-3"];
+    await afterBatch(
+      first.windows.update("window-front", {
+        landingDraftEdits: reopened.map((draftId) => ({
+          kind: "set" as const,
+          draftId,
+          ownershipEpoch: null,
+          clearRevision: 0,
+          fields: { closedOnThisDevice: null },
+        })),
+        activeLandingDraftId: "front-3",
+      }),
+    );
+    await first.store.flush();
+
+    const secondStart = await startAndClaim();
+    const projection = secondStart.windows.get("window-front");
+    expect(
+      projection.landingDrafts
+        .filter((row) => row.closedOnThisDevice !== true)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(["front-2", ...reopened].sort());
+    for (const id of reopened) {
+      expect(
+        projection.landingDrafts.find((row) => row.id === id),
+      ).not.toHaveProperty("closedOnThisDevice");
+    }
+    secondStart.stop();
+    first.stop();
+  });
+});
+
 describe("saved account task tabs while the import index is unread", () => {
   const alice = credentialAccountHash("alice");
   const emptyWindow: PerWindowSnapshot = {

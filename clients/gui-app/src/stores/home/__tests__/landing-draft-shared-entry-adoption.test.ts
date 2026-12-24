@@ -15,6 +15,12 @@ import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-c
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { setMobileApp } from "@/lib/mobile-app";
+import {
+  __resetTabSyncCoordinatorForTesting,
+  installTabSyncCoordinator,
+} from "@/lib/tab-sync/tab-sync-coordinator";
+import { useTabsStore } from "@/stores/tabs/store";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   adoptLandingDraft,
@@ -49,8 +55,11 @@ function bindOwner(userId: string | null): void {
 }
 
 function resetStores(): void {
+  setMobileApp(false);
   bindOwner(null);
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  __resetTabSyncCoordinatorForTesting();
   window.localStorage.clear();
   resetLandingDraftRetirementsForTests();
   resetDraftMirrorCoordinatorForTests();
@@ -186,6 +195,66 @@ it("adopts own-marked and unmarked rows once, and a second load or a switch away
   expect(draftIds()).toEqual(ids);
   expect(savedIds(OWNER_A)).toEqual(ids);
   expectSharedEntryGone();
+});
+
+it("folds the shared browser entry once, then restores its front and a newly opened draft", async () => {
+  setMobileApp(false);
+  const ids = ["old-tab-0", "old-tab-1", "old-tab-2", "old-tab-3", "old-tab-4"];
+  seedSharedEntry(
+    ids.map((id, index) => ({
+      id,
+      text: `shared synced text ${String(index)}`,
+    })),
+  );
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  bindOwner(OWNER_A);
+
+  const openAfterFirstStart = useLandingDraftStore
+    .getState()
+    .drafts.filter(isOpenLandingDraft)
+    .map(({ id }) => id);
+  expect(openAfterFirstStart).toEqual(["old-tab-4"]);
+  expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+    "old-tab-4",
+  ]);
+  for (const [index, id] of ids.entries()) {
+    const row = rowOf(id);
+    expect(row?.content).toEqual(typed(`shared synced text ${String(index)}`));
+    if (id === "old-tab-4") {
+      expect(row?.closedOnThisDevice).not.toBe(true);
+    } else {
+      expect(row?.closedOnThisDevice).toBe(true);
+    }
+  }
+
+  const newlyOpened = useLandingDraftStore.getState().createDraft(null);
+  useLandingDraftStore
+    .getState()
+    .setDraftContent(newlyOpened, typed("opened after first start"), null);
+  const saved = window.localStorage.getItem(landingDraftKey(OWNER_A));
+  if (saved === null) throw new Error("expected the account draft entry");
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  window.localStorage.setItem(landingDraftKey(OWNER_A), saved);
+  await useLandingDraftStore.persist.rehydrate();
+  await useTabsStore.persist.rehydrate();
+
+  expect(
+    useLandingDraftStore
+      .getState()
+      .drafts.filter(isOpenLandingDraft)
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(["old-tab-4", newlyOpened].sort());
+  expect(
+    useTabsStore
+      .getState()
+      .stripOrder.map(({ id }) => id)
+      .sort(),
+  ).toEqual(["old-tab-4", newlyOpened].sort());
 });
 
 it("leaves a row marked by another account's intro in the shared entry until that account loads", () => {
@@ -527,7 +596,7 @@ it("does not reopen an omitted draft whose close is requested when the shared en
   expect(draftIds()).toEqual([]);
   expect(
     useLandingDraftStore.getState().omittedDrafts.get("closing-draft"),
-  ).toEqual(closingOmitted);
+  ).toEqual({ ...closingOmitted, closedOnThisDevice: true });
   expect(useLandingDraftStore.getState().activeDraftId).toBeNull();
   expect(useLandingDraftStore.getState().resumeDraftId).toBeNull();
   expect(savedLandingState(landingDraftKey(OWNER_A))).toMatchObject({

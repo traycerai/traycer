@@ -52,6 +52,33 @@ export function clearClosedLandingSelection(
     : { ...snapshot, activeLandingDraftId, activeRoute };
 }
 
+/**
+ * `landing` with one open draft left open: the one in front, else the newest.
+ * The rest keep their text in the Drafts control.
+ */
+export function keepFrontLandingDraftOpen<
+  Landing extends Pick<
+    PerWindowSnapshot,
+    "landingDrafts" | "activeLandingDraftId"
+  >,
+>(landing: Landing): Landing {
+  const open = landing.landingDrafts.filter(isLandingDraftOpenHere);
+  if (open.length < 2) return landing;
+  const front =
+    open.find((draft) => draft.id === landing.activeLandingDraftId) ??
+    open.reduce((newest, draft) =>
+      draft.lastTouchedAt >= newest.lastTouchedAt ? draft : newest,
+    );
+  return {
+    ...landing,
+    landingDrafts: landing.landingDrafts.map((draft) =>
+      draft === front || !isLandingDraftOpenHere(draft)
+        ? draft
+        : { ...draft, closedOnThisDevice: true },
+    ),
+  };
+}
+
 type JsonObject = { readonly [key: string]: JsonValue };
 
 function object(value: JsonValue | undefined): JsonObject | null {

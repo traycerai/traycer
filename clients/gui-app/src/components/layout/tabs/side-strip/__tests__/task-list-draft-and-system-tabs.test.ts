@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setMobileApp } from "@/lib/mobile-app";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { StripRow } from "../../tab-strip-rows";
@@ -81,7 +82,7 @@ function rowsWith(activeItemId: string | null) {
   return { rows, model };
 }
 
-describe("the Tasks list beside Settings, History and the one draft tab", () => {
+describe("the Tasks list beside Settings, History and draft tabs", () => {
   it("lists the tasks and the draft, never Settings or History, and counts exactly those", () => {
     const { rows, model } = rowsWith("item-task-one");
 
@@ -176,5 +177,61 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
       ["task-one", false],
     ]);
     expect(rows[0]?.tab).toBe(task);
+  });
+});
+
+describe("typed New task titles in the Tasks list", () => {
+  function markedDraft(id: string, name: string): HeaderTab {
+    return { ...tab("draft", id), name };
+  }
+
+  function titles(drafts: readonly HeaderTab[]): string[] {
+    const items: readonly HeaderStripItem[] = drafts.map((draft) => ({
+      kind: "tab",
+      id: `item-${draft.id}`,
+      tab: draft,
+    }));
+    return taskListTabRows({
+      stripRows: items.map((item, stripIndex) => ({
+        itemId: item.id,
+        stripIndex,
+        memberOffset: stripIndex,
+      })),
+      items,
+      facts: new Map(),
+      localHostById: new Map(),
+      introDrafts: drafts.map((draft, index) => ({
+        draftId: draft.id,
+        kind: "task",
+        badgeColor: null,
+        openedAt: index,
+        accountId: VIEWER,
+        hostId: null,
+      })),
+      newTaskTeamId: null,
+      environments: taskListEnvironments([], []),
+      viewerId: VIEWER,
+      activeItemId: null,
+    }).map(({ title }) => title);
+  }
+
+  it("shows each typed desktop title, keeps the empty label, and uses the fixed phone label", () => {
+    const drafts = [
+      markedDraft("typed-one", "First prompt"),
+      markedDraft("typed-two", "Second prompt"),
+      markedDraft("empty", "New task"),
+    ];
+    try {
+      setMobileApp(false);
+      expect(titles(drafts)).toEqual([
+        "First prompt",
+        "Second prompt",
+        "New task",
+      ]);
+      setMobileApp(true);
+      expect(titles([drafts[0]])).toEqual(["New task"]);
+    } finally {
+      setMobileApp(false);
+    }
   });
 });

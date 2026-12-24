@@ -29,7 +29,6 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   applyLandingDraftDesktopProjection,
-  projectDesktopAutomaticClosures,
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -50,7 +49,6 @@ import {
   captureDesktopPendingBind,
   commitAppliedDesktopTabsSnapshot,
   desktopRestoredRouteWaiting,
-  desktopStartupDraftToKeepOpen,
   desktopPendingBindHasLiveProof,
   desktopPendingBindStillCurrent,
   configureBrowserTabsPersistence,
@@ -71,7 +69,6 @@ import { readPersistedCurrentRoute } from "@/lib/persistent-history";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import type {
   DesktopPerWindowSnapshot,
-  DesktopPerWindowStatePatch,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -502,15 +499,6 @@ function installDesktopWindowsBridge(
     return true;
   };
 
-  const projectsAutomaticClosures = (
-    snapshot: DesktopPerWindowSnapshot,
-    nextAdmission: number | null,
-  ): boolean =>
-    !accountScopedLanding ||
-    (nextAdmission !== null &&
-      snapshot.landingAdmissionId === nextAdmission &&
-      agreedAdmission() === nextAdmission);
-
   const applyNewestSnapshotNow = (
     incoming: DesktopPerWindowSnapshot,
     source: SnapshotSource,
@@ -553,7 +541,7 @@ function installDesktopWindowsBridge(
       }
       return true;
     };
-    const automaticClosures = applyPerWindowSnapshot(
+    applyPerWindowSnapshot(
       first
         ? firstPerWindowSnapshot(snapshot)
         : withOwnershipMove(
@@ -574,8 +562,6 @@ function installDesktopWindowsBridge(
       return;
     observeDesktopLandingRoute(snapshot);
     if (!stillAdmitted()) return;
-    if (projectsAutomaticClosures(snapshot, nextAdmission))
-      projectDesktopAutomaticClosures(automaticClosures);
     reconcileDraftsOnAdmission(previousAdmission, nextAdmission);
   };
 
@@ -913,9 +899,7 @@ function withOwnershipMove(
     : snapshot;
 }
 
-function applyPerWindowSnapshot(
-  snapshot: DesktopPerWindowSnapshot,
-): NonNullable<DesktopPerWindowStatePatch["landingDraftEdits"]> {
+function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): void {
   const normalized = normalizePerWindowSnapshot(snapshot);
   if (
     normalized.landingAccountChanged === true ||
@@ -925,14 +909,7 @@ function applyPerWindowSnapshot(
       normalized.landingDraftsRemoved === undefined)
   )
     applyEpicCanvasDesktopProjection(normalized);
-  return applyLandingDraftDesktopProjection(
-    normalized.landingDraftsRestored === undefined
-      ? normalized
-      : {
-          ...normalized,
-          startupDraftId: desktopStartupDraftToKeepOpen(normalized),
-        },
-  );
+  applyLandingDraftDesktopProjection(normalized);
 }
 
 function normalizePerWindowSnapshot(

@@ -184,7 +184,7 @@ async function reloadWebLandingAndTabs(): Promise<void> {
 
 const SPLIT_TASK_TAB_ID = "saved-split-task";
 
-/** A task tab to sit beside a draft in a split: only one draft is open here. */
+/** A task tab to sit beside a draft in a split. */
 function openSplitTaskTab(): TabRef {
   useEpicCanvasStore
     .getState()
@@ -202,7 +202,7 @@ function listedWebLandingDrafts(count: number) {
     return {
       ...document,
       lastTouchedAt: index,
-      // The oldest is the one open draft; the others are closed on the host.
+      // The oldest is open on the host; the others are closed on the host.
       portable:
         index === 0
           ? { ...document.portable, content: EMPTY_LANDING_DRAFT_CONTENT }
@@ -236,6 +236,7 @@ function omitLegacyListedDraft(draftId: string): void {
       draft.pendingView?.kind === "close-requested"
         ? "requested"
         : draft.closed,
+    closedOnThisDevice: draft.closedOnThisDevice === true,
   });
   useLandingDraftStore.setState({
     drafts: state.drafts.filter(({ id }) => id !== draftId),
@@ -1033,6 +1034,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
         const rows = [oldest, retained, ...newer];
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
         const left: TabRef = { kind: "draft", id: oldest.draftId };
         const right = openSplitTaskTab();
         expect(
@@ -1044,7 +1046,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             leftRatio: 0.6,
           }),
         ).toBe(true);
-        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+        expect(persistedLandingDraftIds()).toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
         const layoutItem = () =>
@@ -1059,7 +1061,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           useLandingDraftStore
             .getState()
             .drafts.some(({ id }) => id === left.id),
-        ).toBe(false);
+        ).toBe(true);
         expect(layoutItem()).toMatchObject(split);
         await listDraftsOnHost([], [], "unrelated-host");
         expect(layoutItem()).toMatchObject(split);
@@ -1172,7 +1174,9 @@ describe("landing draft host-mirror bookkeeping", () => {
           tabSourceRefs().some(
             (source) => tabRefKey(source) === tabRefKey(ref),
           ),
-        ).toBe(!resolvedClosed);
+        ).toBe(
+          !resolvedClosed && !(placement === "owner after listing" && closed),
+        );
       },
     );
 
@@ -1998,7 +2002,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(result.current).toMatchObject({ kind: "draft", id: "own-list-0" });
   });
 
-  it("restores a host-held landing draft from a fresh listing as an open tab", async () => {
+  it("restores a host-held landing draft from a fresh listing in the Drafts control with no tab", async () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     const hostOnly = frozenLandingHostDocument("host-only-draft", 1, null);
     await listDraftsOnHost([hostOnly], [], hostOnly.ownerHostId);
@@ -2006,9 +2010,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     const { result } = renderHook(() =>
       useHeaderTabForRef({ kind: "draft", id: "host-only-draft" }),
     );
-    expect(result.current).toMatchObject({
-      kind: "draft",
+    expect(result.current).toBeNull();
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       id: "host-only-draft",
+      closedOnThisDevice: true,
     });
   });
 

@@ -2496,10 +2496,9 @@ describe("desktop landing receipts and imported handoffs", () => {
           .map(({ id }) => id),
       };
     };
-    // Writing the second draft closed the first on this device, which stays a
-    // Drafts row.
+    // Writing the second draft leaves the first tab open beside it.
     expect(presented()).toEqual({
-      tabs: [healthyId],
+      tabs: [DRAFT, healthyId],
       draftRows: [DRAFT, healthyId],
     });
     const fault = vi.spyOn(main.fs, "syncDirectory").mockImplementation(() => {

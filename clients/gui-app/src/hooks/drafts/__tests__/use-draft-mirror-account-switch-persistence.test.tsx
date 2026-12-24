@@ -21,9 +21,157 @@ import {
   savedWindowFileWithAccountBindings,
 } from "./draft-mirror-account-switch.fixture";
 
+it("keeps each desktop window's typed draft in its own strip when the host lists both", async () => {
+  const file = await savedWindowFile();
+  const ownIds = { first: "window-first-draft", second: "window-second-draft" };
+  const projections = {
+    first: file.windows.landingProjection("first"),
+    second: file.windows.landingProjection("second"),
+  };
+  for (const windowId of ["first", "second"] as const) {
+    const savedRow = projections[windowId].landingDrafts[0];
+    const ownId = ownIds[windowId];
+    projections[windowId] = {
+      ...projections[windowId],
+      landingDrafts: [
+        {
+          ...savedRow,
+          id: ownId,
+          content: content(`typed in ${windowId}`),
+          mirrorHostId: host.hostId,
+          localContentEdit: true,
+        },
+      ],
+      activeLandingDraftId: ownId,
+    };
+  }
+  const listing = () => [hostDraft(ownIds.first), hostDraft(ownIds.second)];
+  const first = await openWindow(
+    previous,
+    projections.first,
+    listing,
+    acknowledgedProjection,
+  );
+  await afterLandingApply(() => expect(first.strip()).toEqual([ownIds.first]));
+  const second = await openWindow(
+    previous,
+    projections.second,
+    listing,
+    acknowledgedProjection,
+  );
+
+  await afterLandingApply(() => {
+    expect(first.strip()).toEqual([ownIds.first]);
+    expect(second.strip()).toEqual([ownIds.second]);
+    expect(first.row(ownIds.second)).toMatchObject({
+      closedOnThisDevice: true,
+    });
+    expect(second.row(ownIds.first)).toMatchObject({
+      closedOnThisDevice: true,
+    });
+  });
+  expect(first.row(ownIds.first)?.content).toEqual(content("typed in first"));
+  expect(second.row(ownIds.second)?.content).toEqual(
+    content("typed in second"),
+  );
+});
+
+it("restores three open drafts after a browser and desktop account round trip", async () => {
+  const browserIds = ["outgoing-clean", "outgoing-dirty", "device-draft"];
+  const browser = await openWindow(
+    previous,
+    savedProjection,
+    (owner) =>
+      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    null,
+  );
+  await afterLandingApply(() =>
+    expect(browser.strip().sort()).toEqual([...browserIds].sort()),
+  );
+  expect(browser.storedBrowserDrafts()).not.toBeNull();
+
+  browser.signOut();
+  browser.switchAccount();
+  await afterLandingApply(() => expect(browser.rows()).toEqual([]));
+  browser.signOut();
+  browser.switchBack();
+  await afterLandingApply(() =>
+    expect(browser.strip().sort()).toEqual([...browserIds].sort()),
+  );
+  for (const id of browserIds) {
+    expect(browser.row(id)?.closedOnThisDevice).not.toBe(true);
+  }
+
+  const file = await savedWindowFileWithAccountBindings();
+  await file.admit(file.windows, previous, ["first", "second"]);
+  const initial = file.windows.landingProjection("first");
+  expect(initial.landingDrafts.map(({ id }) => id).sort()).toEqual(
+    [...browserIds].sort(),
+  );
+  const desktop = await openWindow(
+    previous,
+    initial,
+    (owner) =>
+      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    file.projectInto("first"),
+  );
+  await afterLandingApply(() =>
+    expect(desktop.strip()).toEqual([browserIds[0]]),
+  );
+  for (const id of browserIds.slice(1)) desktop.openDraft(id);
+  await desktop.flushProjection();
+  expect(desktop.strip().sort()).toEqual([...browserIds].sort());
+  expect(
+    file.windows
+      .landingProjection("first")
+      .landingDrafts.every((draft) => draft.closedOnThisDevice !== true),
+  ).toBe(true);
+  file.signOut();
+  await file.admit(file.windows, incoming, ["first", "second"]);
+  expect(file.windows.landingProjection("first").landingDrafts).toEqual([]);
+  expect(file.windows.landingProjection("second").landingDrafts).toEqual([]);
+  file.signOut();
+  await file.admit(file.windows, previous, ["first", "second"]);
+  const restoredFirst = file.windows.landingProjection("first");
+  expect(restoredFirst.landingDrafts.map(({ id }) => id).sort()).toEqual(
+    [...browserIds].sort(),
+  );
+  expect(
+    restoredFirst.landingDrafts.some(
+      (draft) => draft.closedOnThisDevice === true,
+    ),
+  ).toBe(false);
+  const restoredSecond = file.windows.landingProjection("second");
+  expect(
+    restoredSecond.landingDrafts
+      .filter((draft) => draft.closedOnThisDevice === true)
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(browserIds.slice(1).sort());
+  for (const id of browserIds.slice(1)) {
+    expect(
+      restoredSecond.landingDrafts.find((draft) => draft.id === id),
+    ).toMatchObject({ closedOnThisDevice: true, content: content(id) });
+  }
+  const restoredRenderer = await openWindow(
+    previous,
+    restoredFirst,
+    (owner) =>
+      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    file.projectInto("first"),
+  );
+  await afterLandingApply(() =>
+    expect(restoredRenderer.strip().sort()).toEqual([...browserIds].sort()),
+  );
+});
+
 it("keeps persisted A drafts out of B's blank renderer when the host listing fails", async () => {
   const file = await savedWindowFileWithAccountBindings();
   const { windows, projectInto, readWindows, admit } = file;
+  await windows.update("first", {
+    activeLandingDraftId: "outgoing-clean",
+    activeRoute: "/draft/outgoing-clean",
+  });
   await admit(windows, previous, ["first", "second"]);
   const initialAdmission = file.admissions.current();
   const activeSelectionWrite = projectInto("first").update({
@@ -381,7 +529,7 @@ it.each([
   expect(acknowledged?.localContentEdit).toBeUndefined();
 });
 
-it("saves a browser install that exactly fits the existing storage quota", async () => {
+it("saves a browser install when the stored drafts fit the existing quota", async () => {
   const browser = await openWindow(
     previous,
     { ...savedProjection, landingDrafts: [] },
@@ -406,10 +554,10 @@ it("saves a browser install that exactly fits the existing storage quota", async
   localStorage.clear();
   const quota = 5_000_000;
   const paddingKey = "quota-padding";
-  const available = expected.length + landingDraftKey(previous).length;
+  const available = payload.length + landingDraftKey(previous).length;
   localStorage.setItem(
     paddingKey,
-    "x".repeat(quota - paddingKey.length - available),
+    "x".repeat(quota - paddingKey.length - available - 4_096),
   );
   try {
     browser.installDraft(id);

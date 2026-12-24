@@ -86,7 +86,7 @@ function savedDraft(id: string, mirrored: boolean, edited: boolean) {
 }
 
 const saved = [
-  savedDraft("outgoing-clean", true, false),
+  { ...savedDraft("outgoing-clean", true, false), lastTouchedAt: 3 },
   savedDraft("outgoing-dirty", true, true),
   savedDraft("device-draft", false, false),
 ];
@@ -251,7 +251,36 @@ export async function savedWindowFileWithAccountBindings() {
 
   follow(file.windows);
   closeWindows.push(() => admissions.dispose());
-  return { ...file, admissions, admit, follow };
+  const signOut = (): void => {
+    const snapshot = session.get();
+    if (snapshot.status !== "signed-in" || snapshot.token === null) return;
+    const accountId = snapshot.profile?.userId;
+    if (accountId !== undefined)
+      session.endRemovedToken(accountId, snapshot.token);
+  };
+  return {
+    ...file,
+    admissions,
+    admit,
+    follow,
+    signOut,
+    projectInto: (windowId: string) => {
+      const projection = file.projectInto(windowId);
+      return {
+        ...projection,
+        update: (patch: DesktopPerWindowStatePatch) => {
+          const admission = admissions.current();
+          return projection.update({
+            ...patch,
+            landingAdmissionId:
+              patch.landingAdmissionId ??
+              admission.writeAdmissionId ??
+              admission.admissionId,
+          });
+        },
+      };
+    },
+  };
 }
 
 export const savedProjection = {
@@ -384,9 +413,15 @@ export async function openWindow(
     await import("@/lib/windows/per-window-projection-debounce");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
-  const { tabSourceRefs } = await import("@/stores/tabs/source-refs");
+  const { useTabsStore } = await import("@/stores/tabs/store");
+  const { __resetTabSyncCoordinatorForTesting, installTabSyncCoordinator } =
+    await import("@/lib/tab-sync/tab-sync-coordinator");
   const { listDraftInventory } = await import("@/lib/drafts/draft-inventory");
   resetLandingDraftsForTests();
+  __resetTabSyncCoordinatorForTesting();
+  installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+  await Promise.resolve();
+  await Promise.resolve();
   const bridge =
     projectionTarget === null
       ? null
@@ -402,6 +437,7 @@ export async function openWindow(
     oldWrite.resolve();
     view.unmount();
     draftRuntimeRegistry.resetForTesting();
+    __resetTabSyncCoordinatorForTesting();
     bridge?.dispose();
     mirror.resetDraftMirrorCoordinatorForTests();
     spine.dispose();
@@ -422,8 +458,9 @@ export async function openWindow(
   const row = (id: string) =>
     useLandingDraftStore.getState().drafts.find((draft) => draft.id === id);
   const strip = () =>
-    tabSourceRefs()
-      .filter((ref) => ref.kind === "draft")
+    useTabsStore
+      .getState()
+      .stripOrder.filter((ref) => ref.kind === "draft")
       .map(({ id }) => id);
   const chip = () =>
     listDraftInventory({
@@ -457,6 +494,8 @@ export async function openWindow(
     row,
     strip,
     chip,
+    openDraft: (id: string) =>
+      act(() => useLandingDraftStore.getState().openDraft(id)),
     hostCalls,
     writes,
     transport,
