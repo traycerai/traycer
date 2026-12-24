@@ -92,6 +92,8 @@ import {
 const HOST_ID = "host-add-flow";
 const PROFILE_ENVIRONMENT_ID = "environment-profile-fixture";
 export const PROFILE_ID = "work";
+/** A palette color that no fixture profile has. */
+export const PICKED_COLOR = PROVIDER_PROFILE_ACCENT_COLORS[3];
 const PROFILE_LABEL = "Work";
 export const MINTED_PROFILE_ID = "minted-1";
 export const DID_NOT_FINISH =
@@ -783,6 +785,20 @@ export function startCreateProfile(
 
 export async function pressAccount(): Promise<void> {
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+}
+
+export function pickColor(color: string): void {
+  fireEvent.click(screen.getByRole("button", { name: `Use color ${color}` }));
+}
+
+/**
+ * In an environment only a picked color is saved after sign-in. That save holds
+ * the signed-in result on screen until `releaseRecolor`.
+ */
+export async function pickColorAndPressAccount(color: string): Promise<void> {
+  const signIn = await screen.findByRole("button", { name: "Sign in" });
+  pickColor(color);
+  fireEvent.click(signIn);
 }
 
 export async function expectSignedInDecision(

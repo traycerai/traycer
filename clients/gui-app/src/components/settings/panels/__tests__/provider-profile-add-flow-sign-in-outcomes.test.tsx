@@ -17,6 +17,8 @@ import {
   expectSignedInDecision,
   chooseSignedIn,
   setEnabledActionDetails,
+  PICKED_COLOR,
+  pickColorAndPressAccount,
 } from "./provider-profile-add-flow-sign-in-outcomes-test-support";
 import {
   act,
@@ -31,6 +33,7 @@ import { toast } from "sonner";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
+import { createProfileRecordAuthFixture } from "@/components/providers/__tests__/profile-record-auth-fixture";
 import {
   defaultScheduler,
   notifyManager,
@@ -387,7 +390,7 @@ describe("Add a profile around one sign-in", () => {
       profilesAfter: [row],
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
     });
-    await pressAccount();
+    await pickColorAndPressAccount(PICKED_COLOR);
     const decisionReads = await expectSignedInDecision(harness);
     await chooseSignedIn(harness, decisionReads);
   });
@@ -401,7 +404,7 @@ describe("Add a profile around one sign-in", () => {
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
       seedCache: true,
     });
-    await pressAccount();
+    await pickColorAndPressAccount(PICKED_COLOR);
     const decisionReads = await expectSignedInDecision(harness);
     expect(decisionReads).toBe(1);
     await chooseSignedIn(harness, decisionReads);
@@ -409,10 +412,8 @@ describe("Add a profile around one sign-in", () => {
   });
 
   it("reads providers.list once when the signed-in profile already has the chosen accent", async () => {
-    const row: ProviderProfile = {
-      ...workProfile(),
-      accentColor: "#ef4444",
-    };
+    const chosen = "#ef4444";
+    const row: ProviderProfile = { ...workProfile(), accentColor: chosen };
     const harness = renderAddFlow({
       ...ADD_FLOW_DEFAULTS,
       offers: true,
@@ -421,7 +422,7 @@ describe("Add a profile around one sign-in", () => {
       outcome: { kind: "signed-in", profileId: PROFILE_ID },
       seedCache: true,
     });
-    await pressAccount();
+    await pickColorAndPressAccount(chosen);
     await waitFor(() => {
       expect(harness.created).toHaveBeenCalledWith(PROFILE_ID);
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -461,7 +462,7 @@ describe("Add a profile around one sign-in", () => {
         seedCache: true,
         failRecolor: true,
       });
-      await pressAccount();
+      await pickColorAndPressAccount(PICKED_COLOR);
       await waitFor(() => {
         expect(harness.created).toHaveBeenCalledWith(PROFILE_ID);
         expect(screen.queryByRole("dialog")).toBeNull();
@@ -488,7 +489,7 @@ describe("Add a profile around one sign-in", () => {
         restoredExisting: true,
       },
     });
-    await pressAccount();
+    await pickColorAndPressAccount(PICKED_COLOR);
     expect(await screen.findByText(UNREADABLE)).toBeTruthy();
     expect(harness.created).not.toHaveBeenCalled();
     harness.listProfiles([row]);
@@ -533,7 +534,7 @@ describe("Add a profile around one sign-in", () => {
       seedCache: true,
       failRecolor: true,
     });
-    await pressAccount();
+    await pickColorAndPressAccount(PICKED_COLOR);
 
     expect(
       await screen.findByText(
@@ -651,4 +652,122 @@ describe("Add a profile around one sign-in", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Add a profile" })).toBeNull();
   });
+});
+
+describe("the color an added profile is saved in", () => {
+  const [PREVIEWED_COLOR, GIVEN_COLOR] = PROVIDER_PROFILE_ACCENT_COLORS;
+
+  /** A signed-in profile only this computer has. */
+  const COMPUTER_ROW: ProviderProfile = {
+    ...workProfile(),
+    profileId: MINTED_PROFILE_ID,
+    accentColor: GIVEN_COLOR,
+  };
+  /** One the environment holds, in the color it gave the profile. */
+  const ENVIRONMENT_ROW: ProviderProfile = {
+    ...COMPUTER_ROW,
+    aliases: [],
+    environmentProfileId: MINTED_PROFILE_ID,
+  };
+
+  /** Signs `row` in through the Add dialog, on a computer that `offers` sign-ins or not. */
+  async function addProfile(input: {
+    readonly offers: boolean;
+    readonly row: ProviderProfile;
+    readonly pickedColor: string | null;
+  }) {
+    const auth = await createProfileRecordAuthFixture(() =>
+      Promise.resolve(new Response(null, { status: 404 })),
+    );
+    const saveInEnvironment = vi
+      .spyOn(auth.service, "setProfileRecordColor")
+      .mockResolvedValue({ kind: "ok" });
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      offers: input.offers,
+      profilesBefore: [],
+      profilesAfter: [input.row],
+      outcome: { kind: "signed-in", profileId: MINTED_PROFILE_ID },
+      // An older list names a new profile by echoing it in the sign-in answer.
+      echoedProfiles: input.offers ? undefined : [input.row],
+      echoedExistingProfileId: input.offers ? undefined : null,
+      seedCache: true,
+      authService: auth.service,
+    });
+    if (input.pickedColor === null) await pressAccount();
+    else await pickColorAndPressAccount(input.pickedColor);
+    const computerColorSaves = () =>
+      harness.calls
+        .filter((call) => call.method === "providers.setEnabled")
+        .map((call) => setEnabledActionDetails(call.params));
+    return { harness, saveInEnvironment, computerColorSaves };
+  }
+
+  it("is left to the environment when none was picked", async () => {
+    const added = await addProfile({
+      offers: true,
+      row: ENVIRONMENT_ROW,
+      pickedColor: null,
+    });
+
+    await waitFor(() =>
+      expect(added.harness.created).toHaveBeenCalledWith(MINTED_PROFILE_ID),
+    );
+    expect(added.saveInEnvironment).not.toHaveBeenCalled();
+    expect(added.computerColorSaves()).toEqual([]);
+  });
+
+  it("is the picked one, saved in the environment that holds the profile", async () => {
+    const added = await addProfile({
+      offers: true,
+      row: ENVIRONMENT_ROW,
+      pickedColor: PICKED_COLOR,
+    });
+
+    await waitFor(() =>
+      expect(added.harness.created).toHaveBeenCalledWith(MINTED_PROFILE_ID),
+    );
+    expect(added.saveInEnvironment.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          environmentId: "environment-profile-fixture",
+        }),
+        "claude",
+        { profileId: MINTED_PROFILE_ID, color: PICKED_COLOR },
+        expect.any(AbortSignal),
+      ],
+    ]);
+    expect(added.computerColorSaves()).toEqual([]);
+  });
+
+  it.each([
+    {
+      saved: "the picked one",
+      offers: true,
+      pickedColor: PICKED_COLOR,
+      color: PICKED_COLOR,
+    },
+    {
+      saved: "the preview, outside an environment",
+      offers: false,
+      pickedColor: null,
+      color: PREVIEWED_COLOR,
+    },
+  ])(
+    "is $saved, saved on the computer for a sign-in only it has",
+    async ({ offers, pickedColor, color }) => {
+      const added = await addProfile({
+        offers,
+        row: COMPUTER_ROW,
+        pickedColor,
+      });
+
+      await waitFor(() =>
+        expect(added.computerColorSaves()).toEqual([
+          { label: null, accentColor: color },
+        ]),
+      );
+      expect(added.saveInEnvironment).not.toHaveBeenCalled();
+    },
+  );
 });

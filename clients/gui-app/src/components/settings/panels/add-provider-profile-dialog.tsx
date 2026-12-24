@@ -43,6 +43,7 @@ import {
 import {
   listOffersSignIns,
   profileDisplayLabel,
+  profileUsesRecord,
 } from "@/components/providers/provider-profile-model";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -65,7 +66,7 @@ import { useProvidersCancelLoginForClient } from "@/hooks/providers/use-provider
 import { useProvidersEnsurePackForClient } from "@/hooks/providers/use-providers-ensure-pack-mutation";
 import { useProvidersSubmitLoginCodeForClient } from "@/hooks/providers/use-providers-submit-login-code-mutation";
 import { useProvidersTouchLoginForClient } from "@/hooks/providers/use-providers-touch-login-mutation";
-import { useRecolorProviderProfileForClient } from "@/hooks/providers/use-recolor-provider-profile-mutation";
+import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account-profile-recolor";
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfileForClient } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -162,7 +163,8 @@ export interface FailedProviderProfileAttempt {
 
 export interface ProviderTargetLoginControls {
   readonly onSignInWithAnother: () => void;
-  readonly accentColor: ProviderProfileAccentColor;
+  /** Null until the person picks one: the environment then chose the color. */
+  readonly pickedColor: ProviderProfileAccentColor | null;
 }
 
 /** Whether "Sign in" is held off: any one reason is enough. */
@@ -283,14 +285,16 @@ function ProviderProfileSignInDialog({
   const otherProfiles = state.profiles.filter((profile) =>
     profileIdsAtOpen.has(profile.profileId),
   );
-  const [accentColor, setAccentColor] = useState<ProviderProfileAccentColor>(
-    () =>
-      nextProfileAccentColor(
-        otherProfiles.map((profile) =>
-          resolveProfileAccentColor(profile.profileId, profile.accentColor),
-        ),
+  const [freeColor] = useState(() =>
+    nextProfileAccentColor(
+      otherProfiles.map((profile) =>
+        resolveProfileAccentColor(profile.profileId, profile.accentColor),
       ),
+    ),
   );
+  const [pickedColor, setPickedColor] =
+    useState<ProviderProfileAccentColor | null>(null);
+  const accentColor = pickedColor ?? freeColor;
   const [emailRevealed, setEmailRevealed] = useState(false);
   const finalizeAttemptRef = useRef<string | null>(null);
   const completedHandledRef = useRef(false);
@@ -319,7 +323,6 @@ function ProviderProfileSignInDialog({
   );
   const touchLogin = useProvidersTouchLoginForClient(client, admitDispatch);
   const ensurePack = useProvidersEnsurePackForClient(client, admitDispatch);
-  const recolorProfile = useRecolorProviderProfileForClient(client);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const hostBlock = providerHostBlock(state, "sign-in-and-enable");
   const macosBlock = hostBlock?.kind === "macos" ? hostBlock : null;
@@ -357,6 +360,11 @@ function ProviderProfileSignInDialog({
   );
   const { mutation: renameProfile, recordFailure: namingRecordFailure } =
     useAddProfileRename(client, state.providerId, flow.state, offersSignIns);
+  const recolorProfile = useAddProfileRecolor(
+    client,
+    state.providerId,
+    flow.state,
+  );
   const targetTerminal = destinationResult(flow.state);
   const trimmedLabel = label.trim();
   const linking = flow.state.kind !== "start";
@@ -388,7 +396,10 @@ function ProviderProfileSignInDialog({
   };
 
   const finalizeProfile = (profile: ProviderProfile): void => {
-    if (accentColor === profile.accentColor) {
+    // The environment gave the profile a free color as it saved it, knowing the
+    // profiles added since this dialog opened. Only a picked one replaces it.
+    const color = offersSignIns ? pickedColor : accentColor;
+    if (color === null || color === profile.accentColor) {
       complete(profile);
       return;
     }
@@ -396,7 +407,7 @@ function ProviderProfileSignInDialog({
       {
         providerId: state.providerId,
         profileId: profile.profileId,
-        accentColor,
+        accentColor: color,
         enabled: profile.enabled,
         environmentProfileId: profile.environmentProfileId ?? null,
       },
@@ -540,7 +551,7 @@ function ProviderProfileSignInDialog({
               label={label}
               onLabelChange={setLabel}
               accentColor={accentColor}
-              onAccentColorChange={setAccentColor}
+              onAccentColorChange={setPickedColor}
               linking={linking}
               naming={naming !== null}
               finalizing={finalizing}
@@ -603,7 +614,7 @@ function ProviderProfileSignInDialog({
         ) : (
           targetResult?.(targetTerminal, {
             onSignInWithAnother: linkAccount,
-            accentColor,
+            pickedColor,
           })
         )}
         {flow.state.kind === "start" ? (
@@ -1541,9 +1552,7 @@ function profilesBesideNewOne(
   joinsEnvironment: boolean,
 ): readonly ProviderProfile[] {
   return joinsEnvironment
-    ? profiles.filter(
-        (profile) => typeof profile.environmentProfileId === "string",
-      )
+    ? profiles.filter((profile) => profileUsesRecord(profile))
     : profiles;
 }
 
@@ -1628,6 +1637,21 @@ function useAddProfileRename(
     mutation: recordProfileId === null ? local : record,
     recordFailure: recordProfileId === null ? null : record.error,
   };
+}
+
+/** A profile the environment holds takes its color there, as in Edit profile. */
+function useAddProfileRecolor(
+  client: HostClient<HostRpcRegistry> | null,
+  providerId: ProviderCliState["providerId"],
+  flowState: ProviderProfileLoginFlowState,
+) {
+  const signedIn = flowState.kind === "identity" ? flowState : null;
+  return useAccountProfileRecolorForClient(
+    client,
+    providerId,
+    signedIn?.profile ?? null,
+    signedIn?.recordEnvironmentId,
+  );
 }
 
 interface NamingStepState {
