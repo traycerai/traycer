@@ -1030,9 +1030,9 @@ Account; the rest is the app itself.
   row goes, and a sandbox in use stays awake and says so. Signing out
   everywhere stops each of them first, one in use too, ending its running
   work, which the verification dialog says, and signs out even when a stop
-  fails: a toast then names the sandboxes that may
-  still be running. Above the list, **GitHub for
-  bots and sandboxes** shows the person's own linked GitHub login with
+  fails: a toast then names the sandboxes that may still be running, the
+  person's own that are only being created or waking among them. Above the
+  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
   **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the

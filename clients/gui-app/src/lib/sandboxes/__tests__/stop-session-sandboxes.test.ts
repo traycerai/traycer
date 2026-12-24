@@ -147,6 +147,95 @@ describe("stopSignedInSandboxes", () => {
     await expect(stopSignedInSandboxes(realSignIn().auth)).resolves.toBeNull();
   });
 
+  it.each([
+    ["stopping", []],
+    ["stopped", []],
+    ["released", []],
+    ["destroying", []],
+    ["destroyed", []],
+    ["awake", ["build box"]],
+    ["suspending", ["build box"]],
+    [null, ["build box"]],
+  ] as const)(
+    "after a stop answered with a sandbox in state %s, names %j",
+    async (state, named) => {
+      const stop = serve(
+        [session("family-1", "sandbox", "host-1", "build box")],
+        ["host-1"],
+      );
+      stop.mockResolvedValue({ kind: "ok", settled: false, state });
+
+      await expect(stopSignedInSandboxes(realSignIn().auth)).resolves.toEqual(
+        named,
+      );
+    },
+  );
+
+  it("names the person's own sandboxes that are still waking, and no team's", async () => {
+    const stop = serve(
+      [session("family-1", "sandbox", "host-1", "build box")],
+      [],
+    );
+    const member = { userId: "user-a", displayName: "A" };
+    vi.spyOn(realSignIn().auth, "listSandboxes").mockResolvedValue({
+      kind: "ok",
+      response: {
+        sandboxes: [
+          // Signed in by the time the sessions are read, so it is stopped.
+          { hostId: "host-1", state: "resuming" as const },
+          { displayName: "new box", state: "creating" as const },
+          { displayName: "cold box", state: "starting" as const },
+          { displayName: "warm box", state: "resuming" as const },
+          { displayName: "asleep box", state: "suspended" as const },
+          {
+            displayName: "team box",
+            state: "creating" as const,
+            createdBy: member,
+          },
+          {
+            displayName: "pod",
+            state: "starting" as const,
+            kind: "automation" as const,
+          },
+        ].map((row, index) =>
+          sandboxSummaryFixture({
+            id: `sbx-${index}`,
+            hostId: `waking-${index}`,
+            ...row,
+          }),
+        ),
+      },
+    });
+
+    await expect(stopSignedInSandboxes(realSignIn().auth)).resolves.toEqual([
+      "new box",
+      "cold box",
+      "warm box",
+    ]);
+    expect(stop.mock.calls.map(([sandboxId]) => sandboxId)).toEqual(["sbx-0"]);
+  });
+
+  it.each([
+    ["no sandbox is signed in", [], null],
+    [
+      "one is signed in",
+      [session("family-1", "sandbox", "host-1", "build box")],
+      ["build box"],
+    ],
+  ])(
+    "when the sandboxes can't be listed and %s, does not say all is stopped",
+    async (_name, sessions, answer) => {
+      serve(sessions, []);
+      vi.spyOn(realSignIn().auth, "listSandboxes").mockRejectedValue(
+        new Error("no answer"),
+      );
+
+      await expect(stopSignedInSandboxes(realSignIn().auth)).resolves.toEqual(
+        answer,
+      );
+    },
+  );
+
   it("counts a sandbox that is no longer listed as stopped", async () => {
     const stop = serve(
       [session("family-1", "sandbox", "host-1", "build box")],

@@ -196,6 +196,20 @@ describe("signing out one sandbox", () => {
   });
 });
 
+it("keeps the row of a sandbox whose stop was only noted, and says it is changing state", async () => {
+  const { stop } = serveTwoSandboxes();
+  stop.mockResolvedValue({ kind: "ok", settled: false, state: "awake" });
+
+  await signOutBuildBox();
+
+  expect(
+    await screen.findByText(
+      "This sandbox is changing state. Try again in a moment.",
+    ),
+  ).toBeDefined();
+  expect(screen.getByText("build box / linux")).toBeDefined();
+});
+
 describe("signing out everywhere with sandboxes signed in", () => {
   function pressSignOutEverywhere() {
     const { result } = renderHook(() => useAuthRevokeAllSessions(), {
