@@ -488,6 +488,7 @@ function mountComposerOn(
       isActive
       sendDisabled={false}
       sendDisabledHint={null}
+      sendDisabledNotice="toast"
       inertForHostChange={inertForHostChange}
       mentionRoots={[]}
       runWorkingDirectory={null}

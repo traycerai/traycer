@@ -22,6 +22,8 @@ import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { CanvasBoardFrame } from "./canvas-frame";
+import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { CanvasNoteContent } from "./canvas-note-content";
 import { CanvasNoteToolbar } from "./canvas-note-toolbar";
 import {
@@ -31,6 +33,21 @@ import {
 } from "./canvas-node-context";
 import { BOARD_HEADER_HEIGHT, boardFrame, boardName } from "./canvas-model";
 
+/**
+ * `source` where a frame can open it: `null` for a board whose address under
+ * the canvas's folder is longer than the sandbox serves, so the board draws
+ * its placeholder rather than a frame that can never load. An image note
+ * reads its bytes by object and keeps its source.
+ */
+function frameSource(source: SandboxSource | null): SandboxSource | null {
+  if (source?.kind !== "artifact") return source;
+  const { treePath, entryPath } = source;
+  return isArtifactPath(
+    treePath === "" ? entryPath : `${treePath}/${entryPath}`,
+  )
+    ? source
+    : null;
+}
 function useResizeEnd(
   id: string,
   resize: CanvasNodeActions["resize"],
@@ -324,7 +341,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
   const [error, setError] = useState<CanvasPageError | null>(null);
   const board = data.board;
   const source = useMemo(
-    () => (data.live ? sourceForBoard(data.path) : null),
+    () => (data.live ? frameSource(sourceForBoard(data.path)) : null),
     [sourceForBoard, data.path, data.live],
   );
   if (board === null) return null;

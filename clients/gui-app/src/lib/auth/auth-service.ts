@@ -5135,6 +5135,15 @@ export class AuthService
     );
   }
 
+  cancelSandboxSetupBuild(
+    environmentId: string,
+    approval: SandboxSetupApproval,
+  ) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.cancelSandboxSetupBuild(bearer, environmentId, approval),
+    );
+  }
+
   selectSandboxSetupBuild(
     environmentId: string,
     buildId: string,

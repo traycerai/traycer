@@ -35,6 +35,7 @@
 		5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A072F80000100C0FFEE /* EmailMask.swift */; };
 		5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */; };
 		A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */; };
+		A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */; };
 		A6D39A6C1000000100000003 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000004 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
@@ -70,6 +71,7 @@
 		5E7C0A072F80000100C0FFEE /* EmailMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailMask.swift; sourceTree = "<group>"; };
 		5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashContextPlugin.swift; sourceTree = "<group>"; };
 		A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBindingStoreTests.swift; sourceTree = "<group>"; };
+		A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSchemeHandlerTests.swift; sourceTree = "<group>"; };
 		A6D39A6C1000000100000005 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A6D39A6C1000000100000004 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Developer/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -118,6 +120,7 @@
 			isa = PBXGroup;
 			children = (
 				A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */,
+				A6D39A6C100000010000000F /* ArtifactSchemeHandlerTests.swift */,
 			);
 			path = AppTests;
 			sourceTree = "<group>";
@@ -308,6 +311,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */,
+				A6D39A6C1000000100000010 /* ArtifactSchemeHandlerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

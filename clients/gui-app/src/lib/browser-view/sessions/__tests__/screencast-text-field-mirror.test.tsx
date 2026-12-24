@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
 import { TextFieldMirror } from "@/lib/browser-view/sessions/text-field-mirror";
 import {
   FRAME_METADATA,
@@ -16,50 +15,21 @@ import {
   typeText,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import {
+  coarsePointer,
+  field,
+  insert,
+  readyMirroredField,
+  timesTold,
+  type TextField,
+} from "@/lib/browser-view/sessions/__tests__/screencast-text-field-mirror-support";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
-
-type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
 
 /** A field longer than the 2,000-unit sample window. */
 const LONG = "abcdefghij".repeat(600);
 
 let runNextAnimationFrame: () => void = () => {};
-
-function field(overrides: Partial<TextField> | undefined): TextField {
-  return {
-    kind: "textField",
-    hasBinaryPayload: false,
-    documentToken: "document-1",
-    targetToken: "field-1",
-    mode: "mirrored",
-    inputType: "textarea",
-    inputMode: null,
-    enterKeyHint: null,
-    autocapitalize: "sentences",
-    autocorrect: true,
-    spellcheck: true,
-    multiline: true,
-    text: "",
-    windowStart: 0,
-    selectionStart: 0,
-    selectionEnd: 0,
-    composingStart: null,
-    composingEnd: null,
-    rect: null,
-    caret: null,
-    appliedSeq: 0,
-    refusedSeq: null,
-    sampleSeq: 0,
-    ...overrides,
-  };
-}
-
-/** How many times the notice went from absent to shown. */
-function timesTold(conflicts: readonly boolean[]): number {
-  return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
-    .length;
-}
 
 /**
  * A Backspace the field applies itself. In jsdom an unconsumed key has no
@@ -79,33 +49,6 @@ function backspaceLeftToField(
   imeInput.setSelectionRange(caret, caret);
   fireEvent(imeInput, insert("", "deleteContentBackward"));
   fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
-}
-
-function insert(data: string, inputType: string | undefined): InputEvent {
-  return new InputEvent("input", {
-    bubbles: true,
-    cancelable: true,
-    inputType: inputType ?? "insertText",
-    data,
-  });
-}
-
-function coarsePointer(): void {
-  const original = window.matchMedia.bind(window);
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
-    ...original(query),
-    matches: query === "(pointer: coarse)",
-  }));
-}
-
-function readyMirroredField() {
-  coarsePointer();
-  const mounted = mountController(undefined);
-  mounted.controller.noteTextFieldReady(true);
-  mounted.imeInput.focus();
-  armViaGesture(mounted, 1);
-  mounted.controller.noteTextField(field({}));
-  return mounted;
 }
 
 function reconnectWithField(
@@ -220,7 +163,7 @@ describe("remote text field mirror", () => {
     "marks a focused mirrored field for resume after %s ms of transport loss",
     (interruptionMs) => {
       vi.useFakeTimers();
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       fireEvent.focus(imeInput);
       imeInput.value = "a";
       imeInput.setSelectionRange(1, 1);
@@ -261,7 +204,8 @@ describe("remote text field mirror", () => {
   );
 
   it("does not resend a sent edit when a fresh open replaces an already-open subscription", () => {
-    const { controller, imeInput, sent, fieldConflicts } = readyMirroredField();
+    const { controller, imeInput, sent, fieldConflicts } =
+      readyMirroredField(undefined);
     imeInput.value = "b";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("b", undefined));
@@ -346,7 +290,7 @@ describe("remote text field mirror", () => {
   });
 
   it("drops the old mirrored tail after a deliberate subscription replacement", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     imeInput.value = "b";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("b", undefined));
@@ -370,7 +314,7 @@ describe("remote text field mirror", () => {
   });
 
   it("retires a resumed field tail if focus moves before its first snapshot", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteStreamLost(true);
     imeInput.value = "b";
     imeInput.setSelectionRange(1, 1);
@@ -499,7 +443,7 @@ describe("remote text field mirror", () => {
   );
 
   it("sends phone selection changes before replacement edits using absolute offsets", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "hello world",
@@ -536,7 +480,7 @@ describe("remote text field mirror", () => {
   });
 
   it("replaces a composing range and commits the final autocorrected text", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "draft", selectionStart: 5, selectionEnd: 5 }),
     );
@@ -558,7 +502,7 @@ describe("remote text field mirror", () => {
   });
 
   it("restores the last accepted value and selection after rejecting an oversized composition", () => {
-    const { controller, imeInput } = readyMirroredField();
+    const { controller, imeInput } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "safe", selectionStart: 2, selectionEnd: 2 }),
     );
@@ -575,7 +519,7 @@ describe("remote text field mirror", () => {
   });
 
   it("counts emoji replacement and deletion in whole UTF-16 pairs across the 2000-unit boundary", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "x😀y", selectionStart: 3, selectionEnd: 3 }),
     );
@@ -623,7 +567,7 @@ describe("remote text field mirror", () => {
   });
 
   it("keeps the displayed window and selection through a shifted snapshot during composition", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "hello",
@@ -661,7 +605,7 @@ describe("remote text field mirror", () => {
     "does not resend a sent edit after reconnect to %s, and tells the person",
     (which) => {
       const { controller, imeInput, sent, fieldConflicts } =
-        readyMirroredField();
+        readyMirroredField(undefined);
       imeInput.value = "typed";
       imeInput.setSelectionRange(5, 5);
       fireEvent(imeInput, insert("typed", undefined));
@@ -692,7 +636,7 @@ describe("remote text field mirror", () => {
   );
 
   it("sends only unsent work after a reconnect, in order, and never a sent key again", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     imeInput.value = "typed";
     imeInput.setSelectionRange(5, 5);
     fireEvent(imeInput, insert("typed", undefined));
@@ -744,7 +688,7 @@ describe("remote text field mirror", () => {
   });
 
   it("retains a held autorepeat and its owed release across a fresh arm", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
@@ -800,7 +744,7 @@ describe("remote text field mirror", () => {
   });
 
   it("does not carry a release across arms without a retained repeat down", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
@@ -820,7 +764,7 @@ describe("remote text field mirror", () => {
   });
 
   it("releases a repeat that stayed physically down until after reconnect", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
@@ -865,7 +809,7 @@ describe("remote text field mirror", () => {
   });
 
   it("drops the held repeat and release when reconnect reports a different target", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
@@ -888,7 +832,7 @@ describe("remote text field mirror", () => {
   });
 
   it("replays a compatible held relative deletion once from the unchanged baseline", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
     );
@@ -926,7 +870,7 @@ describe("remote text field mirror", () => {
   it.each(["continued", "fresh subscription"] as const)(
     "drops a held insertion after a same-field caret move on %s",
     (resumeKind) => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
       );
@@ -962,7 +906,7 @@ describe("remote text field mirror", () => {
   );
 
   it("sends a local selection before an insertion at the selected caret", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
     );
@@ -986,7 +930,7 @@ describe("remote text field mirror", () => {
   it.each(["continued", "fresh subscription"] as const)(
     "drops a held relative deletion when a same-field sample moves its original caret on %s",
     (resumeKind) => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
       );
@@ -1023,7 +967,7 @@ describe("remote text field mirror", () => {
 
   describe("a reconnect snapshot against the sent tail", () => {
     function sendThenHold() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       imeInput.value = "a";
       imeInput.setSelectionRange(1, 1);
@@ -1065,7 +1009,7 @@ describe("remote text field mirror", () => {
     });
 
     it("sends nothing, even a plain insertion, and tells once when the snapshot lacks a sent edit", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       imeInput.value = "a";
       imeInput.setSelectionRange(1, 1);
@@ -1109,7 +1053,7 @@ describe("remote text field mirror", () => {
   });
 
   it("drops a composition commit when reconnect loses its marked range", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "cat",
@@ -1151,7 +1095,7 @@ describe("remote text field mirror", () => {
   });
 
   it("restores the fresh field value and selection after an acknowledged mark disappears during composition", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "cat",
@@ -1194,7 +1138,7 @@ describe("remote text field mirror", () => {
   });
 
   it("keeps native composition DOM until end, then drops a stale marked replacement", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "cat",
@@ -1236,7 +1180,7 @@ describe("remote text field mirror", () => {
   });
 
   it("keeps edit sequencing across focus changes and does not replay on a held continuation", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     imeInput.value = "A";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("A", undefined));
@@ -1261,7 +1205,7 @@ describe("remote text field mirror", () => {
   });
 
   it("forwards identified physical keys raw on coarse pointers and mirrors unidentified and IME text", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
 
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
@@ -1328,7 +1272,7 @@ describe("remote text field mirror", () => {
   it.each(["before", "after"] as const)(
     "keeps the real code-less release glyph when the read ack comes %s keyup",
     (ackOrder) => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent } = mounted;
       controller.noteTextField(
         field({
@@ -1417,7 +1361,7 @@ describe("remote text field mirror", () => {
   );
 
   it("keeps an owed changed-glyph release through a hold and same-arm field change", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
@@ -1469,7 +1413,7 @@ describe("remote text field mirror", () => {
   });
 
   it("keeps a code-less changed-Shift repeat as a draft edit and sends the first key's release on neither arm", () => {
-    const mounted = readyMirroredField();
+    const mounted = readyMirroredField(undefined);
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     controller.noteTextField(
@@ -1526,7 +1470,7 @@ describe("remote text field mirror", () => {
   });
 
   it("holds an identified physical key that starts composition and commits it once", () => {
-    const { imeInput, sent } = readyMirroredField();
+    const { imeInput, sent } = readyMirroredField(undefined);
 
     fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
     expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
@@ -1549,7 +1493,7 @@ describe("remote text field mirror", () => {
   });
 
   it("uses AltGraph text while keeping real Ctrl+Alt shortcuts raw", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     const altGraphDown = new KeyboardEvent("keydown", {
       key: "@",
       code: "KeyQ",
@@ -1614,7 +1558,8 @@ describe("remote text field mirror", () => {
   });
 
   it("commits mirrored composition before a tap changes targets and preserves its word", () => {
-    const { controller, imeInput, overlay, sent } = readyMirroredField();
+    const { controller, imeInput, overlay, sent } =
+      readyMirroredField(undefined);
     controller.notePresentedFrame(presentedAt(7));
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0 }),
@@ -1689,7 +1634,7 @@ describe("remote text field mirror", () => {
   });
 
   it("retains a physical key prediction through a stale snapshot and reconciles its read acknowledgement", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         text: "ab",
@@ -1785,7 +1730,7 @@ describe("remote text field mirror", () => {
   });
 
   it("keeps a physical key's text as the field's draft and sends it as one edit after the resume", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
     const beforeInput = new InputEvent("beforeinput", {
@@ -1829,7 +1774,7 @@ describe("remote text field mirror", () => {
   });
 
   it("uses the fresh reconnect snapshot without resending an already sent physical key", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
     const beforeInput = new InputEvent("beforeinput", {
       bubbles: true,
@@ -1880,7 +1825,7 @@ describe("remote text field mirror", () => {
   });
 
   it("waits for an earlier edit acknowledgement before sending the physical key and read", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     imeInput.value = "A";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("A", undefined));
@@ -1953,7 +1898,7 @@ describe("remote text field mirror", () => {
   });
 
   it("holds later mirrored edits and keys behind a physical textRead until its snapshot arrives", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
     );
@@ -2012,7 +1957,7 @@ describe("remote text field mirror", () => {
   });
 
   it("releases a sent key across a target change without sending the queued next key", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
@@ -2078,7 +2023,7 @@ describe("remote text field mirror", () => {
   });
 
   it("releases only the sent key after a held target change retires the queued key", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
@@ -2143,7 +2088,7 @@ describe("remote text field mirror", () => {
   ] as const)(
     "applies a %s physical character from its textRead acknowledgement",
     (_case, acknowledgedText, acknowledgedCaret) => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "ab", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
       );
@@ -2188,7 +2133,7 @@ describe("remote text field mirror", () => {
   );
 
   it("holds ordered edits, selections, and keys until the stream resumes", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.setInputAccess("none");
     imeInput.value = "a";
     imeInput.setSelectionRange(1, 1);
@@ -2217,7 +2162,7 @@ describe("remote text field mirror", () => {
     "keeps composition and keyboard focus through a %s ms held interruption",
     (interruptionMs) => {
       vi.useFakeTimers();
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent } = mounted;
       controller.setInputAccess("none");
       fireEvent.compositionStart(imeInput);
@@ -2321,7 +2266,7 @@ describe("remote text field mirror", () => {
 
   describe("a keys-mode composition across a lost or held connection", () => {
     function openKeysComposition() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       controller.noteTextField(
         field({
@@ -2385,7 +2330,7 @@ describe("remote text field mirror", () => {
   });
 
   it("preserves field attributes, handles one paste, and leaves fine-pointer typing on raw keys", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({
         inputMode: "url",
@@ -2431,7 +2376,7 @@ describe("remote text field mirror", () => {
   });
 
   it("preserves an unsent edit for the same target against a changed reconnect snapshot", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
@@ -2472,7 +2417,7 @@ describe("remote text field mirror", () => {
   });
 
   it("drops an unsent edit when the reconnect snapshot names another target", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+    const { controller, imeInput, sent } = readyMirroredField(undefined);
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
@@ -2506,7 +2451,7 @@ describe("remote text field mirror", () => {
   it.each(["target", "document"] as const)(
     "pastes nothing and says so when the %s changes while the clipboard is being read",
     (change) => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       const paste = controller.preparePaste();
 
       controller.noteTextField(
@@ -2527,7 +2472,8 @@ describe("remote text field mirror", () => {
   );
 
   it("pastes nothing and says so when a tap may move focus while the clipboard is being read", () => {
-    const { controller, imeInput, overlay, sent } = readyMirroredField();
+    const { controller, imeInput, overlay, sent } =
+      readyMirroredField(undefined);
     controller.notePresentedFrame(presentedAt(7));
     const paste = controller.preparePaste();
 
@@ -2558,7 +2504,7 @@ describe("remote text field mirror", () => {
   });
 
   it("pastes into the same field after the arm changes while the clipboard is being read", () => {
-    const { controller, sent } = readyMirroredField();
+    const { controller, sent } = readyMirroredField(undefined);
     const paste = controller.preparePaste();
 
     controller.noteArmed(2);
@@ -2612,7 +2558,8 @@ describe("remote text field mirror", () => {
   it.each(["translated tap", "mouse press"] as const)(
     "keeps afterPressReachesHost waiting for a %s queued behind held typing, until it is sent and acknowledged",
     (press) => {
-      const { controller, imeInput, overlay, sent } = readyMirroredField();
+      const { controller, imeInput, overlay, sent } =
+        readyMirroredField(undefined);
       controller.notePresentedFrame(presentedAt(7));
       controller.noteTextField(
         field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
@@ -2834,7 +2781,7 @@ describe("remote text field mirror", () => {
 
   describe("a selection longer than the window", () => {
     it("replaces the whole selection and names it to the page", () => {
-      const { controller, sent } = readyMirroredField();
+      const { controller, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({
           text: "a".repeat(2000),
@@ -2866,7 +2813,7 @@ describe("remote text field mirror", () => {
     }
 
     it("sends 10,000 units as ordered pieces, the deletion on the first only", () => {
-      const { controller, sent } = readyMirroredField();
+      const { controller, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({
           text: "abc",
@@ -2890,7 +2837,7 @@ describe("remote text field mirror", () => {
     });
 
     it("does not split a surrogate pair at a piece boundary", () => {
-      const { controller, sent } = readyMirroredField();
+      const { controller, sent } = readyMirroredField(undefined);
       const clipboard = `${"a".repeat(4095)}😀${"b".repeat(10)}`;
 
       controller.preparePaste()(clipboard);
@@ -2903,7 +2850,7 @@ describe("remote text field mirror", () => {
     });
 
     it("refuses over 65,536 units with one toast and restores the field", () => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({
           text: "abc",
@@ -2923,7 +2870,7 @@ describe("remote text field mirror", () => {
     });
 
     it("sends nothing after a refused piece and numbers the next edit from the applied one", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.noteTextField(field({ sampleSeq: 1 }));
       controller.preparePaste()("0123456789".repeat(1000));
@@ -2954,7 +2901,8 @@ describe("remote text field mirror", () => {
 
   describe("paste availability", () => {
     it("is offered only while the mirrored field's input is focused and no dialog is open", () => {
-      const { controller, imeInput, fieldInputs } = readyMirroredField();
+      const { controller, imeInput, fieldInputs } =
+        readyMirroredField(undefined);
       controller.noteTextField(field({ sampleSeq: 1 }));
       expect(fieldInputs.at(-1)).toMatchObject({ canPaste: true });
 
@@ -2983,7 +2931,7 @@ describe("remote text field mirror", () => {
 
     it("sends the navigation at once and drops typing made against an unread caret, telling once", () => {
       const { controller, imeInput, sent, fieldConflicts } =
-        readyMirroredField();
+        readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
       );
@@ -3035,7 +2983,7 @@ describe("remote text field mirror", () => {
     });
 
     it("keeps Go after the edit typed before it when the stream is lost", () => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
       );
@@ -3070,7 +3018,7 @@ describe("remote text field mirror", () => {
       "keeps a refused tap after an earlier mirrored Go across redial with $order",
       ({ order }) => {
         const { controller, imeInput, overlay, sent, fieldConflicts } =
-          readyMirroredField();
+          readyMirroredField(undefined);
         const original = { text: "a", selectionStart: 1, selectionEnd: 1 };
         controller.noteTextField(field({ ...original, sampleSeq: 1 }));
         controller.noteStreamLost(true);
@@ -3180,7 +3128,7 @@ describe("remote text field mirror", () => {
     }
 
     it("shows the unsent text before the caret and clears it once the edits are sent", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldInputs } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3203,7 +3151,7 @@ describe("remote text field mirror", () => {
     });
 
     it("drops typing and tells once when the reconnect snapshot names another field, until the next typing", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts, fieldInputs } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3232,7 +3180,7 @@ describe("remote text field mirror", () => {
     });
 
     it("does not send typing for a keys-mode field after rearm and tells the person", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
@@ -3255,7 +3203,7 @@ describe("remote text field mirror", () => {
     });
 
     it("drops held typing, tells once and restarts numbering when the host refuses the resume", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3284,7 +3232,7 @@ describe("remote text field mirror", () => {
     });
 
     it("drops unsent typing at a mirrored to keys switch and starts afresh when mirrored again", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3313,7 +3261,7 @@ describe("remote text field mirror", () => {
 
   describe("keyboard hints", () => {
     it("passes the page's hints to the keyboard for a keys-mode field", () => {
-      const { controller, imeInput } = readyMirroredField();
+      const { controller, imeInput } = readyMirroredField(undefined);
 
       controller.noteTextField(
         field({
@@ -3333,7 +3281,7 @@ describe("remote text field mirror", () => {
     it.each(["email", "url", "password", "number"] as const)(
       "keeps correction and capitalization off for a %s field the page gave no hints for",
       (inputType) => {
-        const { controller, imeInput } = readyMirroredField();
+        const { controller, imeInput } = readyMirroredField(undefined);
 
         controller.noteTextField(
           field({
@@ -3354,7 +3302,7 @@ describe("remote text field mirror", () => {
 
   describe("typing for a keys-mode field while the connection is held", () => {
     it("drops soft-keyboard typing and tells once", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
@@ -3373,7 +3321,7 @@ describe("remote text field mirror", () => {
     });
 
     it("keeps the notice shown through a second dropped character", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
@@ -3390,7 +3338,7 @@ describe("remote text field mirror", () => {
     });
 
     it("sends the release of a key the page saw pressed once the stream resumes", () => {
-      const { controller, imeInput, sent } = readyMirroredField();
+      const { controller, imeInput, sent } = readyMirroredField(undefined);
       controller.noteTextField(
         field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
       );
@@ -3426,7 +3374,7 @@ describe("remote text field mirror", () => {
     }
 
     it("names the caret each continuation piece must find", () => {
-      const { controller, sent } = readyMirroredField();
+      const { controller, sent } = readyMirroredField(undefined);
       controller.noteTextField(field({ sampleSeq: 1 }));
 
       controller.preparePaste()("0123456789".repeat(1000));
@@ -3439,7 +3387,7 @@ describe("remote text field mirror", () => {
     });
 
     it("sends none of an offline paste into a field that has since filled", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(field({ sampleSeq: 1 }));
       controller.noteStreamLost(true);
@@ -3478,7 +3426,7 @@ describe("remote text field mirror", () => {
     }
 
     it("sends a long paste in two pieces with no line break and one space for each break but the last", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
       const line = "a".repeat(63);
@@ -3523,7 +3471,7 @@ describe("remote text field mirror", () => {
     });
 
     it("keeps a draft typed after a fitted paste, and sends it once the sample confirms the fitted text", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
 
@@ -3551,7 +3499,7 @@ describe("remote text field mirror", () => {
     });
 
     it("fits typed text the way the page will, in the proxy and in the edit", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent } = mounted;
       controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
 
@@ -3564,7 +3512,7 @@ describe("remote text field mirror", () => {
     });
 
     it("sends a paste with its line break in a multiline field", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent } = mounted;
       controller.noteTextField(field({ sampleSeq: 1 }));
 
@@ -3630,7 +3578,7 @@ describe("remote text field mirror", () => {
     ])(
       "leaves Delete over $name to the field and sends one numbered deletion on return",
       ({ snapshot, after, deleteBefore, expectedSelection }) => {
-        const mounted = readyMirroredField();
+        const mounted = readyMirroredField(undefined);
         const { controller, sent, fieldConflicts } = mounted;
         controller.noteTextField(field({ ...snapshot, sampleSeq: 1 }));
         controller.setInputAccess("navigation");
@@ -3647,7 +3595,7 @@ describe("remote text field mirror", () => {
     );
 
     it("still prevents Delete with the caret at the end and tells once", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3676,7 +3624,7 @@ describe("remote text field mirror", () => {
     ])(
       "sends $text for $paste pasted into $before at $caret",
       ({ before, caret, paste, text, value, at }) => {
-        const mounted = readyMirroredField();
+        const mounted = readyMirroredField(undefined);
         const { controller, imeInput, sent } = mounted;
         controller.noteTextField(
           field({
@@ -3799,7 +3747,7 @@ describe("remote text field mirror", () => {
   describe("navigating after a prediction was revised", () => {
     it("sends the navigation and none of the typing made against an unread caret", () => {
       const { controller, imeInput, sent, fieldConflicts } =
-        readyMirroredField();
+        readyMirroredField(undefined);
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
       );
@@ -3833,7 +3781,7 @@ describe("remote text field mirror", () => {
 
   describe("a refusal that switches the field to keys mode", () => {
     it("counts the sent pieces it dropped and restarts numbering where the host stopped", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.noteTextField(field({ sampleSeq: 1 }));
       controller.preparePaste()("0123456789".repeat(1000));
@@ -3867,7 +3815,7 @@ describe("remote text field mirror", () => {
     });
 
     it("drops held typing and tells once when a refused resume arrives in keys mode", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -3898,7 +3846,8 @@ describe("remote text field mirror", () => {
 
   describe("pasting while composing", () => {
     it("offers Paste only outside a composition", () => {
-      const { controller, imeInput, fieldInputs } = readyMirroredField();
+      const { controller, imeInput, fieldInputs } =
+        readyMirroredField(undefined);
       controller.noteTextField(field({ sampleSeq: 1 }));
       expect(fieldInputs.at(-1)).toMatchObject({ canPaste: true });
 
@@ -3910,7 +3859,7 @@ describe("remote text field mirror", () => {
     });
 
     it("says an empty clipboard is empty and sends nothing", () => {
-      const { controller, sent } = readyMirroredField();
+      const { controller, sent } = readyMirroredField(undefined);
 
       controller.preparePaste()("");
 
@@ -3923,7 +3872,7 @@ describe("remote text field mirror", () => {
 
   describe("a deletion typed while the stream is held", () => {
     it("reports an empty draft", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, fieldInputs } = mounted;
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
@@ -3940,7 +3889,7 @@ describe("remote text field mirror", () => {
 
   describe("physical keys after a dropped edit", () => {
     function backspaceAfterLocalInsert() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -3988,7 +3937,7 @@ describe("remote text field mirror", () => {
   describe("departing while an edit awaits its acknowledgement", () => {
     it("sends the navigation before any sample and none of the key typed after the edit", () => {
       const { controller, imeInput, sent, fieldConflicts } =
-        readyMirroredField();
+        readyMirroredField(undefined);
       controller.notePresentedFrame(presentedAt(1));
       imeInput.value = "A";
       imeInput.setSelectionRange(1, 1);
@@ -4044,7 +3993,7 @@ describe("remote text field mirror", () => {
     }
 
     function offlineKey(key: string, code: string) {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -4057,7 +4006,7 @@ describe("remote text field mirror", () => {
     }
 
     it("sends no deletion and tells once for a draft deletion the refused resume drops", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       mounted.controller.notePresentedFrame(presentedAt(1));
       mounted.controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -4089,7 +4038,7 @@ describe("remote text field mirror", () => {
     });
 
     it("still releases a key whose down was sent before the drop, and sends no deletion", () => {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -4127,7 +4076,7 @@ describe("remote text field mirror", () => {
 
   describe("navigation-only access", () => {
     function mirroredField() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       mounted.controller.notePresentedFrame(presentedAt(1));
       mounted.controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
@@ -4136,7 +4085,7 @@ describe("remote text field mirror", () => {
     }
 
     function keysField() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       mounted.controller.notePresentedFrame(presentedAt(1));
       mounted.controller.noteTextField(
         field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
@@ -4280,7 +4229,7 @@ describe("remote text field mirror", () => {
 
   describe("a physical Backspace pressed after a prevented key", () => {
     function pressXThenBackspace() {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -4406,7 +4355,8 @@ describe("remote text field mirror", () => {
 
   describe("a held deletion under navigation-only access", () => {
     it("shows the draft deletion as pending and sends it as one edit when access returns", () => {
-      const { controller, imeInput, sent, fieldInputs } = readyMirroredField();
+      const { controller, imeInput, sent, fieldInputs } =
+        readyMirroredField(undefined);
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
@@ -4431,7 +4381,7 @@ describe("remote text field mirror", () => {
       const full = Array.from({ length: 3000 }, (_, i) =>
         String.fromCharCode(97 + (i % 26)),
       ).join("");
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput, sent, fieldConflicts } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -4493,7 +4443,7 @@ describe("remote text field mirror", () => {
 
   describe("a second physical key when the sample window is clipped", () => {
     function pressTwo(text: string, caret: number): MountedController {
-      const mounted = readyMirroredField();
+      const mounted = readyMirroredField(undefined);
       const { controller, imeInput } = mounted;
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(

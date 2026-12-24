@@ -72,6 +72,12 @@ const mocks = vi.hoisted(() => ({
   observeLocalArchiveInstallQuiescenceMock: vi.fn(),
   serviceManagerMayRespawnMock: vi.fn(),
   verifyBundledHostArchiveMock: vi.fn(),
+  // What reached the disk and what moved, in order: a `sync:<path>` once a
+  // flush returned, a `rename:<destination>` once a rename did. Null records
+  // nothing.
+  diskEvents: null as string[] | null,
+  // The one path whose flush fails.
+  forceSyncFailureForPath: null as string | null,
 }));
 
 vi.mock("../bundled-descriptor", async (importOriginal) => {
@@ -88,6 +94,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const path = String(args[0]);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (path === mocks.forceSyncFailureForPath) {
+          throw Object.assign(new Error("simulated sync failure"), {
+            code: "EIO",
+          });
+        }
+        await sync();
+        mocks.diskEvents?.push(`sync:${path}`);
+      };
+      return handle;
+    },
     unlink: async (path: PathLike) => {
       if (path === mocks.forceUnlinkFailureForPath) {
         throw Object.assign(new Error("simulated unlink failure"), {
@@ -128,7 +149,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           });
         }
       }
-      return actual.rename(from, to);
+      await actual.rename(from, to);
+      mocks.diskEvents?.push(`rename:${toKey}`);
     },
   };
 });
@@ -667,7 +689,100 @@ describe("commitInstallFromSource", () => {
     mocks.assertStoreFormatFloorAfterStopMock.mockReset();
     mocks.observeSwapQuiescenceMock.mockReset();
     mocks.observeLocalArchiveInstallQuiescenceMock.mockReset();
+    mocks.diskEvents = null;
+    mocks.forceSyncFailureForPath = null;
     rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  function commitLocal(sourceDir: string, version: string) {
+    return commitInstallFromSource({
+      freshWindowsSlot: false,
+      environment: ENV,
+      sourceDir,
+      executablePath: join(sourceDir, "traycer-host"),
+      version,
+      runtimeVersion: null,
+      acquiredFromLocalSource: true,
+      source: { kind: "local-file", value: sourceDir },
+      archiveSha256: null,
+      signatureVerifiedAt: new Date().toISOString(),
+      signatureKeyId: "local-file:unsigned",
+      sizeBytes: 0,
+      onProgress: () => {},
+      lifecycle: null,
+      onSwapCommitted: null,
+      storeFormatFloor: ungatedStoreFormatFloorEvidence("host install", false),
+      onCommitted: () => {},
+    });
+  }
+
+  // Windows opens no folder, so it has none of the folder flushes.
+  it.skipIf(process.platform === "win32")(
+    "has the bytes on the disk before the record, the record before the first rename, and each rename after it",
+    async () => {
+      const first = join(sandboxRoot, "pre-staged-1");
+      writeLocalHostSource(first, "v1");
+      await commitLocal(first, "1.0.0");
+
+      const source = join(sandboxRoot, "pre-staged-2");
+      writeLocalHostSource(source, "v2");
+      const folder = join(source, "lib", "native");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "addon.node"), "addon");
+      const events: string[] = [];
+      mocks.diskEvents = events;
+
+      await commitLocal(source, "2.0.0");
+
+      const recordWritten = events.indexOf(
+        `rename:${join(source, "install.json")}`,
+      );
+      const movedAside = events.findIndex((event) =>
+        event.startsWith(`rename:${installDirFor(ENV)}.old-`),
+      );
+      const movedIn = events.indexOf(`rename:${installDirFor(ENV)}`);
+      expect(recordWritten).toBeGreaterThanOrEqual(0);
+      expect(movedAside).toBeGreaterThan(recordWritten);
+      expect(movedIn).toBeGreaterThan(movedAside);
+
+      expect(events.slice(0, recordWritten)).toEqual(
+        expect.arrayContaining(
+          [
+            source,
+            join(source, "lib"),
+            folder,
+            join(source, "traycer-host"),
+            join(folder, "addon.node"),
+          ].map((path) => `sync:${path}`),
+        ),
+      );
+      expect(events.slice(recordWritten + 1, movedAside)).toEqual([
+        `sync:${join(source, "install.json")}`,
+        `sync:${source}`,
+      ]);
+      const homeFlushed = `sync:${hostHomeFor(ENV)}`;
+      expect(events.slice(movedAside + 1, movedIn)).toContain(homeFlushed);
+      expect(events.slice(movedIn + 1)).toContain(homeFlushed);
+    },
+  );
+
+  it("moves nothing when a file cannot be written to the disk", async () => {
+    const first = join(sandboxRoot, "pre-staged-1");
+    writeLocalHostSource(first, "v1");
+    await commitLocal(first, "1.0.0");
+
+    const source = join(sandboxRoot, "pre-staged-2");
+    writeLocalHostSource(source, "v2");
+    mocks.forceSyncFailureForPath = join(source, "traycer-host");
+    const events: string[] = [];
+    mocks.diskEvents = events;
+
+    await expect(commitLocal(source, "2.0.0")).rejects.toThrow(
+      "simulated sync failure",
+    );
+
+    expect(events.filter((event) => event.startsWith("rename:"))).toEqual([]);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
   });
 
   it("materializes install.json inside the source tree BEFORE the commit rename, so it survives a failed swap", async () => {

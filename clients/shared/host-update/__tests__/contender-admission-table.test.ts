@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import { __resetHeldInProcessForTest } from "../lock";
 import { updateAttemptRecordPath } from "../paths";
 import type {
@@ -81,6 +82,7 @@ async function freshHome(): Promise<string> {
 }
 
 afterEach(async () => {
+  __setBootIdForTest(undefined);
   __resetHeldInProcessForTest();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -120,6 +122,7 @@ const CLAIM: HostUpdateAttemptClaimBaseline = {
 const INSTALLED: SupervisorRelaunchInstalledIdentity = {
   installedVersion: "1.2.3",
   installGeneration: INSTALL_GENERATION,
+  executableMatches: async () => true,
 };
 
 /** The on-disk content for a shape: a record, raw text, or nothing at all. */
@@ -638,4 +641,179 @@ describe("lifecycle-teardown-maintenance x record shapes", () => {
 
     expect(cellOf(outcome)).toBe("refuse");
   });
+});
+
+// The two doors a freshly booted machine gets its host through: the
+// supervisor's start and the register step. The record is written one second
+// ago, so only the boot can make it read as interrupted.
+describe("records left active by another boot", () => {
+  type Door = "supervisor start" | "register step";
+
+  interface BootCase {
+    readonly label: string;
+    readonly shape: ShapeName;
+    readonly installed: SupervisorRelaunchInstalledIdentity | null;
+    readonly fromAnotherBoot: Cell;
+    /** What each door answers over the same record of this boot. */
+    readonly otherwise: { readonly [door in Door]: Cell };
+  }
+
+  function installedAs(
+    installedVersion: string,
+    executableIntact: boolean,
+  ): SupervisorRelaunchInstalledIdentity {
+    return {
+      ...INSTALLED,
+      installedVersion,
+      executableMatches: async () => executableIntact,
+    };
+  }
+
+  const TARGET = "1.2.3";
+  const PREVIOUS = "1.2.2";
+  const REFUSED = {
+    "supervisor start": "refuse",
+    "register step": "refuse",
+  } as const;
+  const START_ONLY = {
+    "supervisor start": "ran",
+    "register step": "refuse",
+  } as const;
+
+  const CASES: readonly BootCase[] = [
+    ...(
+      ["downloading", "preparing-null", "preparing-resume-apply"] as const
+    ).map((shape): BootCase => ({
+      label: shape,
+      shape,
+      installed: installedAs(PREVIOUS, true),
+      fromAnotherBoot: "ran",
+      otherwise: REFUSED,
+    })),
+    ...(["preparing-activate", "restarting", "verifying"] as const).map(
+      (shape): BootCase => ({
+        label: `${shape} with the target installed`,
+        shape,
+        installed: installedAs(TARGET, true),
+        fromAnotherBoot: "ran",
+        otherwise: START_ONLY,
+      }),
+    ),
+    {
+      label: "applying over a whole previous version",
+      shape: "applying",
+      installed: installedAs(PREVIOUS, true),
+      fromAnotherBoot: "ran",
+      otherwise: REFUSED,
+    },
+    {
+      label: "applying over a whole target version",
+      shape: "applying",
+      installed: installedAs(TARGET, true),
+      fromAnotherBoot: "ran",
+      otherwise: REFUSED,
+    },
+    {
+      label: "applying over a damaged executable",
+      shape: "applying",
+      installed: installedAs(TARGET, false),
+      fromAnotherBoot: "refuse",
+      otherwise: REFUSED,
+    },
+    {
+      label: "applying with nothing installed",
+      shape: "applying",
+      installed: null,
+      fromAnotherBoot: "refuse",
+      otherwise: REFUSED,
+    },
+  ];
+
+  async function knock(
+    door: Door,
+    bootCase: BootCase,
+    recordBootId: string | undefined,
+  ): Promise<{ cell: Cell; before: string; after: string }> {
+    const hostHomeDir = await freshHome();
+    const seeded = contentFor(bootCase.shape);
+    if (seeded === null || typeof seeded === "string") {
+      throw new Error(`${bootCase.shape} is not a record`);
+    }
+    await mkdir(hostHomeDir, { recursive: true });
+    const path = updateAttemptRecordPath(hostHomeDir);
+    const before = `${JSON.stringify({
+      ...seeded,
+      updatedAt: new Date(Date.now() - 1_000).toISOString(),
+      bootId: recordBootId,
+    })}\n`;
+    await writeFile(path, before);
+    __setBootIdForTest("boot-b");
+
+    const options = {
+      hostHomeDir,
+      reason: "admission-table",
+      waitMs: 0,
+      pollIntervalMs: 10,
+      readInstalledIdentity: async () => bootCase.installed,
+    };
+    const outcome =
+      door === "supervisor start"
+        ? await withSupervisorRelaunchContender(options, async () => "ran")
+        : await withLifecycleTeardownContender(options, async () => "ran");
+    return {
+      cell: cellOf(outcome),
+      before,
+      after: await readFile(path, "utf8"),
+    };
+  }
+
+  describe.each(["supervisor start", "register step"] as const)(
+    "%s",
+    (door) => {
+      it.each(CASES)("$label, another boot", async (bootCase) => {
+        const answer = await knock(door, bootCase, "boot-a");
+
+        expect(answer.cell).toBe(bootCase.fromAnotherBoot);
+        expect(answer.after).toBe(answer.before);
+      });
+
+      it.each(CASES)("$label, this boot", async (bootCase) => {
+        const answer = await knock(door, bootCase, "boot-b");
+
+        expect(answer.cell).toBe(bootCase.otherwise[door]);
+        expect(answer.after).toBe(answer.before);
+      });
+
+      it.each(CASES)("$label, no boot id", async (bootCase) => {
+        const answer = await knock(door, bootCase, undefined);
+
+        expect(answer.cell).toBe(bootCase.otherwise[door]);
+        expect(answer.after).toBe(answer.before);
+      });
+    },
+  );
+
+  // Age is no way out of a swap: only the boot is.
+  it.each(["boot-b", undefined])(
+    "keeps refusing an old applying record that names boot %s",
+    async (recordBootId) => {
+      const hostHomeDir = await freshHome();
+      await mkdir(hostHomeDir, { recursive: true });
+      await writeFile(
+        updateAttemptRecordPath(hostHomeDir),
+        `${JSON.stringify(
+          record({ phase: "applying", bootId: recordBootId }),
+        )}\n`,
+      );
+      __setBootIdForTest("boot-b");
+
+      const outcome = await enter(
+        hostHomeDir,
+        "supervisor-relaunch-maintenance",
+        () => undefined,
+      );
+
+      expect(cellOf(outcome)).toBe("refuse");
+    },
+  );
 });

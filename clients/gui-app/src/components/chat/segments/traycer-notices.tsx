@@ -53,6 +53,7 @@ export function TraycerNotices(props: {
           <NoticeAgentName agent={agent} />
         </Fragment>
       ))}
+      subjectFit="cut"
       mono={false}
       at={notices[notices.length - 1].sentAt}
       details={
@@ -62,6 +63,7 @@ export function TraycerNotices(props: {
           ))}
         </div>
       }
+      action={null}
       notice={null}
     />
   );
@@ -102,6 +104,7 @@ function NamedNoticeLine(props: {
       verdict={props.name}
       verdictKind="name"
       subject={props.what}
+      subjectFit="cut"
       mono={false}
       at={props.notice.sentAt}
       details={
@@ -110,6 +113,7 @@ function NamedNoticeLine(props: {
           className="text-ui-xs text-muted-foreground"
         />
       }
+      action={null}
       notice={null}
     />
   );

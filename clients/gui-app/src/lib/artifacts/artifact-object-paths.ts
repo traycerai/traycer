@@ -2,10 +2,7 @@ import type {
   ArtifactProjection,
   ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
-import type {
-  ArtifactOutsideReferenceResolver,
-  ArtifactManifestEntry,
-} from "@/lib/sandbox/artifact-serving";
+import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
 import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
 
 /**
@@ -67,7 +64,7 @@ export function artifactSourcePathsFor(
 /** Resolve only paths advertised by the current projection, never arbitrary disk paths. */
 export function createArtifactOutsideReferenceResolver(
   artifacts: ArtifactsSlice,
-): ArtifactOutsideReferenceResolver {
+): (path: string) => ArtifactManifestEntry | null {
   const entries = new Map<string, ArtifactManifestEntry>();
   const ambiguous = new Set<string>();
   const add = (path: string, entry: ArtifactManifestEntry): void => {

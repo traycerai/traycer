@@ -37,6 +37,7 @@ const BOT: TaskChatRow = {
   id: address.chatId,
   title: "Bot",
   parentId: null,
+  parentKind: "none",
   threadOf: null,
   chatKind: "bot",
   appearance: undefined,

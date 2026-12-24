@@ -623,6 +623,65 @@ describe("the canvas bootstrap in a running page", () => {
         Array.from(elements[1].childNodes, (node) => node.nodeName),
       ).toEqual(["B"]);
     });
+
+    describe("put back into an element that was emptied", () => {
+      const SAVED = `<h1>Title</h1><p${ATTRIBUTE}>Old</p><p>Last</p>`;
+      const CONTENT = SAVED.indexOf("Old");
+      const EMPTYING = {
+        marker: null,
+        tid: "t1",
+        index: 0,
+        before: "Old",
+        after: "",
+        shifts: [{ at: CONTENT, delta: -"Old".length }],
+      };
+      const UNDOING = {
+        ...EMPTYING,
+        before: "",
+        after: "Old",
+        shifts: [{ at: CONTENT, delta: "Old".length }],
+      };
+
+      function emptied() {
+        const page = runCanvasPage(SAVED);
+        loaded(page);
+        page.deliver(request(1, "set-text", EMPTYING));
+        const { body } = page.window.document;
+        const [, paragraph, last] = body.querySelectorAll("*");
+        return { page, body, paragraph, last };
+      }
+
+      it("shows the text again and moves the markers after it", () => {
+        const { page, paragraph, last } = emptied();
+        expect(last.getAttribute(STAMP)).toBe(
+          String(SAVED.indexOf("<p>Last") - "Old".length),
+        );
+
+        page.deliver(request(2, "set-text", UNDOING));
+
+        expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+          changed: true,
+        });
+        expect(paragraph.textContent).toBe("Old");
+        expect(last.getAttribute(STAMP)).toBe(String(SAVED.indexOf("<p>Last")));
+      });
+
+      it.each(["theirs", "<b></b>"])(
+        "leaves the element alone once it holds %s",
+        (content) => {
+          const { page, body, paragraph } = emptied();
+          paragraph.innerHTML = content;
+          const before = body.innerHTML;
+
+          page.deliver(request(2, "set-text", UNDOING));
+
+          expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+            changed: false,
+          });
+          expect(body.innerHTML).toBe(before);
+        },
+      );
+    });
   });
 
   describe("describing an element by locator", () => {

@@ -104,6 +104,11 @@ vi.mock("../canvas-artifact-editor", () => ({
   },
 }));
 
+// This suite exercises the canvas records/legacy switch in isolation.
+vi.mock("@/lib/artifacts/use-stable-outside-reference-resolver", () => ({
+  useStableOutsideReferenceResolver: () => () => null,
+}));
+
 import { CanvasArtifactSurface } from "../canvas-artifact-surface";
 import { useCanvasLayoutState } from "../use-canvas-layout";
 

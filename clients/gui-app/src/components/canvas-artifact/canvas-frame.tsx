@@ -1,4 +1,5 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   useCallback,
@@ -94,6 +95,8 @@ export interface CanvasFrameEvents {
   /** Replaces the edit shield; must shield everything except the selected text. */
   readonly renderOverlay?: (path: string, editing: boolean) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;
+  /** Mounts what puts back the boards' texts in the undo history of `store`. */
+  readonly renderTextUndo?: (store: CanvasLayoutStorePort) => ReactNode;
   /**
    * The independent commenting-mode control, for the canvas or for the board
    * a full screen header shows.

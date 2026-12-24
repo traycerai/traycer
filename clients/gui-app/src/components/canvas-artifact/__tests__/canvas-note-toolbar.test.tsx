@@ -42,6 +42,10 @@ function mountToolbar(note: CanvasNote): Mock<UpdateNote> {
     growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
   render(
     <CanvasNodeContext.Provider value={actions}>

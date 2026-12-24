@@ -43,7 +43,10 @@ import type {
   CanvasPageError,
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
-import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
+import {
+  canvasQueryKeys,
+  canvasSourceAuthority,
+} from "@/lib/query-keys/canvas-query-keys";
 import {
   boardTextAfter,
   type CanvasBoardDocument,
@@ -52,6 +55,7 @@ import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
+import { CanvasTextUndo } from "./canvas-text-undo";
 import { isBehindSavedText } from "./adopt-saved-text";
 import { createElementStamper } from "./element-stamper";
 import { LiveBoardRevisions } from "./live-board-revisions";
@@ -232,6 +236,9 @@ export function CanvasSelectionProvider(
       revisions.adopt(insertion.boardPath, {
         sha256: insertion.sha256After,
         text: adoptedText,
+        // Derived from text read under the frame's source: it stands only
+        // while the board is read under the same authority.
+        authority: canvasSourceAuthority(entry.source),
       });
     },
     [artifactId, queryClient, registry, revisions],
@@ -431,7 +438,17 @@ export function CanvasSelectionProvider(
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,
+              authorityFor: (path) =>
+                canvasSourceAuthority(registry.get(path).source),
             }}
+          />
+        ),
+      renderTextUndo: (store) =>
+        props.viewOnly === true ? null : (
+          <CanvasTextUndo
+            artifactId={artifactId}
+            revisions={revisions}
+            store={store}
           />
         ),
       sourceAdopted: (path, previousSha256, nextSha256) => {

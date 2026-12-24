@@ -4,7 +4,7 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { BoardStillSavingError } from "@/lib/comments/board-file-order";
-import { MAY_BE_IN_FILE } from "./artboard-edit-refusals";
+import { MAY_BE_IN_FILE, PASSES_LATER } from "./artboard-edit-refusals";
 import type { LiveBoardRevisions } from "./live-board-revisions";
 import { useArtboardEdit } from "./use-artboard-edit";
 import {
@@ -23,18 +23,19 @@ export function canvasSelectionIsCurrent(target: CanvasSelection): boolean {
 type SavedCanvasEdit = Extract<EpicEditArtboardResponse, { ok: true }>;
 
 /**
- * The host's answer once it saved the edit, `null` when it did not, and
- * `"unknown"` when the edit was sent and may be in the file, or is in it and
- * only its page is late.
+ * The host's answer once it saved the edit, `null` when it did not and the same
+ * edit can be sent again, and `"refused"` when that would not help: its element
+ * or text is another one by now. `"unknown"` when the edit was sent and may be
+ * in the file, or is in it and only its page is late.
  */
-export type CanvasEditResult = SavedCanvasEdit | "unknown" | null;
+export type CanvasEditResult = SavedCanvasEdit | "refused" | "unknown" | null;
 
 /** What to say when an edit was sent and nobody knows whether it was saved. */
 const EDIT_MAY_BE_SAVED =
   "The change may have been saved. Check the page before making another edit.";
 
 /** The message for an edit that failed without the host's refusal. */
-function canvasEditFailureMessage(mayBeSaved: boolean): string {
+export function canvasEditFailureMessage(mayBeSaved: boolean): string {
   return mayBeSaved
     ? EDIT_MAY_BE_SAVED
     : "The change could not be saved. Try again.";
@@ -64,7 +65,11 @@ export function useCanvasEditAction(
       const result = await mutation.mutateAsync({ selection, edit });
       if (result.ok) return result;
       setMessage(result.detail);
-      return MAY_BE_IN_FILE.has(result.reason) ? "unknown" : null;
+      if (MAY_BE_IN_FILE.has(result.reason)) return "unknown";
+      // A place in a file that changed since stays wrong. An id does not.
+      return PASSES_LATER.has(result.reason) && selection.element.tid !== null
+        ? null
+        : "refused";
     } catch (error) {
       const mayBeSaved = mutation.mayBeSaved(error);
       setMessage(

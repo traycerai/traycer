@@ -144,8 +144,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
     // the seed coverage receipt, @1.5 the optional chain position, @1.6
     // the client's minimum published-position request, @1.7 its question for
-    // the records of earlier documents and @1.8 what it placed again of them.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(8);
+    // the records of earlier documents, @1.8 what it placed again of them and
+    // @1.9 the export identity guard.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(9);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
@@ -167,10 +168,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // of a thread to chat-record rows; @1.12 states each row's transfer
     // watermark and has every `remove` name the whole chat identity; @1.13
     // states when each chat's first message was accepted; @1.14 adds positive
-    // evidence of writing without a known time.
+    // evidence of writing without a known time; @1.15 adds the required parent
+    // kind.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(14);
+    ).toBe(15);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,

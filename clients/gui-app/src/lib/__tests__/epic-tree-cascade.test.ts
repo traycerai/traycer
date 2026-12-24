@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentSubtreeDeleteIds,
   describeTreeDeleteDisclosure,
+  selectionDescendantCounts,
   selectNestedAgentsKnown,
   type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
@@ -78,15 +79,15 @@ describe("describeTreeDeleteDisclosure", () => {
     });
   }
 
-  /** The same, for artifact rows, which have no readiness question to take. */
+  /** The same, for artifact rows, counted from the tree. */
   function artifactDelete(
     tree: TreeSlice,
     nodeIds: readonly string[],
   ): TreeDeleteDisclosure {
     return describeTreeDeleteDisclosure({
-      tree,
       kind: "artifact",
-      nodeIds,
+      selectedCount: new Set(nodeIds).size,
+      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable: false,
     });
   }
@@ -97,9 +98,9 @@ describe("describeTreeDeleteDisclosure", () => {
     nodeIds: readonly string[],
   ): TreeDeleteDisclosure {
     return describeTreeDeleteDisclosure({
-      tree,
       kind: "artifact",
-      nodeIds,
+      selectedCount: new Set(nodeIds).size,
+      descendantsByKind: selectionDescendantCounts(tree, nodeIds),
       restoreAvailable: true,
     });
   }

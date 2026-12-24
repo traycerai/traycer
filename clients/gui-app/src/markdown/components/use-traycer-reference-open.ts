@@ -3,7 +3,14 @@ import { useCallback, type MouseEvent } from "react";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import {
+  epicNodeRefForIndexArtifact,
+  epicNodeRefForNodeId,
+} from "@/lib/epic-selectors";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { liveIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
@@ -93,11 +100,28 @@ export function useTraycerReferenceOpenHandler(input: {
    * `false` (`traycer-epic`), the reference focuses the epic with no node.
    */
   readonly requiresNode: boolean;
+  /**
+   * Whether `nodeId` names an artifact (spec / ticket) rather than a chat. In
+   * a task read through the index lane, an artifact reference resolves from
+   * its pin.
+   */
+  readonly nodeIsArtifact: boolean;
 }): TraycerReferenceOpenState {
   const handle = useMaybeOpenEpicHandle();
   const activeHostId = useCanvasHostId();
   const navigate = useNavigate();
   const { openTile } = useEpicTileNavigation();
+  const indexSession = useArtifactIndexSession();
+  const pinnedNodeId =
+    indexSession !== null &&
+    input.nodeIsArtifact &&
+    handle !== null &&
+    input.epicId === handle.epicId &&
+    input.nodeId !== undefined &&
+    input.nodeId.length > 0
+      ? input.nodeId
+      : null;
+  const pinned = useArtifactPin(pinnedNodeId, "row");
 
   const target = resolveOpenTarget({
     epicId: input.epicId,
@@ -105,6 +129,8 @@ export function useTraycerReferenceOpenHandler(input: {
     requiresNode: input.requiresNode,
     handle,
     activeHostId,
+    pinned:
+      pinnedNodeId === null ? null : { artifact: liveIndexArtifact(pinned) },
   });
 
   const handler = useCallback(
@@ -175,8 +201,14 @@ function resolveOpenTarget(input: {
   readonly requiresNode: boolean;
   readonly handle: OpenEpicStoreHandle | null;
   readonly activeHostId: string | null;
+  /**
+   * The node's pin, where it is read from one (an artifact of a task read
+   * through the index lane); `null` for a chat or a task that is not. A pin
+   * that is not live leaves the reference plain text.
+   */
+  readonly pinned: { readonly artifact: EpicIndexArtifact | null } | null;
 }): OpenTarget {
-  const { epicId, nodeId, requiresNode, handle, activeHostId } = input;
+  const { epicId, nodeId, requiresNode, handle, activeHostId, pinned } = input;
 
   // An empty embedded id is treated as missing.
   const normalizedNodeId =
@@ -186,8 +218,9 @@ function resolveOpenTarget(input: {
   if (epicId === undefined || epicId.length === 0) return { kind: "none" };
   if (requiresNode && normalizedNodeId === null) return { kind: "none" };
 
-  // SAME-epic NODE: resolve the node against the open-epic projection and open
-  // it as a preview tile. A node that does not resolve (deleted / not yet
+  // SAME-epic NODE: resolve the node against its pin (an artifact of a task
+  // read through the index lane) or the open-epic projection, and open it as
+  // a preview tile. A node that does not resolve (deleted / not yet
   // projected / not openable) or a missing active host degrades to plain text.
   // An epic-only reference (no node id) falls through to navigate even for the
   // open epic, re-focusing it harmlessly rather than dead-clicking.
@@ -197,11 +230,19 @@ function resolveOpenTarget(input: {
     normalizedNodeId !== null
   ) {
     if (activeHostId === null) return { kind: "none" };
-    const ref = epicNodeRefForNodeId(
-      handle.store.getState(),
-      normalizedNodeId,
-      activeHostId,
-    );
+    let ref: EpicNodeRef | null;
+    if (pinned === null) {
+      ref = epicNodeRefForNodeId(
+        handle.store.getState(),
+        normalizedNodeId,
+        activeHostId,
+      );
+    } else {
+      ref =
+        pinned.artifact === null
+          ? null
+          : epicNodeRefForIndexArtifact(pinned.artifact, activeHostId);
+    }
     if (ref === null) return { kind: "none" };
     return { kind: "same-epic-node", epicId, ref };
   }

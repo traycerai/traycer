@@ -85,7 +85,13 @@ describe("<CommentSidebarPanel />", () => {
     (kind) => {
       mocks.artifact = { kind };
 
-      render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+      render(
+        <CommentSidebarPanel
+          epicId="epic-1"
+          activeArtifactId="a1"
+          activeArtifactType="spec"
+        />,
+      );
 
       expect(screen.getByTestId("comment-sidebar")).toBeTruthy();
       expect(mocks.commentSidebarMounts).toBe(1);
@@ -98,7 +104,11 @@ describe("<CommentSidebarPanel />", () => {
       mocks.artifact = { kind };
 
       const { container } = render(
-        <CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />,
+        <CommentSidebarPanel
+          epicId="epic-1"
+          activeArtifactId="a1"
+          activeArtifactType="spec"
+        />,
       );
 
       expect(container.childNodes).toHaveLength(0);
@@ -110,7 +120,13 @@ describe("<CommentSidebarPanel />", () => {
   it("renders nothing while the artifact has not resolved yet", () => {
     mocks.artifact = null;
 
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+    render(
+      <CommentSidebarPanel
+        epicId="epic-1"
+        activeArtifactId="a1"
+        activeArtifactType="spec"
+      />,
+    );
 
     expect(screen.queryByTestId("comment-sidebar")).toBeNull();
     expect(mocks.commentSidebarMounts).toBe(0);
@@ -118,7 +134,13 @@ describe("<CommentSidebarPanel />", () => {
 
   it("flashes the thread and reveals it through the frame's pending-reveal path for a canvas artifact", () => {
     mocks.artifact = { kind: "canvas" };
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+    render(
+      <CommentSidebarPanel
+        epicId="epic-1"
+        activeArtifactId="a1"
+        activeArtifactType="spec"
+      />,
+    );
 
     mocks.onActivateThread?.("thread-1");
 
@@ -133,7 +155,13 @@ describe("<CommentSidebarPanel />", () => {
 
   it("flashes the thread and reveals it through the Markdown editor registry for a spec artifact", () => {
     mocks.artifact = { kind: "spec" };
-    render(<CommentSidebarPanel epicId="epic-1" activeArtifactId="a1" />);
+    render(
+      <CommentSidebarPanel
+        epicId="epic-1"
+        activeArtifactId="a1"
+        activeArtifactType="spec"
+      />,
+    );
 
     mocks.onActivateThread?.("thread-1");
 

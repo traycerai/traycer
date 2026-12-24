@@ -1,0 +1,518 @@
+/**
+ * A send refused because Send is off, in the REAL `ChatComposer` with
+ * `sendDisabledNotice`: the real editor, toolbar, Send button, tooltip and
+ * submit hook. Only host and cloud reads and the surfaces beside the composer
+ * are answered.
+ */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ChatActiveTurn,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { GuiHarnessOption } from "@traycer/protocol/host/index";
+import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { editorOf, typeInto } from "./composer-editor-dom-support";
+
+const answers = vi.hoisted(() => ({
+  harnesses: [] as ReadonlyArray<GuiHarnessOption>,
+}));
+
+function modelOption(harnessId: string, slug: string) {
+  return {
+    harnessId,
+    slug,
+    label: slug,
+    description: null,
+    isDefault: true,
+    contextWindow: null,
+    maxOutputTokens: null,
+    defaultReasoningEffort: null,
+    supportedReasoningEfforts: [],
+    defaultServiceTier: null,
+    supportedServiceTiers: [],
+    metadata: {},
+  };
+}
+
+// Stable references: a fresh list per render pushes a new catalog each time.
+const MODELS: Readonly<Record<string, { readonly models: unknown[] }>> = {
+  traycer: { models: [modelOption("traycer", "claude-sonnet-5.5")] },
+};
+
+vi.mock(
+  "@/hooks/harnesses/use-gui-harness-catalog",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >()),
+    useGuiHarnessesQueryForClient: () => ({
+      data: { harnesses: answers.harnesses },
+    }),
+    useGuiHarnessModelsQueryForClient: (
+      _client: unknown,
+      harnessId: string,
+    ) => ({
+      data: MODELS[harnessId],
+    }),
+  }),
+);
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostMethodSupport: () => false,
+  useHostMethodSchemaVersion: (hostId: string | null, method: string) => {
+    if (hostId === null) return null;
+    if (method === "epic.create" || method === "epic.createChat")
+      return { major: 1, minor: 4 };
+    if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
+    return null;
+  },
+}));
+vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
+  useComposerPickerItems: () => undefined,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ fileDrops: {} }),
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock(
+  import("@/components/epic-canvas/hooks/use-tab-host-id"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useTabHostId: () => "host-local",
+  }),
+);
+vi.mock("@/hooks/use-epic-store", () => ({
+  useMaybeEpicStore: () => null,
+}));
+vi.mock("@/lib/epic-selectors", () => ({
+  useRegisteredEpicTitle: () => null,
+}));
+vi.mock("@/hooks/composer/use-composer-dictation", () => ({
+  useComposerDictation: () => ({
+    dictationControl: null,
+    dictationPreparing: false,
+  }),
+}));
+vi.mock(
+  "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
+  () => ({
+    useProfileRateLimitSwitchPrompt: () => ({
+      kind: "hidden",
+      dismiss: () => undefined,
+    }),
+  }),
+);
+vi.mock(
+  "@/components/chat/fallback/use-settled-routing-card-offers-switch",
+  () => ({ useComposerRateLimitAdvisory: () => null }),
+);
+vi.mock(
+  "@/components/chat/composer/use-task-profile-rate-limit-switch",
+  () => ({
+    useTaskProfileRateLimitSwitch: () => ({
+      affectedChatCount: 0,
+      switchOtherTaskChats: () => undefined,
+    }),
+  }),
+);
+// The toolbar's host reads, and where its permission notice links.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/auto-mode/use-auto-judge-billing", () => ({
+  useAutoJudgeBilling: () => null,
+}));
+vi.mock("@/hooks/settings/use-open-permission-settings", () => ({
+  useOpenPermissionSettings: () => () => undefined,
+}));
+
+import { ChatComposer } from "@/components/chat/composer/chat-composer";
+import { TextOnlyBoxContext } from "@/components/chat/composer/text-only-box-context";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+
+const HINT = "Reconnecting to the host.";
+const TASK_ID = "chat-send-off";
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "traycer",
+  model: "claude-sonnet-5.5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+const sent = vi.fn(() => true);
+let queryClient = new QueryClient();
+
+beforeEach(() => {
+  queryClient = new QueryClient();
+  answers.harnesses = [harnessRow("traycer", {})];
+  sent.mockClear();
+  vi.spyOn(toast, "info");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  useComposerDraftStore.getState().clearDraft(epic1Chat(TASK_ID));
+});
+
+interface MountOptions {
+  readonly notice: "toast" | "tooltip";
+  readonly activeTurnStatus: ChatActiveTurn["status"] | null;
+  readonly textOnly: boolean;
+}
+
+function composer(options: MountOptions, sendOff: boolean) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TextOnlyBoxContext value={options.textOnly}>
+        <ChatComposer
+          taskId={TASK_ID}
+          isActive
+          sendDisabled={sendOff}
+          sendDisabledHint={sendOff ? HINT : null}
+          sendDisabledNotice={options.notice}
+          mentionRoots={[]}
+          runWorkingDirectory={null}
+          fallbackToGlobalMentionRoots={false}
+          currentEpicId="epic-1"
+          viewTabId="tab-1"
+          settingsSeed={SETTINGS}
+          fallbackSettingsSeed={null}
+          providerFallback={NO_PROVIDER_FALLBACK}
+          onSubmitMessage={sent}
+          onSideChat={null}
+          onSettingsChange={null}
+          activeTurnStatus={options.activeTurnStatus}
+          steerCapable={false}
+          steerProtocolSupported
+          autoPermissionModeProtocolSupported={null}
+          ultracodeProtocolSupported={false}
+          getDraftBlobBridgeSupported={() => false}
+          getActiveTurnForSteer={() => null}
+          editingQueueItemId={null}
+          onCancelQueueEdit={null}
+          hasPendingApprovals={false}
+          stopDisabled={false}
+          onStopTurn={() => undefined}
+          workspaceControls={null}
+          workspaceAvailability={{ status: "ready", disabledHint: null }}
+          topSpacing="normal"
+          topSlot={null}
+          restingSandbox={null}
+        />
+      </TextOnlyBoxContext>
+    </QueryClientProvider>
+  );
+}
+
+/** The composer with Send off, its editor ready and holding typed text. */
+async function mountComposer(options: MountOptions): Promise<{
+  readonly editor: HTMLElement;
+  readonly setSendOff: (sendOff: boolean) => void;
+}> {
+  const view = render(composer(options, true));
+  const editor = await screen.findByTestId("composer-editor");
+  await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
+  typeInto(editor, "hello");
+  return {
+    editor,
+    setSendOff: (sendOff) => {
+      view.rerender(composer(options, sendOff));
+    },
+  };
+}
+
+function send(): HTMLElement {
+  return screen.getByRole("button", { name: "Send" });
+}
+
+function tooltipText(): string | null {
+  return screen.queryByRole("tooltip")?.textContent ?? null;
+}
+
+function pressEnter(editor: HTMLElement): void {
+  fireEvent.keyDown(editor, { key: "Enter" });
+}
+
+/** The live regions that hold the reason, which a screen reader speaks. */
+function spokenRegions(): HTMLElement[] {
+  return screen
+    .getAllByRole("status")
+    .filter((region) => region.textContent === HINT);
+}
+
+function tap(target: HTMLElement): void {
+  const touch = { pointerType: "touch" };
+  fireEvent.pointerDown(target, touch);
+  act(() => target.focus());
+  fireEvent.pointerUp(target, touch);
+  fireEvent.click(target, { detail: 1 });
+}
+
+function advance(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', () => {
+  const idle = {
+    notice: "tooltip",
+    activeTurnStatus: null,
+    textOnly: false,
+  } as const;
+
+  it("opens Send's tooltip on Enter instead of a toast, and keeps the text", async () => {
+    const { editor } = await mountComposer(idle);
+    expect(tooltipText()).toBeNull();
+
+    pressEnter(editor);
+
+    expect(tooltipText()).toBe(HINT);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+
+  it("closes the tooltip it opened by itself after 4 s", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+
+    advance(3_999);
+    expect(tooltipText()).toBe(HINT);
+    advance(1);
+    expect(tooltipText()).toBeNull();
+  });
+
+  it("times and speaks each further Enter anew", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    advance(3_900);
+    const first = spokenRegions()[0].firstElementChild;
+
+    pressEnter(editor);
+
+    expect(spokenRegions()[0].firstElementChild).not.toBe(first);
+    advance(3_999);
+    expect(tooltipText()).toBe(HINT);
+    advance(1);
+    expect(tooltipText()).toBeNull();
+  });
+
+  it("opens again on an Enter soon after Escape closed it", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(tooltipText()).toBeNull();
+    advance(500);
+    pressEnter(editor);
+
+    expect(tooltipText()).toBe(HINT);
+  });
+
+  it("asks once for a held Enter", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+    const repeat = (): void => {
+      fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+    };
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    advance(3_000);
+    repeat();
+    advance(999);
+    expect(tooltipText()).toBe(HINT);
+    advance(1);
+    expect(tooltipText()).toBeNull();
+    repeat();
+
+    expect(tooltipText()).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("forgets the tooltip once there is no reason for Send to be off", async () => {
+    const { editor, setSendOff } = await mountComposer(idle);
+    vi.useFakeTimers();
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+
+    advance(1_000);
+    setSendOff(false);
+    advance(1_000);
+    setSendOff(true);
+
+    expect(tooltipText()).toBeNull();
+    expect(spokenRegions()).toHaveLength(0);
+  });
+
+  it("opens and speaks on a tap in a box that takes text only", async () => {
+    await mountComposer({ ...idle, textOnly: true });
+    expect(send().closest("[inert]")).toBeNull();
+
+    tap(send());
+
+    expect(tooltipText()).toBe(HINT);
+    const spoken = spokenRegions();
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].closest("[inert]")).toBeNull();
+  });
+
+  it("gives a screen reader the reason on Send, and speaks it after Enter", async () => {
+    const { editor } = await mountComposer(idle);
+    const button = screen.getByRole("button", {
+      name: "Send",
+      description: HINT,
+    });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    act(() => button.blur());
+    expect(tooltipText()).toBeNull();
+    const regions = screen.getAllByRole("status");
+
+    pressEnter(editor);
+
+    const spoken = spokenRegions();
+    expect(spoken).toHaveLength(1);
+    expect(regions).toContain(spoken[0]);
+  });
+
+  it.each([
+    [
+      "hover",
+      (button: HTMLElement) => {
+        fireEvent.pointerMove(button, { pointerType: "mouse" });
+      },
+    ],
+    [
+      "focus",
+      (button: HTMLElement) => {
+        act(() => button.focus());
+      },
+    ],
+  ])("opens the tooltip on %s without speaking it", async (_name, point) => {
+    await mountComposer(idle);
+    vi.useFakeTimers();
+
+    point(send());
+    advance(500);
+
+    expect(tooltipText()).toBe(HINT);
+    expect(spokenRegions()).toHaveLength(0);
+  });
+
+  it("opens the tooltip on a touch tap, and it stays open after the click", async () => {
+    await mountComposer(idle);
+    vi.useFakeTimers();
+
+    tap(send());
+    advance(1_000);
+
+    expect(tooltipText()).toBe(HINT);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  // A key or a screen reader presses with no pointerdown, so the tooltip its
+  // focus opened is still open when the click reaches it.
+  it("keeps the open tooltip through a press from the keyboard, and speaks it", async () => {
+    await mountComposer(idle);
+    act(() => send().focus());
+    expect(tooltipText()).toBe(HINT);
+
+    fireEvent.click(send(), { detail: 0 });
+
+    expect(tooltipText()).toBe(HINT);
+    expect(spokenRegions()).toHaveLength(1);
+  });
+
+  it("ignores the Enter that ends a composed word", async () => {
+    const { editor } = await mountComposer(idle);
+    vi.useFakeTimers();
+
+    fireEvent.compositionStart(editor);
+    fireEvent.keyDown(editor, {
+      key: "Enter",
+      isComposing: true,
+      keyCode: 229,
+    });
+    fireEvent.compositionEnd(editor);
+
+    expect(tooltipText()).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+
+    // As WebKit, which jsdom reports, the editor also drops an Enter that
+    // follows the end of a composition within 500 ms.
+    advance(500);
+    pressEnter(editor);
+    expect(tooltipText()).toBe(HINT);
+  });
+
+  it("says it in a toast while a turn runs, where Stop stands for Send", async () => {
+    const { editor } = await mountComposer({
+      ...idle,
+      activeTurnStatus: "running",
+    });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    pressEnter(editor);
+
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(HINT, expect.anything());
+    expect(sent).not.toHaveBeenCalled();
+  });
+});
+
+describe('a send refused while Send is off, with sendDisabledNotice="toast"', () => {
+  const idle = {
+    notice: "toast",
+    activeTurnStatus: null,
+    textOnly: false,
+  } as const;
+
+  it("raises the toast on Enter and opens no tooltip", async () => {
+    const { editor } = await mountComposer(idle);
+
+    pressEnter(editor);
+
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(HINT, expect.anything());
+    expect(tooltipText()).toBeNull();
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing on a tap on Send", async () => {
+    await mountComposer(idle);
+    vi.useFakeTimers();
+
+    tap(send());
+    advance(1_000);
+
+    expect(tooltipText()).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+  });
+});

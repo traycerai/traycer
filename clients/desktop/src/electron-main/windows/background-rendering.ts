@@ -27,6 +27,10 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * holds the window drawing itself ({@link holdBackgroundRendering}) for that
  * long, and the screen lock no longer stops it.
  *
+ * The last is a window whose page is on its way: until the page arrives its
+ * process would run as a background one (`loadOutOfBackground`,
+ * `window-factory.ts`).
+ *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
  * `RenderWidgetHostImpl::WasHidden()` return early
@@ -39,21 +43,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *
  * Two Electron facts shape the code below.
  *
- * - `setBackgroundThrottling()` re-shows a hidden widget on EVERY call,
- *   whatever the value. So a call that changes nothing is never made: a
- *   redundant `true` on a window launched or reloaded behind another one
- *   would make it paint unseen again.
- * - A release that lands while the window is hidden cannot hide its page:
- *   Chromium hides a widget only on a visibility transition, and the one that
- *   happened while the demand was on was swallowed. The window's display
- *   re-throttles at once, but the page stays `"visible"` - timers, rAF and
- *   frame production - until its next show, restore or occlusion change. That
- *   is a known ceiling of the exception, not of the default. An agent's
- *   one-command hold shares it (owner ruling, 1 Dec 2026): after an agent's
- *   screenshot, pointer move, wheel or viewport change on a tab while its
- *   window is unseen, the window keeps drawing (measured at about the cost of
- *   a shown window) until a person next shows, restores or uncovers it. No
- *   public Electron API re-hides it. A viewport change holds only the window.
+ * - `setBackgroundThrottling(false)` re-shows a hidden widget. So a call that
+ *   changes nothing is never made.
+ * - Allowing throttling again hides the page of a window that is hidden or
+ *   occluded by then. It reaches only the page's current host: one made while
+ *   throttling was off, as for a reload still on its way, draws unseen until
+ *   the next hold or reload.
  *   When the last reader of a guest (a screenshot, pointer move or wheel, its
  *   deadline included, a remote device's capture or PiP) hands its throttling
  *   back, the guest is put back to sleep the way Chromium holds the window:
@@ -64,6 +59,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   after the hand-back in a window that wants a copy holds the window
  *   drawing until it ends: at most once per hand-back, for at most two
  *   seconds, so after a command's own 15 s the window draws at most two more.
+ *   A viewport change holds only the window, so it has no guest to put back.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and

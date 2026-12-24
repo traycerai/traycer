@@ -4,11 +4,8 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
-import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
-import {
-  FILE_ATTACHMENT_NODE_TYPE,
-  type ComposerFileAttachmentAttrs,
-} from "@/lib/composer/file-attachments";
+import type { SandboxSetupFixLog } from "@/lib/sandboxes/sandbox-setup-fix-file";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import {
   configurationStageShape,
@@ -47,10 +44,7 @@ export function useOpenSandboxSetupDraft(
     | ((
         message: string,
         origin: OfferOrigin | null,
-        attachment: {
-          readonly source: SandboxSetupFixFile;
-          readonly attrs: ComposerFileAttachmentAttrs;
-        } | null,
+        attachment: SandboxSetupFixLog | null,
       ) => void)
     | null => {
     if (
@@ -95,25 +89,7 @@ export function useOpenSandboxSetupDraft(
       const draftId = allocateLandingDraftId();
       const installed = useLandingDraftStore.getState().installLandingDraft({
         id: draftId,
-        content: {
-          type: "doc",
-          content: [
-            { type: "paragraph", content: [{ type: "text", text: message }] },
-            ...(attachment === null
-              ? []
-              : [
-                  {
-                    type: "paragraph",
-                    content: [
-                      {
-                        type: FILE_ATTACHMENT_NODE_TYPE,
-                        attrs: { ...attachment.attrs },
-                      },
-                    ],
-                  },
-                ]),
-          ],
-        },
+        content: promptWithFileContent(message, attachment?.attrs ?? null),
         selection: null,
         lastTouchedAt: Date.now(),
         settings: null,

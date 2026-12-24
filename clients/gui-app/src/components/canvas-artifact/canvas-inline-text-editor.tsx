@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { focusCanvasAround } from "@/lib/canvas-page";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -6,6 +6,7 @@ import { useCanvasEditDraft } from "./use-canvas-edit-draft";
 import {
   canvasSelectionIsCurrent,
   useCanvasEditAction,
+  type CanvasEditResult,
 } from "./use-canvas-edit-action";
 import {
   CANVAS_SCRIPT_TEXT_NOTE,
@@ -15,6 +16,7 @@ import {
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextField } from "./canvas-inline-text-field";
+import { CanvasNodeContext } from "./canvas-node-context";
 import type { LiveBoardRevisions } from "./live-board-revisions";
 
 /** Whether `field` has the keyboard, in the app's page or in a canvas page. */
@@ -52,6 +54,7 @@ export function CanvasInlineTextEditor(props: {
     props.selection.artifactId,
     props.revisions,
   );
+  const history = useContext(CanvasNodeContext)?.textHistory;
   const input = useRef<HTMLTextAreaElement>(null);
   const [saved, setSaved] = useState(false);
   const committing = useRef(false);
@@ -84,6 +87,19 @@ export function CanvasInlineTextEditor(props: {
     id === null
       ? reversal.current
       : canvasRetypeEdit(props.target, draft.value, props.selection);
+  /** Sends the text, which is a step to undo unless it is not saved. */
+  const send = async (
+    change: CanvasRetypeChange,
+  ): Promise<CanvasEditResult> => {
+    history?.recordText(change);
+    const result = await action.attempt(change.selection, change.edit);
+    // Without an answer the text can be in the file, and stays a step.
+    if (result !== "unknown") {
+      const isSaved = result !== null && result !== "refused";
+      history?.settleText(change, isSaved ? result.tid : null);
+    }
+    return result;
+  };
   const commit = async (): Promise<void> => {
     if (!isActive() || committing.current) return;
     // A kept text still belongs to the element it was typed for.
@@ -129,8 +145,8 @@ export function CanvasInlineTextEditor(props: {
     }
     committing.current = true;
     sent.current = true;
-    const result = await action.attempt(change.selection, change.edit);
-    if (result === null || result === "unknown") {
+    const result = await send(change);
+    if (result === null || typeof result === "string") {
       committing.current = false;
       sent.current = false;
       reject();

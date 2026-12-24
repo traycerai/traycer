@@ -158,14 +158,22 @@ export function paletteFilter(
 export interface RankHaystack {
   readonly value: string;
   readonly keywords: ReadonlyArray<string>;
+  /** `CommandItem.matchedFor`: the query a serving computer matched the row for. */
+  readonly matchedFor: string | null;
 }
 
+/** Below every score the palette's scorer gives a match. */
+const SERVER_MATCH_FLOOR = Number.MIN_VALUE;
+
 export function rankScore(haystack: RankHaystack, query: string): number {
-  return paletteFilter(
+  const score = paletteFilter(
     haystack.value.trim(),
     query,
     haystack.keywords.map((keyword) => keyword.trim()),
   );
+  return score === 0 && haystack.matchedFor === query.trim()
+    ? SERVER_MATCH_FLOOR
+    : score;
 }
 
 /**

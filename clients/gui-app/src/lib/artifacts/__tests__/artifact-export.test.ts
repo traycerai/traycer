@@ -227,6 +227,52 @@ describe("createArtifactExport", () => {
     });
   });
 
+  it("keeps a surviving child under an unreadable parent's folder and writes no file for the parent", async () => {
+    const result = await createArtifactExport({
+      artifacts: [
+        { id: "parent", title: "Plan", parentId: null, markdown: null },
+        { id: "kid", title: "Kid", parentId: "parent", markdown: "# k" },
+        { id: "loose", title: "Loose", parentId: null, markdown: "# l" },
+      ],
+      format: "markdown",
+      archive: true,
+      archiveTitle: "Epic",
+      skipUnreadable: true,
+    });
+
+    const entries = unzipSync(new Uint8Array(await result.blob.arrayBuffer()));
+    expect(Object.keys(entries).sort()).toEqual(["Loose.md", "Plan/Kid.md"]);
+  });
+
+  it("fails by title on an unreadable body unless the export skips unreadable ones", async () => {
+    await expect(
+      createArtifactExport({
+        artifacts: [
+          { id: "a", title: "A", parentId: null, markdown: "# a" },
+          { id: "b", title: "B", parentId: null, markdown: null },
+        ],
+        format: "markdown",
+        archive: true,
+        archiveTitle: "Epic",
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("writes no empty archive when nothing was readable", async () => {
+    await expect(
+      createArtifactExport({
+        artifacts: [
+          { id: "a", title: "A", parentId: null, markdown: null },
+          { id: "b", title: "B", parentId: "a", markdown: null },
+        ],
+        format: "markdown",
+        archive: true,
+        archiveTitle: "Epic",
+        skipUnreadable: true,
+      }),
+    ).rejects.toThrow("No artifacts could be exported.");
+  });
+
   it("never gives a folder and a file the same archive path", async () => {
     const result = await createArtifactExport({
       artifacts: [

@@ -21,7 +21,7 @@ import {
   createChatRecordTable,
   type ChatRecordTable,
 } from "../runtime/chat-record-table";
-import { EMPTY_PROJECTED_SLICES, EMPTY_RECORD_STAND_INS } from "../types";
+import { EMPTY_RECORD_STAND_INS } from "../types";
 
 const EPIC_ID = "epic-watermark";
 const OWNER = "user-a";
@@ -911,8 +911,6 @@ describe.each(LIST_PATHS)("firstMessageAt over $name", ({ apply }) => {
   const listedThreads = (table: ChatRecordTable): readonly string[] =>
     taskPanelBotsAndThreads({
       chats: table.current(),
-      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
       chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     })
       .filter((entry) => entry.kind === "thread")

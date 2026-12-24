@@ -22,6 +22,8 @@ export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
   /** The mounted frame the selection's board is showing in, if any. */
   readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
+  /** What the board is read under now (`canvasSourceAuthority`). */
+  readonly authorityFor: (boardPath: string) => number | null;
 }
 
 interface AnchoredDraftSendToChatProps {
@@ -77,7 +79,10 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
       const record = canvasSelectionAnnotationRecord(
         scope,
         props.selection,
-        source.data,
+        {
+          source: source.data,
+          authority: props.surface.authorityFor(props.selection.boardPath),
+        },
         commentDraftText(props.readDraft()),
       );
       const capture = {
