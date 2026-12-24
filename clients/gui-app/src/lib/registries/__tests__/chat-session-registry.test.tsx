@@ -26,7 +26,7 @@ import {
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -283,6 +283,7 @@ import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-wind
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   applyEpicCanvasDesktopProjection,
   useEpicCanvasStore,
@@ -1969,6 +1970,13 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(opened[0]?.session.closed).toBe(false);
   });
 
+  /** The chat as its tile holds it: a session that is on screen while mounted. */
+  function useShownChat() {
+    const handle = useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true);
+    useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+    return handle;
+  }
+
   /** A chat on the person's own sandbox, open and accepted by it. */
   async function openSandboxChat() {
     const opened = serveFromAMachine();
@@ -1980,10 +1988,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     // The directory names it a sandbox, as it does in the app.
     installHostDirectoryRows([sandbox]);
     onTestFinished(resetHostDirectoryRows);
-    const { result, unmount } = renderHook(
-      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
-      { wrapper },
-    );
+    const { result, unmount } = renderHook(useShownChat, { wrapper });
     await waitFor(() => expect(opened).toHaveLength(1));
     firstFrame(opened[0]);
     return { result, unmount, opened };
@@ -2025,6 +2030,187 @@ describe("a tile holding an open expectation follows the line of the peer servin
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(opened[0]?.session.closed).toBe(true);
+  });
+
+  /** The peer sends the chat's content: the tile now shows a working chat. */
+  function loadChat(open: WireOpen | undefined): void {
+    const envelope = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(envelope.snapshot);
+    act(() => {
+      open?.session.emit(
+        {
+          ...envelope,
+          epicId: ADDRESS.epicId,
+          chatId: CHAT_ID,
+          snapshot: {
+            ...snapshot,
+            chat: { ...snapshot.chat, id: CHAT_ID },
+          },
+        },
+        null,
+      );
+    });
+  }
+
+  /** The app's own notifications, empty at the start of the test. */
+  function watchNotifications(): () => number {
+    useAppLocalNotificationsStore.getState().resetForTests();
+    useAppLocalNotificationsStore
+      .getState()
+      .activateIdentity(CHAT_PROFILE_USER_ID);
+    onTestFinished(() => {
+      useAppLocalNotificationsStore.getState().resetForTests();
+    });
+    return () => useAppLocalNotificationsStore.getState().orderedIds.length;
+  }
+
+  it.each([
+    ["its sandbox is frozen", "SANDBOX_FROZEN", "frozen"],
+    ["access to its task is lost", "EPIC_ACCESS_DENIED", "denied"],
+    ["the chat is deleted", "CHAT_NOT_VISIBLE", "not visible"],
+    ["its sandbox is destroyed", "UNAUTHORIZED", "Host access was revoked"],
+  ])(
+    "says nothing about a left sandbox chat when %s, and the return opens it afresh",
+    async (_why, code, reason) => {
+      const notifications = watchNotifications();
+      const { result, unmount, opened } = await openSandboxChat();
+      loadChat(opened[0]);
+      expect(result.current?.store.getState().snapshotLoaded).toBe(true);
+      unmount();
+      await settle();
+
+      act(() => {
+        opened[0]?.session.emitFatalWithCode(code, reason);
+      });
+      await settle();
+      expect.soft(notifications()).toBe(0);
+
+      const returned = renderHook(useShownChat, { wrapper });
+      await settle();
+      expect(opened).toHaveLength(2);
+      loadChat(opened[1]);
+      expect(returned.result.current?.store.getState()).toMatchObject({
+        snapshotLoaded: true,
+        fatalClose: null,
+      });
+      expect(notifications()).toBe(0);
+    },
+  );
+
+  it("keeps a left sandbox chat whose stream closed but will be retried, and a return uses it", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitClosed({
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "SANDBOX_FROZEN",
+          reason: "not now",
+          retryable: true,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+    await settle();
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(opened).toHaveLength(1);
+    expect(notifications()).toBe(0);
+  });
+
+  it("notifies once when a shown sandbox chat's stream ends for good, and opens it afresh after it is left", async () => {
+    const notifications = watchNotifications();
+    const { unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    unmount();
+    await settle();
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(opened).toHaveLength(2);
+    loadChat(opened[1]);
+    expect(returned.result.current?.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      fatalClose: null,
+    });
+    expect(notifications()).toBe(1);
+  });
+
+  it("notifies for a left chat on the person's other computer, and keeps it for the return", async () => {
+    const notifications = watchNotifications();
+    const opened = serveFromAMachine();
+    const { result, unmount } = renderHook(useShownChat, { wrapper });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    loadChat(opened[0]);
+    const left = result.current;
+    expect(left?.store.getState().snapshotLoaded).toBe(true);
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("CHAT_NOT_VISIBLE", "not visible");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(opened).toHaveLength(1);
+    expect(notifications()).toBe(1);
+  });
+
+  it("keeps a left sandbox chat that holds an unrecorded prompt when its stream ends for good, and notifies", async () => {
+    const notifications = watchNotifications();
+    const { result, unmount, opened } = await openSandboxChat();
+    loadChat(opened[0]);
+    const left = result.current;
+    act(() => {
+      left?.store.setState({
+        failedSendRestoration: {
+          clientActionId: "action-1",
+          messageId: null,
+          content: { type: "doc", content: [] },
+          browserAnnotations: [],
+          reason: "The host did not take the message.",
+          stated: true,
+          displacedReason: "The host did not take the message.",
+          worktreeIntent: null,
+          reasonIsRemovedProfile: false,
+        },
+      });
+    });
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect(notifications()).toBe(1);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(returned.result.current).toBe(left);
+    expect(opened).toHaveLength(1);
+    expect(
+      returned.result.current?.store.getState().failedSendRestoration,
+    ).not.toBeNull();
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
