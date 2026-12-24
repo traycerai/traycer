@@ -20,6 +20,7 @@ import {
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useRefetchQueryOnWindowFocus } from "@/hooks/host/use-refetch-query-on-window-focus";
 import type { HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import {
@@ -64,12 +65,45 @@ export function useEnvironmentStatusRead(
     client,
     options: { enabled: enabled && supported === true, poll: true },
   });
-  const personal = usePersonalEnvironment(
-    enabled && query.data?.principal?.kind === "personal",
-  );
-  useRereadOnRevision(hostId, query.data ?? null, personal.environmentId);
-  useRereadOnStopCleanup(hostId, query.data ?? null);
+  useRereadWhatStatusMoves(hostId, query.data ?? null, enabled);
   return { supported, data: query.data ?? null, isError: query.isError };
+}
+
+/**
+ * {@link useEnvironmentStatusRead} for a reader mounted as long as the window
+ * is, which a poll would ask the host for the app's whole life: read once,
+ * and again when the window gains focus. A change made on the dashboard is
+ * followed by that focus, and the other reads it moves are re-read with it.
+ */
+export function useEnvironmentStatusReadOnFocus(
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+  enabled: boolean,
+): EnvironmentRead<EnvironmentStatusResponseV14> {
+  const supported = useHostMethodSupport(hostId, "environment.status");
+  const query = useEnvironmentStatusQuery(hostId, {
+    client,
+    options: { enabled: enabled && supported === true, poll: false },
+  });
+  useRefetchQueryOnWindowFocus({
+    enabled: query.isEnabled,
+    refetch: query.refetch,
+  });
+  useRereadWhatStatusMoves(hostId, query.data ?? null, enabled);
+  return { supported, data: query.data ?? null, isError: query.isError };
+}
+
+/** Re-reads the other reads a new status says have moved. */
+function useRereadWhatStatusMoves(
+  hostId: string | null,
+  status: EnvironmentStatusResponseV14 | null,
+  enabled: boolean,
+): void {
+  const personal = usePersonalEnvironment(
+    enabled && status?.principal?.kind === "personal",
+  );
+  useRereadOnRevision(hostId, status, personal.environmentId);
+  useRereadOnStopCleanup(hostId, status);
 }
 
 /**
@@ -118,7 +152,7 @@ function useRereadOnStopCleanup(
 }
 
 /**
- * Re-reads the host's {@link DELTA_FED_READS} when its polled status reports
+ * Re-reads the host's {@link DELTA_FED_READS} when its status reports
  * a new revision of the person's settings: a change made in the dashboard
  * reaches the host as a revision, and those reads are not re-read otherwise.
  * On a host that runs Personal, Personal's configuration reads move with it,
