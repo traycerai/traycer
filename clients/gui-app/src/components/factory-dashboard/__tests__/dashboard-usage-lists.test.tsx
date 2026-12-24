@@ -2,14 +2,12 @@ import {
   agentRow,
   agentsWidget,
   charge,
-  chat,
-  dashboardTab,
-  EPIC_ID,
-  figure,
   host,
   openDashboard,
   sandboxesWidget,
   serve,
+  standardWidget,
+  tabOf,
   widget,
 } from "@/components/factory-dashboard/__tests__/dashboard-usage-setup";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -17,7 +15,8 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import { DASHBOARD_HOST_ID } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
@@ -35,7 +34,7 @@ vi.mock(
   import("@/components/epic-canvas/hooks/use-tab-host-id"),
   async (importOriginal) => ({
     ...(await importOriginal()),
-    useTabHostId: () => mockLocalHostEntry.hostId,
+    useTabHostId: () => DASHBOARD_HOST_ID,
   }),
 );
 
@@ -70,44 +69,40 @@ async function sandboxButton(name: string): Promise<HTMLElement> {
 describe("an agent's cost", () => {
   it("opens that agent's own usage, turn by turn", async () => {
     const user = userEvent.setup();
-    host.chats = [chat("chat-a", "Planner", undefined)];
-    host.agents = [agentRow("chat-a", { costUsd: 4 })];
-    host.tabs = [dashboardTab("usage", [AGENT_LIST])];
-    const { usage } = openDashboard();
-    const row = await agentRowNamed("chat-a");
-    await within(row).findByText("Planner");
+    const { usage } = openDashboard([tabOf("usage", [AGENT_LIST])]);
+    const row = await agentRowNamed("agent-canvas");
+    await within(row).findByText("Canvas comments");
 
     await user.click(
       within(row).getAllByRole("button", {
-        name: "$4.00*, usage per turn",
+        name: "$61.20*, usage per turn",
       })[0],
     );
 
     const dialog = await screen.findByTestId("chat-usage-dialog");
-    expect(within(dialog).getByText("Usage — Planner")).toBeDefined();
+    expect(within(dialog).getByText("Usage — Canvas comments")).toBeDefined();
     await user.click(
       await within(dialog).findByRole("button", { name: "Show 1 turn" }),
     );
     expect(within(dialog).getByTestId("usage-turn-drilldown")).toBeDefined();
     expect(usage.mock.calls.map(([request]) => request.chatId)).toContain(
-      "chat-a",
+      "agent-canvas",
     );
   });
 
   it("is a dash, with nothing to press, where the period has no cost to show", async () => {
     host.agents = [
-      agentRow("chat-unread", {
+      agentRow("agent-canvas", {
         turns: 0,
         tokens: 0,
         costUsd: null,
         costByDay: null,
       }),
-      agentRow("chat-unpriced", { turns: 2, tokens: 100, costUsd: 0 }),
+      agentRow("agent-settings", { turns: 2, tokens: 100, costUsd: 0 }),
     ];
-    host.tabs = [dashboardTab("usage", [AGENT_LIST])];
-    openDashboard();
+    openDashboard([tabOf("usage", [AGENT_LIST])]);
 
-    const unread = await agentRowNamed("chat-unread");
+    const unread = await agentRowNamed("agent-canvas");
     // Turns, tokens, cost, and the cost again where the columns do not fit.
     expect(cells(unread)).toEqual([
       "—Not known",
@@ -115,9 +110,11 @@ describe("an agent's cost", () => {
       "—No cost to show for this period",
       "—No cost to show for this period",
     ]);
-    expect(within(unread).queryByRole("button")).toBeNull();
+    expect(
+      within(unread).queryByRole("button", { name: /usage per turn/ }),
+    ).toBeNull();
     // Usage no price was found for is not free, and is still the agent's to open.
-    const unpriced = await agentRowNamed("chat-unpriced");
+    const unpriced = await agentRowNamed("agent-settings");
     expect(cells(unpriced)).toEqual([
       "2",
       "100",
@@ -129,36 +126,33 @@ describe("an agent's cost", () => {
 
 describe("threads in an agents list", () => {
   it.each([
-    { otherBot: "bot-b", names: ["Alpha ›", "Beta ›", null] },
-    { otherBot: "bot-a", names: [null, null, null] },
+    {
+      otherBot: "agent-settings",
+      names: ["Canvas comments ›", "Sandbox settings ›", null],
+    },
+    { otherBot: "agent-canvas", names: [null, null, null] },
   ])(
     "carry their bot's name only across two bots ($otherBot)",
     async ({ otherBot, names }) => {
-      host.chats = [
-        chat("bot-a", "Alpha", undefined),
-        chat("bot-b", "Beta", undefined),
-        chat("thread-1", "Login", "bot-a"),
-        chat("thread-2", "Signup", otherBot),
-        // Its record names no bot.
-        chat("thread-3", "Search", undefined),
-      ];
-      host.agents = [
-        agentRow("thread-1", { kind: "thread", costUsd: 2 }),
-        agentRow("thread-2", { kind: "thread", costUsd: 1 }),
-        agentRow("thread-3", { kind: "thread", costUsd: 0.5 }),
-      ];
-      host.tabs = [dashboardTab("usage", [AGENT_LIST])];
-      openDashboard();
-      await screen.findByText("Login");
+      // The record of agent-notes names no bot.
+      host.threadOf = {
+        "agent-boot": "agent-canvas",
+        "agent-reviews": otherBot,
+      };
+      host.agents = ["agent-boot", "agent-reviews", "agent-notes"].map(
+        (agentId) => agentRow(agentId, { kind: "thread" }),
+      );
+      openDashboard([tabOf("usage", [AGENT_LIST])]);
+      await screen.findByText("Boot time");
 
       const botName = async (agentId: string) =>
         within(await agentRowNamed(agentId)).queryByText(/›$/)?.textContent ??
         null;
 
       expect([
-        await botName("thread-1"),
-        await botName("thread-2"),
-        await botName("thread-3"),
+        await botName("agent-boot"),
+        await botName("agent-reviews"),
+        await botName("agent-notes"),
       ]).toEqual(names);
     },
   );
@@ -170,16 +164,15 @@ describe("a task's sandboxes", () => {
     async (limit) => {
       const user = userEvent.setup();
       charge(TWELVE);
-      host.tabs = [
-        dashboardTab("usage", [
-          figure("usage.cost", 0),
+      openDashboard([
+        tabOf("usage", [
+          standardWidget("usage", "modelCost"),
           sandboxesWidget(
             { visualization: "stat", query: { sortBy: "charge", limit } },
             1,
           ),
         ]),
-      ];
-      openDashboard();
+      ]);
       const toggle = await screen.findByTestId("dashboard-sandboxes-toggle");
       await waitFor(() => expect(toggle.textContent).toContain("$78.00"));
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -187,9 +180,9 @@ describe("a task's sandboxes", () => {
         screen.getByTestId("dashboard-sandbox-list").closest("[hidden]"),
       ).not.toBeNull();
       expect(
-        within(await widget("cost")).getByTestId("factory-stat-value")
+        within(await widget("modelCost")).getByTestId("factory-stat-value")
           .textContent,
-      ).toBe("$4.00*");
+      ).toBe("$328.76*");
 
       await user.click(toggle);
 
@@ -211,19 +204,9 @@ describe("a task's sandboxes", () => {
 
   it("are one amount on Overview, apart from its model cost", async () => {
     charge([2, 7]);
-    host.tabs = [
-      dashboardTab("overview", [
-        {
-          widgetId: "usageSummary",
-          title: null,
-          source: "summary",
-          query: { of: "usage" },
-          visualization: "stat",
-          layout: { order: 0, span: 4, hidden: false },
-        },
-      ]),
-    ];
-    openDashboard();
+    openDashboard([
+      tabOf("overview", [standardWidget("overview", "usageSummary")]),
+    ]);
 
     const line = await screen.findByTestId("dashboard-summary-sandboxes");
     expect(line.textContent).toBe("Sandboxes $9.00, charged separately");
@@ -231,16 +214,15 @@ describe("a task's sandboxes", () => {
 
   it("say nothing was charged in a table, and draw no line", async () => {
     const query = { sortBy: "charge" as const, limit: 10 };
-    host.tabs = [
-      dashboardTab("usage", [
+    openDashboard([
+      tabOf("usage", [
         {
           ...sandboxesWidget({ visualization: "stat", query }, 0),
           widgetId: "line",
         },
         sandboxesWidget({ visualization: "table", query }, 1),
       ]),
-    ];
-    openDashboard();
+    ]);
 
     await within(await widget("sandboxes")).findByText(
       "No sandbox charges in this period.",
@@ -256,15 +238,14 @@ describe("a task's sandboxes", () => {
     async ({ tabId, visualization }) => {
       const user = userEvent.setup();
       charge([2, 7]);
-      host.tabs = [
-        dashboardTab(tabId, [
+      openDashboard([
+        tabOf(tabId, [
           sandboxesWidget(
             { visualization, query: { sortBy: "charge", limit: 10 } },
             0,
           ),
         ]),
-      ];
-      openDashboard();
+      ]);
       await sandboxButton("Box 2").catch(async () => {
         await user.click(screen.getByTestId("dashboard-sandboxes-toggle"));
       });
@@ -286,31 +267,32 @@ describe("a task's sandboxes", () => {
   it("open in the dashboard tile on an agent's own tab, which claims the request", async () => {
     const user = userEvent.setup();
     charge([2, 7]);
-    host.tabs = [
-      dashboardTab("mine", [
+    const world = serve([
+      tabOf("mine", [
         sandboxesWidget(
           { visualization: "table", query: { sortBy: "charge", limit: 10 } },
           0,
         ),
       ]),
-    ];
-    const world = serve();
-    tile.client = world.client;
+    ]);
+    tile.client = world.task.client;
     render(
       createElement(TaskDashboardTile, {
         node: makeDashboardTileRef({
-          epicId: EPIC_ID,
-          hostId: mockLocalHostEntry.hostId,
+          epicId: DASHBOARD_EPIC_ID,
+          hostId: DASHBOARD_HOST_ID,
           dashboardTabId: "mine",
         }),
-        epicId: EPIC_ID,
+        epicId: DASHBOARD_EPIC_ID,
         viewTabId: "view-tab",
       }),
       { wrapper: world.wrapper },
     );
     const row = await sandboxButton("Box 7");
     expect(
-      useSandboxUsageNavigation.getState().openMenuDialogCounts[EPIC_ID],
+      useSandboxUsageNavigation.getState().openMenuDialogCounts[
+        DASHBOARD_EPIC_ID
+      ],
     ).toBe(1);
 
     await user.click(row);
