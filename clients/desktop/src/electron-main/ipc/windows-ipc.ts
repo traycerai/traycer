@@ -139,6 +139,11 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
     }
     return windowId;
   });
+  bridge.handleSync(RunnerHostSync.initialRoute, (event) => {
+    const windowId = bridge.resolveSenderWindowId(event);
+    if (windowId === null) return null;
+    return bridge.windowRegistry.getRecordById(windowId)?.initialRoute ?? null;
+  });
   bridge.handleSync(
     RunnerHostSync.sentryRendererDsn,
     () => config.sentryRendererDsn,

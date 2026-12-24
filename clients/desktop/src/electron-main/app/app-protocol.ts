@@ -119,7 +119,7 @@ export function installAppProtocolHandler(): void {
       return new Response("forbidden", { status: 403 });
     }
     // Do not serve index.html for arbitrary paths. Desktop app routes travel
-    // through preload bootstrap args; app:// remains a strict file server so
+    // through the preload, which asks main; app:// remains a strict file server so
     // missing assets fail as real 404s instead of returning the SPA shell.
     const finalPath =
       normalized === "" || normalized === "/"
