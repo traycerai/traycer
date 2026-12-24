@@ -408,6 +408,9 @@ describe("useEnvironmentListQuery - error retry pause and recovery", () => {
       allow: () => {
         allowed = true;
       },
+      deny: () => {
+        allowed = false;
+      },
       moveSignIn: () => {
         for (const listener of [...bearerListeners]) listener(true);
       },
@@ -696,6 +699,63 @@ describe("useEnvironmentListQuery - error retry pause and recovery", () => {
       }
       expect(fixture.reads()).toBe(1);
     } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("pauses mount refetches for 30 s after a failed stale refetch while keeping cached data", async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      fixture.allow();
+
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() =>
+        expect(first.result.current.data?.environments.length).toBe(1),
+      );
+      expect(fixture.reads()).toBe(1);
+      first.unmount();
+
+      // Advance past the 60 s staleTime so the next mount refetches and fails.
+      now += 61_000;
+      fixture.deny();
+      const staleFail = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(staleFail.result.current.isError).toBe(true));
+      expect(fixture.reads()).toBe(2);
+      expect(staleFail.result.current.data?.environments.length).toBe(1);
+      staleFail.unmount();
+
+      // Remounting within 30 s must not fire extra requests despite stale data.
+      now += 10_000;
+      for (let i = 0; i < 5; i += 1) {
+        const extra = renderHook(() => useEnvironmentListQuery(true), {
+          wrapper: fixture.Wrapper,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        extra.unmount();
+      }
+      expect(fixture.reads()).toBe(2);
+
+      // Once 30 s pass and the server recovers, a later mount reads afresh.
+      now += 21_000;
+      fixture.allow();
+      const recovered = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(recovered.result.current.isError).toBe(false));
+      expect(fixture.reads()).toBe(3);
+      recovered.unmount();
+    } finally {
+      nowSpy.mockRestore();
       fixture.stopReask();
     }
   });

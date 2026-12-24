@@ -51,11 +51,15 @@ const EMPTY_PARAMS = {};
 const ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS = 30_000;
 
 function shouldRetryEnvironmentListOnMount(query: {
-  readonly state: { readonly errorUpdatedAt: number };
+  readonly state: {
+    readonly status: string;
+    readonly errorUpdatedAt: number;
+  };
 }): boolean {
   return (
+    query.state.status !== "error" ||
     Date.now() - query.state.errorUpdatedAt >
-    ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS
+      ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS
   );
 }
 
@@ -165,6 +169,7 @@ export function useEnvironmentListQuery(
       }),
     ...(enabled === "history" ? { retry: false } : {}),
     retryOnMount: shouldRetryEnvironmentListOnMount,
+    refetchOnMount: shouldRetryEnvironmentListOnMount,
     refetchOnWindowFocus: false,
   });
   // Disabled queries can still rerender their observers. Subscribe only to
@@ -201,7 +206,7 @@ export function useEnvironmentListQuery(
       enabled: active && (enabled === true || enabled === "history"),
       ...(enabled === "history"
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
-        : {}),
+        : { refetchOnMount: shouldRetryEnvironmentListOnMount }),
       retryOnMount: shouldRetryEnvironmentListOnMount,
       subscribed: enabled !== "personal",
       refetchOnWindowFocus: false,
