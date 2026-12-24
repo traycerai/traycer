@@ -15,12 +15,15 @@ import {
   installTestEpicSessionEnvironment,
   installTestLaneEpicSessions,
   openTestEpicTab,
-  setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
@@ -113,11 +116,27 @@ async function openReloadingTab(): Promise<EpicSessionController> {
   return controller;
 }
 
+/** Two ready computers; `host-a` serves first. */
+function mountComputers(): SelectionAuthorityFixture {
+  return mountTestSelectionAuthority({
+    hosts: ["host-a", "host-b"].map((hostId) => ({
+      hostId,
+      kind: "remote" as const,
+      teamOwned: false,
+      route: "relay" as const,
+    })),
+    readyComputers: ["host-a", "host-b"],
+    pool: "disabled",
+  });
+}
+
+let computers: SelectionAuthorityFixture;
+
 beforeEach(() => {
   sessions = [];
   previousWorkerFactory = getEpicRuntimeWorkerFactoryOverride();
   signIn("alice@example.com");
-  setTestEffectiveHost("host-a", true);
+  computers = mountComputers();
   installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
   installTestLaneEpicSessions(sessions);
 });
@@ -163,7 +182,10 @@ describe("a task kept on screen when its session ends", () => {
     const controller = await openReloadingTab();
 
     act(() => {
-      setTestEffectiveHost("host-b", true);
+      expect(computers.goCold("host-a").servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-b",
+      });
     });
     const lanes = await lanesAt(1);
     await serve(lanes, "host-b-row");
