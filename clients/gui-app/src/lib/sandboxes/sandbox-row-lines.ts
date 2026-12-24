@@ -1879,9 +1879,10 @@ export function sandboxRowMenu(input: {
     });
   return [
     take([
+      // A Retry is refused again until there are credits.
+      ...(input.addCredits ? (["add-credits"] as const) : []),
       "retry-failed",
       "suspend-anyway",
-      ...(input.addCredits ? (["add-credits"] as const) : []),
       "give-another",
       "retry-applying",
       "repair-setup",

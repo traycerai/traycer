@@ -7,9 +7,10 @@ import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { toast } from "sonner";
-import type {
-  SandboxLifecycleVerb,
-  SandboxSummary,
+import {
+  SANDBOX_REFUSAL_CODE_FROZEN,
+  type SandboxLifecycleVerb,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   SandboxDestroyDialog,
@@ -54,8 +55,8 @@ import {
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
-  creditRefusalOf,
   sandboxOperationFailureReason,
+  shortfallRefusalOf,
 } from "@/hooks/sandboxes/use-sandbox-operation-failure";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
@@ -816,7 +817,9 @@ function SandboxLifecycleRowActions(
 
 function refusedForCredits(operation: SandboxRowOperation | null): boolean {
   return (
-    operation?.kind === "failed" && creditRefusalOf(operation.error) !== null
+    operation?.kind === "failed" &&
+    (operation.code === SANDBOX_REFUSAL_CODE_FROZEN ||
+      shortfallRefusalOf(operation.error) !== null)
   );
 }
 

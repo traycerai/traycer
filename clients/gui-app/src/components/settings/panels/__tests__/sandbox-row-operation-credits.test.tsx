@@ -155,7 +155,7 @@ describe("sandbox row operations", () => {
       expected: ADD_TO_WAKE,
     },
   ] as const)(
-    "keeps a frozen refusal short on the row and words it for $reader in History",
+    "leads the menu for $reader after a frozen refusal with what they can do, and words it in History",
     async ({ teamName, role, list, expected }) => {
       mocks.configuration =
         teamName === null
@@ -164,6 +164,8 @@ describe("sandbox row operations", () => {
       mocks.environmentRole = role;
       mocks.environmentListLoading = list === "loading";
       mocks.environmentListFailed = list === "error";
+      const buys = expected === ADD_TO_WAKE;
+      mocks.offersAddCredits = buys;
       const resume = CASES.find((entry) => entry.verb === "resume");
       if (resume === undefined) throw new Error("Expected the Resume case");
       const { answer, client } = setup(resume, null);
@@ -175,6 +177,9 @@ describe("sandbox row operations", () => {
 
       await within(row).findByRole("alert");
       expect(statusLines(row)).toEqual(["Couldn't resume", resume.reference]);
+      expect((await rowMenu(row))[0]).toBe(
+        buys ? "Add credits ↗" : "Retry resume",
+      );
       const history = await historyOf(row);
       if (list !== null) {
         await waitForEnvironmentList(client, list === "loading" ? null : list);
@@ -218,8 +223,8 @@ describe("sandbox row operations", () => {
 
       await within(row).findByRole("alert");
       expect(await rowMenu(row)).toEqual([
-        "Retry resume",
         ...(buysTeamCredits ? ["Add credits ↗"] : []),
+        "Retry resume",
         ...SUSPENDED_AFTER_RESUME,
       ]);
       await historyOf(row);
@@ -383,8 +388,8 @@ describe("sandbox row operations", () => {
       expect(statusLines(row)[0]).toBe("Couldn't resume");
       const menu = await openMenuIn(row);
       expect(menuLines(menu)).toEqual([
-        "Retry resume",
         "Add credits ↗",
+        "Retry resume",
         ...SUSPENDED_AFTER_RESUME,
       ]);
       await userEvent.click(
@@ -407,6 +412,31 @@ describe("sandbox row operations", () => {
       expect(toastFromAuthError).not.toHaveBeenCalled();
     },
   );
+
+  it("offers no Add credits for a refusal that credits would not lift", async () => {
+    mocks.configuration = TEAM_CONFIGURATION;
+    mocks.offersAddCredits = true;
+    const resume = CASES.find((entry) => entry.verb === "resume");
+    if (resume === undefined) throw new Error("Expected the Resume case");
+    const { answer } = setup(resume, null);
+    const row = await press(resume);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(402, "insufficient_credit"),
+        reason: "denied",
+        creditSource: "team-allowance",
+        message:
+          "Your seat on this team is waiting on payment. You can use team credits once the payment goes through.",
+      });
+      await answer.promise;
+    });
+
+    await within(row).findByRole("alert");
+    expect(await rowMenu(row)).toEqual([
+      "Retry resume",
+      ...SUSPENDED_AFTER_RESUME,
+    ]);
+  });
 
   it("offers Add credits on a team resume refusal that names no credit source or amount", async () => {
     mocks.configuration = {
@@ -431,8 +461,8 @@ describe("sandbox row operations", () => {
     await within(row).findByRole("alert");
     expect(statusLines(row)[0]).toBe("Couldn't resume");
     expect(await rowMenu(row)).toEqual([
-      "Retry resume",
       "Add credits ↗",
+      "Retry resume",
       ...SUSPENDED_AFTER_RESUME,
     ]);
     const history = await historyOf(row);

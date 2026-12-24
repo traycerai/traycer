@@ -1396,7 +1396,7 @@ const MENUS: readonly MenuCase[] = [
     failedVerb: "resume",
     addCredits: true,
     menu: [
-      ["Retry resume", "Add credits ↗"],
+      ["Add credits ↗", "Retry resume"],
       ["Open terminal", "New task here"],
       RESTING_GROUP,
       ["Destroy"],

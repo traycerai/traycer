@@ -41,7 +41,7 @@ export interface SandboxOperationFailureProps {
 }
 
 /** The refusal of an action for want of credits, which adding some would lift. */
-export function creditRefusalOf(
+function creditRefusalOf(
   error: unknown,
 ): Extract<SandboxControlFailure, { kind: "refused" }> | null {
   const failure = error instanceof SandboxOperationError ? error.failure : null;
@@ -53,6 +53,17 @@ export function creditRefusalOf(
     : null;
 }
 
+/**
+ * `creditRefusalOf`, less one the server words itself. That one is about the
+ * person, such as a seat waiting on payment, and adding credits lifts nothing.
+ */
+export function shortfallRefusalOf(
+  error: unknown,
+): Extract<SandboxControlFailure, { kind: "refused" }> | null {
+  const refusal = creditRefusalOf(error);
+  return (refusal?.message ?? "") === "" ? refusal : null;
+}
+
 /** Why an action failed, or `null` where the app has no words for it. */
 export function sandboxOperationFailureReason(
   error: Error,
@@ -60,10 +71,8 @@ export function sandboxOperationFailureReason(
   offersAddCredits: boolean,
 ): string | null {
   if (!(error instanceof SandboxOperationError)) return null;
-  const creditFailure = creditRefusalOf(error);
-  // The server words one itself where the person, not the sandbox's cost, is
-  // what stands in the way.
-  if (creditFailure !== null && (creditFailure.message ?? "") === "") {
+  const creditFailure = shortfallRefusalOf(error);
+  if (creditFailure !== null) {
     return creditFailureLine(configuration, creditFailure, "sentence");
   }
   const reason = sandboxFailureReason(error.failure);

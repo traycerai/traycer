@@ -1209,7 +1209,7 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(within(openFoldOutOf(0)).getByText(seatWaiting)).toBeTruthy();
     });
 
-    it("says how short the person is when their own credits refuse a Resume", async () => {
+    it("says how short the person is when their own credits refuse a Resume, and offers to add some", async () => {
       const w = world(0);
       useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
       w.state.rows = w.state.rows.map((row) => ({
@@ -1227,6 +1227,11 @@ describe("Settings › Sandboxes with a long list", () => {
           "Your credits are short $0.21. $0.21 more wakes it for an hour.",
         ),
       ).toBeTruthy();
+      expect(
+        within(openFoldOutOf(0))
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Add credits ↗", "More in Hosts"]);
     });
 
     it.each([

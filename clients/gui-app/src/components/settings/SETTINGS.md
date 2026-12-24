@@ -1162,15 +1162,17 @@ name, three at first, with **Show all {n}**. **More in Hosts** is on the right o
 every fold-out. An Automations row that has not started yet does not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
-state's main one first and **Destroy** last. **Give it another {period}** leads on a resting row inside its warning
-lead, **Retry applying** (or **Repair setup** on an older host) after a failed
-setup, with **Choose another host** after **Stop**, and **Add credits** on a
-frozen row for whoever can add them, **Resume** for everyone else. A row waiting
-for a machine offers only **Cancel**. While an action is in flight the row names
-it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
-**Retry {verb}** leads the menu, while the sandbox rests in the state it was
-pressed from; while the sandbox is moving the row shows the movement instead,
-and once it comes to rest in any other state the failure is dropped. A dialog
+state's main one first and **Destroy** last. **Give it another {period}** leads
+on a resting row inside its warning lead, **Retry applying** (or **Repair
+setup** on an older host) after a failed setup, with **Choose another host**
+after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+**Resume** for everyone else. A row waiting for a machine offers only
+**Cancel**. While an action is in flight the row names it and **⋯** opens
+nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
+the menu, after **Add credits** where the action was refused for credits this
+person can add, while the sandbox rests in the state it was pressed from; while
+the sandbox is moving the row shows the movement instead, and once it comes to
+rest in any other state the failure is dropped. A dialog
 opened from a row's menu returns focus to that row's **⋯** when it closes
 without the row leaving, and one opened from its fold-out returns it to the row.
 **Details** retains lifecycle status, settings diagnostics, history and export.
