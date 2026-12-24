@@ -770,7 +770,11 @@ import {
 } from "@traycer/protocol/host/port-forward";
 import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/contracts";
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
-import { chatFindV10 } from "@traycer/protocol/host/chat-find/contracts";
+import {
+  chatFindUpgradeV10ToV11,
+  chatFindV10,
+  chatFindV11,
+} from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
   chatSearchUpgradeV11ToV12,
@@ -9098,9 +9102,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
+        // A request names the text to match.
+        1: {
+          contract: chatFindV11,
+          upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },

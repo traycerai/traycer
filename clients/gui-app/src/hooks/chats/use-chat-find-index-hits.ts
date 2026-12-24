@@ -32,6 +32,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import {
   CHAT_FIND_MAX_PAGE_SIZE,
   CHAT_FIND_MAX_QUERY_CHARS,
+  type ChatFindCorpus,
   type ChatFindRequest,
   type ChatFindResponse,
 } from "@traycer/protocol/host/chat-find/schemas";
@@ -130,10 +131,11 @@ export function useChatFindIndexHits(args: {
   readonly hostId: string | null;
   readonly epicId: string;
   readonly chatId: string;
+  readonly corpus: ChatFindCorpus;
   /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
   readonly demand: ChatFindIndexDemand | null;
 }): ChatFindIndexAnswer {
-  const { chatId, client, demand, epicId, hostId } = args;
+  const { chatId, client, corpus, demand, epicId, hostId } = args;
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
@@ -141,8 +143,8 @@ export function useChatFindIndexHits(args: {
     () =>
       search === null || !served || !canExecute || !askable(search)
         ? null
-        : { epicId, chatId, ...search },
-    [canExecute, chatId, epicId, search, served],
+        : { epicId, chatId, corpus, ...search },
+    [canExecute, chatId, corpus, epicId, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.

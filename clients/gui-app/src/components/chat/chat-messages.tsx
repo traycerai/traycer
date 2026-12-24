@@ -9184,6 +9184,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 hostId={hostId}
                 epicId={epicId}
                 chatId={taskId}
+                // An old chat's classic part draws the whole transcript.
+                corpus={
+                  courierSkin && oldHistoryCutNow === null
+                    ? "conversation"
+                    : "transcript"
+                }
                 demandSource={chatFindIndexDemand}
                 hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
                 onAnswer={setChatFindIndexAnswer}

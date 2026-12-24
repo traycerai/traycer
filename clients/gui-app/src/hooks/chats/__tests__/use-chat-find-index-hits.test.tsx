@@ -69,6 +69,7 @@ function renderFindHits(
         hostId: mockLocalHostEntry.hostId,
         epicId: "epic-1",
         chatId: "chat-1",
+        corpus: "conversation",
         demand,
       }),
     {
@@ -175,6 +176,7 @@ describe("useChatFindIndexHits", () => {
       {
         epicId: "epic-1",
         chatId: "chat-1",
+        corpus: "conversation",
         query: " Needle ",
         matchCase: true,
         cursor: null,
