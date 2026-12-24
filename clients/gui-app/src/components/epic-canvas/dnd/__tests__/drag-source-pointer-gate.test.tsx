@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -16,6 +17,15 @@ import {
 import { useQueuedMessageRowSortable } from "@/components/chat/queued-message-reorder-dnd";
 import { useArtifactDragSource } from "@/components/epic-canvas/dnd/use-artifact-drag-source";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
+import {
+  EpicCanvasTouchSensor,
+  TOUCH_HOLD_DRAG_TOLERANCE,
+} from "@/components/epic-canvas/dnd/epic-canvas-touch-sensor";
+import { LONG_PRESS_MS } from "@/components/epic-canvas/sidebar/use-row-menu-press";
+import {
+  SIDEBAR_NODE_DND_TYPE,
+  type EpicCanvasSidebarNodeDragData,
+} from "@/components/epic-canvas/dnd/dnd";
 import { useManagedCommandOutputDragSource } from "@/components/epic-canvas/dnd/use-managed-command-output-drag-source";
 import { usePierreCanvasDragBridge } from "@/components/epic-canvas/dnd/use-pierre-canvas-drag-bridge";
 
@@ -141,6 +151,90 @@ describe("root pointer sensor", () => {
     const onDragStart = vi.fn();
     render(<RootSensorProbe onDragStart={onDragStart} />);
     pressAndDrag("touch");
+    expect(onDragStart).not.toHaveBeenCalled();
+  });
+});
+
+function TouchRow(props: { readonly rowKind: "bot" | "thread" | null }) {
+  const data: EpicCanvasSidebarNodeDragData = {
+    kind: SIDEBAR_NODE_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: "tab-1",
+    hostId: "host-1",
+    nodeId: "chat-1",
+    ownerUserId: "user-1",
+    chatRow: true,
+    mentionOnly: false,
+    rowKind: props.rowKind,
+    title: null,
+  };
+  const { listeners, setNodeRef } = useDraggable({ id: "row", data });
+  return (
+    <button ref={setNodeRef} {...listeners} type="button">
+      row
+    </button>
+  );
+}
+
+function TouchSensorProbe(props: {
+  readonly rowKind: "bot" | "thread" | null;
+  readonly onDragStart: () => void;
+}) {
+  const sensors = useSensors(
+    useSensor(EpicCanvasTouchSensor, {
+      activationConstraint: {
+        delay: LONG_PRESS_MS,
+        tolerance: TOUCH_HOLD_DRAG_TOLERANCE,
+      },
+    }),
+  );
+  return (
+    <DndContext sensors={sensors} onDragStart={props.onDragStart}>
+      <TouchRow rowKind={props.rowKind} />
+    </DndContext>
+  );
+}
+
+/** Puts this many fingers on the row and holds them still past the delay. */
+function touchAndHold(fingers: number): void {
+  const row = screen.getByRole("button", { name: "row" });
+  const touches = Array.from({ length: fingers }, (_, identifier) => ({
+    identifier,
+    target: row,
+    clientX: 0,
+    clientY: 0,
+  }));
+  fireEvent.touchStart(row, { touches, changedTouches: touches });
+  act(() => {
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+  });
+}
+
+describe("root touch sensor", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["bot", "thread"] as const)(
+    "lifts a task panel %s row held by one finger",
+    (rowKind) => {
+      const onDragStart = vi.fn();
+      render(<TouchSensorProbe rowKind={rowKind} onDragStart={onDragStart} />);
+      touchAndHold(1);
+      expect(onDragStart).toHaveBeenCalled();
+    },
+  );
+
+  it("leaves a sidebar row outside the task panel to scroll", () => {
+    const onDragStart = vi.fn();
+    render(<TouchSensorProbe rowKind={null} onDragStart={onDragStart} />);
+    touchAndHold(1);
+    expect(onDragStart).not.toHaveBeenCalled();
+  });
+
+  it("refuses a press with a second finger down", () => {
+    const onDragStart = vi.fn();
+    render(<TouchSensorProbe rowKind="bot" onDragStart={onDragStart} />);
+    touchAndHold(2);
     expect(onDragStart).not.toHaveBeenCalled();
   });
 });

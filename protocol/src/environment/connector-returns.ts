@@ -460,7 +460,7 @@ const destinations = {
   },
   teams: {
     origin: "https://login.microsoftonline.com",
-    path: /^\/(?:organizations\/v2\.0\/adminconsent|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/(?:v2\.0\/adminconsent|oauth2\/v2\.0\/authorize))$/i,
+    path: /^\/(?:organizations\/(?:oauth2\/v2\.0\/authorize|v2\.0\/adminconsent)|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\/(?:v2\.0\/adminconsent|oauth2\/v2\.0\/authorize))$/i,
   },
   sentry: {
     origin: "https://sentry.io",
