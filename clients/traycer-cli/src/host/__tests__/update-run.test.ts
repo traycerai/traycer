@@ -5410,6 +5410,33 @@ describe("ported: update-progress marker (T16)", () => {
     });
   });
 
+  it("records a disk-full refusal with the same message in the attempt and the marker", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const message = "Not enough disk space. Free up at least 320 MB.";
+    mocks.applyHostWithAttempt.mockRejectedValue(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_DISK_FULL,
+        message,
+        details: {},
+        exitCode: 1,
+      }),
+    );
+
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: "E_HOST_DISK_FULL",
+      message,
+    });
+
+    const record = await requireRecord();
+    expect(record.phase).toBe("failed");
+    expect(record.error).toMatchObject({ code: "E_HOST_DISK_FULL", message });
+    expect(mocks.disk.current).toMatchObject({
+      state: "failed",
+      error: message,
+    });
+  });
+
   it("never writes a marker for an already-at-latest run that applies nothing", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "2.0.0";

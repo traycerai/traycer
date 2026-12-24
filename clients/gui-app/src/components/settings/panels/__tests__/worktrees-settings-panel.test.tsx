@@ -1201,7 +1201,9 @@ describe("WorktreesList delete flow", () => {
     expect(actionBar.className).toContain("ring-foreground");
     expect(actionBar.className).toContain("bg-popover");
     within(actionBar).getByText("1 selected");
-    within(actionBar).getByText("Delete 1 worktree");
+    within(actionBar).getByRole("button", {
+      name: "Delete 1 selected worktree",
+    });
     expect(
       within(actionBar).getByTestId("worktrees-list-delete-selected").className,
     ).toContain("whitespace-nowrap");
@@ -1738,7 +1740,7 @@ describe("WorktreesList delete flow", () => {
       name: "Worktree actions for feat-clean",
     });
     expect(trigger.className).not.toContain("opacity-0");
-    expect(trigger.className).not.toContain("group-hover/worktree-row");
+    expect(trigger.className).not.toContain("group-hover/selectable-row");
 
     const menu = within(row as HTMLElement).getByTestId(
       "worktree-row-actions-menu",
@@ -6346,6 +6348,72 @@ describe("WorktreesList PR-number search", () => {
     screen.getByText("No worktrees match the selected tier filters.");
     expect(screen.queryByText("No worktrees match your search.")).toBeNull();
   });
+
+  it.each([
+    {
+      searchText: "",
+      tierFilters: ["review"],
+      inactiveDays: null,
+      button: "Clear filters",
+    },
+    // A row whose last activity is unknown is hidden while this filter is on.
+    {
+      searchText: "",
+      tierFilters: [],
+      inactiveDays: 30,
+      button: "Clear filters",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: [],
+      inactiveDays: null,
+      button: "Clear search",
+    },
+    {
+      searchText: "zzz",
+      tierFilters: ["review"],
+      inactiveDays: 30,
+      button: "Clear search and filters",
+    },
+  ] as const)(
+    "brings the rows back with $button for tiers $tierFilters and inactive days $inactiveDays",
+    ({ searchText, tierFilters, inactiveDays, button }) => {
+      const landed = entry({
+        worktreePath: "/wt/landed",
+        branch: "feat-landed",
+        branchStatus: { ahead: 0, behind: 0, mergedIntoDefault: true },
+      });
+      useWorktreesSettingsViewStore.setState({
+        searchText,
+        tierFilters,
+        inactiveDays,
+      });
+      renderList({
+        hostId: "host-a",
+        queryClient: new QueryClient(),
+        worktrees: [landed],
+        enrichedByPath: undefined,
+        erroredPaths: undefined,
+        seededPaths: undefined,
+        onVisiblePathsChange: undefined,
+        taskTitlesByEpicId: undefined,
+      });
+      expect(visibleBranches()).toEqual([]);
+      const clear = screen.getByTestId("worktrees-clear-narrowing");
+      expect(clear.textContent).toBe(button);
+
+      fireEvent.click(clear);
+
+      expect(screen.getByText("feat-landed")).toBeTruthy();
+      expect(screen.queryByTestId("worktrees-clear-narrowing")).toBeNull();
+      // Cleared in the remembered view too, so the next visit is not empty.
+      expect(useWorktreesSettingsViewStore.getState()).toMatchObject({
+        searchText: "",
+        tierFilters: [],
+        inactiveDays: null,
+      });
+    },
+  );
 
   it("does not hold the 'still checking' notice open for an errored row", () => {
     // An errored row is un-enriched too, but its probe SETTLED - it will never

@@ -67,6 +67,14 @@ export interface SecretReplaceSubmission {
   readonly value: string;
 }
 
+export interface SecretCreateSubmission {
+  readonly name: string;
+  readonly value: string;
+  /** Names the typed value where the value itself must not go. */
+  readonly valueId: symbol;
+  readonly destinationPatterns: readonly string[];
+}
+
 interface SecretInlineEditorProps {
   readonly mode: SecretInlineEditorMode;
   readonly isPending: boolean;
@@ -74,11 +82,7 @@ interface SecretInlineEditorProps {
   readonly focusOnOpen: boolean;
   readonly externalProblem: SecretEditorProblem | null;
   readonly onClearExternalProblem: () => void;
-  readonly onCreateValue: (input: {
-    readonly name: string;
-    readonly value: string;
-    readonly destinationPatterns: readonly string[];
-  }) => void;
+  readonly onCreateValue: (input: SecretCreateSubmission) => void;
   readonly onReplaceValue: (input: SecretReplaceSubmission) => void;
   readonly onSwitchToReplace: (entry: ExistingSecretLookupEntry) => void;
   readonly onCancel: () => void;
@@ -458,6 +462,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     props.onCreateValue({
       name: trimmedName,
       value,
+      valueId: draft.id,
       destinationPatterns: patterns.evaluated.canonicalPatterns,
     });
   };

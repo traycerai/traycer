@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -41,6 +42,7 @@ import {
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
@@ -1398,6 +1400,59 @@ describe("<UserMessageBody /> agent messages", () => {
       });
     },
   );
+
+  function renderEditHeldByInstall(
+    pending: boolean,
+    onSubmit: () => void,
+  ): void {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const { editing } = actions;
+    if (editing === null) throw new Error("expected editing actions");
+    render(
+      <ChatSendOffReasonContext value="Preparing Claude Code… 40%">
+        <TooltipProvider>
+          <UserMessageBody
+            message={plainUserMessage("Edit this message")}
+            actions={{
+              ...actions,
+              editing: { ...editing, pending, onSubmit },
+            }}
+          />
+        </TooltipProvider>
+      </ChatSendOffReasonContext>,
+    );
+  }
+
+  it("says why an edit cannot be sent, on a press and on the send key", async () => {
+    const onSubmit = vi.fn();
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(false, onSubmit);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+    expect(send.getAttribute("disabled")).toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(toast.getToasts().slice(toastsBefore)).toHaveLength(1);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+      expect.objectContaining({ title: "Preparing Claude Code… 40%" }),
+    ]);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("gives no install reason while an edit is already being sent", async () => {
+    const toastsBefore = toast.getToasts().length;
+    renderEditHeldByInstall(true, () => undefined);
+    const editor = await screen.findByRole("textbox", { name: "Edit message" });
+    const send = screen.getByRole("button", { name: "Send edit" });
+
+    expect(send.getAttribute("disabled")).not.toBeNull();
+    expect(send.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(send);
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
+  });
 
   it("adds a dropped image to the inline edit attachment strip", async () => {
     render(<InlineEditAttachmentHarness onSubmit={() => undefined} />);

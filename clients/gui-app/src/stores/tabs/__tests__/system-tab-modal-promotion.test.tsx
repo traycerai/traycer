@@ -43,6 +43,7 @@ import { historyScopeParamsSchema } from "@/lib/history-scope";
 import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -353,6 +354,34 @@ describe("Settings modal promotion", () => {
     });
   });
 
+  it.each([
+    { section: "permissions", handsOver: false },
+    { section: "appearance", handsOver: true },
+  ] as const)(
+    "hands Appearance's open section over only from Appearance ($section), and takes it back when the tab is refused",
+    async ({ section, handsOver }) => {
+      __resetTabNavigationHydrationForTesting();
+      const router = buildRouter(seedTask().path);
+      render(<RouterProvider router={router} />);
+      fireEvent.click(await screen.findByTestId("open-settings"));
+      await screen.findByRole("dialog");
+      act(() => useSettingsSectionStore.getState().setSection(section));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Settings as a tab" }),
+      );
+      await waitFor(() =>
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        ),
+      );
+      expect(useAppearancePageStore.getState().handoffPending).toBe(handsOver);
+
+      fireEvent.click(screen.getByTestId("supersede-navigation"));
+      await screen.findByRole("dialog");
+      expect(useAppearancePageStore.getState().handoffPending).toBe(false);
+    },
+  );
+
   it("drops an in-flight History modal promotion when the account switches before the tab opens", async () => {
     bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
     try {
@@ -448,7 +477,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });
@@ -493,7 +522,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });

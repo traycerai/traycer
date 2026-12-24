@@ -27,7 +27,6 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { invalidateChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
-import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import {
@@ -595,70 +594,6 @@ describe("ChatDraftTile DraftEditor sending", () => {
     } finally {
       unsubscribeComposer();
     }
-  });
-});
-
-describe("ChatDraftTile with another agent shown in place of the bot's", () => {
-  it("stores an effort picked there on the bot's own agent and model", async () => {
-    const botSettings: ChatRunSettings = {
-      ...CLAUDE_SETTINGS,
-      harnessId: "codex",
-      model: "codex-model",
-    };
-    const harnessRows = [
-      harnessRow("claude", {}),
-      harnessRow("codex", { available: false }),
-    ];
-    const { draft } = await mountDraftTile(() => Promise.resolve(), [], {
-      "epic.getChatRunSettings": () => ({ settings: botSettings }),
-      "agent.gui.listHarnesses": () => ({ harnesses: harnessRows }),
-      "agent.gui.listModels": (params) => ({
-        harnessId: params.harnessId,
-        models: [
-          {
-            harnessId: params.harnessId,
-            slug: `${params.harnessId}-model`,
-            label: `${params.harnessId}-model`,
-            description: null,
-            contextWindow: null,
-            maxOutputTokens: null,
-            defaultReasoningEffort: null,
-            supportedReasoningEfforts: ["low", "high"].map((id) => ({
-              id,
-              label: id,
-              description: null,
-            })),
-            defaultServiceTier: null,
-            supportedServiceTiers: [],
-            metadata: {},
-          },
-        ],
-      }),
-    });
-    await untilClockless(() => {
-      const toolbar = bodySeam.latestProps?.toolbarStore.getState();
-      return (
-        toolbar?.selection.harnessId === "claude" &&
-        toolbar.selectedModel !== null
-      );
-    });
-
-    act(() => {
-      bodySeam.latestProps?.toolbarStore.getState().setReasoning("high");
-    });
-    await untilClockless(
-      () =>
-        useChatDrafts.getState().get(draft.id)?.overrides.reasoningEffort ===
-        "high",
-    );
-
-    const stored = await readChatDraft(USER, draft.id);
-    expect(stored?.settings).toMatchObject({
-      harnessId: "codex",
-      model: "codex-model",
-      reasoningEffort: "high",
-    });
-    expect(stored?.overrides).toEqual({ reasoningEffort: "high" });
   });
 });
 

@@ -74,6 +74,8 @@ export function ChannelSubmenu(props: {
         collisionPadding={GUTTER}
         className="w-[clamp(20rem,calc(50dvw-18rem-20px),25rem)] max-h-[min(26rem,var(--radix-popover-content-available-height))] max-w-[calc(100dvw-1.5rem)]"
         onInteractOutside={(event) => {
+          // The dialog taking back a focus this menu lost: the person stayed.
+          if (event.defaultPrevented) return;
           // These controls coordinate their own transition with the name
           // check. Dismissing on pointerdown could disable Save before click.
           if (

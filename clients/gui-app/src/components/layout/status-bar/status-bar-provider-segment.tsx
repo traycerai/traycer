@@ -309,7 +309,7 @@ function SegmentBody(props: {
         <span
           data-testid="status-bar-provider-cold-track"
           aria-hidden="true"
-          className="h-1 w-4 shrink-0 rounded-xs bg-muted-foreground/35 dark:bg-muted-foreground/40"
+          className="h-1 w-4 shrink-0 rounded-xs bg-usage-track"
         />
       ) : null}
       <AnimatePresence initial={false}>

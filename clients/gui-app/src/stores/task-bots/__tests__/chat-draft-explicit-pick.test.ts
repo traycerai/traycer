@@ -184,6 +184,7 @@ async function sentRequest(draft: ChatDraft): Promise<CreateChatRequestV18> {
   >(() => Promise.resolve({ chatId: draft.chatId, resolution: "created" }));
   await sendChatDraft(stored, {
     settings: null,
+    showsAnotherPick: false,
     threadIsAway: false,
     workspaceMode: null,
     flushLocalDraft: null,
