@@ -14,15 +14,12 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ACME_PLACE,
-  ENVIRONMENT_ID,
-  PERSONAL_ENVIRONMENT_ID,
-  PERSONAL_PLACE,
-  SIGNED_IN_USER,
-  SkillStoreShell,
-  WHOLE_ENVIRONMENT,
   answered,
+  botRow,
   chooseMode,
   dropFiles,
+  ENVIRONMENT_ID,
+  environmentRow,
   findListRow,
   findNotice,
   labeledModeSelectOf,
@@ -34,8 +31,13 @@ import {
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
   noticeIsShown,
+  PERSONAL_ENVIRONMENT_ID,
+  PERSONAL_PLACE,
+  SIGNED_IN_USER,
+  SkillStoreShell,
   tooltipOf,
   unmountSkillsPage,
+  WHOLE_ENVIRONMENT,
 } from "./skill-store-test-support";
 
 const encoder = new TextEncoder();

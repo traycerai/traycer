@@ -159,7 +159,6 @@ export type SkillSourceRef = {
   readonly commitSha: string;
   readonly subpath: string;
   readonly settled: string;
-  readonly home?: "git" | "traycer";
 };
 
 export type SkillSource =
@@ -168,8 +167,6 @@ export type SkillSource =
       readonly label: string;
       readonly home?: SkillHome;
       readonly customized?: boolean;
-      /** "git" for a followed repository, "traycer" for an imported one; a server from before it was sent leaves it out. */
-      readonly home?: "git" | "traycer";
     }
   | SkillSourceRef;
 
