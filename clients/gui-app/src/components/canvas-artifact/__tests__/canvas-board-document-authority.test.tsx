@@ -11,7 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { CanvasCommentPins } from "@/components/canvas-artifact/canvas-comments";
+import {
+  loadedBoardText,
+  readBoardText,
+} from "@/components/canvas-artifact/canvas-board-document";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { LiveBoardRevisions } from "@/components/canvas-artifact/live-board-revisions";
+import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { useCanvasBoardDocument } from "@/components/canvas-artifact/use-canvas-board-document";
 import { createAppQueryClient } from "@/lib/query-client";
 import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
@@ -19,6 +25,11 @@ import {
   fenceArtifactReadSpan,
   type ArtifactReadSpan,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
+import {
+  canvasElement,
+  disposeBridges,
+  realBridge,
+} from "./canvas-edit-test-support";
 
 const ARTIFACT_ID = "canvas-1";
 const BOARD = "boards/a.html";
@@ -174,6 +185,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  disposeBridges();
 });
 
 describe("useCanvasBoardDocument across a change of reader", () => {
@@ -332,5 +344,69 @@ describe("<CanvasCommentPins /> across a change of reader", () => {
     showSource({ ...sourceOf(first), resolveOutsideReference: () => null });
 
     expect(mocks.pinSources.at(-1)).toBe(FIRST);
+  });
+});
+
+describe("a board's text adopted by the live document, across a change of reader", () => {
+  const ADOPTED = "<p>adopted</p>";
+  const selection: CanvasSelection = {
+    artifactId: ARTIFACT_ID,
+    boardPath: BOARD,
+    page: null,
+    servedSha256: SHA,
+    element: canvasElement({}),
+    textRange: null,
+  };
+
+  /** Adopts `ADOPTED` as the live document does, under `reader`'s authority. */
+  function adoptUnder(reader: TestReader): void {
+    // `adopt` keeps nothing for a frame with no page in it.
+    registry.update(BOARD, {
+      source: sourceOf(reader),
+      sha256: SHA,
+      bridge: realBridge(),
+    });
+    new LiveBoardRevisions(registry).adopt(BOARD, {
+      sha256: SHA,
+      text: ADOPTED,
+      authority: canvasSourceAuthority(sourceOf(reader)),
+    });
+  }
+
+  it("is not handed out once the board is read through another fenced reader; the file is read through it instead", async () => {
+    const first = readerOf(FIRST, true);
+    const second = readerOf(SECOND, true);
+    const queryClient = createAppQueryClient();
+    adoptUnder(first);
+    expect(loadedBoardText(queryClient, selection, registry.get(BOARD))).toBe(
+      ADOPTED,
+    );
+
+    registry.update(BOARD, { source: sourceOf(second) });
+
+    expect(loadedBoardText(queryClient, selection, registry.get(BOARD))).toBe(
+      null,
+    );
+    await expect(
+      readBoardText(queryClient, selection, [registry.get(BOARD)]),
+    ).resolves.toBe(SECOND);
+  });
+
+  it("is still handed out while the board is read through the same reader, with no read", async () => {
+    const first = readerOf(FIRST, true);
+    const queryClient = createAppQueryClient();
+    adoptUnder(first);
+
+    registry.update(BOARD, {
+      source: { ...sourceOf(first), resolveOutsideReference: () => null },
+    });
+
+    expect(loadedBoardText(queryClient, selection, registry.get(BOARD))).toBe(
+      ADOPTED,
+    );
+    await expect(
+      readBoardText(queryClient, selection, [registry.get(BOARD)]),
+    ).resolves.toBe(ADOPTED);
+    expect(first.reads()).toBe(0);
   });
 });
