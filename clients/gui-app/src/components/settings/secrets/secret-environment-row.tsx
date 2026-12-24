@@ -58,6 +58,8 @@ import {
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
+import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import type { HostRpcRegistry } from "@/lib/host";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import {
@@ -558,8 +560,11 @@ function KeyRow(props: {
     removing: false,
   });
   const remove = useSecretRemove();
-  const accessSave = useEnvironmentSecretAccessSaveMutation(row.client);
-  const replace = useInlineSecretReplace(row.client);
+  const { environmentId } = useSecretsEnvironment(
+    usePoolTierHostClient(row.client),
+  );
+  const accessSave = useEnvironmentSecretAccessSaveMutation(environmentId);
+  const replace = useInlineSecretReplace(environmentId);
   // A fixed key's opened line names its connectors; Remove names them for both.
   const servers = useSecretMcpServerNames(
     actions,

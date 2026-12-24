@@ -36,6 +36,8 @@ import {
   useInlineSecretReplace,
   type InlineReplaceAnswer,
 } from "@/components/settings/secrets/use-inline-secret-replace";
+import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
+import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -326,11 +328,14 @@ export function EnvironmentSecretsPage(props: {
   }, [props.readOnly]);
 
   const submittedValue = useSubmittedSecretInput<string>(SUBMITTED_VALUE_GONE);
+  const { environmentId } = useSecretsEnvironment(
+    usePoolTierHostClient(props.client),
+  );
   const valueCreate = useEnvironmentSecretValueCreateMutation(
-    props.client,
+    environmentId,
     submittedValue.read,
   );
-  const replace = useInlineSecretReplace(props.client);
+  const replace = useInlineSecretReplace(environmentId);
   useHideSecretsHeaderDetails();
 
   const adding = inlineAdding !== null && !props.readOnly;

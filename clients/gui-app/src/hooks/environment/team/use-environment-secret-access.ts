@@ -485,7 +485,8 @@ type SecretWriteEffect = "wrote" | "conflict" | "nothing";
  * by role or by the server's answer, however soon after the press.
  */
 function useSecretsCloudWrite<TInput, TOutcome>(input: {
-  readonly client: HostClient<HostRpcRegistry>;
+  /** The environment the save goes to; with `null` it is refused, unsent. */
+  readonly environmentId: string | null;
   readonly mutationKey: readonly unknown[];
   readonly failedText: string;
   readonly write: (
@@ -495,9 +496,6 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
   ) => Promise<TOutcome | SecretRefused>;
   readonly effect: (outcome: TOutcome | SecretRefused) => SecretWriteEffect;
 }): UseMutationResult<TOutcome | SecretRefused, HostRpcError, TInput> {
-  const { environmentId } = useSecretsEnvironment(
-    usePoolTierHostClient(input.client),
-  );
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
@@ -519,7 +517,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           if (cloud === null) {
             throw hostClientUnavailableError("environment.secrets.create");
           }
-          const envId = requireEnvironmentId(environmentId);
+          const envId = requireEnvironmentId(input.environmentId);
           if (!mayWriteNow(envId)) throw new Error(input.failedText);
           let effect: SecretWriteEffect = "wrote";
           try {
@@ -559,7 +557,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
 
 /** The value is read at dispatch, never held in the mutation's variables. */
 export function useEnvironmentSecretValueCreateMutation(
-  client: HostClient<HostRpcRegistry>,
+  environmentId: string | null,
   readValue: () => string,
 ): UseMutationResult<
   SecretValueCreateOutcome,
@@ -567,16 +565,16 @@ export function useEnvironmentSecretValueCreateMutation(
   SecretValueCreateInput
 > {
   return useSecretsCloudWrite({
-    client,
+    environmentId,
     mutationKey: settingsDetailsMutationKeys.secretValueCreate(),
     failedText: "Couldn't save this secret.",
     effect: (outcome) => (outcome.kind === "created" ? "wrote" : "nothing"),
     write: async (
       cloud,
-      environmentId,
+      envId,
       input: SecretValueCreateInput,
     ): Promise<SecretValueCreateOutcome> => {
-      const result = await createSecretValue(cloud, environmentId, {
+      const result = await createSecretValue(cloud, envId, {
         name: input.name,
         value: readValue(),
         destinationPatterns: [...input.destinationPatterns],
@@ -594,7 +592,7 @@ export function useEnvironmentSecretValueCreateMutation(
 
       // A conflict has no kind. Confirm ownership after the conflict before
       // offering Replace, keeping the version the write actually encountered.
-      const list = await listSecretRows(cloud, environmentId).catch(() => null);
+      const list = await listSecretRows(cloud, envId).catch(() => null);
       const target = list?.secrets.find(
         (row) => row.secretId === taken.secretId,
       );
@@ -618,14 +616,14 @@ export function useEnvironmentSecretValueCreateMutation(
 }
 
 export function useEnvironmentSecretAccessSaveMutation(
-  client: HostClient<HostRpcRegistry>,
+  environmentId: string | null,
 ): UseMutationResult<
   SecretAccessSaveOutcome,
   HostRpcError,
   SecretAccessSaveInput
 > {
   return useSecretsCloudWrite({
-    client,
+    environmentId,
     mutationKey: settingsDetailsMutationKeys.secretAccessSave(),
     failedText: "Couldn't save domain limits.",
     effect: (outcome) => {
@@ -659,7 +657,7 @@ export function useEnvironmentSecretAccessSaveMutation(
  * value is read at dispatch, never held in the mutation's variables.
  */
 export function useEnvironmentSecretReplaceMutation(
-  client: HostClient<HostRpcRegistry>,
+  environmentId: string | null,
   readValue: () => string,
 ): UseMutationResult<
   AuthnSecretsReplaceValueResponse | SecretRefused,
@@ -667,18 +665,18 @@ export function useEnvironmentSecretReplaceMutation(
   SecretReplaceTarget
 > {
   return useSecretsCloudWrite({
-    client,
+    environmentId,
     mutationKey: settingsDetailsMutationKeys.secretReplaceValue(),
     failedText: "Couldn't replace the value.",
     effect: (outcome) =>
       "outcome" in outcome && outcome.outcome === "accepted"
         ? "wrote"
         : "nothing",
-    write: async (cloud, environmentId, target: SecretReplaceTarget) => {
-      const answer = await replaceSecretValue(cloud, environmentId, {
+    write: async (cloud, envId, target: SecretReplaceTarget) => {
+      const answer = await replaceSecretValue(cloud, envId, {
         ...target,
         value: readValue(),
-        environmentId,
+        environmentId: envId,
       });
       return answer.outcome === "refused"
         ? { kind: "refused" as const, message: SECRET_KEY_REMOVED_LINE }

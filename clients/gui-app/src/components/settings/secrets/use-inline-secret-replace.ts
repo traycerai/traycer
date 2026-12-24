@@ -1,9 +1,7 @@
 import { useCallback } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SecretReplaceSubmission } from "@/components/settings/secrets/secret-inline-editor";
 import { useEnvironmentSecretReplaceMutation } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 import { SECRET_REPLACE_UNCONFIRMED } from "@/lib/sandboxes/secrets-page-copy";
 
@@ -28,7 +26,7 @@ export type InlineReplaceAnswer =
  * compared against, so a retry answers stale instead of writing again.
  */
 export function useInlineSecretReplace(
-  client: HostClient<HostRpcRegistry>,
+  environmentId: string | null,
 ): (input: SecretReplaceSubmission) => Promise<InlineReplaceAnswer> {
   const {
     set: submitValue,
@@ -36,7 +34,7 @@ export function useInlineSecretReplace(
     clear: clearSubmittedValue,
   } = useSubmittedSecretInput<string>(SECRET_REPLACE_UNCONFIRMED);
   const { mutateAsync } = useEnvironmentSecretReplaceMutation(
-    client,
+    environmentId,
     readSubmittedValue,
   );
   return useCallback(
