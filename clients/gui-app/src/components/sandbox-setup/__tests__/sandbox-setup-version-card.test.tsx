@@ -955,10 +955,16 @@ describe("sandbox setup version card", () => {
                   onPress: () => undefined,
                   working: false,
                   disabled: false,
+                  opens: null,
                 },
                 secondary: null,
+                openChat: null,
                 discard: null,
               }}
+              to={null}
+              closedForm={null}
+              onFocusReturned={() => undefined}
+              form={null}
               message={null}
               onSave={null}
             />

@@ -36,12 +36,17 @@ function mountToolbar(note: CanvasNote): Mock<UpdateNote> {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote,
     editingNote: null,
     setEditingNote: () => undefined,
     growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
+    textHistory: {
+      recordText: () => undefined,
+      settleText: () => undefined,
+    },
   };
   render(
     <CanvasNodeContext.Provider value={actions}>

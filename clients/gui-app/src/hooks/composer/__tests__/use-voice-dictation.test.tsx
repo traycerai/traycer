@@ -20,6 +20,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import {
   localEntry,
   personalRemoteEntry,
+  poolEntry,
   teamSandboxEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 
@@ -556,8 +557,8 @@ describe("useVoiceDictation failure logging", () => {
     expect(result.current.failureClass).toBe("not_connected");
   });
 
-  it("refuses to stream the microphone when the selected host is a sandbox", () => {
-    selectedHostState.entry = teamSandboxEntry;
+  it("refuses to stream the microphone when the selected host is the pool", () => {
+    selectedHostState.entry = poolEntry;
     const log = spyOnFailureLog();
     const { result } = renderDictation();
 
@@ -573,8 +574,11 @@ describe("useVoiceDictation failure logging", () => {
     expect(speech.FakeSpeechStreamClient.instances).toHaveLength(0);
   });
 
-  it("streams the microphone to a selected personal remote host", async () => {
-    selectedHostState.entry = personalRemoteEntry;
+  it.each([
+    ["personal remote host", personalRemoteEntry],
+    ["team's sandbox", teamSandboxEntry],
+  ])("streams the microphone to a selected %s", async (_label, entry) => {
+    selectedHostState.entry = entry;
     const { result } = renderDictation();
 
     await act(async () => {

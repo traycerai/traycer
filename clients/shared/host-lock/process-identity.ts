@@ -15,6 +15,7 @@ import {
   type ProcessStartIdentity,
   type ProcessStartIdentityMatch,
 } from "@traycer/protocol/host/lifecycle";
+import { readLinuxBootId } from "@traycer/protocol/config/boot-id";
 import {
   probeProcessLivenessAsync,
   type ProcessLivenessVerdict,
@@ -830,8 +831,6 @@ function parseWindowsProcessStartTime(stdout: string): number | null {
 // let a locale change or a tzdata update reintroduce the drift by the back
 // door.
 
-const LINUX_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
-
 // The stored stamp has to format identically on every read, so the probe pins
 // locale and timezone instead of inheriting the user's shell.
 const DETERMINISTIC_FORMAT_ENV: NodeJS.ProcessEnv = {
@@ -839,22 +838,6 @@ const DETERMINISTIC_FORMAT_ENV: NodeJS.ProcessEnv = {
   LC_ALL: "C",
   TZ: "UTC",
 };
-
-// A boot id cannot change within a boot, and a `/proc` that could not be read
-// once (masked in a container, an exotic mount namespace) will not start
-// working later - so both the value and the failure are cached.
-let cachedLinuxBootId: string | null | "unread" = "unread";
-
-function readLinuxBootId(): string | null {
-  if (cachedLinuxBootId === "unread") {
-    try {
-      cachedLinuxBootId = readFileSync(LINUX_BOOT_ID_PATH, "utf8").trim();
-    } catch {
-      cachedLinuxBootId = null;
-    }
-  }
-  return cachedLinuxBootId;
-}
 
 // Field 22 of `/proc/<pid>/stat`. Field 2 is `comm` - the executable name in
 // parentheses, which may itself contain spaces and ')' - so the only safe

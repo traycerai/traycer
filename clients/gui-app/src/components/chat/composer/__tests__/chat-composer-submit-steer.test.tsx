@@ -882,6 +882,7 @@ function mountSubmit(input: MountSubmitInput): {
         hasPendingApprovals: props.hasPendingApprovals,
         sendDisabled: props.sendDisabled,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: props.workspaceBlocked,
         imagesUnsupported: false,
         attachmentPreparationPending: false,

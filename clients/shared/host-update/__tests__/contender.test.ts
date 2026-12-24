@@ -1131,6 +1131,7 @@ describe("withSupervisorRelaunchContender - the parked-record admission exemptio
     return {
       installedVersion: "1.2.3",
       installGeneration: INSTALL_GENERATION,
+      executableMatches: async () => true,
       ...overrides,
     };
   }
@@ -1853,6 +1854,7 @@ describe("parkedActivationMatchesInstall", () => {
     return {
       installedVersion: "1.2.3",
       installGeneration: INSTALL_GENERATION,
+      executableMatches: async () => true,
       ...overrides,
     };
   }

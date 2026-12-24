@@ -130,20 +130,16 @@ function normalizeRepoSource(
 }
 
 /**
- * The agent whose tool call made something: the task and chat it works in,
- * whether it is a bot (or a bot's thread) or a bot's worker, the bot above it
- * (a thread's or a worker's; null for a bot itself), the block in that chat
- * where the call sits, and the names of the agent, the bot above it and the
- * task, each null when this person cannot open it.
+ * The agent whose tool call made something, a bot or a bot's thread or worker:
+ * the task and chat it works in, the block in that chat where the call sits,
+ * and the names of the agent and the task, each null when this person cannot
+ * open it. The bot it belongs to is the author's `bot`.
  */
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
-  kind: z.enum(["bot", "worker", "agent"]),
-  botChatId: z.string().nullable(),
   blockId: z.string(),
   name: z.string().nullable().default(null),
-  botName: z.string().nullable().default(null),
   taskName: z.string().nullable().default(null),
 });
 export type SavedByAgent = z.infer<typeof savedByAgentSchema>;

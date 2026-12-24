@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -1479,6 +1479,104 @@ describe("useHostQuery fixed cadence wiring", () => {
   });
 });
 
+// A kept chat's readers turn off and on with its tab: `enabled` and
+// `subscribed` change in one render.
+describe("a reader switched off and on with its surface", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    resetHostConnectionRegistryForTest();
+  });
+
+  it("asks nothing when it is switched off and once, if stale, when it is switched on", async () => {
+    const fixture = createHostQueryFixture(undefined);
+    fixture.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    const settle = async (): Promise<void> => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    const { rerender, result } = renderHook(
+      (props: { readonly shown: boolean }) =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client,
+          method: "host.status",
+          params: {},
+          options: {
+            enabled: props.shown,
+            subscribed: props.shown,
+            staleTime: 0,
+            gcTime: Infinity,
+          },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { shown: true } },
+    );
+    await settle();
+    expect(result.current.data?.ready).toBe(true);
+
+    rerender({ shown: false });
+    await settle();
+    expect(fixture.requestCount.value).toBe(1);
+
+    rerender({ shown: true });
+    await settle();
+    expect(fixture.requestCount.value).toBe(2);
+  });
+
+  // Condition-polled, as the provider and harness lists a chat reads are: the
+  // cadence is an episode that starts again when a reader comes back.
+  it("stops polling while it is off and starts a new episode when it is back on", async () => {
+    const fixture = createConditionHostQueryFixture();
+    const { rerender } = renderHook(
+      (props: { readonly shown: boolean }) =>
+        useHostQuery({
+          cacheKeyIdentity: undefined,
+          client: fixture.client,
+          method: "agent.gui.listHarnesses",
+          params: {},
+          options: {
+            enabled: props.shown,
+            subscribed: props.shown,
+            staleTime: Infinity,
+          },
+        }),
+      { wrapper: fixture.Wrapper, initialProps: { shown: true } },
+    );
+    /** When each read went out in the next `spanMs`, to 100 ms. */
+    const readsWithin = async (spanMs: number): Promise<number[]> => {
+      const reads: number[] = [];
+      for (let atMs = 0; atMs <= spanMs; atMs += 100) {
+        const before = fixture.requestCount.value;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(atMs === 0 ? 0 : 100);
+        });
+        if (fixture.requestCount.value > before) reads.push(atMs);
+      }
+      return reads;
+    };
+    expect(fixture.requestCount.value).toBe(1);
+    expect(await readsWithin(6_000)).toEqual([800, 2_400, 5_600]);
+
+    rerender({ shown: false });
+    expect(await readsWithin(60_000)).toEqual([]);
+
+    rerender({ shown: true });
+    expect(await readsWithin(12_000)).toEqual([
+      800, 1_600, 3_200, 6_400, 11_400,
+    ]);
+  });
+});
+
 describe("host.status pollers", () => {
   afterEach(() => {
     focusManager.setFocused(undefined);
@@ -1746,8 +1844,27 @@ function createConditionHostQueryFixture(): {
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
-      requestId: () => "req-speech-1",
+      requestId: () => "req-condition-1",
       handlers: {
+        "agent.gui.listHarnesses": () => {
+          requestCount.value += 1;
+          return {
+            harnesses: [
+              {
+                id: "claude",
+                label: "Claude Code",
+                enabled: true,
+                available: false,
+                error: null,
+                modes: ["gui"],
+                requiresApiKey: false,
+                supportedPermissionModes: ["supervised"],
+                nativeAutoJudge: false,
+                availabilityPending: true,
+              },
+            ],
+          };
+        },
         "speech.getModelStatus": () => {
           requestCount.value += 1;
           return {

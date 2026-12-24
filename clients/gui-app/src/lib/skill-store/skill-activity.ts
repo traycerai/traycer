@@ -6,11 +6,7 @@ import type {
   SkillActivity,
   SkillDecision,
 } from "./skill-store-answers";
-import {
-  authorIsAgent,
-  authorName,
-  authorNameInLine,
-} from "./skill-store-words";
+import { agentShown, authorName, authorNameInLine } from "./skill-store-words";
 
 /** Activity's periods as its list offers them. */
 export const ACTIVITY_PERIODS = [
@@ -163,15 +159,17 @@ function isPlainEdit({ change }: ActivityChange): boolean {
 }
 
 /**
- * Who made a change, to know their next one by. Null for a repository, whose
- * updates are each a version of its own, and for a maker whose name the reader
- * is not told: joining would tell them which of the unnamed ones are the same.
+ * Who made a change, as its row names them, to know their next one by. Null for
+ * a repository, whose updates are each a version of its own, and for a maker
+ * whose name the reader is not told: joining would tell them which of the
+ * unnamed ones are the same.
  */
 function knownMaker({ by }: ActivityChange): string | null {
   if (by.source !== null) return null;
-  if (by.agent !== null) return by.agent.name === null ? null : by.agent.chatId;
-  if (by.bot !== null) return by.bot.name === null ? null : by.bot.chatId;
-  return personKey(by);
+  const agent = agentShown(by);
+  if (agent === null) return personKey(by);
+  if (agent.name === null) return null;
+  return agent.kind === "bot" ? agent.chatId : agent.taskId;
 }
 
 /** The answer has no id of a person, so two are told apart by name and picture. Null for one without a name. */
@@ -211,7 +209,9 @@ export function decidedFrom({
   if (kind === "update" && outcome === "accepted") return null;
   const admin = personKey(by);
   const adminsOwn =
-    admin !== null && !authorIsAgent(askedBy) && admin === personKey(askedBy);
+    admin !== null &&
+    agentShown(askedBy) === null &&
+    admin === personKey(askedBy);
   return adminsOwn ? null : `from ${authorNameInLine(askedBy)}`;
 }
 

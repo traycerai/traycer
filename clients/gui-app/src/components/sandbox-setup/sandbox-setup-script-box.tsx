@@ -117,6 +117,10 @@ function ImageStatus(props: {
       tone = "destructive";
       label = "Build failed";
       break;
+    case "cancelled":
+      tone = "quiet";
+      label = "Image not built";
+      break;
     case "ready":
       tone = "success";
       label = "Image ready";

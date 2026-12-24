@@ -34,6 +34,12 @@ import { hostHomeDir, hostInstallDir, ensureHostHomeDir } from "../store/paths";
 import { extractHostSource, resolveHostExecutable } from "./extract";
 import { preserveLegacyProviders } from "./legacy-providers";
 import { createExtractHeartbeat } from "./extract-heartbeat";
+import {
+  flushDirectory,
+  flushFile,
+  flushRename,
+  flushTree,
+} from "./flush-tree";
 import { hashFileSha256 } from "./sha256";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import type { HostStartAdoptionPublisher } from "../host/host-start-adoption";
@@ -637,14 +643,12 @@ export interface CommitHostInstallSourceResult {
 // Phase 2: assumes the caller already holds `cli-lock` (matches
 // `commitInstallFromSource`'s existing contract - see `applyHost` for the
 // same "core assumes caller holds lock" pattern). Reconciles BEFORE the
-// commit (mirrors `applyHost`'s own pre-reconcile call) - `atomicSwap`'s
-// entry sweep unconditionally invalidates any `install.old-*` trash before
-// it renames the new tree in, and if `install/` itself is ALSO missing
-// (a prior crash left neither a canonical install nor a yet-reconciled
-// aside), that sweep would destroy the only recovery copy before the new
-// rename even runs. Reconcile's step 1 (target-missing recovery) restores
-// a missing `install/` from the newest valid `.old-*` FIRST, so the entry
-// sweep only ever clears genuine litter. Then commits the pre-staged
+// commit (mirrors `applyHost`'s own pre-reconcile call): if `install/` is
+// missing (a prior crash left neither a canonical install nor a
+// yet-reconciled aside), a swap over the gap would have nothing to roll back
+// to when its own rename fails. Reconcile's step 1 (target-missing recovery)
+// restores a missing `install/` from the newest valid `.old-*` FIRST, so
+// `atomicSwap` moves it aside and can put it back. Then commits the pre-staged
 // source tree and re-runs stage reconcile so an explicit install over a
 // now-superseded `staged/` entry sweeps it (Tech Plan: "Install/ensure
 // re-run reconcile after a successful commit").
@@ -1100,8 +1104,14 @@ export async function commitInstallFromSource(
     executablePath: finalExecutablePath,
     executableSha256,
   };
+  // The bytes first, then the record that vouches for them, both on the disk
+  // before the first rename: a machine that goes down later finds one whole
+  // install or the other. The host is still up while this runs.
+  await flushTree(opts.sourceDir);
   await verifyMutationCapability();
   await writeHostInstallRecordAt(opts.sourceDir, record);
+  await flushFile(join(opts.sourceDir, "install.json"));
+  await flushDirectory(opts.sourceDir);
   logger.info("Host install record materialized in source tree", {
     environment: opts.environment,
     version: record.version,
@@ -1281,23 +1291,37 @@ export async function commitInstallFromSource(
   return { record, previous };
 }
 
-// Sweep `<target>.old-*` siblings left behind by atomicSwap if the CLI
-// crashed between a successful rename-aside and the fire-and-forget
-// invalidation. Called from `atomicSwap` on entry (so a repeated
-// install/update keeps the floor clean), from the uninstaller (for both
-// `install/` and, with `staged.json`, `staged/`), and from
-// `stage-reconcile.ts`. Layered invalidation (rename-to-`.dead-*` sibling
-// -> sidecar-unlink -> recursive removal -> accept-and-log residual)
-// shared with `stage-reconcile.ts`'s identical `staged.old-*` handling via
-// `aside-dirs.ts` - see that module's doc comment for the failure-mode
-// rationale (a single "unlink sidecar, then best-effort rm" pass could
-// leave a fully intact, restorable aside behind if both steps failed on
-// the same directory). `sidecarFilename` must match `target`'s own record
-// file (`install.json` for `install/`, `staged.json` for `staged/`) -
+// Sweep `<target>.old-*` siblings left behind by atomicSwap if the CLI crashed
+// between a successful rename-aside and the fire-and-forget invalidation.
+// Called from the uninstaller (for both `install/` and, with `staged.json`,
+// `staged/`) and from `stage-reconcile.ts`. Layered invalidation
+// (rename-to-`.dead-*` sibling -> sidecar-unlink -> recursive removal ->
+// accept-and-log residual) shared with `stage-reconcile.ts`'s identical
+// `staged.old-*` handling via `aside-dirs.ts` - see that module's doc comment
+// for the failure-mode rationale (a single "unlink sidecar, then best-effort
+// rm" pass could leave a fully intact, restorable aside behind if both steps
+// failed on the same directory). `sidecarFilename` must match `target`'s own
+// record file (`install.json` for `install/`, `staged.json` for `staged/`) -
 // layer 2's unlink targets it by name, so the wrong name silently skips
-// straight to layer 3 instead of actually invalidating the record. Best
-// effort - a failed sweep never aborts the surrounding operation.
+// straight to layer 3 instead of actually invalidating the record. Best effort
+// - a failed sweep never aborts the surrounding operation.
 export async function sweepOldTrash(
+  target: string,
+  sidecarFilename: string,
+  logger: ILogger,
+  verifyMutationCapability: () => Promise<void>,
+): Promise<void> {
+  await invalidateOldAsides(
+    target,
+    sidecarFilename,
+    logger,
+    verifyMutationCapability,
+  );
+  await verifyMutationCapability();
+  await sweepDeadAsideDirs(target, verifyMutationCapability);
+}
+
+async function invalidateOldAsides(
   target: string,
   sidecarFilename: string,
   logger: ILogger,
@@ -1314,8 +1338,6 @@ export async function sweepOldTrash(
       verifyMutationCapability,
     );
   }
-  await verifyMutationCapability();
-  await sweepDeadAsideDirs(target, verifyMutationCapability);
 }
 
 interface StageResult {
@@ -1725,17 +1747,13 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   const trash = `${target}.old-${Date.now()}`;
   await mkdir(hostHomeDir(opts.environment), { recursive: true });
 
-  // Best-effort sweep of any stale `<target>.old-*` siblings before we
-  // create another one. Doesn't block the swap on sweep success - if
-  // the sweep fails we log via the surrounding flow's progress and
-  // continue.
+  // Best-effort, and only what was given up already. An `<target>.old-*`
+  // that is still here may be the only whole install there is (the reconcile
+  // leaves them all where a read was refused), so those go once the new
+  // install is in place.
   if (!opts.freshWindowsSlot) {
-    await sweepOldTrash(
-      target,
-      "install.json",
-      logger,
-      opts.verifyMutationCapability,
-    );
+    await opts.verifyMutationCapability();
+    await sweepDeadAsideDirs(target, opts.verifyMutationCapability);
   }
 
   const swapRenamePlan = {
@@ -1767,6 +1785,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     // design.
     try {
       await renameWithRetryPlan(target, trash, swapRenamePlan);
+      await flushRename(dirname(target));
     } catch (cause) {
       if (isLostMutationAuthority(cause)) throw cause;
       // Nothing has moved: the previous install is intact, only the update
@@ -1798,6 +1817,7 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
   }
   try {
     await renameWithRetryPlan(opts.stagingDir, target, swapRenamePlan);
+    await flushRename(dirname(target));
   } catch (cause) {
     if (
       opts.freshWindowsSlot &&
@@ -1882,6 +1902,9 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
       logger,
       opts.verifyMutationCapability,
     );
+  }
+  if (!opts.freshWindowsSlot) {
+    // `trash`, and any earlier install the entry left alone.
     // Layered invalidation (rename-to-`.dead-*` -> sidecar-unlink ->
     // recursive-rm -> accept-and-log), not a plain `rm`: mirrors
     // `download-stage.ts`'s `replaceStagedDir`, which creates and discards
@@ -1892,9 +1915,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
     // failed deletion here must not be more recoverable than one caught by
     // the next sweep.
     await opts.verifyMutationCapability();
-    await invalidateAsideDir(
+    await invalidateOldAsides(
       target,
-      trash,
       "install.json",
       logger,
       opts.verifyMutationCapability,

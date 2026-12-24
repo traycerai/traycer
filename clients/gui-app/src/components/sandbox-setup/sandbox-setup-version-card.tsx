@@ -21,10 +21,12 @@ import { SandboxSetupScriptRow } from "./sandbox-setup-script-row";
 
 const pills = {
   decide: { label: "Needs your decision", variant: "warning" },
+  sendable: { label: "Needs someone who can save", variant: "warning" },
   waiting: { label: "Waiting for an editor", variant: "warning" },
   changed: { label: "Setup changed", variant: "warning" },
   replaced: { label: "Replaced", variant: "secondary" },
   saved: { label: "Saved", variant: "success" },
+  unused: { label: "Saved, not in use", variant: "secondary" },
   failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 
@@ -105,7 +107,13 @@ export function SandboxSetupVersionCard(props: {
         {props.badge}
       </div>
       {about.length === 0 ? null : (
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+        <p
+          className={cn(
+            "text-ui-xs text-muted-foreground wrap-anywhere",
+            // A note can hold what a person wrote, in their own lines.
+            props.note !== null && "whitespace-pre-line",
+          )}
+        >
           {about.join(" · ")}
         </p>
       )}
