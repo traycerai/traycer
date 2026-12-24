@@ -23,6 +23,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
   acknowledgeSettingsOpenIntent,
   skillReviewStillAsked,
@@ -102,6 +103,18 @@ const TABS = [
 type SkillsPageTab = (typeof TABS)[number];
 
 /**
+ * The line under the title. A person's skills reach every computer of theirs,
+ * also one that is in no environment, so it names that one while it is picked.
+ */
+function useSkillsReachLine(): string | null {
+  const sidebarPick = useEnvironmentPick();
+  return useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: sidebarPick.kind === "local" ? sidebarPick.hostName : null,
+  });
+}
+
+/**
  * The Skills page of one environment: the header, its tabs, and the dialogs
  * opened over them. `canAdd` is false until the person is known to have the
  * environment, and `viewsOnly` until they are known to be a viewer there.
@@ -114,7 +127,7 @@ export function SkillsPage(props: {
   const { environment } = props;
   const canAdd = props.canAdd && !props.viewsOnly;
   const { environmentId } = environment;
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useSkillsReachLine();
   const lists = useSkillLists(environment);
   const { read } = lists;
   const failed = lists.status === "failed";

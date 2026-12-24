@@ -293,7 +293,10 @@ function EnvironmentProviders(
   const source = useConfigurationSource();
   const { environmentId } = props;
   const environmentName = useConfigurationName();
-  const reachLine = useEnvironmentReachLine(null);
+  const reachLine = useEnvironmentReachLine({
+    localHostName: null,
+    usedOnHostName: null,
+  });
   const personal = useConfigurationIsPersonal();
   const canSignIn = canManageTeamProviderAccounts(source);
   const keyScope = useCloudProviderKeyScope();

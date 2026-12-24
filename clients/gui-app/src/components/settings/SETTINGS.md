@@ -734,8 +734,8 @@ Supporting pieces, all viewport-agnostic where possible:
   on interactive content: source order is the only order.
 - Below `md`, Providers and host Providers show the provider list first.
   Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. Local Skills and
-  Connectors keep a Provider select. The provider detail stays mounted across
+  that opens a named provider directly skips the list. Local Connectors
+  keeps a Provider select. The provider detail stays mounted across
   widths, so narrowing a window keeps the detail and any unsaved edit. Its
   Section picker stays inside the hidden detail until a provider is chosen.
   When shown, the Section dropdown names the active section and its panel names
@@ -1052,11 +1052,13 @@ Account; the rest is the app itself.
   (id `agents`: the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   pick hides Sandboxes, Storage and Members while keeping Providers, Connectors
-  (local `MCP` rail), Skills (local provider-folder skills badged `Local`),
-  Permissions, Agents, Model routing, Variables & shells and Secrets. On
-  Personal or a team, `Skills` is scoped to the active environment (its cloud
-  Skill Store) and `SkillsSidebarCount`
-  counts waiting approvals for the active environment only. Browser agent access
+  (local `MCP` rail), Skills, Permissions, Agents, Model routing, Variables &
+  shells and Secrets. `Skills` is scoped to the active environment (its cloud
+  Skill Store), and `SkillsSidebarCount` counts waiting approvals for that one
+  only. A Local computer is in no environment and shows Personal's, whatever
+  Traycer version it runs, and the line under the title names it as using them;
+  its own folder skills are in Providers, under each provider's Skills tab.
+  Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
   `machine-setup` are retired (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to
