@@ -373,6 +373,10 @@ function resultSchema(reader: boolean) {
       linkedLogin: login,
       signedInLogin: login,
       accountLogin: login,
+      /** What an admin opens to approve Traycer, for a person to send on. */
+      approvalUrl: reader
+        ? httpsUrl.optional().catch(undefined)
+        : httpsUrl.optional(),
     }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
