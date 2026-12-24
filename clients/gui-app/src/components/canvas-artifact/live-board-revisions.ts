@@ -1,4 +1,5 @@
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { SavedSplices } from "./canvas-board-document";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 
 interface LiveRevisions {
@@ -11,15 +12,25 @@ interface LiveRevisions {
 
 /**
  * The revisions each board's LIVE document adopted in place (a stamped comment
- * id): its frame keeps the mounted document when the head moves through them.
+ * id, a retyped text): its frame keeps the mounted document when the head moves through them.
  * A record is kept for the bridge that adopted it, so a replaced document
  * never inherits an old certificate - a reverted-then-redone head must reload
  * normally.
  */
 export class LiveBoardRevisions {
   private readonly byPath = new Map<string, LiveRevisions>();
+  /** The saved texts each live document could not take in. */
+  private readonly unshownByPath = new Map<string, readonly SavedSplices[]>();
 
-  constructor(private readonly registry: CanvasFrameRegistry) {}
+  constructor(readonly registry: CanvasFrameRegistry) {}
+
+  unshown(path: string): readonly SavedSplices[] {
+    return this.unshownByPath.get(path) ?? [];
+  }
+
+  addUnshown(path: string, saved: SavedSplices): void {
+    this.unshownByPath.set(path, [...this.unshown(path), saved]);
+  }
 
   private live(path: string): LiveRevisions | null {
     const record = this.byPath.get(path);
@@ -56,7 +67,7 @@ export class LiveBoardRevisions {
   hasAdopted(path: string, previous: string, next: string): boolean {
     const hashes = this.live(path)?.hashes ?? [];
     const from = hashes.indexOf(previous);
-    return from !== -1 && hashes.indexOf(next) > from;
+    return from !== -1 && hashes.lastIndexOf(next) > from;
   }
 
   /**
@@ -84,6 +95,7 @@ export class LiveBoardRevisions {
 
   /** The board's live document is gone. */
   forget(path: string): void {
+    this.unshownByPath.delete(path);
     const record = this.live(path);
     this.byPath.delete(path);
     if (

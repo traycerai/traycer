@@ -176,6 +176,7 @@ interface SandboxFrameState {
 function advanceFrameState(
   frame: SandboxFrameState,
   next: Omit<SandboxFrameState, "generation">,
+  isOnScreen: boolean,
   sourceEquivalent: SandboxFrameProps["sourceEquivalent"],
 ): SandboxFrameState | null {
   if (
@@ -187,7 +188,7 @@ function advanceFrameState(
   const adopted =
     frame.content === next.content &&
     frame.runnerHost === next.runnerHost &&
-    sourceEquivalent?.(frame.source, next.source) === true;
+    sourceEquivalent?.(frame.source, next.source, isOnScreen) === true;
   return {
     ...next,
     generation: adopted ? frame.generation : frame.generation + 1,
@@ -328,10 +329,13 @@ export interface SandboxFrameProps {
    * the served bytes are unchanged, or the live document already adopted the
    * change in place - the frame keeps its mounted document instead of
    * reloading, and its mount serves the replacement's manifest from then on.
+   * `isOnScreen` is false while the page of `previous` still loads behind that
+   * one, which has none of the changes adopted in place.
    */
   readonly sourceEquivalent?: (
     previous: SandboxSource,
     next: SandboxSource,
+    isOnScreen: boolean,
   ) => boolean;
   /**
    * Changing this value forces a fresh mount, and so a fresh document, even
@@ -553,6 +557,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const advanced = advanceFrameState(
     reload.latest,
     { source, content, runnerHost },
+    reload.latest.generation === reload.presented.frame.generation,
     props.sourceEquivalent,
   );
   if (advanced !== null)

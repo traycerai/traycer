@@ -16,6 +16,18 @@ export const CHAT_FIND_MAX_PAGE_SIZE = 100;
 /** Opaque; pass back the `nextCursor` of the previous page, `null` to start. */
 const cursorSchema = lazySchema(() => z.string().max(64).nullable());
 
+/**
+ * Which of a chat's text to match.
+ *
+ * - `transcript`: everything find reads, for a reader of the full transcript.
+ * - `conversation`: what a bot conversation draws as text: what people wrote,
+ *   what the agent sent the person, and notices.
+ */
+export const chatFindCorpusSchema = lazySchema(() =>
+  z.enum(["transcript", "conversation"]),
+);
+export type ChatFindCorpus = z.infer<typeof chatFindCorpusSchema>;
+
 export const chatFindRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
@@ -23,11 +35,17 @@ export const chatFindRequestSchema = lazySchema(() =>
     /** The literal text, surrounding spaces included. */
     query: z.string().min(1).max(CHAT_FIND_MAX_QUERY_CHARS),
     matchCase: z.boolean(),
+    corpus: chatFindCorpusSchema,
     cursor: cursorSchema,
     limit: z.number().int().min(1).max(CHAT_FIND_MAX_PAGE_SIZE),
   }),
 );
 export type ChatFindRequest = z.infer<typeof chatFindRequestSchema>;
+
+/** `chat.find@1.0`: always the whole transcript. */
+export const chatFindRequestSchemaV10 = lazySchema(() =>
+  chatFindRequestSchema.omit({ corpus: true }),
+);
 
 export const chatFindHitSchema = lazySchema(() =>
   z.object({ messageId: z.string(), createdAt: z.number() }),

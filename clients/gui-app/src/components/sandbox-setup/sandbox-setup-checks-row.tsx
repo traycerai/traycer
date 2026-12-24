@@ -21,9 +21,13 @@ import {
 } from "./sandbox-setup-card-model";
 import { SandboxSetupCardRow } from "./sandbox-setup-card-row";
 
-/** Opens by itself while a check fails, until the person closes it. */
+/**
+ * Opens by itself while a check fails, until the person closes it. The checks
+ * of a version past deciding are counted without alarm.
+ */
 export function SandboxSetupChecksRow(props: {
   readonly content: SandboxSetupVersion["content"];
+  readonly past: boolean;
 }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
   const { checks } = props.content.card;
@@ -40,6 +44,7 @@ export function SandboxSetupChecksRow(props: {
             checks={checks}
             failing={failing}
             notRun={sandboxSetupChecksNotRun(props.content)}
+            past={props.past}
           />
         )
       }
@@ -62,6 +67,7 @@ export function SandboxSetupChecksRow(props: {
                   <CheckResult
                     key={`${check.name} ${namesakes}`}
                     check={check}
+                    past={props.past}
                   />
                 );
               })}
@@ -69,7 +75,7 @@ export function SandboxSetupChecksRow(props: {
           </div>
         )
       }
-      open={chosen ?? failing.length > 0}
+      open={chosen ?? (failing.length > 0 && !props.past)}
       onOpenChange={setChosen}
       stickyHeader={false}
     />
@@ -80,12 +86,22 @@ function ChecksSummary(props: {
   readonly checks: readonly SandboxSetupCheck[];
   readonly failing: readonly SandboxSetupCheck[];
   readonly notRun: readonly SandboxSetupCheck[];
+  readonly past: boolean;
 }) {
   const { checks, failing, notRun } = props;
   const apart = new Set(notRun);
   const counts = sandboxSetupCheckCounts(
     checks.filter((check) => !apart.has(check)),
   );
+  if (props.past)
+    return (
+      <span className="text-muted-foreground">
+        {[
+          ...counts.map(({ outcome, count }) => `${count} ${outcome}`),
+          ...(notRun.length === 0 ? [] : [`${notRun.length} not run`]),
+        ].join(" · ")}
+      </span>
+    );
   const fixed = checks.filter(
     ({ outcome, earlierFailure }) => outcome === "passed" && earlierFailure,
   ).length;
@@ -120,8 +136,13 @@ function ChecksSummary(props: {
         ]),
   ];
   return (
-    // Names and reasons are the bot's text, of any length: one line of them.
-    <span className={allPassed ? undefined : "block truncate"}>
+    // Names and reasons are the bot's text, of any length: one line of them,
+    // except in a narrow column, where one line would hold next to nothing.
+    <span
+      className={
+        allPassed ? undefined : "block truncate @max-md:whitespace-normal"
+      }
+    >
       {parts.map(({ key, said }, index) => (
         <Fragment key={key}>
           {index === 0 ? null : (
@@ -205,13 +226,16 @@ function opensToOutput({ command, output }: SandboxSetupCheck): boolean {
   return Boolean(command) || Boolean(output);
 }
 
-function CheckResult(props: { readonly check: SandboxSetupCheck }) {
+function CheckResult(props: {
+  readonly check: SandboxSetupCheck;
+  readonly past: boolean;
+}) {
   const { check } = props;
   const { name, outcome, detail, ranBy, earlierFailure } = check;
   const [open, setOpen] = useState(false);
   const line = (
     <>
-      <CheckMark outcome={outcome} />
+      <CheckMark outcome={outcome} past={props.past} />
       <span className="min-w-0 flex-1 wrap-anywhere">
         {name}
         <CheckOutcome outcome={outcome} />
@@ -294,14 +318,25 @@ function PrintedText(props: { readonly label: string; readonly text: string }) {
   );
 }
 
-function CheckMark(props: { readonly outcome: string }) {
+function CheckMark(props: {
+  readonly outcome: string;
+  readonly past: boolean;
+}) {
   const place = "mt-0.5 size-4 shrink-0";
   if (props.outcome === "passed")
     return (
       <Check aria-hidden className={cn(place, "text-success-foreground")} />
     );
   if (props.outcome === "failed")
-    return <X aria-hidden className={cn(place, "text-destructive")} />;
+    return (
+      <X
+        aria-hidden
+        className={cn(
+          place,
+          props.past ? "text-muted-foreground" : "text-destructive",
+        )}
+      />
+    );
   return <Minus aria-hidden className={cn(place, "text-muted-foreground")} />;
 }
 

@@ -12,10 +12,8 @@ import type {
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
-import type {
-  ThreadFork,
-  ThreadStartMessage,
-} from "@/lib/bots-in-tasks/start-thread";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
+import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -410,10 +408,12 @@ export function awaitsHandOver(draft: ChatDraft): boolean {
 
 /** Reconcile only the account and window whose layout just finished loading.
  * A task transferred to a sibling window can still carry this window's id.
+ * `openIds` answers `null` once that layout is no longer the one read: every
+ * draft not judged yet is then kept.
  * Returns the closed drafts whose later text their chats are still owed. */
 export async function sweepClosedChatDrafts(
   userId: string,
-  openIds: ReadonlySet<string> | (() => ReadonlySet<string>),
+  openIds: ReadonlySet<string> | (() => ReadonlySet<string> | null),
 ): Promise<ReadonlyArray<ChatDraft>> {
   const desktop = getDesktopEpicOwnershipBridge();
   const windowId = desktop?.windowId ?? browserTabId();
@@ -436,6 +436,7 @@ export async function sweepClosedChatDrafts(
         if (!entry) return;
         const draft = entry.value as ChatDraft;
         const liveOpenIds = typeof openIds === "function" ? openIds() : openIds;
+        if (liveOpenIds === null) return;
         if (liveOpenIds.has(draft.id) || openedDuringSweep.has(draft.id)) {
           if (draft.windowId !== windowId) entry.update({ ...draft, windowId });
         } else if (

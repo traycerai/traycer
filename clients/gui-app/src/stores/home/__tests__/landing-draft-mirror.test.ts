@@ -920,6 +920,31 @@ describe("landing draft host-mirror bookkeeping", () => {
 
   it("keeps empty mirrors in memory while the persistence projection omits excess rows", () => {
     const unadopted = useLandingDraftStore.getState().createDraft(null);
+    // Older than every unmarked mirror, but marked: never trimmed.
+    useLandingDraftStore.setState((state) => ({
+      drafts: [
+        ...state.drafts,
+        {
+          id: "marked-oldest",
+          content: EMPTY_LANDING_DRAFT_CONTENT,
+          selection: null,
+          lastTouchedAt: -1,
+          settings: null,
+          composerMode: "chat",
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          ...freshLandingMirrorState(),
+          adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
+          intro: {
+            kind: "task",
+            badgeColor: null,
+            openedAt: 1,
+            accountId: null,
+            hostId: null,
+          },
+        },
+      ],
+    }));
     for (let index = 0; index < MAX_LOCAL_ADOPTED_LANDING_MIRRORS; index += 1) {
       useLandingDraftStore.setState((state) => ({
         drafts: [
@@ -971,6 +996,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).toContain("from-host");
     expect(ids).toContain("adopted-0");
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
+    // Marked rows are saved under a key of their own.
+    expect(
+      window.localStorage.getItem(`${LANDING_DRAFT_PERSIST_KEY}:device-only`),
+    ).toContain('"id":"marked-oldest"');
     // The resume exemption is for the draft open here: the person opens it.
     useLandingDraftStore.getState().openDraft("adopted-0");
     useLandingDraftStore.getState().clearActiveDraft();

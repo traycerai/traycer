@@ -43,7 +43,6 @@ export function UpdateProgressBar(props: {
         // `bg-foreground/8`, never `bg-muted`: this sits on a raised, tinted
         // banner surface, and every preset theme's dark variant collapses
         // `--muted` into the card/popover colour — the track would vanish.
-        // Same track treatment as `local-host-loading`'s bar, deliberately.
         "h-1.5 w-full overflow-hidden rounded-full bg-foreground/8",
         props.className,
       )}

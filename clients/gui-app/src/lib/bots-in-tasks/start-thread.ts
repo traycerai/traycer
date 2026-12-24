@@ -5,6 +5,7 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -82,13 +83,6 @@ export interface BotThreadAnchor {
   /** The displayed text, used for replies and to name a thread from it. */
   readonly text: string;
   readonly from: ThreadStartMessage["from"];
-}
-
-/** The message a new thread is started on, as its draft shows it. */
-export interface ThreadStartMessage {
-  /** Whether the bot wrote it, in markdown, or a person, in plain text. */
-  readonly from: "bot" | "person";
-  readonly text: string;
 }
 
 const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
