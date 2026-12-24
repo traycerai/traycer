@@ -313,10 +313,10 @@ describe("a row's last change", () => {
       "Last changed by Integration head, 8h ago. Release bot's worker, in Release 2.1.",
     );
     expect(await tooltipOf(within(closedChat).getByText("3h"))).toBe(
-      "Last changed by A bot, 3h ago. In a chat you can't open.",
+      "Last changed by a bot, 3h ago. In a chat you can't open.",
     );
     expect(await tooltipOf(within(erasedAccount).getByText("5h"))).toBe(
-      "Last changed by Someone, 5h ago. A deleted account.",
+      "Last changed by someone, 5h ago. A deleted account.",
     );
     // A worker's picture is the mark the app gives a worker, and an agent in a
     // chat nobody can open the bot mark; a deleted account has initials.
