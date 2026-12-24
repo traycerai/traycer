@@ -118,6 +118,19 @@ export interface UseCloneSourceOwnerUserIdArgs {
 export function useCloneSourceOwnerUserId(
   args: UseCloneSourceOwnerUserIdArgs,
 ): string | null {
+  return useCloneSourceOwner(args).ownerUserId;
+}
+
+export interface CloneSourceOwner {
+  /** `null` while nobody has named one. */
+  readonly ownerUserId: string | null;
+  /** The list that may name one has not answered. */
+  readonly isLoading: boolean;
+}
+
+export function useCloneSourceOwner(
+  args: UseCloneSourceOwnerUserIdArgs,
+): CloneSourceOwner {
   const chatRecord = useChatById(args.chatId);
   const localRecordOwnerUserId = chatRecord?.userId ?? null;
   // The list is consulted only when the local record cannot answer. Where it
@@ -129,10 +142,13 @@ export function useCloneSourceOwnerUserId(
     taskId: args.epicId,
     enabled: needsCloudRow,
   });
-  return resolveCloneSourceOwnerUserId({
-    chatId: args.chatId,
-    localRecordOwnerUserId,
-    cloudChats: cloudChats.data?.chats ?? null,
-    sourceOwnerHostId: args.sourceOwnerHostId,
-  });
+  return {
+    ownerUserId: resolveCloneSourceOwnerUserId({
+      chatId: args.chatId,
+      localRecordOwnerUserId,
+      cloudChats: cloudChats.data?.chats ?? null,
+      sourceOwnerHostId: args.sourceOwnerHostId,
+    }),
+    isLoading: cloudChats.isLoading,
+  };
 }

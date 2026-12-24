@@ -2305,6 +2305,21 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       );
     },
   );
+
+  it("puts the chat's own actions beside a failed sandbox's", () => {
+    sandboxSurface.sources = {
+      taskHosts: { kind: "none" },
+      sandboxes: [listed({ state: "failed" })],
+      entry: null,
+    };
+    mountOwnCopy();
+
+    const line = within(screen.getByTestId("chat-tile-session-view"));
+    expect(line.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(
+      line.getByTestId("sandbox-end-actions").getAttribute("data-source-host"),
+    ).toBe(NODE.ownerHostId);
+  });
 });
 
 /**

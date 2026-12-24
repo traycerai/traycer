@@ -69,6 +69,7 @@ vi.mock("@/lib/query-client", async () => {
   };
 });
 
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryClient } from "@/lib/query-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -1971,14 +1972,48 @@ describe("a wake answered awake", () => {
       return () => changed();
     }
 
-    function reach(signal: AbortSignal) {
+    function reachPick(pick: HostScopeOption, signal: AbortSignal) {
       const settled: boolean[] = [];
-      void wakeSandboxOnPickAndReach(
-        hostScopeOptionFixture({ hostId: HOST_ID }),
-        signal,
-      ).then((reached) => settled.push(reached));
+      void wakeSandboxOnPickAndReach(pick, signal).then((reached) =>
+        settled.push(reached),
+      );
       return settled;
     }
+
+    /** The offer matches what the wake reads: the same row and the same owner. */
+    function reach(signal: AbortSignal) {
+      return reachPick(
+        sandboxOptionWithEntry("suspended", false, resuming(HOST_ID)),
+        signal,
+      );
+    }
+
+    /** One read of the sandbox list, through the query every view reads. */
+    function readList(
+      binding: FakeSandboxBinding,
+      answer: Promise<SandboxListFetchResult>,
+    ) {
+      binding.auth.listSandboxes.mockReturnValueOnce(answer);
+      return queryClient.fetchQuery({
+        ...sandboxListQueryOptions(binding.auth, null, true),
+        staleTime: 0,
+      });
+    }
+
+    function listed(
+      state: HostSandboxState,
+      lastTransitionAt: number,
+    ): SandboxListFetchResult {
+      return {
+        kind: "ok",
+        response: {
+          sandboxes: [{ ...row("sbx_1", HOST_ID, state), lastTransitionAt }],
+        },
+      };
+    }
+
+    /** Later than the row the wake is answered with. */
+    const FAILED_AT = row("sbx_1", HOST_ID, "failed").lastTransitionAt + 10;
 
     it("answers true only once the lists show the woken host can be reached", async () => {
       const binding = answeringBinding(null);
@@ -2036,10 +2071,8 @@ describe("a wake answered awake", () => {
       {
         list: "the sandbox list",
         state: "failed",
-        end: (binding: FakeSandboxBinding) => {
-          queryClient.setQueryData(listKey(binding, null), {
-            sandboxes: [row("sbx_1", HOST_ID, "failed")],
-          });
+        end: async (binding: FakeSandboxBinding) => {
+          await readList(binding, Promise.resolve(listed("failed", FAILED_AT)));
         },
       },
       {
@@ -2050,6 +2083,7 @@ describe("a wake answered awake", () => {
             directoryEntry(HOST_ID, "destroyed", "wss://relay.invalid/attach"),
           );
           rowsChanged();
+          return Promise.resolve();
         },
       },
     ])("answers false at once when $list reads $state", async ({ end }) => {
@@ -2060,7 +2094,7 @@ describe("a wake answered awake", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toEqual([]);
 
-      end(binding, rowsChanged);
+      await end(binding, rowsChanged);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(settled).toEqual([false]);
@@ -2076,10 +2110,104 @@ describe("a wake answered awake", () => {
       const settled = reach(new AbortController().signal);
       await vi.advanceTimersByTimeAsync(0);
 
+      const late = deferred<SandboxListFetchResult>();
+      const read = readList(binding, late.promise);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      // Both lists answer at once: the end is judged first.
       entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
-      queryClient.setQueryData(listKey(binding, null), {
-        sandboxes: [row("sbx_1", HOST_ID, "failed")],
-      });
+      late.resolve(listed("failed", FAILED_AT));
+      await read;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
+    it("waits on past a failed list read that was under way when the wake began", async () => {
+      const binding = answeringBinding(null);
+      queryClient.removeQueries({ queryKey: listKey(binding, null) });
+      let entry = resuming(HOST_ID);
+      binding.directory.findById.mockImplementation(() => entry);
+      const rowsChanged = hostRows();
+      const late = deferred<SandboxListFetchResult>();
+      const underWay = readList(binding, late.promise);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      late.resolve(listed("failed", FAILED_AT));
+      await underWay;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listedRows(binding, null)?.map((item) => item.state)).toEqual([
+        "failed",
+      ]);
+      expect(settled).toEqual([]);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([true]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("answers false at once when a read sent during the wait repeats the failure listed before the wake", async () => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
+      hostRows();
+      await readList(binding, Promise.resolve(listed("failed", FAILED_AT)));
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      await readList(binding, Promise.resolve(listed("failed", FAILED_AT)));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
+    it("sends no wake for a resuming host the server says fell asleep again", async () => {
+      const binding = answeringBinding(null);
+
+      const settled = reachPick(
+        sandboxOption("resuming", false),
+        new AbortController().signal,
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(settled).toEqual([false]);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
+    it("joins a resuming host the server says is still on its way", async () => {
+      const binding = answeringBinding(null);
+      binding.auth.listSandboxes
+        .mockResolvedValueOnce(listed("resuming", 1))
+        .mockResolvedValue(listed("awake", 2));
+      binding.directory.findById.mockReturnValue(
+        directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+      );
+      hostRows();
+
+      const settled = reachPick(
+        sandboxOption("resuming", false),
+        new AbortController().signal,
+      );
+      await settleWake();
+
+      expect(settled).toEqual([true]);
+      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
+    });
+
+    it("answers false, and says so once, with no host connection to wake through", async () => {
+      mocks.binding = null;
+
+      const settled = reach(new AbortController().signal);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(settled).toEqual([false]);
@@ -2108,6 +2236,7 @@ describe("a wake answered awake", () => {
 
     it("answers false for a host that did not wake", async () => {
       const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
       binding.auth.runSandboxVerb.mockResolvedValue(
         refusal(402, "insufficient_credit"),
       );
@@ -2116,6 +2245,7 @@ describe("a wake answered awake", () => {
       await vi.advanceTimersByTimeAsync(10_000);
 
       expect(settled).toEqual([false]);
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     });
 
     it("answers false when the wait is aborted, and stops reading the host's row", async () => {

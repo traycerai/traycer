@@ -12,22 +12,26 @@ export interface ChangeHostRequest {
 }
 
 interface ChangeHostDialogState {
-  readonly request: ChangeHostRequest | null;
+  readonly byTabId: Readonly<Record<string, ChangeHostRequest | undefined>>;
 }
 
 /**
- * The chat whose Change host dialog is open. One per window: the task surface
- * of its tab draws it. The banner or tile it was opened from can go while a
- * move waits for its host to wake, and the wait must not go with it.
+ * The open Change host dialog of each task tab, which its surface draws. The
+ * banner or tile it was opened from can go while a move waits for its host to
+ * wake, and the wait must not go with it.
  */
 export const useChangeHostDialogStore = create<ChangeHostDialogState>()(() => ({
-  request: null,
+  byTabId: {},
 }));
 
 export function openChangeHost(request: ChangeHostRequest): void {
-  useChangeHostDialogStore.setState({ request });
+  useChangeHostDialogStore.setState(({ byTabId }) => ({
+    byTabId: { ...byTabId, [request.chat.tabId]: request },
+  }));
 }
 
-export function closeChangeHost(): void {
-  useChangeHostDialogStore.setState({ request: null });
+export function closeChangeHost(tabId: string): void {
+  useChangeHostDialogStore.setState(({ byTabId }) => ({
+    byTabId: { ...byTabId, [tabId]: undefined },
+  }));
 }

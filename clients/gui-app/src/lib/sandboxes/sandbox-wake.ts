@@ -49,6 +49,8 @@ import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   recordSandboxRowAnswer,
   sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -947,17 +949,35 @@ export async function wakeSandboxOnPickAndReach(
 ): Promise<boolean> {
   const { hostId } = host;
   const binding = getHostBindingSnapshot();
-  if (binding === null) return false;
+  if (binding === null) {
+    toastWakeFailed();
+    return false;
+  }
   const listKey = sandboxQueryKeys.list(
     binding.auth,
     binding.auth.chosenSignIn().userId,
   );
-  const listedNow = (): ListedSandbox =>
-    readListedSandbox(binding.directory, hostId, listKey);
-  const beforeWake = listedNow();
-  const outcome = isSleepingSandboxPick(host)
-    ? await wakeSandboxOnPickWithOutcome(host, null)
-    : await startSandboxWake(queryClient, binding, hostId, null);
+  const stateBefore = listedHostState(binding.directory, hostId);
+  const listBoundary = sandboxListReadBoundary();
+  // Either list may say the sandbox failed or is gone, so it gets no route. A
+  // list that said so before the wake may not have caught up with it.
+  const ended = (): boolean => {
+    const state = listedHostState(binding.directory, hostId);
+    return (
+      (hasEnded(state) && state !== stateBefore) ||
+      hasEnded(rowStateReadSince(listKey, hostId, listBoundary))
+    );
+  };
+  // A host that fell asleep again is not woken at a price nobody was shown.
+  const outcome = await startSandboxWakeWithNotice({
+    client: queryClient,
+    binding,
+    hostId,
+    gesture: null,
+    pickedHost: host,
+    report: (show) => show(),
+    onOriginSignIn: null,
+  });
   if (outcome?.kind !== "awake" || signal.aborted) return false;
   return new Promise((resolve) => {
     const finish = (reached: boolean): void => {
@@ -973,7 +993,7 @@ export async function wakeSandboxOnPickAndReach(
       toastWakeFailed();
     };
     const check = (): void => {
-      if (endedSince(beforeWake, listedNow())) fail();
+      if (ended()) fail();
       else if (hostListsCaughtUp(binding.directory, hostId)) finish(true);
     };
     const limit = setTimeout(
@@ -993,42 +1013,28 @@ export async function wakeSandboxOnPickAndReach(
   });
 }
 
-/** What the host list and the sandbox list say of one sandbox. */
-interface ListedSandbox {
-  readonly hostState: HostSandboxState | null;
-  readonly row: SandboxSummary | null;
-}
-
-function readListedSandbox(
+function listedHostState(
   directory: HostDirectoryService,
   hostId: string,
-  listKey: QueryKey,
-): ListedSandbox {
+): HostSandboxState | null {
   const entry = directory.findById(hostId);
-  return {
-    hostState:
-      entry !== null && isRemoteHostDirectoryEntry(entry)
-        ? (entry.sandbox?.state ?? null)
-        : null,
-    row:
-      queryClient
-        .getQueryData<SandboxListResponse | null>(listKey)
-        ?.sandboxes.find((row) => row.hostId === hostId) ?? null,
-  };
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? (entry.sandbox?.state ?? null)
+    : null;
 }
 
-/**
- * Whether either list says the sandbox failed or is gone, so it gets no route.
- * A list that said so before the wake may not have caught up with it.
- */
-function endedSince(before: ListedSandbox, now: ListedSandbox): boolean {
-  return (
-    (hasEnded(now.hostState) && now.hostState !== before.hostState) ||
-    (hasEnded(now.row?.state) && now.row !== before.row)
-  );
+/** The sandbox list's state for this host, from a read sent after `boundary`. */
+function rowStateReadSince(
+  listKey: QueryKey,
+  hostId: string,
+  boundary: number,
+): HostSandboxState | null {
+  const list = queryClient.getQueryData<SandboxListResponse | null>(listKey);
+  if (!list || (sandboxListReadSequence(list) ?? 0) <= boundary) return null;
+  return list.sandboxes.find((row) => row.hostId === hostId)?.state ?? null;
 }
 
-function hasEnded(state: HostSandboxState | null | undefined): boolean {
+function hasEnded(state: HostSandboxState | null): boolean {
   return state === "failed" || state === "destroying" || state === "destroyed";
 }
 
