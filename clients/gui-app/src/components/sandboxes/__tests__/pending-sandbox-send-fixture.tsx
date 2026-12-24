@@ -46,7 +46,10 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { z } from "zod";
+import { appLogger } from "@/lib/logger";
+import { sandboxDeliveryClock } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -1553,18 +1556,20 @@ export const SEEDED: SeedOptions = {
 
 /** A message handed to its task, its create `phase` along. */
 export function seed(options: SeedOptions): void {
+  const sendId = options.send.id ?? SEND_ID;
+  const surfaceKey = pendingSendSurfaceKey(sendId);
   usePendingSandboxSendStore
     .getState()
-    .add(pendingSend({ id: SEND_ID, ...options.send }));
+    .add(pendingSend({ ...options.send, id: sendId }));
   const store = useStagedSandboxStore.getState();
-  store.stage(SURFACE, options.target);
+  store.stage(surfaceKey, options.target);
   store.begin(
-    SURFACE,
+    surfaceKey,
     false,
     Date.now() - options.elapsedSeconds * 1000,
     false,
   );
-  store.report(SURFACE, {
+  store.report(surfaceKey, {
     ownerId: null,
     sendTaken: true,
     step: options.phase === "handoff" ? "delivering" : "booting",
@@ -1578,6 +1583,69 @@ export function seed(options: SeedOptions): void {
 
 // The failed line's real actions build their mutations over the runner host.
 export const RUNNER_HOST = createFakeRunnerHost({});
+
+/**
+ * Every `[sandbox-delivery]` line's fields, on a clock that moves at each read
+ * and by as much as `spend` says.
+ */
+export function deliveryLines(): {
+  readonly lines: () => unknown[];
+  readonly spend: (ms: number) => void;
+} {
+  let now = 0;
+  const clock = vi
+    .spyOn(sandboxDeliveryClock, "now")
+    .mockImplementation(() => ++now);
+  const info = vi.spyOn(appLogger, "info");
+  onTestFinished(() => {
+    clock.mockRestore();
+    info.mockRestore();
+  });
+  return {
+    lines: () =>
+      info.mock.calls
+        .filter(([message]) => message === "[sandbox-delivery]")
+        .map(([, fields]) => fields),
+    spend: (ms) => {
+      now += ms;
+    },
+  };
+}
+
+const deliveredLineSchema = z.strictObject({
+  pendingId: z.string(),
+  outcome: z.literal("delivered"),
+  totalMs: z.number().nonnegative(),
+  handoffMs: z.number().nonnegative(),
+  settingsMs: z.number().nonnegative(),
+  agentMs: z.number().nonnegative(),
+  modelMs: z.number().nonnegative(),
+  prepareMs: z.number().nonnegative(),
+  contentMs: z.number().nonnegative(),
+  claimedMs: z.number().nonnegative(),
+  issueMs: z.number().nonnegative(),
+  answerMs: z.number().nonnegative(),
+  receiptMs: z.number().nonnegative(),
+});
+
+/**
+ * Every step is there, in order from `prepare` on, and nothing else is: the
+ * strict shape has no room for an account, a host or the message.
+ */
+export function expectDeliveredLine(fields: unknown, pendingId: string): void {
+  const line = deliveredLineSchema.parse(fields);
+  expect(line.pendingId).toBe(pendingId);
+  const inOrder = [
+    line.prepareMs,
+    line.contentMs,
+    line.claimedMs,
+    line.issueMs,
+    line.answerMs,
+    line.receiptMs,
+    line.totalMs,
+  ];
+  expect(inOrder).toEqual([...inOrder].sort((a, b) => a - b));
+}
 
 export function mount() {
   return mountStripOn(

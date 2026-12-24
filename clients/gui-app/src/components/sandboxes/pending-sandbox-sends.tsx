@@ -2,6 +2,12 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
+  finishSandboxDelivery,
+  markSandboxDelivery,
+  markSandboxDeliveryReadiness,
+  type SandboxDeliveryOutcome,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   claimMarkedPendingDispatch,
   markedDispatchRetryable,
   pendingDispatchInFlight,
@@ -614,6 +620,7 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
+  useDeliveryTimingEnd(props.id, send?.dispatch?.status === "uncertain");
   if (send?.returnRequested !== undefined)
     return <PendingMessageReturnDriver send={send} />;
   // An unconfirmed marked record waits for its landing to confirm it. A
@@ -628,6 +635,33 @@ function PendingSendDriver(props: { readonly id: string }): ReactNode {
   if (send !== null && Object.hasOwn(send, "landingSource"))
     return <AttachedMarkedSendDriver send={send} />;
   return <ActivePendingSendDriver {...props} />;
+}
+
+/**
+ * Ends the send's timing wherever delivery stops for the person, so the clock
+ * of the Retry that follows does not hold the time they took to press it.
+ */
+function useDeliveryTimingEnd(id: string, uncertain: boolean): void {
+  const stopped = useStagedSandboxStore(
+    (state): SandboxDeliveryOutcome | null => {
+      const stage = state.bySurface[pendingSendSurfaceKey(id)];
+      if (stage === undefined) return null;
+      if (stageBlocker(stage) === "stop") return "withdrawn";
+      if (stage.failure !== null) return stage.failure.kind;
+      return stage.phase === "handoff" ? null : "withdrawn";
+    },
+  );
+  const outcome = stopped ?? (uncertain ? "failed" : null);
+  useEffect(() => {
+    if (outcome !== null) finishSandboxDelivery(id, outcome);
+  }, [id, outcome]);
+  useEffect(
+    () => () => {
+      if (readPendingSandboxSend(id) === null)
+        finishSandboxDelivery(id, "withdrawn");
+    },
+    [id],
+  );
 }
 
 /** Attaches the send's task to its sandbox's team; `null` when the sandbox may open it without. */
@@ -1371,6 +1405,10 @@ function PendingSendDelivery(
     sandbox.environment,
     props.chatLineReady,
   );
+  const delivering = stage.phase === "handoff" && stage.failure === null;
+  useEffect(() => {
+    if (delivering) markSandboxDeliveryReadiness(send.id, environment);
+  }, [delivering, send.id, environment]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -2508,6 +2546,7 @@ function prepareAndDeliverSend(input: {
     sendsAsQueueOwner(input.client, send.userId);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
+  markSandboxDelivery(send.id, "prepare");
   void preparePendingChatContent(hostId, input.client, send.content, {
     browserAnnotations,
     ownerUserId: send.userId,
@@ -2524,6 +2563,7 @@ function prepareAndDeliverSend(input: {
         if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
         return;
       }
+      markSandboxDelivery(send.id, "content");
       if (send.sandboxSetupFixFile !== undefined) {
         await input.prepareFixFile(
           send.sandboxSetupFixFile,
@@ -2899,7 +2939,9 @@ function claimPendingDispatch(
   const claimed = usePendingSandboxSendStore
     .getState()
     .beginDispatch(send.id, claim);
-  if (!claimed) {
+  if (claimed) {
+    markSandboxDelivery(send.id, "claimed");
+  } else {
     confirmedClaimEpisodes.delete(send.id);
     const decision = transitionPendingSend(
       pendingSendState(send, stageBlocker(stage)),
@@ -3016,6 +3058,7 @@ function PendingCreateDispatchDriver(props: {
             refuse: () => refusePendingDispatch(send, dispatch),
             finish: (response) =>
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
+            refusal: pendingDispatchRefusal,
             fail: (error, boundary) =>
               handlePendingDispatchFailure(send, dispatch, error, boundary),
           });
@@ -3521,6 +3564,7 @@ function PendingMessageDispatchSession(props: {
     )
       return;
     attempt.current = { handle, epoch: state.connectionEpoch };
+    markSandboxDelivery(send.id, "issue");
     if (!sendPendingMessage(state, send, dispatch, message)) {
       attempt.current = null;
       usePendingSandboxSendStore
@@ -3584,16 +3628,20 @@ function settlePendingMessage(input: {
   const { send, dispatch, state, message, dispatchAllowed } = input;
   const outcome = pendingMessageOutcome(state, message);
   if (outcome === "accepted") {
-    if (
-      usePendingSandboxSendStore
-        .getState()
-        .markDelivered(send.id, dispatch.delivery)
-    ) {
+    markSandboxDelivery(send.id, "answer");
+    const recorded = usePendingSandboxSendStore
+      .getState()
+      .markDelivered(send.id, dispatch.delivery);
+    if (recorded) markSandboxDelivery(send.id, "receipt");
+    finishSandboxDelivery(send.id, recorded ? "delivered" : "unrecorded");
+    if (recorded) {
       useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     }
     return true;
   }
   if (outcome !== "rejected" || !dispatchAllowed) return false;
+  markSandboxDelivery(send.id, "answer");
+  finishSandboxDelivery(send.id, "refused");
   refusePendingDispatch(send, dispatch);
   sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));
   state.ackRetainedRejectedSend(message.clientActionId);

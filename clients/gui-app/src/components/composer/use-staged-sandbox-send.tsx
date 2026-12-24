@@ -67,6 +67,7 @@ import {
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
+import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
@@ -1252,6 +1253,7 @@ function settleOwedResubmit(
 /** One run of the hand-off effect, for a live stage on its lineage. */
 interface HandoffPass {
   readonly surfaceKey: string;
+  readonly stage: StagedSandbox;
   readonly lineage: StagedSandboxLineage;
   readonly ownerId: string | null;
   readonly auth: AuthService | null;
@@ -1522,7 +1524,13 @@ function issueResubmit(
   const detachClaimant = hasLandingAdmission
     ? attachResubmitClaimant(pass, invocation)
     : () => {};
+  const logSettled = stagedResubmitTiming(
+    pass.stage,
+    lineage,
+    retryAuthority !== null,
+  );
   const settle = (outcome: boolean | "not-sent" | "stale"): void => {
+    logSettled(outcome);
     if (!currentResubmit(surfaceKey, lineage, invocation)) {
       retireResubmit(surfaceKey, lineage, invocation);
       return;
@@ -1572,9 +1580,10 @@ function issueResubmit(
         else settle(accepted ? true : "not-sent");
       },
       () => {
-        if (hasLandingAdmission)
+        if (hasLandingAdmission) {
+          logSettled("not-sent");
           retireResubmit(surfaceKey, lineage, invocation);
-        else settle("not-sent");
+        } else settle("not-sent");
       },
     );
   } else {
@@ -1713,6 +1722,7 @@ export function useStagedSandboxHandoff(input: {
     if (current === null || stagedSandboxLineage(current) !== lineage) return;
     const pass: HandoffPass = {
       surfaceKey,
+      stage: current,
       lineage,
       ownerId,
       auth,
