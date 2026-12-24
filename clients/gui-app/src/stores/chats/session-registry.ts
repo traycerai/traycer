@@ -131,8 +131,7 @@ export class ChatSessionRegistry {
     ChatSessionStoreHandle,
     string
   >();
-  // The sessions on a sandbox, with their keys. Asked once, at the open: a
-  // destroyed sandbox is no longer in the directory.
+  // The sessions on a sandbox, with their keys (`noteSandbox`).
   private readonly sandboxKeyByHandle = new WeakMap<
     ChatSessionStoreHandle,
     SessionKey
@@ -352,7 +351,7 @@ export class ChatSessionRegistry {
     return this.sessions.acquire(key, scopeKey, () => {
       const handle = factory(epicId, chatId);
       this.hostIdByHandle.set(handle, hostId);
-      if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
+      this.noteSandbox(handle, key, hostId);
       return handle;
     });
   }
@@ -367,21 +366,19 @@ export class ChatSessionRegistry {
     hostId: string,
     handle: ChatSessionStoreHandle,
   ): void {
+    const key = chatSessionKey(epicId, chat, hostId);
+    this.noteSandbox(handle, key, hostId);
     // React releases the outgoing tile before acquiring the incoming one.
     // At a full warm cap the oldest entry can be that incoming chat. Let it
     // reclaim its live stream before choosing which idle session to evict.
     if (typeof chat === "string") {
-      this.sessions.releaseHandle(
-        chatSessionKey(epicId, chat, hostId),
-        handle,
-        "warm-defer-cap",
-      );
+      this.sessions.releaseHandle(key, handle, "warm-defer-cap");
       return;
     }
     // Keep the terminal off-switch verdict while the canvas shows its copy.
     // A new tile instance gets its own slot and attempts the windows again.
     this.sessions.releaseHandle(
-      chatSessionKey(epicId, chat, hostId),
+      key,
       handle,
       handle.store.getState().fatalClose?.code === "CHAT_INDEX_UNAVAILABLE"
         ? "warm"
@@ -401,6 +398,18 @@ export class ChatSessionRegistry {
     if (entry?.session !== handle || entry.demand > 0) return false;
     this.sessions.discard(key, "unusable");
     return true;
+  }
+
+  /**
+   * Asked at the open and again when the chat is left: the directory may not
+   * list a sandbox yet, and lists a destroyed one no more.
+   */
+  private noteSandbox(
+    handle: ChatSessionStoreHandle,
+    key: SessionKey,
+    hostId: string,
+  ): void {
+    if (isSandboxHostId(hostId)) this.sandboxKeyByHandle.set(handle, key);
   }
 
   /** A sandbox's session does, unless it holds the only copy of a prompt. */

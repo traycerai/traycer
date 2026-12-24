@@ -2097,6 +2097,50 @@ describe("a tile holding an open expectation follows the line of the peer servin
     },
   );
 
+  it("says nothing about a left chat whose computer is listed as a sandbox only after it was opened, and the return opens it afresh", async () => {
+    const notifications = watchNotifications();
+    const opened = serveFromAMachine();
+    const computer = {
+      ...remoteTarget("machine-key"),
+      hostId: OWNER_HOST_ID,
+      label: OWNER_HOST_ID,
+    };
+    installHostDirectoryRows([computer]);
+    onTestFinished(resetHostDirectoryRows);
+    const { unmount } = renderHook(useShownChat, { wrapper });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    firstFrame(opened[0]);
+    loadChat(opened[0]);
+
+    // Same row and key: only the sandbox facts arrive.
+    const sandbox = {
+      ...computer,
+      sandbox: sandboxHostEntry(OWNER_HOST_ID, null).sandbox,
+    };
+    act(() => {
+      hostEntryRef.value = sandbox;
+      installHostDirectoryRows([sandbox]);
+    });
+    unmount();
+    await settle();
+
+    act(() => {
+      opened[0]?.session.emitFatalWithCode("SANDBOX_FROZEN", "frozen");
+    });
+    await settle();
+    expect.soft(notifications()).toBe(0);
+
+    const returned = renderHook(useShownChat, { wrapper });
+    await settle();
+    expect(opened).toHaveLength(2);
+    loadChat(opened[1]);
+    expect(returned.result.current?.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      fatalClose: null,
+    });
+    expect(notifications()).toBe(0);
+  });
+
   it("keeps a left sandbox chat whose stream closed but will be retried, and a return uses it", async () => {
     const notifications = watchNotifications();
     const { result, unmount, opened } = await openSandboxChat();
