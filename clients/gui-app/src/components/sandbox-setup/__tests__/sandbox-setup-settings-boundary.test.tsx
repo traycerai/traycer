@@ -1117,6 +1117,10 @@ describe("sandbox setup Settings boundary", () => {
       .getByText("History")
       .closest<HTMLElement>('[data-slot="card"]');
     if (history === null) throw new Error("Expected Setup history");
+    // The card a failed image's notification scrolls to.
+    expect(history.getAttribute("data-settings-anchor")).toBe(
+      "sandbox-setup-history",
+    );
     const rows = history.querySelectorAll("li");
     if (rows.length < 2) throw new Error("Expected the earlier build row");
     const oldRow = rows.item(1);

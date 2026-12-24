@@ -6,8 +6,10 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 /** A configuration the Sandboxes page is opened on: Personal, or one team. */
 export type SandboxesPageConfigurationId = SandboxCreateBelongsTo;
 
-type SandboxesPageRequest =
+export type SandboxesPageRequest =
   | SandboxesPageConfigurationId
+  /** The environment's setup, at its build history. */
+  | { readonly kind: "setup"; readonly environmentId: string }
   | {
       readonly kind: "sandbox";
       readonly summary: Pick<
@@ -16,13 +18,15 @@ type SandboxesPageRequest =
       >;
     };
 
+export const SANDBOX_SETUP_HISTORY_ANCHOR = "sandbox-setup-history";
+
 export function sandboxSettingsRowAnchor(sandboxId: string): string {
   return `sandbox-row-${sandboxId}`;
 }
 
 interface SandboxesPageStore {
   /**
-   * The configuration or sandbox the caller opened Settings for, until the
+   * What the caller opened Settings for, until the
    * Environment group's pick can follow it.
    */
   readonly requestedConfiguration: SandboxesPageRequest | null;

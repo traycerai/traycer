@@ -1377,6 +1377,7 @@ import {
   hostNotificationsCloudFeedSubscribeV111,
   hostNotificationsCloudFeedSubscribeV112,
   hostNotificationsCloudFeedSubscribeV113,
+  hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -16501,7 +16502,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -16538,6 +16539,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         12: { contract: hostNotificationsCloudFeedSubscribeV112 },
         // `@1.13`: `task.move.requested` and `task.move.ended`.
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
+        // `@1.14`: `setup.image.failed`.
+        14: { contract: hostNotificationsCloudFeedSubscribeV114 },
       },
     },
   },

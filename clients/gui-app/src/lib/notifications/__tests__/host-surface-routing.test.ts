@@ -44,6 +44,8 @@ import {
   setSettingsHostSelection,
   settingsHostSelection,
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
+import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-image-failed-row";
+import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 
 /** A wide window opens the Settings modal on `section` over the current page. */
 function expectSettingsModal(navigate: Mock, section: string): void {
@@ -77,12 +79,50 @@ describe("host surface notification routing", () => {
       focusedRunId: null,
     });
     useSettingsHostScopeStore.getState().reset();
+    useSandboxesPageStore.setState({ requestedConfiguration: null });
     standControllerOnAPage();
     publishModalApi();
   });
 
   afterEach(() => {
     clearModalApi();
+  });
+
+  it("opens Settings → Sandboxes on the environment of a failed setup image with no chat", () => {
+    const row = setupImageFailedRow(null, null);
+    expect(row).toMatchObject({
+      title: "Sandbox setup",
+      body: "Setup v4 is saved, but its image did not build. Nothing has changed on any sandbox.",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+    });
+  });
+
+  it("reads a sandbox setup destination back from a phone tap", () => {
+    const payload = parseNotificationPayload({
+      kind: "sandboxSetup",
+      environmentId: "env-1",
+    });
+
+    expect(payload).toEqual({ kind: "sandboxSetup", environmentId: "env-1" });
+    expect(
+      payload === null ? false : isNotificationPayloadRoutable(payload),
+    ).toBe(true);
+    expect(
+      parseNotificationPayload({ kind: "sandboxSetup", environmentId: "" }),
+    ).toBeNull();
   });
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {

@@ -9,6 +9,7 @@ import {
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 // The account's configurations as the Sandboxes page reads them: a team whose
 // environment is not known until a test says so.
@@ -18,12 +19,18 @@ const reads = vi.hoisted(
     complete: boolean;
   } => ({ configurations: [], complete: false }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-configurations", () => ({
-  useSandboxConfigurations: () => ({
-    configurations: reads.configurations,
-    complete: reads.complete,
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importActual) => ({
+    ...(await importActual<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >()),
+    useSandboxConfigurations: () => ({
+      configurations: reads.configurations,
+      complete: reads.complete,
+    }),
   }),
-}));
+);
 
 const TEAM = {
   kind: "team",
@@ -44,6 +51,7 @@ afterEach(() => {
   reads.complete = false;
   useSandboxesPageStore.setState({ requestedConfiguration: null });
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
+  useSettingsSearchStore.getState().clearReveal();
 });
 
 describe("useApplyRequestedSandboxesConfiguration", () => {
@@ -60,6 +68,29 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: "env-a",
+    });
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("moves the pick to a setup's team and asks for its History card", () => {
+    reads.configurations = [TEAM, OTHER_TEAM];
+    reads.complete = true;
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    act(() => {
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId: "env-b",
+      });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-b",
+    });
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "sandboxes",
+      anchor: "sandbox-setup-history",
     });
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });

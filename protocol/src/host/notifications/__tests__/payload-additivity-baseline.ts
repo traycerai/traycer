@@ -1472,4 +1472,38 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     },
     required: ["kind", "to", "endReason", "readerLostAccess"],
   },
+  setup_image_failed: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "setup_image_failed" },
+      environmentId: { type: "string", minLength: 1 },
+      versionNumber: {
+        anyOf: [
+          {
+            type: "integer",
+            exclusiveMinimum: 0,
+            maximum: 9007199254740991,
+          },
+          { type: "null" },
+        ],
+      },
+      origin: {
+        anyOf: [
+          {
+            type: "object",
+            properties: {
+              epicId: { type: "string", minLength: 1 },
+              chatId: { type: "string", minLength: 1 },
+              hostId: { type: "string", minLength: 1 },
+              surface: { type: "string", enum: ["chat", "terminal"] },
+            },
+            required: ["epicId", "chatId", "hostId", "surface"],
+            additionalProperties: false,
+          },
+          { type: "null" },
+        ],
+      },
+    },
+    required: ["kind", "environmentId", "versionNumber", "origin"],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

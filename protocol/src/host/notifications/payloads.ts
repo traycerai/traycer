@@ -1517,6 +1517,42 @@ export type HostNotificationTaskMoveEndedPayload = z.infer<
   typeof hostNotificationTaskMoveEndedPayloadSchema
 >;
 
+/**
+ * The chat a sandbox setup was proposed in, on the host it is bound to.
+ * `surface` as {@link hostNotificationA2aReviewDecidedPayloadSchema} has it.
+ */
+const setupOriginSchema = lazySchema(() =>
+  z
+    .object({
+      epicId: idSchema,
+      chatId: idSchema,
+      hostId: idSchema,
+      surface: z.enum(["chat", "terminal"]),
+    })
+    .strict(),
+);
+
+/**
+ * The image of a setup the reader saved did not build. `versionNumber` is null
+ * for a setup saved before setups were numbered. `origin` is null when the
+ * setup was saved outside a chat, or the reader could not open that chat when
+ * the notice was written: the row then opens `environmentId`'s setup in
+ * Settings. Strict: no build output, name or account id rides.
+ */
+export const hostNotificationSetupImageFailedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("setup_image_failed"),
+      environmentId: idSchema,
+      versionNumber: z.number().int().positive().nullable(),
+      origin: setupOriginSchema.nullable(),
+    })
+    .strict(),
+);
+export type HostNotificationSetupImageFailedPayload = z.infer<
+  typeof hostNotificationSetupImageFailedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1563,6 +1599,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationA2aReviewPendingPayloadSchema,
     hostNotificationTaskMoveRequestedPayloadSchema,
     hostNotificationTaskMoveEndedPayloadSchema,
+    hostNotificationSetupImageFailedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1696,5 +1733,7 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "task_move_requested";
     case "task.move.ended":
       return payloadKind === "task_move_ended";
+    case "setup.image.failed":
+      return payloadKind === "setup_image_failed";
   }
 }
