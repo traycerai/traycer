@@ -194,9 +194,9 @@ function UnreachableSandboxFooter(props: {
           retryVerb === null
             ? null
             : () => {
-                if (sandboxRetryConfirmation(sandbox.kind, retryVerb) !== null)
-                  setConfirmOpen(true);
-                else stop.mutate(retryVerb);
+                const retry = sandboxRetryConfirmation(sandbox.kind, retryVerb);
+                if (retry.asks !== null) setConfirmOpen(true);
+                else stop.mutate(retry.run);
               }
         }
       />

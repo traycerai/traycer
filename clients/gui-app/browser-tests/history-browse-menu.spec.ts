@@ -23,12 +23,18 @@ async function openSection(page: Page, section: string): Promise<Locator> {
   return menu;
 }
 
-/** The box once two successive frames agree on it: an opening menu animates. */
+/** The box once the menu's opening animation is over, or was cut short. */
 async function settledBox(page: Page, locator: Locator): Promise<Box> {
   await locator.evaluate(async (element) => {
-    await Promise.all(
-      element.getAnimations().map((animation) => animation.finished),
-    );
+    const running = (): Animation[] =>
+      element
+        .getAnimations()
+        .filter((animation) => animation.playState === "running");
+    // An animation that is cancelled rejects, and another can take its place.
+    while (running().length > 0)
+      await Promise.allSettled(
+        running().map((animation) => animation.finished),
+      );
   });
   await nextFrames(page, 2);
   return boxOf(locator);

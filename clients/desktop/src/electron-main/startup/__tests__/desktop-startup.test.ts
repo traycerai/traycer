@@ -765,6 +765,7 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
         environment: "dev",
         isDev: true,
         iconPath: "",
+        dockIconPath: "",
         preloadPath: "",
         authnBaseUrl: "",
       },

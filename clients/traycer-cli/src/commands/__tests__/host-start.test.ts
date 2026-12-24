@@ -4463,6 +4463,42 @@ describe("runHostStart - a child ending during admission's own post-spawn await"
       true,
     );
   });
+
+  it("keeps the last error lines of a host that dies during admission's post-spawn await", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    // A real process: only Node's own child handling throws away the output
+    // of a pipe nobody listens to when the child exits.
+    const admitAfterTheHostDied: Partial<RunHostStartDeps> = {
+      ...deps,
+      spawn: () =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            'process.stderr.write("why it died\\n"); process.exitCode = 7;',
+          ],
+          { stdio: ["ignore", "ignore", "pipe"] },
+        ),
+      admitHostStartSpawn: async (_environment, run) => {
+        const spawned = await run();
+        await new Promise((resolve) => spawned.once("close", resolve));
+        return { kind: "ran", result: spawned };
+      },
+    };
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          admitAfterTheHostDied,
+        ),
+      recorded,
+    );
+
+    const crashed = recorded.markers.find((m) => m.phase === "crashed");
+    expect(String(crashed?.fields.stderrTail)).toContain("why it died");
+    expect(recorded.crashReports[0]?.stderrEmpty).toBe(false);
+  });
 });
 
 describe("runHostStart - crash relaunch loop", () => {
