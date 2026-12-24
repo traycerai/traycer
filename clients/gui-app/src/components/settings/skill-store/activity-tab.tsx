@@ -440,7 +440,15 @@ function PullRequestRow(props: {
           text={`#${String(event.number)} ${event.kind}`}
         />
       }
-      who={<Who author={event.by} lead="Proposed by" hover={null} />}
+      who={
+        <Who
+          author={event.by}
+          // Whoever proposed it also raised it. Who merged or closed it is not
+          // known, and the name alone would say that they did.
+          lead={{ words: "Proposed by", stays: event.kind !== "raised" }}
+          hover={null}
+        />
+      }
       at={event.at}
     >
       <Button
@@ -532,7 +540,8 @@ function ActivityRow(props: {
       </div>
       <div
         role="cell"
-        className="flex justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
+        // As high as its View, so that a row without one is as high as the others.
+        className="flex min-h-7 justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
       >
         {props.children}
       </div>
@@ -597,14 +606,17 @@ function GivingWay(props: {
  */
 function Who(props: {
   readonly author: Author;
-  /** Words before the name, which give way to it; null for none. */
-  readonly lead: string | null;
+  /**
+   * Words before the name, null for none. Where there is no room for both, the
+   * name is cut when they stay, and else they give way to it.
+   */
+  readonly lead: { readonly words: string; readonly stays: boolean } | null;
   readonly hover: string | null;
 }): ReactNode {
   const { author, lead } = props;
   const name = lead === null ? authorName(author) : authorNameInLine(author);
   const where = authorWhere(author);
-  const whole = lead === null ? name : `${lead} ${name}`;
+  const whole = lead === null ? name : `${lead.words} ${name}`;
   return (
     <TooltipWrapper
       label={props.hover ?? (where === null ? whole : `${whole}. ${where}`)}
@@ -614,7 +626,11 @@ function Who(props: {
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <AuthorPicture author={author} />
-        <GivingWay lead={lead} text={name} />
+        {lead?.stays === true ? (
+          <span className="min-w-0 truncate">{whole}</span>
+        ) : (
+          <GivingWay lead={lead?.words ?? null} text={name} />
+        )}
       </span>
     </TooltipWrapper>
   );

@@ -225,7 +225,7 @@ export function competingChangePhrase(
 ): string {
   const source = sourceUpdateName(change);
   if (source !== null) return `${possessive(source)} update`;
-  const who = possessive(authorName(change.by));
+  const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
   if (change.gone) return `${who} removal`;
   return `${who} change`;
