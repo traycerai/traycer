@@ -154,9 +154,12 @@ export const skillStoreMutationKeys = {
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */
   seen: (userId: string | null, from: string) =>
     [...skillStoreMutationKeys.seenBy(userId), from] as const,
-  /** A change of how new skills start, by this person in this environment: the menu holds its choices while one is on its way, across a close and reopen. */
-  newSkills: (userId: string | null, environmentId: string) =>
-    ["skillStore.newSkills", userId, environmentId] as const,
+  /** A change of one of the environment's settings for its skills, by this person. */
+  settings: (userId: string | null, environmentId: string) =>
+    ["skillStore.settings", userId, environmentId] as const,
+  /** A check or a stop of one repository, whichever control sent it. */
+  repository: (userId: string | null, sourceId: string) =>
+    ["skillStore.repository", userId, sourceId] as const,
   /** A bot's settings finding its row for Settings ▸ Skills. */
   browseBot: (taskId: string, chatId: string) =>
     ["skillStore.browseBot", taskId, chatId] as const,

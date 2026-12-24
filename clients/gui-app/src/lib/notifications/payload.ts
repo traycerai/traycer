@@ -116,6 +116,9 @@ export interface ChatNotificationPayload {
   /** The agent's request the row is about. Only the chat's own host serves
    * it, so the row opens the chat there, on the request's card. */
   readonly requestId?: string;
+  /** The block that draws that request, when the row names it: the chat's host
+   * can place it however far back it is, answered or not. */
+  readonly requestBlockId?: string;
   /** Explicit current-state navigation. Final Done always supersedes an older
    * occurrence anchor and opens at the live end of the transcript. */
   readonly scrollToEnd?: true;
@@ -294,12 +297,14 @@ function parseChatPayload(
       : readChatId(value.chatId);
   const hostId = readString(value.hostId);
   const requestId = readString(value.requestId);
+  const requestBlockId = readString(value.requestBlockId);
   return {
     kind: "chat",
     epicId,
     chatId: chatId === null ? undefined : chatId,
     ...(hostId === null ? {} : { hostId }),
     ...(requestId === null ? {} : { requestId }),
+    ...(requestBlockId === null ? {} : { requestBlockId }),
     ...parseChatTranscriptAnchor(value),
     ...parseChatSurface(value.surface),
   };
@@ -1081,6 +1086,9 @@ interface ChatNotificationRouteContext {
 function chatNotificationTranscriptTarget(
   payload: ChatNotificationPayload,
 ): ChatTranscriptJumpTarget | null {
+  if (payload.requestBlockId !== undefined) {
+    return { kind: "block", blockId: payload.requestBlockId };
+  }
   if (payload.requestId !== undefined) {
     return { kind: "request", requestId: payload.requestId };
   }

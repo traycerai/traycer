@@ -236,6 +236,25 @@ describe("<GithubPersonSection />", () => {
     ]);
   });
 
+  it("says in the question which environments Unlink ends", async () => {
+    const cloud = linkedCloud();
+    cloud.read = () =>
+      linkAnswer({
+        login: "octocat",
+        version: VERSION,
+        environments: { names: ["Personal", "return-proof-1220"], count: 2 },
+      });
+    renderSection(cloud);
+
+    const dialog = await askToUnlink();
+
+    expect(
+      within(dialog).getByText(
+        "Bots and sandboxes in Personal and return-proof-1220 lose access through it.",
+      ),
+    ).toBeDefined();
+  });
+
   it("sends one request for two presses on the confirmation", async () => {
     const held = Promise.withResolvers<EnvironmentTransportAnswer>();
     const cloud = linkedCloud();

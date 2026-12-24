@@ -48,6 +48,17 @@ export interface ChatSnapshotHashDiffRequest {
   readonly title: string | null;
 }
 
+/** A diff of two texts that no snapshot holds. */
+export interface ChatSnapshotTextDiffRequest {
+  /** What the texts are of: two opens with one id share a tab. */
+  readonly textId: string;
+  /** Names the diff's language; it is never read. */
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}
+
 export interface ChatSnapshotDiffOpener {
   /** Open one tool-call edit's before->after, keyed by source block ids. */
   readonly segment: (request: ChatSnapshotSegmentDiffRequest) => DiffRowTarget;
@@ -60,6 +71,13 @@ export interface ChatSnapshotDiffOpener {
    * `index.md` edits, which have no `file_change` block to resolve from).
    */
   readonly hash: (request: ChatSnapshotHashDiffRequest) => DiffRowTarget;
+  /**
+   * Open a diff of two texts the caller holds. Click only: a dragged tile is
+   * read back as data, and this one would have to carry both texts.
+   */
+  readonly text: (
+    request: ChatSnapshotTextDiffRequest,
+  ) => Omit<DiffRowTarget, "dragData">;
 }
 
 export const ChatDiffTargetContext =

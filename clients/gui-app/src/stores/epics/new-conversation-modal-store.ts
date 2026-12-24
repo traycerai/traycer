@@ -9,6 +9,7 @@ import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
+  restoredDesktopDraft,
   staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
@@ -293,17 +294,13 @@ function retireNewChatDraftId(draftId: string): void {
 // Merge a partial patch onto the epic's current draft (seeded from
 // EMPTY_DRAFT_PATCH on first touch). Single writer behind every `set*` reducer.
 const mergePatch = (
-  draftPatchesByEpicId: Readonly<
-    Record<string, NewConversationModalDraftPatch | undefined>
-  >,
-  epicId: string,
+  prior: NewConversationModalDraftPatch,
   partial: Partial<NewConversationModalDraftPatch>,
   bumpRevision: boolean,
 ): {
-  readonly next: Record<string, NewConversationModalDraftPatch | undefined>;
+  readonly patch: NewConversationModalDraftPatch;
   readonly draftId: string;
 } => {
-  const prior = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
   // A recovery starts its own document. Carry the caret slot's revision,
   // but never a prior route, host frontier or sandbox.
   const current = partial.draftId
@@ -317,16 +314,13 @@ const mergePatch = (
     partial.draftId ?? current.draftId ?? mintSendableComposerDraftId();
   return {
     draftId,
-    next: {
-      ...draftPatchesByEpicId,
-      [epicId]: {
-        ...current,
-        ...partial,
-        draftId,
-        lastTouchedAt: Date.now(),
-        generation: current.generation + 1,
-        revision: bumpRevision ? current.revision + 1 : current.revision,
-      },
+    patch: {
+      ...current,
+      ...partial,
+      draftId,
+      lastTouchedAt: Date.now(),
+      generation: current.generation + 1,
+      revision: bumpRevision ? current.revision + 1 : current.revision,
     },
   };
 };
@@ -725,6 +719,53 @@ export function setNewConversationAnnotations(
       true,
     ),
   );
+  // Not when a send clears them: an announced empty draft would replace text
+  // another window has typed since.
+  if (records.length > 0) recordNewChatAuthoredEdit(epicId);
+}
+
+/**
+ * Puts a message that was not sent back in the task's draft on the desktop and
+ * answers whether the draft took it. Newer text there wins, a sibling window's
+ * that this window has not heard of yet included.
+ */
+export function giveBackToNewChat(
+  epicId: string,
+  content: JsonContent,
+  captures: NewConversationModalDraftPatch["captures"],
+): boolean {
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  const before = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
+  const { draftId, patch } = mergePatch(
+    before,
+    { content, captures, selection: null },
+    true,
+  );
+  const answer = restoredDesktopDraft(
+    { kind: "new-chat", key: epicId },
+    { ...persistedPatch(patch), draftId },
+    before.draftId === null
+      ? { kind: "empty" }
+      : {
+          kind: "row",
+          draftId: before.draftId,
+          editId: before.draftEditId ?? null,
+        },
+    null,
+  );
+  if (answer.kind !== "restored") return false;
+  useNewConversationModalStore.setState((state) => ({
+    draftPatchesByEpicId: {
+      ...state.draftPatchesByEpicId,
+      [epicId]: {
+        ...patch,
+        draftId: answer.draftId,
+        draftEditId: answer.editId,
+      },
+    },
+  }));
+  notifyDraftLocalEdit(answer.draftId);
+  return true;
 }
 
 registerExtraImageRootSource({
@@ -966,13 +1007,17 @@ function applyNewChatLocalPatch(
   let draftId = "";
   useNewConversationModalStore.setState((state) => {
     const merged = mergePatch(
-      state.draftPatchesByEpicId,
-      epicId,
+      state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH,
       partial,
       bumpRevision,
     );
     draftId = merged.draftId;
-    return { draftPatchesByEpicId: merged.next };
+    return {
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: merged.patch,
+      },
+    };
   });
   return draftId;
 }

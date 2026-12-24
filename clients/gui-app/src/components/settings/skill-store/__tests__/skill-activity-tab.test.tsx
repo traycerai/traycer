@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
@@ -33,11 +33,22 @@ import {
   diffLines,
   mountSkillsPageForPick,
   pullRequestEvent,
-  said,
   unmountSkillsPage,
   whenQueryState,
-  type ShellCall,
 } from "./skill-store-test-support";
+import {
+  NEW_WORDS,
+  postedSeen,
+  clock,
+  answerPeriod,
+  openActivity,
+  rowsOf,
+  happenedIn,
+  readRow,
+  rowSaying,
+  viewRow,
+  closeDialog,
+} from "./skill-activity-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -47,86 +58,19 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-afterEach(unmountSkillsPage);
+// Which day a save is of follows the clock, so every case reads noon: what a
+// case puts minutes or hours ago is still today.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
+});
+
+afterEach(() => {
+  unmountSkillsPage();
+  vi.useRealTimers();
+});
 
 const INFO = "A dot marks what is new since you last looked.";
-const NEW_WORDS = "New since you last looked";
-
-function environmentOf(call: ShellCall): string {
-  const caller = call.body.caller;
-  if (typeof caller !== "object" || caller === null) return "";
-  if (!("environmentId" in caller)) return "";
-  return typeof caller.environmentId === "string" ? caller.environmentId : "";
-}
-
-function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
-  return shell
-    .callsTo("seen")
-    .some((call) => environmentOf(call) === environmentId);
-}
-
-function clock(): {
-  readonly readAt: number;
-  readonly at: (minutes: number) => number;
-} {
-  const readAt = Date.now();
-  return { readAt, at: (minutes) => readAt - minutes * 60_000 };
-}
-
-/**
- * The period keeps everything. After seen is posted, the bell's read is empty
- * and the rows are no longer new.
- */
-function answerPeriod(
-  shell: SkillStoreShell,
-  answer: {
-    readonly readAt: number;
-    readonly seenUpTo: number | null;
-    readonly skills: readonly unknown[];
-    readonly pullRequests: readonly unknown[];
-  },
-): void {
-  shell.activityAnswer = (environmentId, since) => {
-    const seen = postedSeen(shell, environmentId);
-    if (since.kind === "seen" && seen) {
-      return { readAt: answer.readAt, seenUpTo: answer.readAt, skills: [] };
-    }
-    return { ...answer, seenUpTo: seen ? answer.readAt : answer.seenUpTo };
-  };
-}
-
-async function openActivity(user: UserEvent): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-  return screen.findByRole("table", { name: "Activity" });
-}
-
-/** What a screen reader says of a cell: its pictures are hidden from it. */
-function spoken(element: HTMLElement): string {
-  const copy = element.cloneNode(true);
-  if (!(copy instanceof HTMLElement)) throw new Error("not an element");
-  copy
-    .querySelectorAll('[aria-hidden="true"]')
-    .forEach((node) => node.remove());
-  return said(copy).trim();
-}
-
-/** The rows under the heads. */
-function rowsOf(table: HTMLElement): HTMLElement[] {
-  return within(table).getAllByRole("row").slice(1);
-}
-
-function readRow(row: HTMLElement) {
-  const [name, happened, who, when] = within(row)
-    .getAllByRole("cell")
-    .map(spoken);
-  return {
-    name: name.replace(NEW_WORDS, ""),
-    happened,
-    who,
-    when,
-    isNew: name.includes(NEW_WORDS),
-  };
-}
 
 /** What `readRow` reads of each row, written one line per row. */
 function rowsSaying(
@@ -147,25 +91,6 @@ function rowsSaying(
     when,
     isNew,
   }));
-}
-
-function rowSaying(table: HTMLElement, happened: string): HTMLElement {
-  const row = rowsOf(table).find((each) => readRow(each).happened === happened);
-  if (row === undefined) throw new Error(`no row saying ${happened}`);
-  return row;
-}
-
-async function viewRow(
-  user: UserEvent,
-  row: HTMLElement,
-): Promise<HTMLElement> {
-  await user.click(within(row).getByRole("button", { name: "View" }));
-  return screen.findByRole("dialog");
-}
-
-async function closeDialog(user: UserEvent, dialog: HTMLElement) {
-  await user.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
 async function choosePeriod(user: UserEvent, label: string): Promise<void> {
@@ -538,7 +463,7 @@ describe("the Activity tab", () => {
 
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
-        ["deploys", "Pull request #8 closed", "Proposed by A bot", "5m", true],
+        ["deploys", "Pull request #8 closed", "Proposed by a bot", "5m", true],
         [
           "deploys",
           "Pull request #7 merged",
@@ -596,7 +521,7 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     await openActivity(user);
-    const view = screen.getByRole("button", { name: "Open pull request #7" });
+    const view = screen.getByRole("button", { name: "View pull request #7" });
     expect(view.querySelector(".lucide-external-link")).not.toBeNull();
     await user.click(view);
 
@@ -721,6 +646,47 @@ describe("the Activity tab", () => {
       expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
     },
   );
+
+  it("offers no View of a change from a server that does not say what it made", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    // Left out of the answer, which is not the null of a change that left
+    // nothing of the skill here.
+    function unsaid<Change extends object>(change: Change) {
+      return { ...change, version: undefined };
+    }
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "edited",
+          changes: [unsaid(activityChange({ at: at(1) }))],
+        }),
+        activitySkill({
+          skillId: "removed",
+          changes: [unsaid(activityChange({ at: at(2), kind: "removed" }))],
+        }),
+        activitySkill({
+          skillId: "moved",
+          changes: [
+            unsaid(activityChange({ at: at(3), text: false, places: true })),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    const table = await openActivity(userEvent.setup());
+
+    expect(happenedIn(table)).toEqual([
+      "Edited",
+      "Removed",
+      "Applies to changed",
+    ]);
+    expect(within(table).queryByRole("button", { name: "View" })).toBeNull();
+  });
 
   it("View shows the old and new chips when only where a skill applies changed", async () => {
     const shell = new SkillStoreShell();
@@ -1039,8 +1005,8 @@ describe("the Activity tab", () => {
   it("leaves out a change that is still waiting", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    // A declined change is never in the activity answer. A waiting one is on
-    // the list, and Activity does not grow a row for it.
+    // A waiting change is on the list and not yet in the activity answer, and
+    // Activity grows no row for it.
     shell.skills = [
       withWaiting(
         skillOn(TEAM_OWNER, "pending", [WHOLE_ENVIRONMENT]),

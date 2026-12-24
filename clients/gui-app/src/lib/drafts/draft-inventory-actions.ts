@@ -87,6 +87,7 @@ import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
+  recordNewChatAuthoredEdit,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -917,6 +918,7 @@ function restoreNewChatDraft(
   }
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);
+  recordNewChatAuthoredEdit(epicId);
   if (ownerHostId === null || client === null) return;
   if (newChatBoundHostId(epicId) !== null) return;
   const after =

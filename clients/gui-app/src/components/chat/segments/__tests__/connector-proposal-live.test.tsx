@@ -72,6 +72,7 @@ import {
   SELECTED_TOOLS_SERVER_ID,
   withHeldConnectorNotifications,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
+import { slackServiceRow } from "@/components/settings/environment/__tests__/environment-connectors-plain-row-support";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   createOwnEnvironmentAuthRuntime,
@@ -431,6 +432,21 @@ describe("ConnectorProposalLive", () => {
     });
     expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
     expectNoUrlOrReason();
+  });
+
+  it("says Reconnect for a service the read reports partly connected", async () => {
+    harness.servicesRoute = () =>
+      jsonResponse(200, { connectors: [slackServiceRow(null, true)] });
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    expect(await screen.findByText("Reconnect Slack to Personal")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Reconnect" }),
+    ).toBeTruthy();
   });
 
   it("does not connect when the list no longer has the rendered catalogue row", async () => {

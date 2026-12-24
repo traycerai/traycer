@@ -1,4 +1,10 @@
-import { useState, type ReactNode, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   Select,
@@ -49,6 +55,20 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           off: true,
         },
     ) ?? props.options;
+  // An option that turns off can no longer hold the focus, so the browser has
+  // dropped it by the time this runs, and the arrows with it. The value that
+  // is set takes it over, where an Enter already on its way changes nothing,
+  // or the list itself while that one is off too.
+  const lastFocused = useRef<HTMLElement | null>(null);
+  const offNow = options.map(({ off }) => off).join();
+  useLayoutEffect(() => {
+    if (lastFocused.current?.hasAttribute("data-disabled") !== true) return;
+    const list = lastFocused.current.closest<HTMLElement>('[role="listbox"]');
+    const set = list?.querySelector<HTMLElement>(
+      '[role="option"][data-state="checked"]:not([data-disabled])',
+    );
+    (set ?? list)?.focus();
+  }, [offNow]);
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
@@ -83,7 +103,13 @@ export function SkillModeSelect<Setting extends SkillSetting>({
             </SelectTrigger>
           </span>
         </TooltipWrapper>
-        <SelectContent align="end" className="w-[min(90vw,24rem)]">
+        <SelectContent
+          align="end"
+          className="w-[min(90vw,24rem)]"
+          onFocus={(event) => {
+            lastFocused.current = event.target;
+          }}
+        >
           {options.map(({ setting, description, off }) => (
             <SelectItem
               key={setting}

@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TabsContent } from "@/components/ui/tabs";
 import type {
   OsForm,
   RepoScriptsValue,
 } from "@/components/workspaces/repo-scripts-form";
+import { ScriptOsTabs } from "@/components/workspaces/script-os-tabs";
 
 /**
  * Controlled per-OS setup/teardown field group. Hosts own persistence - this
@@ -67,10 +68,8 @@ function ScriptField(props: {
 }) {
   const { label, type, description, form, onChange } = props;
   const descriptionId = useId();
-  // Tab selection is view-only state; the value lives in `form`. A plain
-  // string avoids narrowing `onValueChange` - the typed `keyof OsForm` binding
-  // comes from the `OS_TABS` entry inside each panel.
-  const [activeOs, setActiveOs] = useState<string>("default");
+  // Tab selection is view-only state; the value lives in `form`.
+  const [activeOs, setActiveOs] = useState<keyof OsForm>("default");
   return (
     <div className="min-w-0 space-y-2.5">
       <div className="space-y-0.5">
@@ -79,28 +78,16 @@ function ScriptField(props: {
           {description}
         </p>
       </div>
-      <Tabs
+      <ScriptOsTabs
+        tabs={OS_TABS.map((tab) => ({
+          ...tab,
+          marked: tab.key !== "default" && form[tab.key].trim().length > 0,
+        }))}
         value={activeOs}
         onValueChange={setActiveOs}
-        className="gap-0 overflow-hidden rounded-lg border border-foreground/15 bg-foreground/3 focus-within:border-ring"
+        ariaLabel={`${label} platform`}
+        trailing={null}
       >
-        <TabsList
-          size="sm"
-          aria-label={`${label} platform`}
-          className="w-full justify-start rounded-none border-b border-foreground/10 bg-foreground/5 p-1 group-data-[orientation=horizontal]/tabs:h-auto"
-        >
-          {OS_TABS.map((tab) => (
-            <TabsTrigger key={tab.key} value={tab.key} className="min-h-8">
-              <span>{tab.label}</span>
-              {tab.key !== "default" && form[tab.key].trim().length > 0 ? (
-                <span
-                  aria-hidden
-                  className="size-1.5 rounded-full bg-primary"
-                />
-              ) : null}
-            </TabsTrigger>
-          ))}
-        </TabsList>
         {OS_TABS.map((tab) => (
           <TabsContent key={tab.key} value={tab.key}>
             <Textarea
@@ -122,7 +109,7 @@ function ScriptField(props: {
             />
           </TabsContent>
         ))}
-      </Tabs>
+      </ScriptOsTabs>
     </div>
   );
 }

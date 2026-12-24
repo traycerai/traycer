@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import {
   fakePrepareOpenTab,
   independentScope,
@@ -34,6 +35,11 @@ import {
   type TileFindAdapter,
   type TileFindInput,
 } from "@/stores/tile-find";
+import {
+  SAVED_BOT_MARK,
+  savedCanvasWithMark,
+  savedMarkOf,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { CHAT_A } from "./canvas-test-fixtures";
 
 const TAB_ID = "view-tab-1";
@@ -286,6 +292,47 @@ describe("buildDesktopProjectionPatch", () => {
     ).toBe(request.requestId);
   });
 
+  /** A tab showing two texts it carries, beside a chat in the same pane. */
+  function openTextDiffBesideChat() {
+    const node = makeSnapshotTextDiffTile({
+      hostId: "host-1",
+      chatId: CHAT_A.id,
+      textId: "setup-script:version-1",
+      filePath: "setup.sh",
+      beforeContent: "echo text-before",
+      afterContent: "echo text-after",
+      title: "Setup script",
+    });
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, CHAT_A);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, node);
+  }
+
+  it("never saves a text diff tab: neither text is written, and a reload drops it alone", () => {
+    openTextDiffBesideChat();
+
+    const echo = echoSnapshot();
+    const written = JSON.stringify(echo.canvasByTabId);
+    expect(written).not.toContain("text-before");
+    expect(written).not.toContain("text-after");
+
+    const reloaded = parseCanvasByTabId(echo.canvasByTabId)[TAB_ID];
+    expect(Object.keys(reloaded.tilesByInstanceId)).toEqual([
+      CHAT_A.instanceId,
+    ]);
+  });
+
+  it("keeps the live text diff tab across the echo of its own write", () => {
+    openTextDiffBesideChat();
+    const before = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+
+    const patch = buildDesktopProjectionPatch(
+      useEpicCanvasStore.getState(),
+      echoSnapshot(),
+    );
+
+    expect(patch.canvasByTabId?.[TAB_ID]).toBe(before);
+  });
+
   it("control: parsing the raw echo alone (no live state) still drops the pending tile and its slot", () => {
     const { node } = preparePendingBrowserTile(
       sessionsValue(NEVER_RESOLVES),
@@ -429,6 +476,26 @@ describe("buildDesktopProjectionPatch", () => {
     expect(
       patch.canvasByTabId?.[TAB_ID]?.tilesByInstanceId[node.instanceId],
     ).toMatchObject({ sessionId: "sess-1", tabId: "tab-1" });
+  });
+
+  it("replaces a tab's remembered mark with the next account's on an account change", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, CHAT_A);
+    const nextAccount = (mark: DesktopJsonValue | undefined) => {
+      applyEpicCanvasDesktopProjection({
+        ...echoSnapshot(),
+        canvasByTabId: { [TAB_ID]: savedCanvasWithMark(CHAT_A, mark) },
+        landingAccountChanged: true,
+      });
+      return savedMarkOf(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+          CHAT_A.instanceId
+        ],
+      );
+    };
+
+    expect(nextAccount(SAVED_BOT_MARK)).toMatchObject({ kind: "bot" });
+    expect(nextAccount(undefined)).toBeUndefined();
+    expect(nextAccount(SAVED_BOT_MARK)).toMatchObject({ kind: "bot" });
   });
 
   it("resets the store's hidden tabs and canvases on an account change", () => {

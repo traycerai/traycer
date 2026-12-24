@@ -65,6 +65,7 @@ import {
   canvasElement,
   disposeBridges,
   realBridge,
+  useReportedSource,
 } from "./canvas-edit-test-support";
 
 const mocks = vi.hoisted(() => ({
@@ -182,6 +183,7 @@ const frames = vi.hoisted(() => new Map<string, SandboxFrameProps>());
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     frames.set(props.title, props);
+    useReportedSource(props);
     return <div data-testid={`frame-${props.title}`} />;
   },
 }));

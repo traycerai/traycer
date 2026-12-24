@@ -1,6 +1,4 @@
 import type { ClipboardEventHandler, DragEventHandler, Ref } from "react";
-import { PHONE_COMPOSER_EDITOR_CAP_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
-import { cn } from "@/lib/utils";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -13,6 +11,11 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
+  CHAT_EDITOR_CLASS,
+  CHAT_PLACEHOLDER,
+  NARROW_CHAT_PLACEHOLDER,
+} from "./composer-frame";
+import {
   ComposerPromptEditor,
   type ComposerPromptEditorHandle,
 } from "./composer-prompt-editor";
@@ -22,9 +25,6 @@ import type {
 } from "./editor/extensions/chat-paste-handler";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
 
-const PLACEHOLDER =
-  "Ask anything, @tag files/folder, or use / to show available commands";
-const NARROW_PLACEHOLDER = "Ask anything…";
 // Mid-turn steer discovery hint (decision 8): shown as the empty-composer
 // placeholder while a steer-capable turn runs, naming both keys.
 const STEER_HINT_PLACEHOLDER = isMac()
@@ -109,7 +109,9 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
   const basePlaceholder =
     introPlaceholder ??
-    (isNarrow ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER) : PLACEHOLDER);
+    (isNarrow
+      ? (courierNarrowPlaceholder ?? NARROW_CHAT_PLACEHOLDER)
+      : CHAT_PLACEHOLDER);
   // A phone held in the hand, the installed app's or a browser's, has no
   // keyboard to name; a narrow window with a mouse still has one.
   const phoneLayout = useIsMobileViewport();
@@ -137,12 +139,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       isActive={isActive}
       disabled={disabled}
       placeholder={placeholder}
-      // Desktop grows comfortably up to ~12 lines before scrolling and offering
-      // the tile-scoped expand sheet; a phone keeps its keyboard-aware cap.
-      editorClassName={cn(
-        "max-h-[min(38vh,18rem)] min-h-9",
-        PHONE_COMPOSER_EDITOR_CAP_CLASSNAME,
-      )}
+      editorClassName={CHAT_EDITOR_CLASS}
       stabilizeImageAttachmentCaret
       onDocumentChange={onDocumentChange}
       onAuthoredDocumentChange={onAuthoredDocumentChange}

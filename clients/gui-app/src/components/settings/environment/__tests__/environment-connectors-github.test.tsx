@@ -13,6 +13,7 @@ import {
 } from "./environment-connectors-github-test-support";
 import { environmentConfigurationItemPutRequestSchema } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
+  authnWritesSince,
   openConnectorAuthorization,
   ALL_METHODS,
   handlers,
@@ -55,6 +56,7 @@ import {
 import {
   headingOver,
   rowActions,
+  settled,
 } from "./environment-connectors-plain-row-support";
 
 /** The account's name and whatever the row says after it, apart from its buttons. */
@@ -124,7 +126,7 @@ describe("GitHub accounts on the Connectors page", () => {
       within(disconnected).queryByRole("button", { name: "Not connected" }),
     ).toBeNull();
     expect(
-      within(disconnected).getByRole("button", { name: "Connect" }),
+      within(disconnected).getByRole("button", { name: "Reconnect" }),
     ).toBeTruthy();
     expect(
       within(disconnected).getByRole("button", { name: "Disconnect octo-4" }),
@@ -160,7 +162,7 @@ describe("GitHub accounts on the Connectors page", () => {
     {
       status: "disconnected",
       statusReason: "github_reproving",
-      actions: ["Connect", "Disconnect octo-1"],
+      actions: ["Reconnect", "Disconnect octo-1"],
     },
     // Any other pair offers nothing: an unknown reason, a missing reason and a known reason on the wrong status.
     { status: "connected", statusReason: "github_new_reason", actions: [] },
@@ -182,6 +184,7 @@ describe("GitHub accounts on the Connectors page", () => {
       const offered: readonly string[] = actions;
       for (const name of [
         "Connect",
+        "Reconnect",
         "Disconnect octo-1",
         "Cancel request for octo-1",
       ]) {
@@ -392,20 +395,6 @@ describe("GitHub accounts on the Connectors page", () => {
       ],
       label: "Connect",
     },
-    {
-      state: "only a disconnected account",
-      accounts: [
-        githubAccount(1, {
-          status: "disconnected",
-          statusReason: "github_reproving",
-        }),
-        githubAccount(2, {
-          status: "disconnected",
-          statusReason: "github_installation_suspended",
-        }),
-      ],
-      label: "Connect",
-    },
     { state: "no account", accounts: [], label: "Connect" },
   ])(
     "labels the row's one Connect button $label for $state",
@@ -416,6 +405,111 @@ describe("GitHub accounts on the Connectors page", () => {
       expect(topConnects(github).map((button) => button.textContent)).toEqual([
         label,
       ]);
+    },
+  );
+
+  it.each([
+    {
+      state: "suspended",
+      statusReason: "github_installation_suspended",
+      buttons: ["Disconnect octo-1"],
+    },
+    {
+      state: "unavailable",
+      statusReason: "github_unavailable",
+      buttons: ["Disconnect octo-1"],
+    },
+    {
+      state: "being checked again",
+      statusReason: "github_reproving",
+      buttons: ["Reconnect", "Disconnect octo-1"],
+    },
+  ] as const)(
+    "stands under Connected with only an account that is $state, and asks before disconnecting it",
+    async ({ statusReason, buttons }) => {
+      const world = newWorld([
+        githubAccount(1, {
+          status: "disconnected",
+          statusReason,
+          manageUrl: null,
+          repositoryCount: null,
+        }),
+      ]);
+      const harness = mountGithub(world, "editor", [], []);
+      renderPage(harness);
+      const github = await githubItem();
+
+      await waitFor(() => expect(headingOver(github)).toBe("Connected 1"));
+      expect(topConnects(github).map((button) => button.textContent)).toEqual([
+        "Connect another account",
+      ]);
+      const account = accountItem(github, "octo-1");
+      expect(accountLine(account, "octo-1")).toBe("octo-1 · Not connected");
+      expect(rowActions(account)).toEqual(buttons);
+      await settled(harness);
+      const sent = harness.cloudRequests.length;
+
+      await userEvent.click(
+        within(account).getByRole("button", { name: "Disconnect octo-1" }),
+      );
+      const question = screen.getByRole("dialog", {
+        name: "Disconnect octo-1 on GitHub?",
+      });
+      await userEvent.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await settled(harness);
+      expect(authnWritesSince(harness, sent)).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      accounts: "only a waiting request",
+      github: [
+        githubAccount(1, {
+          status: "awaiting_approval",
+          statusReason: "github_install_requested",
+        }),
+      ],
+      heading: "Available 1",
+      top: "Connect",
+      line: "Waiting for a GitHub owner",
+      actions: ["Cancel request for octo-1"],
+    },
+    {
+      accounts: "a connected account beside an approved request",
+      github: [
+        githubAccount(2, {}),
+        githubAccount(1, {
+          status: "awaiting_approval",
+          statusReason: "github_install_approved",
+        }),
+      ],
+      heading: "Connected 1",
+      top: "Connect another account",
+      line: "Approved on GitHub. Connect to finish.",
+      actions: ["Connect", "Cancel request for octo-1"],
+    },
+  ])(
+    "stands under $heading with $accounts",
+    async ({ github: accounts, heading, top, line, actions }) => {
+      renderPage(mountGithub(newWorld(accounts), "editor", [], []));
+      const github = await githubItem();
+
+      await waitFor(() => expect(headingOver(github)).toBe(heading));
+      expect(topConnects(github).map((button) => button.textContent)).toEqual([
+        top,
+      ]);
+      const request = accountItem(github, "octo-1");
+      expect(
+        within(request).queryByText(line, { exact: false }),
+      ).not.toBeNull();
+      expect(
+        rowActions(request).filter((name) => !name.includes("repositor")),
+      ).toEqual(actions);
     },
   );
 
@@ -982,6 +1076,51 @@ describe("initial Connectors loading", () => {
 });
 
 describe("a managed account's tools", () => {
+  it("opens and closes its switches from the Tools for button, which says whether they are open", async () => {
+    const account = githubAccount(1, {});
+    const managed = managedGithubServer(account);
+    const key = managed.managedGithub.nativeKey;
+    const world = newWorld([account]);
+    world.servers = [managed];
+    const declared = declaredServer({
+      serverId: managed.id,
+      name: key,
+      url: "https://api.githubcopilot.com/mcp/",
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    renderPage(
+      mountGithub(
+        world,
+        "editor",
+        [declared],
+        [hostMcpServer(key, ["search"])],
+      ),
+    );
+    const github = await githubItem();
+    const tools = await within(github).findByRole("button", {
+      name: "Tools for octo-1",
+    });
+    const switches = () =>
+      within(github).queryAllByRole("switch", { name: /search$/u });
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
+    expect(switches()).toEqual([]);
+
+    await userEvent.click(tools);
+
+    expect(tools.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => expect(switches()).toHaveLength(1));
+
+    await userEvent.click(tools);
+
+    expect(tools.getAttribute("aria-expanded")).toBe("false");
+    expect(switches()).toEqual([]);
+  });
+
   it("keeps per-provider and per-tool controls, and writes the provider switch as a same-key item with no rename", async () => {
     const account = githubAccount(1, {});
     const managed = { ...managedGithubServer(account), name: "Octo tools" };

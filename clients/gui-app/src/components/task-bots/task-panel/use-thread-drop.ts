@@ -63,7 +63,7 @@ function validParent(
   return false;
 }
 
-export function threadDestination(
+function threadDestination(
   state: OpenEpicState,
   source: ThreadSource,
   id: string,

@@ -495,6 +495,30 @@ describe("Accepting restores this skill", () => {
     expect(restoreAt).toBeGreaterThan(useAt);
   });
 
+  it("is a restore in the review's title too, with nothing of the skill in use here", async () => {
+    mountSkillsPage(
+      restoringProposal({
+        mode: "supervised",
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "w-back",
+            name: "notes",
+            changes: { text: true, places: true },
+          }),
+        ],
+      }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+
+    const review = await openDecision(user);
+
+    expect(within(review).getByText("Restore from Scribe")).toBeTruthy();
+    expect(within(review).getByText(RESTORES)).toBeTruthy();
+  });
+
   it("does not show it for a skill that was never shared", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [

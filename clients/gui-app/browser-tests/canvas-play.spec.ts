@@ -2514,6 +2514,26 @@ test.describe("Play gives the board the keyboard", () => {
     await expect.poll(() => boardHasFocus(page)).toBe(true);
   });
 
+  // A page loading out of sight can only be caught with the keyboard if the
+  // app's page knows which frame has it.
+  test("after Play, the app can tell when the keyboard moves to another board", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect.poll(() => boardHasFocus(page)).toBe(true);
+
+    await page.locator('iframe[title="B"]').evaluate((frame) => {
+      if (frame instanceof HTMLIFrameElement) frame.contentWindow?.focus();
+    });
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.activeElement?.getAttribute("title")),
+      )
+      .toBe("B");
+  });
+
   test("right after Play, one Escape stops Play and returns focus to the canvas", async ({
     page,
   }) => {

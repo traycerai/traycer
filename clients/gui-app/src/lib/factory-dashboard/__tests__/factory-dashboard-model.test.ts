@@ -21,7 +21,7 @@ import {
   workLabelDisplay,
   type FactoryWorkWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
-import { okResult, workWidget } from "./factory-work-fixtures";
+import { dividedBy, okResult, workWidget } from "./factory-work-fixtures";
 
 function originMessages(
   widgetId: string,
@@ -227,6 +227,93 @@ describe("planFactoryMetrics", () => {
     const ids = plan.batches.flat().map((query) => query.queryId);
     expect(new Set(ids).size).toBe(widgets.length);
     expect(new Set(plan.primaryQueryIds.values())).toEqual(new Set(ids));
+  });
+});
+
+describe("planFactoryMetrics for usage and ratios", () => {
+  const WIDGETS = [
+    workMetric("cost", "usage.cost", "stat", null),
+    dividedBy(
+      workMetric("costEach", "usage.cost", "stat", null),
+      "work.firstDeliveries",
+    ),
+    workMetric("deliveries", "work.firstDeliveries", "stat", null),
+    dividedBy(
+      workMetric("inputsEach", "messages.received", "stat", null),
+      "work.firstDeliveries",
+    ),
+  ];
+
+  it("sends nothing for a usage figure under a label filter and narrows work alone", () => {
+    const plan = planFactoryMetrics(WIDGETS, [labelOf("area", "web")]);
+
+    expect([...plan.hiddenByLabels]).toEqual(["cost", "costEach"]);
+    expect(
+      plan.batches
+        .flat()
+        .map((query) => [query.metric, query.per, query.filters.labels]),
+    ).toEqual([
+      ["work.firstDeliveries", null, [labelOf("area", "web")]],
+      ["messages.received", "work.firstDeliveries", null],
+    ]);
+    expect([...plan.primaryQueryIds.keys()]).toEqual([
+      "deliveries",
+      "inputsEach",
+    ]);
+  });
+
+  it("sends every usage figure without a label filter", () => {
+    const plan = planFactoryMetrics(WIDGETS, []);
+
+    expect(plan.hiddenByLabels.size).toBe(0);
+    expect([...plan.primaryQueryIds.keys()]).toEqual(
+      WIDGETS.map((widget) => widget.widgetId),
+    );
+  });
+});
+
+describe("factoryStatFigure for usage and ratios", () => {
+  const costEach = dividedBy(
+    workMetric("costEach", "usage.cost", "stat", null),
+    "work.firstDeliveries",
+  );
+
+  function figureOf(
+    widget: FactoryWorkWidget,
+    count: number,
+    denominator: number | null,
+  ) {
+    return factoryStatFigure({
+      widget,
+      result: okResult({ rows: [], total: { count, denominator } }),
+      companion: null,
+      traffic: "all",
+    });
+  }
+
+  it("states what a ratio divides", () => {
+    expect(figureOf(costEach, 328_760_000, 11)).toEqual({
+      value: "$29.89",
+      detail: "$328.76 model cost ÷ 11 deliveries",
+    });
+    expect(figureOf(costEach, 328_760_000, 1).detail).toBe(
+      "$328.76 model cost ÷ 1 delivery",
+    );
+  });
+
+  it("shows a dash and says why with nothing to divide by", () => {
+    expect(figureOf(costEach, 328_760_000, 0)).toEqual({
+      value: "—",
+      detail: "No deliveries in this period",
+    });
+  });
+
+  it("states a usage figure in its own unit", () => {
+    const cost = workMetric("cost", "usage.cost", "stat", null);
+    expect(figureOf(cost, 2_500_000, null)).toEqual({
+      value: "$2.50",
+      detail: null,
+    });
   });
 });
 
@@ -457,6 +544,26 @@ describe("workLabelDisplay", () => {
 });
 
 describe("factoryWidgetTitle", () => {
+  it("names usage figures and pairs", () => {
+    const titleOf = (widget: FactoryWorkWidget) =>
+      factoryWidgetTitle(widget, "all");
+    expect(titleOf(workMetric("c", "usage.cost", "stat", null))).toBe(
+      "Model cost",
+    );
+    expect(titleOf(workMetric("t", "usage.tokens", "stat", null))).toBe(
+      "Tokens",
+    );
+    expect(titleOf(workMetric("n", "usage.turns", "stat", null))).toBe("Turns");
+    expect(
+      titleOf(
+        dividedBy(
+          workMetric("e", "usage.tokens", "stat", null),
+          "work.firstDeliveries",
+        ),
+      ),
+    ).toBe("Tokens per delivery");
+  });
+
   it("names the cohort of the defect figures", () => {
     const titleOf = (
       metric: FactoryMetric,

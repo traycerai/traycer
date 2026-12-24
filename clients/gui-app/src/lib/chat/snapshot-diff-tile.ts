@@ -42,6 +42,8 @@ function snapshotDiffTileIdTarget(payload: SnapshotDiffTilePayload): string {
           : `${encodeURIComponent(before)}:${encodeURIComponent(after)}`;
       return `hash:${encodeURIComponent(payload.chatId)}:${key}`;
     }
+    case "snapshot-text":
+      return `text:${encodeURIComponent(payload.chatId)}:${encodeURIComponent(payload.textId)}`;
   }
 }
 
@@ -167,6 +169,36 @@ export function makeSnapshotHashDiffTile(args: {
     instanceId: uuidv4(),
     type: TILE_KIND_SNAPSHOT_DIFF,
     name: `${name} · diff`,
+    hostId: args.hostId,
+    diff,
+    view: createDiffTileViewState(),
+  };
+}
+
+/** Tile for a change that carries its two texts, named by `title`. */
+export function makeSnapshotTextDiffTile(args: {
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly textId: string;
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}): SnapshotDiffTileRef {
+  const diff: SnapshotDiffTilePayload = {
+    kind: "snapshot-text",
+    chatId: args.chatId,
+    textId: args.textId,
+    filePath: args.filePath,
+    beforeContent: args.beforeContent,
+    afterContent: args.afterContent,
+    title: args.title,
+  };
+  return {
+    id: snapshotDiffTileId(args.hostId, diff),
+    instanceId: uuidv4(),
+    type: TILE_KIND_SNAPSHOT_DIFF,
+    name: `${args.title} · diff`,
     hostId: args.hostId,
     diff,
     view: createDiffTileViewState(),

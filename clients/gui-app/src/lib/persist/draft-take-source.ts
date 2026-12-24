@@ -18,7 +18,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
   desktopLandingSends,
-  occupyDesktopDraftSlot,
   releaseDesktopDraftSlot,
   restoreDesktopDraft,
   type DesktopDraftRestore,
@@ -125,16 +124,6 @@ export function staleOwnDraftProjection(
   return latest.admittedId === null
     ? { draftId: current.draftId, draftEditId: current.draftEditId }
     : { draftId: latest.admittedId, draftEditId: latestEditId };
-}
-
-export function occupyComposerDraft(address: DraftTakeAddress): void {
-  const accountId = takeOwnerId();
-  if (accountId !== null)
-    occupyDesktopDraftSlot(
-      stampedTakeAddress(address, accountId),
-      preferenceStorage.editClearRevision(),
-      accountId,
-    );
 }
 
 /**

@@ -44,6 +44,7 @@ import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import { unavailableAria } from "./unavailable-aria";
+import { useViewerLock } from "./viewer-lock";
 
 const OPEN_IN_CHAT = "Open in chat";
 
@@ -57,6 +58,7 @@ export function SkillHistoryTab(props: {
   readonly openedAt: string | null;
 }): ReactNode {
   const { skill } = props;
+  const locked = useViewerLock();
   // A followed skill goes back to an earlier text in its repository.
   const changeable = skillIsFollowed(skill) ? null : changeableSkill(skill);
   return (
@@ -71,7 +73,7 @@ export function SkillHistoryTab(props: {
           ? null
           : {
               skill: changeable,
-              unavailable: restoreUnavailable(skill),
+              unavailable: locked ?? restoreUnavailable(skill),
               confirmStopsFollowing:
                 skill.mode === "auto_update" && skill.reviewer,
               personal: skill.owner.kind === "user",
