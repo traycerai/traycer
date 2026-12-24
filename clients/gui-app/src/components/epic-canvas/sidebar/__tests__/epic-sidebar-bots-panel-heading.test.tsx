@@ -549,6 +549,23 @@ describe("a folded section in the task column", () => {
       1,
     );
   });
+
+  it("keeps only the Bots chevron, title and filter button pressable while folded", () => {
+    renderBotsSharingStack();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(
+      within(section).getByRole("button", { name: "Expand Bots" }),
+    ).toBeTruthy();
+    expect(
+      within(section).getByRole("button", { name: "Bots 1" }),
+    ).toBeTruthy();
+    expect(within(section).getByTestId("task-panel-bots-filter")).toBeTruthy();
+    expect(
+      within(section).queryByRole("button", { name: "Add a bot" }),
+    ).toBeNull();
+    expect(within(section).getAllByRole("button")).toHaveLength(3);
+  });
 });
 
 describe("upgrading a saved tab from the retired Threads panel", () => {

@@ -457,8 +457,8 @@ vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
 
 // Reads the cloud task list through `useHostClient()`, which this fixture has
 // no provider for; the section's rows do not need a task name here.
-vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
-  useChatSearchTaskTitles: () => new Map<string, string>(),
+vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
+  useChatSearchTasks: () => new Map(),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
@@ -760,6 +760,7 @@ function messageMatch(chatId: string): ChatSearchMessageMatch {
     title: `Chat ${chatId}`,
     lifecycleState: "active",
     updatedAt: 1_700_000_000_000,
+    mark: null,
     matchCount: 1,
     best: {
       messageId: `${chatId}-m1`,

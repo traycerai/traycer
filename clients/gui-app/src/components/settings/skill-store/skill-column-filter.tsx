@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ChevronRight, ListFilter, Search } from "lucide-react";
 import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
@@ -34,6 +35,11 @@ import {
 } from "./skill-table-model";
 import { SkillValueMark } from "./skill-value-mark";
 
+/** Changes the ticks from how they stand, which can be newer than what the filter shows. */
+type ChangeTicks = (
+  change: (ticked: ReadonlySet<string>) => ReadonlySet<string>,
+) => void;
+
 /** The funnel beside a column's head: the column's values, any of which can be ticked. */
 export function SkillColumnFilter(props: {
   readonly table: TableContents;
@@ -41,7 +47,7 @@ export function SkillColumnFilter(props: {
   readonly ticked: ReadonlySet<string>;
   /** The rows the search and the other column leave, which each value counts. */
   readonly counted: readonly ListRow[];
-  readonly onTicked: (ticked: ReadonlySet<string>) => void;
+  readonly onTicks: ChangeTicks;
 }): ReactNode {
   const { column, ticked } = props;
   const name = COLUMN_NAMES[column];
@@ -84,7 +90,7 @@ function ValueList(props: {
   readonly column: ValueColumn;
   readonly ticked: ReadonlySet<string>;
   readonly counted: readonly ListRow[];
-  readonly onTicked: (ticked: ReadonlySet<string>) => void;
+  readonly onTicks: ChangeTicks;
   readonly nothingTicked: boolean;
 }): ReactNode {
   const { table, column, ticked } = props;
@@ -96,7 +102,7 @@ function ValueList(props: {
     value,
     checked: tickState(value, ticked),
     count: rowsWith(table, column, value, props.counted).length,
-    onToggle: () => props.onTicked(withToggled(value, ticked)),
+    onToggle: () => props.onTicks((stand) => withToggled(value, stand)),
   });
   return (
     <>
@@ -124,7 +130,7 @@ function ValueList(props: {
               type="button"
               variant="muted"
               size="xs"
-              onClick={() => props.onTicked(new Set())}
+              onClick={() => props.onTicks(() => new Set())}
             >
               Clear
             </Button>
@@ -180,8 +186,9 @@ function ValueWithBots(props: {
   readonly option: (value: TableValue) => OptionProps;
 }): ReactNode {
   const { entry, open, option } = props;
+  const box = useRef<HTMLDivElement>(null);
   return (
-    <>
+    <div ref={box} className="flex min-w-0 flex-col gap-0.5">
       <div className="flex min-w-0 items-center gap-0.5">
         {entry.bots.length === 0 ? (
           <span
@@ -195,7 +202,11 @@ function ValueWithBots(props: {
             size="icon-xs"
             aria-label="Its bots"
             aria-expanded={open}
-            onClick={props.onOpen}
+            onClick={() => {
+              flushSync(props.onOpen);
+              // The list scrolls, and the last task's bots open under its edge.
+              box.current?.scrollIntoView({ block: "nearest" });
+            }}
           >
             <ChevronRight
               aria-hidden
@@ -212,7 +223,7 @@ function ValueWithBots(props: {
             </div>
           ))
         : null}
-    </>
+    </div>
   );
 }
 
