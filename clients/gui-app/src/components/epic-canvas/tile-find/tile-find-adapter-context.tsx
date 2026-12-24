@@ -17,10 +17,13 @@ export function useRegisterTileFindAdapter(adapter: TileFindAdapter): void {
 }
 
 /**
- * Has `open` answer Find on this tile in place of the app's bar. An `open`
- * that does nothing keeps Find silent; `null` leaves the tile to the bar.
+ * Has `open` answer Find on this tile in place of the app's bar. It gets the
+ * words typed into the bar if that was up first, else "". An `open` that does
+ * nothing keeps Find silent; `null` leaves the tile to the bar.
  */
-export function useRegisterTileFindOpener(open: (() => void) | null): void {
+export function useRegisterTileFindOpener(
+  open: ((typedWords: string) => void) | null,
+): void {
   const tileInstanceId = use(TileFindContext)?.tileInstanceId;
   const registerFindOpener = useTileFindStore(
     (state) => state.registerFindOpener,

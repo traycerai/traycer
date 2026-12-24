@@ -478,8 +478,9 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
     renderedRef.current?.find.search("");
   }, []);
 
-  const openSearch = useCallback(() => {
+  const openSearch = useCallback((typedWords: string) => {
     setSearchOpen(true);
+    if (typedWords !== "") setQuery(typedWords);
     // Already open: select its words, ready to be typed over.
     searchInputRef.current?.focus();
     searchInputRef.current?.select();

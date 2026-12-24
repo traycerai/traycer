@@ -34,7 +34,7 @@ export interface TileFindState {
   readonly setOwnerBlocker: (blocker: TileFindOwnerBlocker | null) => void;
   readonly registerFindOpener: (
     tileInstanceId: string,
-    open: (() => void) | null,
+    open: ((typedWords: string) => void) | null,
   ) => void;
   readonly openForTile: (tileInstanceId: string) => boolean;
   readonly openActiveOwner: () => boolean;
@@ -82,7 +82,7 @@ const pendingSearchFlushes = new Map<string, () => boolean>();
 
 // What answers Find on a tile whose content does so itself, such as a document
 // viewer with its own search box. The app's bar stays shut on these tiles.
-const findOpeners = new Map<string, () => void>();
+const findOpeners = new Map<string, (typedWords: string) => void>();
 
 // Durable chat-key mirror of a tile's find session
 // (query + bar state only), keyed by `(epicId, contentId)` - the same
@@ -291,9 +291,10 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     }
     findOpeners.set(tileInstanceId, open);
     // The bar may be up already, raised before this content could answer Find.
-    if (get().uiByTileInstanceId[tileInstanceId]?.isOpen !== true) return;
+    const ui = get().uiByTileInstanceId[tileInstanceId];
+    if (ui?.isOpen !== true) return;
     get().close(tileInstanceId);
-    open();
+    open(ui.query);
   },
 
   openForTile: (tileInstanceId) => {
@@ -301,7 +302,7 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     if (target === undefined) return false;
     const open = findOpeners.get(tileInstanceId);
     if (open !== undefined) {
-      open();
+      open("");
       return true;
     }
     set((state) => {
