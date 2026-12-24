@@ -1187,8 +1187,9 @@ Pressing a row folds it out in place, one row at a time
 name is the button for the keyboard and assistive technology. A row that needs
 the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
 failed action the reason the server gave where the app has words for it, over the
-first item of its **⋯** menu, where that item is the fix. Any other row lists the sessions on it that have a
-name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
+first item of its **⋯** menu, where that item is the fix. Any other row lists the
+sessions on it, three at first, with **Show all {n}**: the named ones, then each
+one without a name by its kind. **More in Hosts** is on the right of
 every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
 status, settings diagnostics, history and export, or says why there is none, and
 **Sandboxes** there leads back to the same open row. That page opens at its top,
