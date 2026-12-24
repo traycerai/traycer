@@ -296,10 +296,10 @@ describe("History routes its loader, hook, and retained pages through one answer
         queryKey: hostQueryKeys.scope(TEAM_HOST_ID),
       });
       expect(
-        screen.getByRole("checkbox", { name: "Select personal-cloud-row" }),
+        screen.getByRole("link", { name: "Open task personal-cloud-row" }),
       ).toBeTruthy();
       expect(
-        screen.getByRole("checkbox", { name: "Select team-shared-cloud-row" }),
+        screen.getByRole("link", { name: "Open task team-shared-cloud-row" }),
       ).toBeTruthy();
     },
   );
@@ -547,12 +547,13 @@ describe("History routes its loader, hook, and retained pages through one answer
     );
     await waitFor(() => {
       expect(
-        screen.queryByRole("checkbox", { name: `Select ${computerTaskId}` }),
+        screen.queryByRole("link", { name: `Open task ${computerTaskId}` }),
       ).toBeNull();
       expect(
-        screen.getByRole("checkbox", { name: `Select ${poolTaskId}` }),
+        screen.getByRole("link", { name: `Open task ${poolTaskId}` }),
       ).toBeTruthy();
     });
+    await startSelectingTasks();
     const refusedCheckbox = screen.getByRole("checkbox", {
       name: `Select ${poolTaskId}`,
     });

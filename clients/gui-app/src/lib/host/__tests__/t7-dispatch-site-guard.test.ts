@@ -155,9 +155,13 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History Rename",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/history-page-row.tsx",
         evidence: "useHistoryTitleRename(",
         relatedSourceEvidence: [
+          {
+            source: "src/components/epics/history-list-row.tsx",
+            evidence: "useHistoryTitleRename(",
+          },
           {
             source: "src/components/epics/history-title-rename.tsx",
             evidence: "renameEpicTitle({",
@@ -1160,6 +1164,8 @@ describe("T7 task-write dispatch census", () => {
   it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
+      "src/components/epics/history-list-row.tsx",
+      "src/components/epics/history-page-row.tsx",
       "src/components/epics/mobile/mobile-history-row.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",

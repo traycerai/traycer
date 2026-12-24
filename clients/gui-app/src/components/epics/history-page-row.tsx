@@ -64,6 +64,8 @@ interface HistoryPageRowProps {
   /** Whether Tab lands on this row: the list is one stop. */
   readonly tabStop: boolean;
   readonly onFocusRow: (id: string) => void;
+  /** The keyboard is on this row, or its menu is open: do not fold it away. */
+  readonly onKeepRow: (epicId: string) => void;
   readonly onToggleSelection: (id: string) => void;
   readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
   readonly onRequestSweep: (epicId: string) => void;
@@ -84,7 +86,8 @@ interface HistoryPageRowProps {
 export const HistoryPageRow = memo(function HistoryPageRow(
   props: HistoryPageRowProps,
 ) {
-  const { item, isOpen, selectionMode, onFocusRow, onRowKeyDown } = props;
+  const { item, isOpen, selectionMode, onFocusRow, onKeepRow, onRowKeyDown } =
+    props;
   const title = historyItemDisplayTitle(item);
   const marksId = useId();
   const matchId = useId();
@@ -111,6 +114,8 @@ export const HistoryPageRow = memo(function HistoryPageRow(
         focus.handlers.onFocus(event);
         setReached(true);
         onFocusRow(item.id);
+        // Not after a press: the fold would move what is under the pointer.
+        if (event.target.matches(":focus-visible")) onKeepRow(item.epicId);
       }}
       onBlur={focus.handlers.onBlur}
       className={historyRowCardClassName({
@@ -145,10 +150,17 @@ export const HistoryPageRow = memo(function HistoryPageRow(
           onKeyDown={onRowKeyDown}
         />
       )}
-      <div className="pointer-events-none relative z-10 flex min-h-10 min-w-0 items-center gap-2.5 px-2 text-ui-sm">
+      <div
+        className={cn(
+          "pointer-events-none relative z-10 flex min-h-10 min-w-0 items-center gap-2.5 px-2 text-ui-sm",
+          // Room for the match under a row that is still level with its title.
+          match !== null &&
+            "@max-[700px]/history-list:min-h-14 @max-[700px]/history-list:pb-4.5",
+        )}
+      >
         {selectionMode ? <HistoryRowCheckbox checked={isChecked} /> : null}
         <HistoryRowKindIcon item={item} />
-        <div className="flex min-w-0 flex-1 flex-col justify-center gap-x-2 py-1.5 @min-[44rem]/history-list:flex-row @min-[44rem]/history-list:items-center @min-[44rem]/history-list:justify-start">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {rename.input ?? (
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate font-medium text-foreground">
@@ -167,14 +179,19 @@ export const HistoryPageRow = memo(function HistoryPageRow(
             <span
               id={matchId}
               data-testid="epics-list-row-match"
-              className="min-w-0 shrink-4 truncate text-ui-xs text-muted-foreground"
+              className={cn(
+                "min-w-0 shrink-4 truncate text-ui-xs text-muted-foreground @max-[700px]/history-list:absolute @max-[700px]/history-list:right-15 @max-[700px]/history-list:bottom-1 @max-[700px]/history-list:leading-4",
+                selectionMode
+                  ? "@max-[700px]/history-list:left-15"
+                  : "@max-[700px]/history-list:left-8.5",
+              )}
             >
               {match.field}{" "}
               <HistoryMatchText text={match.text} query={props.query} />
             </span>
           )}
         </div>
-        <span className="flex shrink-0 items-center justify-end @min-[44rem]/history-list:min-w-[min(17%,7.5rem)]">
+        <span className="flex shrink-0 items-center justify-end @min-[700px]/history-list:min-w-[min(17%,7.5rem)]">
           {isDeleting ? null : (
             <HistoryRowRepo
               repos={item.linkedRepos}
@@ -222,7 +239,12 @@ export const HistoryPageRow = memo(function HistoryPageRow(
       data-pinned={item.isPinned}
       className="group/list-row isolate [&_[data-history-row-target]]:scroll-mt-10"
     >
-      <ContextMenu onOpenChange={menu.onOpenChange}>
+      <ContextMenu
+        onOpenChange={(open) => {
+          menu.onOpenChange(open);
+          if (open) onKeepRow(item.epicId);
+        }}
+      >
         <ContextMenuTrigger asChild disabled={selectionMode || isDeleting}>
           {card}
         </ContextMenuTrigger>
@@ -428,9 +450,9 @@ function HistoryRowRepo(props: {
   return (
     <span
       className={cn(
-        "hidden min-w-0 flex-1 gap-1 text-ui-xs text-muted-foreground @min-[44rem]/history-list:flex",
+        "hidden min-w-0 flex-1 gap-1 text-ui-xs text-muted-foreground @min-[700px]/history-list:flex",
         !props.selectionMode &&
-          "@min-[44rem]/history-list:group-hover/list-row:hidden @min-[44rem]/history-list:group-has-[:focus-visible]/list-row:hidden",
+          "@min-[700px]/history-list:group-hover/list-row:hidden @min-[700px]/history-list:group-has-[:focus-visible]/list-row:hidden",
       )}
     >
       <span className="truncate">{historyRepoName(props.repos[0])}</span>

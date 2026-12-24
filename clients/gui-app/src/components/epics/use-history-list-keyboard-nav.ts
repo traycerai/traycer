@@ -79,11 +79,11 @@ function moveWithinRow(
   row: Element | null,
   from: HTMLElement,
   event: KeyboardEvent<HTMLElement>,
+  step: 1 | -1,
 ): boolean {
   const modified =
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
   if (row === null || modified) return false;
-  const step = event.key === "ArrowRight" ? 1 : -1;
   const stops = Array.from(
     row.querySelectorAll<HTMLElement>(ROW_STOP_SELECTOR),
   );
@@ -136,7 +136,8 @@ export function useHistoryListKeyboardNav(
       const row = event.currentTarget.closest(ROW_SELECTOR);
       const navigationKey = listNavigationKey(event);
       if (navigationKey === "ArrowRight" || navigationKey === "ArrowLeft") {
-        if (moveWithinRow(row, from, event)) event.preventDefault();
+        const step = navigationKey === "ArrowRight" ? 1 : -1;
+        if (moveWithinRow(row, from, event, step)) event.preventDefault();
         return;
       }
       if (navigationKey !== "ArrowDown" && navigationKey !== "ArrowUp") return;

@@ -56,13 +56,14 @@ export function HistoryRowActions(props: {
           "w-0 overflow-hidden opacity-0 group-hover/list-row:w-auto group-hover/list-row:overflow-visible group-hover/list-row:opacity-100 group-has-[:focus-visible]/list-row:w-auto group-has-[:focus-visible]/list-row:overflow-visible group-has-[:focus-visible]/list-row:opacity-100 has-data-[state=open]:w-auto has-data-[state=open]:overflow-visible has-data-[state=open]:opacity-100 pointer-coarse:w-auto pointer-coarse:overflow-visible pointer-coarse:opacity-100",
       )}
     >
-      <span className="flex items-center @max-[44rem]/history-list:hidden pointer-coarse:hidden">
+      <span className="flex items-center @max-[700px]/history-list:hidden pointer-coarse:hidden">
         <PrPillTabIndexContext value={-1}>
           <WorktreePrPills
             worktrees={props.worktrees}
             detailOnHover
             maximumVisible={1}
-            className="me-1"
+            // The shared pill is shorter than a pointer target may be.
+            className="me-1 *:h-6.5 *:min-w-6.5"
             testId={`task-history-prs-${item.epicId}`}
             openPrInApp={null}
           />
@@ -134,7 +135,7 @@ export function HistoryRowActions(props: {
         aria-haspopup="menu"
         aria-expanded={props.menuOpen}
         data-testid="epics-list-row-more"
-        className="ms-2 @max-[44rem]/history-list:ms-0 pointer-coarse:ms-0"
+        className="ms-2 @max-[700px]/history-list:ms-0 pointer-coarse:ms-0"
         onClick={openRowMenu}
       >
         <MoreHorizontal />

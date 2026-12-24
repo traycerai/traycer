@@ -50,8 +50,10 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
+import { customTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
@@ -64,9 +66,17 @@ import "@/index.css";
  * `frame=<px>` sets the width History is given (default 1180), `theme=light`
  * the light theme, `empty=1` an account with no tasks. Any `history*`
  * parameter of an `/epics` link sets the search it opens with.
+ *
+ * `rows=1` adds what History's rows draw: two pinned tasks, labels on tasks, a
+ * view-only task shared with the person, a branch and a pull request, and an
+ * agent working on the third task. `status=idle` or `status=needs-you` puts
+ * that task in another state.
  */
 const params = new URLSearchParams(window.location.search);
 const USER_ID = FIXTURE_ORGANIZATION_OWNER_ID;
+const WITH_ROW_DATA = params.get("rows") === "1";
+const STATUS = WITH_ROW_DATA ? (params.get("status") ?? "working") : "idle";
+const BRANCH = "release/desktop-train";
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 
@@ -143,10 +153,19 @@ const TASKS: ReadonlyArray<FixtureTask> =
         ageDays: index,
       }));
 
+const taskId = (task: FixtureTask): string => `fixture-${task.title}`;
+
+const PINNED: ReadonlySet<string> = new Set(
+  WITH_ROW_DATA ? TASKS.slice(0, 2).map(taskId) : [],
+);
+const WORKTREE_TASK = WITH_ROW_DATA ? TASKS.at(0) : undefined;
+const STATUS_TASK = WITH_ROW_DATA ? TASKS.at(2) : undefined;
+const VIEW_ONLY_TASK = WITH_ROW_DATA ? TASKS.at(3) : undefined;
+
 function wireRow(task: FixtureTask): ListTaskLight {
   const updatedAt = NOW - task.ageDays * DAY_MS;
   const row = poolListedTaskAt17({
-    id: `fixture-${task.title}`,
+    id: taskId(task),
     title: task.title,
     grant: {
       role: "owner",
@@ -155,7 +174,7 @@ function wireRow(task: FixtureTask): ListTaskLight {
       grantedBy: task.mine ? USER_ID : "fixture-teammate",
       grantedAt: 1,
     },
-    pinned: false,
+    pinned: PINNED.has(taskId(task)),
     recentAt: updatedAt,
     updatedAt,
   });
@@ -163,6 +182,8 @@ function wireRow(task: FixtureTask): ListTaskLight {
     ...row,
     epic: {
       ...row.epic,
+      // No grant at all is what a task the person may only view reads as.
+      ...(task === VIEW_ONLY_TASK ? { permission: null } : {}),
       repos: [
         {
           task: null,
@@ -203,7 +224,8 @@ function matching(
   const query = (filters.query ?? "").toLowerCase();
   return TASKS.filter(
     (task) =>
-      task.title.toLowerCase().includes(query) &&
+      (task.title.toLowerCase().includes(query) ||
+        (task === WORKTREE_TASK && query !== "" && BRANCH.includes(query))) &&
       includesAny(filters.taskKinds, [task.kind]) &&
       includesAny(filters.labelNames, task.labels) &&
       includesAny(filters.ownershipScopes, [task.mine ? "mine" : "shared"]) &&
@@ -330,6 +352,30 @@ recordNegotiatedHostManifest(
   buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
 );
 
+if (STATUS === "working" && STATUS_TASK !== undefined) {
+  const agents = new Set(["fixture-agent"]);
+  useAgentActivityStore.setState({
+    byHost: new Map([
+      [
+        LOCAL_HOST.hostId,
+        {
+          servedBy: null,
+          connectionStatus: "open",
+          cloudSyncStatus: null,
+          byEpic: new Map([
+            [
+              taskId(STATUS_TASK),
+              { working: agents, turn: agents, doing: new Map() },
+            ],
+          ]),
+          stateFrameSeenThisEpoch: true,
+          settled: true,
+        },
+      ],
+    ]),
+  });
+}
+
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -369,12 +415,62 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
-        epics: {},
+        epics:
+          STATUS === "needs-you" && STATUS_TASK !== undefined
+            ? {
+                [taskId(STATUS_TASK)]: {
+                  unreadFailure: false,
+                  pendingFork: false,
+                  pendingApproval: true,
+                  pendingInterview: false,
+                  unreadDone: false,
+                  unreadCount: 1,
+                },
+              }
+            : {},
         chats: {},
         complete: true,
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      "worktree.listAllForHost": () => ({
+        worktrees:
+          WORKTREE_TASK === undefined
+            ? []
+            : [
+                {
+                  worktreePath: "/Users/sample/worktrees/desktop-train",
+                  repoLabel: "traycerai/traycer",
+                  repoIdentifier: { owner: "traycerai", repo: "traycer" },
+                  branch: BRANCH,
+                  inUse: false,
+                  uncommittedCount: 0,
+                  gitRemovable: true,
+                  scripts: null,
+                  lastActivityAt: NOW,
+                  owners: [
+                    {
+                      epicId: taskId(WORKTREE_TASK),
+                      ownerKind: "chat" as const,
+                      ownerId: "fixture-chat",
+                      updatedAt: NOW,
+                    },
+                  ],
+                  branchStatus: null,
+                  createdAt: NOW,
+                  prState: "open" as const,
+                  prNumber: 412,
+                  prUrl: "https://github.com/traycerai/traycer/pull/412",
+                  mergedHeadShaMatches: false,
+                  submodules: [],
+                  atBaseCommit: false,
+                  resolvedAt: NOW,
+                  presence: "present" as const,
+                  gitUnreadable: false,
+                },
+              ],
+        nextCursor: null,
+      }),
       "epic.localHistory.read": () => ({
         complete: true,
         willComplete: false,
@@ -401,7 +497,26 @@ const LABEL_VIEW = organizationViewSource({
   catalog: [...CATALOG],
   groups: { version: "1", groups: [], memberships: [] },
   appearances: [],
-  taskLabels: {},
+  taskLabels: WITH_ROW_DATA
+    ? Object.fromEntries(
+        TASKS.map((task, index) => [
+          taskId(task),
+          {
+            labels: (index === 0
+              ? ["Infra", "Release", "Security"]
+              : task.labels
+            ).map((name) =>
+              customTaskLabel({
+                ownerId: USER_ID,
+                name,
+                color: LABEL_COLORS[LABEL_NAMES.indexOf(name)] ?? null,
+              }),
+            ),
+            removed: [],
+          },
+        ]),
+      )
+    : {},
   ready: true,
   authenticationRequired: false,
   pending: [],

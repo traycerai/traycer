@@ -1,0 +1,794 @@
+/**
+ * History's page rows and date groups through the real `<EpicsListPanel>`,
+ * with only what the page reads from a host faked.
+ */
+import "./stub-sweep-dialog-host-hooks";
+import {
+  historyFilterSources,
+  resetHistoryFilterSources,
+} from "./history-filter-sources";
+import { startSelectingTasks } from "./history-more-menu";
+
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+
+// The in-progress lift backfills running tasks through a host runtime this
+// suite does not mount.
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => {
+  const emptyResult = () => ({
+    tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    homeAnsweredTaskIds: new Set<string>(),
+    localHomedTaskIds: new Set<string>(),
+    isFetching: false,
+    error: null,
+    refetch: () => Promise.resolve(),
+    refetchBatches: [],
+  });
+  return {
+    useEpicGetTaskContexts: emptyResult,
+    useEpicGetTaskContextsForClient: emptyResult,
+  };
+});
+
+vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
+  useHostNotificationIndicators: () => ({
+    data: {
+      epics: useSyncExternalStore(subscribe, () => testState.indicators),
+      chats: {},
+    },
+    copy: { kind: "released" as const },
+    isPending: false,
+    isFetching: false,
+    error: null,
+    refetch: () => Promise.resolve(),
+  }),
+}));
+
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+  waitFor,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  collaboratorsResponse,
+  createPersonAvatarHarness,
+  type PersonAvatarHarness,
+} from "@/components/comments/__tests__/person-avatar-test-support";
+import { EpicsListPanel } from "@/components/epics/epics-list-panel";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { useInlineRename } from "@/hooks/ui/use-inline-rename";
+import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  type HistorySearchState,
+} from "@/lib/history-search";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { historyItem } from "./history-item-fixture";
+
+const testState = vi.hoisted(() => ({
+  items: [] as HistoryItem[],
+  hasNextPage: false,
+  nextPage: [] as HistoryItem[],
+  fetchNextPage: vi.fn<() => void>(),
+  activity: new Map<string, "turn">(),
+  indicators: {} as SurfaceNotificationIndicators["epics"],
+  rename: vi.fn<(epicId: string, title: string) => void>(),
+  listeners: new Set<() => void>(),
+}));
+
+/** Stands in for the host's answers changing while History is open. */
+function subscribe(listener: () => void): () => void {
+  testState.listeners.add(listener);
+  return () => testState.listeners.delete(listener);
+}
+
+function publish(change: () => void): void {
+  act(() => {
+    change();
+    for (const listener of testState.listeners) listener();
+  });
+}
+
+vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/home/use-history-query")>()),
+  useHistoryQuery: (params: UseHistoryQueryParams) => {
+    const items = useSyncExternalStore(subscribe, () => testState.items);
+    return {
+      data: {
+        items,
+        availableRepos: [],
+        availableWorkspaces: [],
+        totalCount: items.length,
+        facets: { repos: [], workspaces: [], ownershipScopes: [] },
+        worktreesByEpicId: new Map(),
+        completeness: null,
+        chatHostFilterUnsupported: false,
+        filterUnsupported: null,
+        hostRequiresCloudToList: false,
+      },
+      sort: params.search.sort,
+      createdSortAvailable: true,
+      isPending: false,
+      isFetching: false,
+      cloudPagePending: false,
+      isCountPending: false,
+      error: null,
+      hostId: "host-test",
+      currentUserId: "user-test",
+      localContextMatchKey: "[]",
+      refetch: () => Promise.resolve(),
+      fetchNextPage: testState.fetchNextPage,
+      hasNextPage: testState.hasNextPage,
+      hasUnloadedItems: testState.hasNextPage,
+      isFetchingNextPage: false,
+    };
+  },
+}));
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useOptionalHostClient: () => null,
+  useHostClient: () => ({
+    onChange: () => () => undefined,
+    getActiveHostId: () => "host-test",
+    getRequestContextUserId: () => "user-test",
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-batch-delete-mutation", () => {
+  const nothingInFlight = (): boolean => false;
+  return {
+    useEpicBatchDelete: () => ({ isPending: false, mutate: vi.fn() }),
+    usePendingDeleteEpicIds: () => new Set<string>(),
+    useIsEpicDeleteInFlight: nothingInFlight,
+    useEpicDeleteInFlightReader: () => nothingInFlight,
+    useEpicDeleteRequestUserId: () => () => "user-test",
+  };
+});
+
+vi.mock("@/hooks/epic/use-task-delete-worktree-candidates-query", () => ({
+  useTaskDeleteWorktreeCandidates: () => ({
+    candidates: [],
+    isError: false,
+    isFetching: false,
+  }),
+}));
+
+vi.mock("@/components/epics/history-title-rename", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/epics/history-title-rename")
+  >()),
+  useHistoryTitleRename: (item: HistoryItem, canEdit: boolean) => {
+    const rename = useInlineRename({
+      value: item.title,
+      canEdit,
+      onCommit: (title) => testState.rename(item.epicId, title),
+    });
+    return { ...rename, titleBusy: false };
+  },
+}));
+
+vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
+  useEpicSetPinned: () => ({ mutate: vi.fn() }),
+  usePendingSetPinnedEpicIds: () => new Set<string>(),
+}));
+
+vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
+  useHistoryRowLocalHomePinSupported: () => false,
+}));
+
+vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
+  useEpicActivityStatus: (epicId: string | null) =>
+    useSyncExternalStore(subscribe, () =>
+      epicId === null ? "idle" : (testState.activity.get(epicId) ?? "idle"),
+    ),
+}));
+
+/** `count` pinned tasks, then one that is not. */
+function pinnedThenPlain(count: number): HistoryItem[] {
+  return [
+    ...Array.from({ length: count }, (_, index) => task(index, true)),
+    task(count, false),
+  ];
+}
+
+/** Listed in the order of `index`: each was worked on just before the last. */
+function task(index: number, isPinned: boolean): HistoryItem {
+  return historyItem({
+    recentAtMs: 1_700_000_000_000 - index,
+    id: `history-${index}`,
+    epicId: `epic-${index}`,
+    title: `Task ${index}`,
+    isPinned,
+  });
+}
+
+let people: PersonAvatarHarness;
+
+function renderHistory(): void {
+  const rootRoute = createRootRoute({
+    component: (): ReactNode => (
+      <QueryClientProvider client={people.queryClient}>
+        <TooltipProvider>
+          <Outlet />
+        </TooltipProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => (
+      <EpicsListPanel
+        variant="page"
+        className={undefined}
+        onSelectEpic={null}
+        onOpenItem={null}
+        routeSearch={null}
+        historyNowMs={null}
+        autoFocusSearch={false}
+      />
+    ),
+  });
+  const tabEpicRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId/$tabId",
+    component: () => <div data-testid="opened-epic" />,
+  });
+  render(
+    <RouterProvider
+      router={createRouter({
+        routeTree: rootRoute.addChildren([indexRoute, tabEpicRoute]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      })}
+    />,
+  );
+}
+
+function search(overrides: Partial<HistorySearchState>): void {
+  useHistorySearchStore.setState({
+    search: { ...DEFAULT_HISTORY_SEARCH, ...overrides },
+  });
+}
+
+/** Each heading with the titles under it, in the order the page lists them. */
+function outline(): ReadonlyArray<ReadonlyArray<string>> {
+  const groups: string[][] = [];
+  for (const child of screen.getByTestId("epics-list-rows").children) {
+    const heading = child.querySelector("h3");
+    if (heading !== null) {
+      groups.push([heading.textContent]);
+      continue;
+    }
+    const link = within(child as HTMLElement).getByRole("link", {
+      name: /^Open task /,
+    });
+    groups
+      .at(-1)
+      ?.push(link.getAttribute("aria-label")?.slice("Open task ".length) ?? "");
+  }
+  return groups;
+}
+
+function follows(first: Node, second: Node): boolean {
+  return Boolean(
+    first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+}
+
+function menuItems(): ReadonlyArray<string> {
+  return screen.getAllByRole("menuitem").map((item) => item.textContent);
+}
+
+async function rowNamed(title: string): Promise<HTMLElement> {
+  const link = await screen.findByRole("link", { name: `Open task ${title}` });
+  const row = link.closest("li");
+  if (row === null) throw new Error(`expected a row for ${title}`);
+  return row;
+}
+
+describe("History's page list", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetHistoryFilterSources();
+    testState.items = [historyItem({})];
+    testState.hasNextPage = false;
+    testState.fetchNextPage.mockReset();
+    testState.activity.clear();
+    testState.indicators = {};
+    testState.rename.mockReset();
+    people = createPersonAvatarHarness();
+    historyFilterSources.organization.client = people.hostClient;
+    __resetTabNavigationControllerForTesting();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    search({});
+    useAuthStore.setState({ status: "signed-in" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    people.dispose();
+    historyFilterSources.organization.client = {};
+    vi.useRealTimers();
+  });
+
+  describe("the Pinned fold", () => {
+    function pinnedRows(): number {
+      return screen
+        .getAllByTestId("epics-list-row")
+        .filter((row) => row.getAttribute("data-pinned") === "true").length;
+    }
+
+    it("shows three, unfolds to all and folds again", async () => {
+      testState.items = pinnedThenPlain(9);
+      renderHistory();
+
+      const unfold = await screen.findByRole("button", { name: "Show all 9" });
+      expect(pinnedRows()).toBe(3);
+      fireEvent.click(unfold);
+      expect(pinnedRows()).toBe(9);
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(pinnedRows()).toBe(3);
+    });
+
+    it.each<readonly [string, Partial<HistorySearchState>]>([
+      ["a filter", { ownershipScopes: ["mine"] }],
+      ["a search", { query: "Task" }],
+    ])("shows every pinned task under %s", async (_label, overrides) => {
+      testState.items = pinnedThenPlain(4);
+      search(overrides);
+      renderHistory();
+
+      await screen.findByTestId("epics-list-rows");
+      expect(pinnedRows()).toBe(4);
+      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+    });
+
+    it("shows every pinned task while selecting", async () => {
+      testState.items = pinnedThenPlain(4);
+      renderHistory();
+      await screen.findByRole("button", { name: "Show all 4" });
+
+      await startSelectingTasks();
+
+      expect(pinnedRows()).toBe(4);
+      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+    });
+
+    it("gives no number while a later page may hold pinned tasks", async () => {
+      testState.items = [0, 1, 2, 3].map((index) => task(index, true));
+      testState.hasNextPage = true;
+      renderHistory();
+
+      expect(
+        await screen.findByRole("button", { name: "Show all" }),
+      ).toBeDefined();
+    });
+  });
+
+  it("moves a task from Today to Yesterday when midnight passes, without asking again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 5, 15, 23, 59, 30));
+    const worked = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    testState.items = [historyItem({ recentAtMs: worked })];
+    renderHistory();
+    await screen.findByTestId("history-group-today");
+
+    await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+
+    expect(outline()).toEqual([["Yesterday", "Open from landing"]]);
+    expect(testState.fetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it("adds a later page's rows under the headings already there", async () => {
+    const now = Date.now();
+    const at = (index: number, timeMs: number): HistoryItem => ({
+      ...task(index, false),
+      recentAtMs: timeMs - index,
+    });
+    const longAgo = new Date(2020, 0, 15).getTime();
+    testState.items = [at(0, now), at(1, longAgo)];
+    testState.hasNextPage = true;
+    testState.fetchNextPage.mockImplementation(() =>
+      publish(() => {
+        testState.items = [...testState.items, at(2, now), at(3, longAgo)];
+      }),
+    );
+    renderHistory();
+
+    fireEvent.click(await screen.findByTestId("epics-list-show-more"));
+
+    expect(outline()).toEqual([
+      ["Today", "Task 0", "Task 2"],
+      ["January 2020", "Task 1", "Task 3"],
+    ]);
+  });
+
+  describe("a row's marks", () => {
+    it("keeps the same icon element while the task goes idle, working and needing you", async () => {
+      renderHistory();
+      const row = await rowNamed("Open from landing");
+      const icon = row.querySelector("svg.lucide-layers");
+      expect(icon).not.toBeNull();
+
+      publish(() => testState.activity.set("epic-from-history", "turn"));
+      expect(
+        within(row).getByTestId("epics-list-row-activity-epic-from-history"),
+      ).toBeDefined();
+      expect(row.querySelector("svg.lucide-layers")).toBe(icon);
+
+      publish(() => {
+        testState.indicators = {
+          "epic-from-history": {
+            unreadFailure: false,
+            pendingFork: false,
+            pendingApproval: true,
+            pendingInterview: false,
+            unreadDone: false,
+            unreadCount: 1,
+          },
+        };
+      });
+      expect(within(row).getByText("Needs you")).toBeDefined();
+      expect(row.querySelector("svg.lucide-layers")).toBe(icon);
+    });
+
+    it("puts the status, Open, Shared and View only after the title in that order", async () => {
+      testState.items = [
+        historyItem({ ownership: "shared", permissionRole: null }),
+      ];
+      testState.indicators = {
+        "epic-from-history": {
+          unreadFailure: true,
+          pendingFork: false,
+          pendingApproval: false,
+          pendingInterview: false,
+          unreadDone: false,
+          unreadCount: 1,
+        },
+      };
+      useEpicCanvasStore
+        .getState()
+        .openEpicTab("epic-from-history", "Open from landing");
+      renderHistory();
+      const row = within(await rowNamed("Open from landing"));
+
+      const inOrder = [
+        row.getByText("Open from landing"),
+        row.getByText("Failed"),
+        row.getByTestId("task-history-open-epic-from-history"),
+        row.getByText("Shared"),
+        row.getByText("View only"),
+      ];
+      expect(
+        inOrder.slice(1).every((mark, index) => follows(inOrder[index], mark)),
+      ).toBe(true);
+    });
+
+    it("refuses Rename and both Deletes on a view-only task, saying why", async () => {
+      testState.items = [
+        historyItem({ ownership: "shared", permissionRole: null }),
+      ];
+      renderHistory();
+      const row = await rowNamed("Open from landing");
+      const refusal = "You don't have permission to delete this task.";
+
+      const action = within(row).getByTestId("epics-list-row-delete-disabled");
+      expect(action.getAttribute("aria-disabled")).toBe("true");
+      expect(tooltipTextNear(action)).toBe(refusal);
+
+      fireEvent.contextMenu(within(row).getByTestId("epics-list-row-card"));
+      const rename = await screen.findByTestId("epics-list-row-rename-menu");
+      expect(rename.hasAttribute("data-disabled")).toBe(true);
+      const remove = screen.getByTestId("epics-list-row-delete-menu");
+      expect(remove.hasAttribute("data-disabled")).toBe(true);
+      expect(within(remove).getByText(refusal)).toBeDefined();
+    });
+  });
+
+  describe("a shared task", () => {
+    beforeEach(() => {
+      testState.items = [
+        historyItem({
+          ownership: "shared",
+          permissionGrantedBy: "user-grace",
+        }),
+      ];
+      people.setCollaboratorAnswer(
+        collaboratorsResponse([
+          collaboratorEntry("user-grace", {
+            displayName: "Grace Hopper",
+            avatarUrl: "",
+          }),
+        ]),
+      );
+    });
+
+    /** What the row shows, without what only a screen reader is told. */
+    function shownWords(row: HTMLElement): string {
+      const copy = row.cloneNode(true) as HTMLElement;
+      for (const hidden of copy.querySelectorAll(".sr-only")) hidden.remove();
+      return copy.textContent;
+    }
+
+    it.each(["pointer", "keyboard"])(
+      "asks who shared it only once the row is reached by %s",
+      async (by) => {
+        renderHistory();
+        const row = await rowNamed("Open from landing");
+        const card = within(row).getByTestId("epics-list-row-card");
+        const link = within(row).getByRole("link", { name: /^Open task / });
+        const before = shownWords(row);
+        expect(before).toContain("Shared");
+        expect(people.collaboratorRequests()).toBe(0);
+
+        const reach = () => {
+          if (by === "pointer") fireEvent.pointerEnter(card);
+          else act(() => link.focus());
+        };
+        reach();
+        const shared = await within(row).findByText("by Grace Hopper", {
+          exact: false,
+          selector: ".sr-only",
+        });
+        act(() => link.blur());
+        reach();
+
+        expect(people.collaboratorRequests()).toBe(1);
+        expect(tooltipTextNear(shared)).toContain("Shared by Grace Hopper");
+        expect(shownWords(row)).toBe(before);
+      },
+    );
+  });
+
+  describe("by keyboard", () => {
+    beforeEach(() => {
+      testState.items = [task(0, false), task(1, false)];
+    });
+
+    function linkOf(index: number): HTMLElement {
+      return screen.getByRole("link", { name: `Open task Task ${index}` });
+    }
+
+    /** Tabs from the top of the page until focus is in the list. */
+    async function tabIntoList(user: UserEvent): Promise<void> {
+      const list = await screen.findByTestId("epics-list-rows");
+      for (let stop = 0; stop < 60; stop += 1) {
+        await user.tab();
+        if (list.contains(document.activeElement)) return;
+      }
+      throw new Error("Tab never reached the list");
+    }
+
+    it("is one Tab stop, which Up and Down move within and Tab leaves", async () => {
+      const user = userEvent.setup();
+      renderHistory();
+      await tabIntoList(user);
+      expect(document.activeElement).toBe(linkOf(0));
+
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(linkOf(1));
+      await user.keyboard("{ArrowUp}{ArrowDown}");
+      await user.tab();
+
+      expect(
+        screen.getByTestId("epics-list-rows").contains(document.activeElement),
+      ).toBe(false);
+    });
+
+    it("opens the focused task on Enter", async () => {
+      const user = userEvent.setup();
+      renderHistory();
+      await tabIntoList(user);
+      await user.keyboard("{ArrowDown}{Enter}");
+
+      expect(await screen.findByTestId("opened-epic")).toBeDefined();
+      expect(
+        useEpicCanvasStore.getState().resolveTabIdForEpic("epic-1"),
+      ).not.toBeNull();
+    });
+
+    it("renames from ⋯, reached with Right, and returns to the same row", async () => {
+      const user = userEvent.setup();
+      renderHistory();
+      await tabIntoList(user);
+      await user.keyboard("{ArrowDown}{ArrowRight}");
+      const row = within(await rowNamed("Task 1"));
+      expect(
+        row
+          .getByRole("toolbar", { name: "Actions for Task 1" })
+          .contains(document.activeElement),
+      ).toBe(true);
+      const more = row.getByRole("button", {
+        name: "More actions for Task 1",
+      });
+      for (
+        let step = 0;
+        step < 6 && document.activeElement !== more;
+        step += 1
+      ) {
+        await user.keyboard("{ArrowRight}");
+      }
+      expect(document.activeElement).toBe(more);
+
+      await user.keyboard("{Enter}");
+      await screen.findByRole("menu");
+      await user.keyboard("{Escape}");
+      expect(document.activeElement).toBe(more);
+
+      await user.keyboard("{Enter}");
+      await screen.findByRole("menu");
+      // Opened by key, the menu is on its first item: Rename.
+      await user.keyboard("{Enter}");
+      const input = await screen.findByRole("textbox", {
+        name: "Rename Task 1",
+      });
+      await user.clear(input);
+      await user.type(input, "Renamed{Enter}");
+
+      expect(testState.rename).toHaveBeenCalledWith("epic-1", "Renamed");
+      expect(document.activeElement).toBe(linkOf(1));
+    });
+  });
+
+  it("offers the same menu from ⋯ and from a right click", async () => {
+    renderHistory();
+    const row = within(await rowNamed("Open from landing"));
+
+    fireEvent.click(
+      row.getByRole("button", { name: "More actions for Open from landing" }),
+    );
+    await screen.findByRole("menu");
+    const fromButton = menuItems();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.contextMenu(row.getByTestId("epics-list-row-card"));
+    await screen.findByRole("menu");
+
+    expect(fromButton).toContain("Rename");
+    expect(menuItems()).toEqual(fromButton);
+  });
+
+  describe("a row in use", () => {
+    const day = 24 * 60 * 60_000;
+    /** Task 1 last worked on `daysAgo`, above or below its neighbours. */
+    const worked = (daysAgo: number, isPinned: boolean): HistoryItem => ({
+      ...task(1, isPinned),
+      recentAtMs: Date.now() - daysAgo * day,
+    });
+    const neighbours = [0, 2].map((index) => ({
+      ...task(index, false),
+      recentAtMs: Date.now() - 40 * day - index,
+    }));
+    const pinned = [2, 3, 4].map((index) => task(index, true));
+
+    async function openMenuOf(title: string): Promise<HTMLElement> {
+      const row = within(await rowNamed(title));
+      fireEvent.contextMenu(row.getByTestId("epics-list-row-card"));
+      return screen.findByRole("menu");
+    }
+
+    async function startRenaming(title: string): Promise<HTMLElement> {
+      await openMenuOf(title);
+      fireEvent.click(screen.getByTestId("epics-list-row-rename-menu"));
+      const input = await screen.findByRole("textbox", {
+        name: `Rename ${title}`,
+      });
+      // The closing menu lets go of focus a frame later.
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.change(input, { target: { value: "Half typed" } });
+      return input;
+    }
+
+    it.each([
+      {
+        move: "an agent starts working in it",
+        from: worked(400, false),
+        to: worked(0, false),
+        group: "today",
+      },
+      {
+        move: "it is pinned",
+        from: worked(400, false),
+        to: worked(400, true),
+        group: "pinned",
+      },
+      {
+        move: "it is unpinned",
+        from: worked(400, true),
+        to: worked(400, false),
+        group: null,
+      },
+    ])("keeps its half-typed title when $move", async ({ from, to, group }) => {
+      testState.items = [...neighbours, from];
+      renderHistory();
+      const input = await startRenaming("Task 1");
+
+      publish(() => {
+        testState.items = [...neighbours, to];
+      });
+
+      if (group === null) {
+        expect(screen.queryByTestId("history-group-pinned")).toBeNull();
+      } else {
+        expect(screen.getByTestId(`history-group-${group}`)).toBeDefined();
+      }
+      expect(document.activeElement).toBe(input);
+      expect(input).toHaveProperty("value", "Half typed");
+    });
+
+    it("keeps its half-typed title when three other pinned tasks pass it", async () => {
+      testState.items = [worked(0, true), ...pinned];
+      renderHistory();
+      const input = await startRenaming("Task 1");
+
+      publish(() => {
+        testState.items = [...pinned, worked(400, true)];
+      });
+
+      expect(document.activeElement).toBe(input);
+      expect(input).toHaveProperty("value", "Half typed");
+    });
+
+    it("keeps its open menu when it moves to another group", async () => {
+      testState.items = [...neighbours, worked(400, false)];
+      renderHistory();
+      const menu = await openMenuOf("Task 1");
+
+      publish(() => {
+        testState.items = [...neighbours, worked(400, true)];
+      });
+
+      expect(screen.getByTestId("history-group-pinned")).toBeDefined();
+      expect(screen.getByRole("menu")).toBe(menu);
+    });
+
+    it("stays in sight when it is pinned below the fold, until the group is folded", async () => {
+      testState.items = [...pinned, task(5, true), worked(400, false)];
+      renderHistory();
+      const row = await rowNamed("Task 1");
+      expect(
+        screen.queryByRole("link", { name: "Open task Task 5" }),
+      ).toBeNull();
+
+      fireEvent.click(
+        within(row).getByRole("button", { name: "Pin Task 1 to top" }),
+      );
+      publish(() => {
+        testState.items = [...pinned, task(5, true), worked(400, true)];
+      });
+
+      expect(outline()).toEqual([
+        ["Pinned", "Task 2", "Task 3", "Task 4", "Task 1"],
+      ]);
+      fireEvent.click(screen.getByRole("button", { name: "Show all 5" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+      expect(outline()).toEqual([["Pinned", "Task 2", "Task 3", "Task 4"]]);
+    });
+  });
+});

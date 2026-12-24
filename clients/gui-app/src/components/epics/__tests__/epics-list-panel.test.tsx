@@ -1,4 +1,5 @@
 import "./stub-sweep-dialog-host-hooks";
+import { historyItem } from "./history-item-fixture";
 
 import userEvent from "@testing-library/user-event";
 import type {
@@ -716,34 +717,6 @@ function accessListTask(epicId: string, title: string): ListTaskLight {
   };
 }
 
-function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
-  return {
-    listedByPeerId: "host-1",
-    id: "history-epic-1",
-    epicId: "epic-from-history",
-    taskType: "epic",
-    title: "Open from landing",
-    initialUserPrompt: "",
-    createdAtMs: 1_700_000_000_000,
-    updatedAtMs: 1_700_000_000_000,
-    updatedLabel: "about 2 hours ago",
-    updatedBucket: "today",
-    recentAtMs: 1_700_000_000_000,
-    recentLabel: "about 2 hours ago",
-    recentBucket: "today",
-    linkedRepos: [],
-    linkedWorkspaces: [],
-    chatHostIds: null,
-    pullRequestNumbers: [],
-    worktreeBranches: [],
-    worktreePaths: [],
-    ownership: "mine",
-    permissionRole: "owner",
-    isPinned: false,
-    ...overrides,
-  };
-}
-
 /** A task with a label, so its row draws an organization chip. */
 function labeledOrganization(taskId: string): TaskOrganization {
   return {
@@ -847,6 +820,12 @@ function historyWorktree(): WorktreeHostEntryV12 {
     submodules: [],
     atBaseCommit: false,
   };
+}
+
+/** Opens a row's right-click menu, which its ⋯ button also opens. */
+async function openRowMenu(): Promise<void> {
+  fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+  await screen.findByRole("menu");
 }
 
 function renderPanel(variant: EpicsListPanelVariant, initialEntry: string) {
@@ -1195,37 +1174,17 @@ describe("<EpicsListPanel />", () => {
 
       // The controls a settled row has - proven present on the live neighbour
       // so their absence on the deleting row is not an artefact of the page.
-      for (const testId of ["epics-list-row-delete", "epics-list-row-pin"]) {
+      for (const testId of [
+        "epics-list-row-delete",
+        "epics-list-row-pin",
+        "epics-list-row-more",
+      ]) {
         expect(within(live).queryByTestId(testId)).not.toBeNull();
         expect(within(deleting).queryByTestId(testId)).toBeNull();
       }
-      for (const testId of [
-        "epics-list-row-delete-disabled",
-        "epics-list-row-sweep",
-        "epics-list-row-sweep-disabled",
-        "epics-list-row-sweep-menu",
-      ]) {
-        expect(within(deleting).queryByTestId(testId)).toBeNull();
-      }
-    });
-
-    it("drops the sweep affordance with the rest of the row's controls", async () => {
-      testState.worktreesByEpicId = new Map([
-        ["epic-from-history", [historyWorktree()]],
-      ]);
-      renderPanel("page", "/");
-      await screen.findByRole("link", { name: "Open task Open from landing" });
-      // Control: a settled worktree-owning row offers the live sweep.
-      expect(screen.queryByTestId("epics-list-row-sweep")).not.toBeNull();
-      cleanup();
-
-      holdEpicBatchDelete(queryClient, ["epic-from-history"]);
-      renderPanel("page", "/");
-      await screen.findByRole("link", { name: "Open task Open from landing" });
-
-      expect(screen.queryByTestId("epics-list-row-sweep")).toBeNull();
-      expect(screen.queryByTestId("epics-list-row-sweep-disabled")).toBeNull();
-      expect(screen.getByTestId("epics-list-row-deleting")).not.toBeNull();
+      expect(
+        within(deleting).queryByTestId("epics-list-row-delete-disabled"),
+      ).toBeNull();
     });
 
     it("does not open on a click, from a destination picker or by navigation", async () => {
@@ -1309,6 +1268,11 @@ describe("<EpicsListPanel />", () => {
 
     it("takes the destination off its open link, so the browser has nothing to open or drag", async () => {
       seedDeletingAndLiveRows();
+      // Older, so the row being deleted is listed first.
+      testState.items = [
+        testState.items[0],
+        { ...testState.items[1], recentAtMs: 1_600_000_000_000 },
+      ];
       const held = holdEpicBatchDelete(queryClient, ["epic-from-history"]);
       renderPanel("page", "/");
       const deletingLink = await screen.findByRole("link", {
@@ -1326,7 +1290,8 @@ describe("<EpicsListPanel />", () => {
       // The neighbour is the control: the same page does render a destination.
       expect(liveLink.getAttribute("href")).toContain("/epics/epic-two/");
       expect(liveLink.hasAttribute("aria-disabled")).toBe(false);
-      expect(liveLink.hasAttribute("tabindex")).toBe(false);
+      // The list is one Tab stop, which the first row holds.
+      expect(liveLink.getAttribute("tabindex")).toBe("-1");
 
       await act(async () => {
         await held.settle();
@@ -1343,10 +1308,10 @@ describe("<EpicsListPanel />", () => {
         name: "Open task Open from landing",
       });
       expect(settledLink.hasAttribute("aria-disabled")).toBe(false);
-      expect(settledLink.hasAttribute("tabindex")).toBe(false);
+      expect(settledLink.getAttribute("tabindex")).toBe("0");
     });
 
-    it("opens its organization chip read-only, and a live row's editable, until the delete settles", async () => {
+    it("opens its labels read-only, and a live row's editable, until the delete settles", async () => {
       organizationState.value = {
         supported: true,
         userId: "user-1",
@@ -1368,7 +1333,7 @@ describe("<EpicsListPanel />", () => {
       await screen.findByRole("link", { name: "Open task Open from landing" });
       const chipOf = (title: string): HTMLElement =>
         within(rowCardTitled(title)).getByRole("button", {
-          name: /^Task organization/,
+          name: /^Labels: /,
         });
 
       fireEvent.click(chipOf("Second history item"));
@@ -1430,7 +1395,7 @@ describe("<EpicsListPanel />", () => {
     });
   });
 
-  it("opens the organization chip read-only for a row with no granted role", async () => {
+  it("opens the row's labels read-only for a row with no granted role", async () => {
     organizationState.value = {
       supported: true,
       userId: "user-1",
@@ -1448,7 +1413,7 @@ describe("<EpicsListPanel />", () => {
     renderPanel("page", "/");
     await screen.findByRole("link", { name: "Open task Open from landing" });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Task organization/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Labels: / }));
 
     expect(organizationState.openDialog).toHaveBeenCalledWith({
       kind: "labels",
@@ -1944,7 +1909,6 @@ describe("<EpicsListPanel />", () => {
     // else. The mutation is still blocked, which the click asserts.
     expect(pin.getAttribute("aria-disabled")).toBe("true");
     expect(pin.hasAttribute("disabled")).toBe(false);
-    expect(pin.getAttribute("data-local-home-pin-unavailable")).toBe("true");
     fireEvent.click(pin);
     expect(testState.setPinnedMutate).not.toHaveBeenCalled();
     // Copy states the condition instead of promising a sync that a free-tier
@@ -1993,7 +1957,7 @@ describe("<EpicsListPanel />", () => {
     renderPanel("page", "/");
 
     const section = await screen.findByTestId("epics-list-preserved-section");
-    const heading = section.querySelector("h2");
+    const heading = section.querySelector("h3");
     expect(heading).not.toBeNull();
     expect(heading?.textContent).toBe("Deleted — unsynced edits kept");
     expect(section.textContent).not.toMatch(/cloud/i);
@@ -2052,16 +2016,8 @@ describe("<EpicsListPanel />", () => {
     const link = await screen.findByRole("link", {
       name: "Open task Local only epic",
     });
-    const glyphSlot = glyph.parentElement;
-    if (glyphSlot === null) {
-      throw new Error(
-        "expected the provenance glyph to have a status slot parent",
-      );
-    }
-    // The row names both status slots; the leading one comes first.
-    expect(link.getAttribute("aria-describedby")?.split(" ").at(0)).toBe(
-      glyphSlot.id,
-    );
+    const describedById = link.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedById)?.contains(glyph)).toBe(true);
   });
 
   it("shows the local-only provenance glyph telling an unverified viewer it can't sync until the sign-in is confirmed", async () => {
@@ -2126,8 +2082,8 @@ describe("<EpicsListPanel />", () => {
     const localLabel = screen.getByTestId(
       "epics-list-row-coarse-provenance-label-local-only",
     );
-    expect(localLabel.textContent.trim()).toBe(
-      `· ${historyRowProvenanceLabel("local-only")}`,
+    expect(localLabel.textContent).toBe(
+      historyRowProvenanceLabel("local-only"),
     );
     expect(localLabel.classList.contains("hidden")).toBe(true);
     expect(localLabel.classList.contains("pointer-coarse:inline")).toBe(true);
@@ -2136,8 +2092,8 @@ describe("<EpicsListPanel />", () => {
     const orphanLabel = screen.getByTestId(
       "epics-list-row-coarse-provenance-label-preserved-orphan",
     );
-    expect(orphanLabel.textContent.trim()).toBe(
-      `· ${historyRowProvenanceLabel("preserved-orphan")}`,
+    expect(orphanLabel.textContent).toBe(
+      historyRowProvenanceLabel("preserved-orphan"),
     );
     expect(orphanLabel.classList.contains("text-destructive")).toBe(true);
     expect(orphanLabel.classList.contains("hidden")).toBe(true);
@@ -2419,11 +2375,7 @@ describe("<EpicsListPanel />", () => {
     // Read the selection state before the navigation below unmounts the
     // panel - the row's checkbox would otherwise no longer be in the DOM to
     // query.
-    expect(
-      screen
-        .getByRole("checkbox", { name: /select local only epic/i })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
 
     await waitFor(() => {
       const tabId = useEpicCanvasStore
@@ -2644,23 +2596,13 @@ describe("<EpicsListPanel />", () => {
     const row = link.closest("li");
     if (row === null) throw new Error("expected the row's <li> ancestor");
 
-    const slots = row.querySelectorAll(
-      '[data-testid="epics-list-row-status-slot"]',
-    );
-    expect(slots.length).toBe(2);
-
-    // First slot: the leading glyph, which always renders something and so
-    // never engages `empty:hidden`.
-    const leadingSlot = Array.from(slots).at(0);
-    if (leadingSlot === undefined) throw new Error("expected a leading slot");
-    expect(leadingSlot.childElementCount).toBeGreaterThan(0);
-
-    // Second slot: the imported-unseen dot, which renders nothing for this
-    // ordinary (never-imported) row. `empty:hidden` is jsdom-invisible as
-    // computed style, so the class plus emptiness together are what prove the
-    // fix's mechanism is actually wired to this slot.
-    const importedSlot = Array.from(slots).at(1);
-    if (importedSlot === undefined) throw new Error("expected a second slot");
+    // The imported-unseen slot comes first among the marks. `empty:hidden` is
+    // jsdom-invisible as computed style, so the class plus emptiness together
+    // are what prove it is wired to this slot.
+    const importedSlot = within(row)
+      .getAllByTestId("epics-list-row-status-slot")
+      .at(0);
+    if (importedSlot === undefined) throw new Error("expected a slot");
     expect(importedSlot.childElementCount).toBe(0);
     expect(importedSlot.textContent).toBe("");
     expect(importedSlot.className).toMatch(/\bempty:hidden\b/);
@@ -2676,26 +2618,13 @@ describe("<EpicsListPanel />", () => {
     });
     renderPanel("page", "/");
 
-    const link = await screen.findByRole("link", {
-      name: "Open task Open from landing",
-    });
-    const row = link.closest("li");
-    if (row === null) throw new Error("expected the row's <li> ancestor");
-
-    const slots = row.querySelectorAll(
-      '[data-testid="epics-list-row-status-slot"]',
-    );
-    expect(slots.length).toBe(2);
-
-    const importedSlot = Array.from(slots).at(1);
-    if (importedSlot === undefined) throw new Error("expected a second slot");
-    expect(importedSlot.childElementCount).toBe(1);
+    const dot = await screen.findByTestId("imported-unseen-dot");
     expect(
-      importedSlot.querySelector('[data-testid="imported-unseen-dot"]'),
+      dot.closest('[data-testid="epics-list-row-status-slot"]'),
     ).not.toBeNull();
   });
 
-  it("describes the row link by the leading status slot, so keyboard users get the provenance sentence without a tab stop", async () => {
+  it("describes the row link by its marks, so keyboard users get the provenance sentence without a tab stop", async () => {
     testState.items = [
       historyItem({
         title: "Local only epic",
@@ -2711,47 +2640,13 @@ describe("<EpicsListPanel />", () => {
     if (describedById === null) {
       throw new Error("expected the row link to carry aria-describedby");
     }
-    expect(describedById.length).toBeGreaterThan(0);
-
-    // Two ids: the leading status slot first, then the imported-unseen slot.
-    const leadingDescribedById = describedById.split(" ").at(0);
-    if (leadingDescribedById === undefined) {
-      throw new Error("expected aria-describedby to name the leading slot");
-    }
-    const describedByElement = document.getElementById(leadingDescribedById);
-    if (describedByElement === null) {
-      throw new Error("expected the described element to exist in the DOM");
-    }
-    expect(describedByElement.getAttribute("data-testid")).toBe(
-      "epics-list-row-status-slot",
-    );
-
-    const glyph = describedByElement.querySelector(
-      '[data-testid^="epics-list-row-provenance-local-only-"]',
-    );
-    if (glyph === null) {
-      throw new Error(
-        "expected the provenance glyph inside the described slot",
-      );
-    }
-    expect(glyph.getAttribute("aria-label")).toMatch(/not synced yet/i);
-
-    const row = link.closest("li");
-    if (row === null) throw new Error("expected the row's <li> ancestor");
-    const slots = row.querySelectorAll(
-      '[data-testid="epics-list-row-status-slot"]',
-    );
-    expect(slots.length).toBe(2);
-    const importedUnseenSlot = Array.from(slots).at(1);
-    if (importedUnseenSlot === undefined) {
-      throw new Error("expected a second slot");
-    }
-    // The imported-unseen slot is the SECOND described id: heard through the
-    // description, never held open on screen.
-    expect(importedUnseenSlot.id).toBe(describedById.split(" ").at(1));
+    const glyph = document
+      .getElementById(describedById)
+      ?.querySelector('[data-testid^="epics-list-row-provenance-local-only-"]');
+    expect(glyph?.getAttribute("aria-label")).toMatch(/not synced yet/i);
   });
 
-  it("describes the selection-mode toggle by the same status slot", async () => {
+  it("describes the selection-mode toggle by the same marks", async () => {
     testState.items = [
       historyItem({
         title: "Local only epic",
@@ -2762,8 +2657,8 @@ describe("<EpicsListPanel />", () => {
 
     await startSelectingTasks();
 
-    const toggle = await screen.findByRole("button", {
-      name: "Toggle selection for Local only epic",
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Select Local only epic",
     });
     const describedById = toggle.getAttribute("aria-describedby");
     if (describedById === null) {
@@ -2771,30 +2666,10 @@ describe("<EpicsListPanel />", () => {
         "expected the selection toggle to carry aria-describedby",
       );
     }
-    expect(describedById.length).toBeGreaterThan(0);
-
-    // Two ids: the leading status slot first, then the imported-unseen slot.
-    const leadingDescribedById = describedById.split(" ").at(0);
-    if (leadingDescribedById === undefined) {
-      throw new Error("expected aria-describedby to name the leading slot");
-    }
-    const describedByElement = document.getElementById(leadingDescribedById);
-    if (describedByElement === null) {
-      throw new Error("expected the described element to exist in the DOM");
-    }
-    expect(describedByElement.getAttribute("data-testid")).toBe(
-      "epics-list-row-status-slot",
-    );
-
-    const glyph = describedByElement.querySelector(
-      '[data-testid^="epics-list-row-provenance-local-only-"]',
-    );
-    if (glyph === null) {
-      throw new Error(
-        "expected the provenance glyph inside the described slot",
-      );
-    }
-    expect(glyph.getAttribute("aria-label")).toMatch(/not synced yet/i);
+    const glyph = document
+      .getElementById(describedById)
+      ?.querySelector('[data-testid^="epics-list-row-provenance-local-only-"]');
+    expect(glyph?.getAttribute("aria-label")).toMatch(/not synced yet/i);
   });
 
   it("opens the provenance glyph's tooltip when the selection-mode toggle gets keyboard focus", async () => {
@@ -2814,8 +2689,8 @@ describe("<EpicsListPanel />", () => {
     const expectedTooltip = glyph.getAttribute("aria-label");
     expect(expectedTooltip).not.toBeNull();
 
-    const toggle = await screen.findByRole("button", {
-      name: "Toggle selection for Local only epic",
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Select Local only epic",
     });
 
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -3154,21 +3029,9 @@ describe("<EpicsListPanel />", () => {
     if (describedById === null) {
       throw new Error("expected the link to carry aria-describedby");
     }
-    const describedByIds = describedById.split(" ");
-    expect(describedByIds.length).toBe(2);
-    const [statusId, importedId] = describedByIds;
-
-    const statusElement = document.getElementById(statusId);
-    if (statusElement === null) {
-      throw new Error("expected the leading status slot to exist");
-    }
-    expect(statusElement.contains(provenanceGlyph)).toBe(true);
-
-    const importedElement = document.getElementById(importedId);
-    if (importedElement === null) {
-      throw new Error("expected the imported-unseen slot to exist");
-    }
-    expect(importedElement.contains(importedDot)).toBe(true);
+    const describedBy = document.getElementById(describedById);
+    expect(describedBy?.contains(provenanceGlyph)).toBe(true);
+    expect(describedBy?.contains(importedDot)).toBe(true);
 
     act(() => {
       link.blur();
@@ -3202,8 +3065,8 @@ describe("<EpicsListPanel />", () => {
     const provenanceTooltip = provenanceGlyph.getAttribute("aria-label");
     expect(provenanceTooltip).not.toBeNull();
 
-    const toggle = await screen.findByRole("button", {
-      name: "Cannot select Orphaned epic",
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Select Orphaned epic",
     });
 
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -3244,69 +3107,49 @@ describe("<EpicsListPanel />", () => {
     expect(node.textContent).not.toMatch(/device/i);
   });
 
-  // The Sweep control keeps its slot in every task row rather than appearing
-  // and disappearing per row: enabled when the task owns worktrees, faded and
-  // non-actionable when it does not.
-  it("renders the row Sweep action when the task owns worktrees", async () => {
+  it("offers Sweep in the row's menu when the task owns worktrees", async () => {
     testState.worktreesByEpicId = new Map([
       ["epic-from-history", [historyWorktree()]],
     ]);
     renderPanel("page", "/");
+    await openRowMenu();
 
-    const sweep = await screen.findByRole("button", {
-      name: /^sweep worktrees for /i,
-    });
-    expect(sweep.getAttribute("aria-disabled")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^no worktrees to sweep for /i }),
-    ).toBeNull();
+    expect(screen.getByTestId("epics-list-row-sweep-menu")).not.toBeNull();
   });
 
-  it("keeps a disabled Sweep action on a task with no worktrees", async () => {
+  it("offers no Sweep on a task with no worktrees", async () => {
     testState.worktreesByEpicId = new Map();
     // Provenance that names only THIS host adds nothing: the listing above is
     // this host's, and it is empty.
     testState.items = [historyItem({ chatHostIds: ["host-test"] })];
     renderPanel("page", "/");
+    await openRowMenu();
 
-    const disabled = await screen.findByRole("button", {
-      name: /^no worktrees to sweep for /i,
-    });
-    expect(disabled.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      screen.queryByRole("button", { name: /^sweep worktrees for /i }),
-    ).toBeNull();
+    expect(screen.queryByTestId("epics-list-row-sweep-menu")).toBeNull();
   });
 
-  it("keeps the row Sweep action live when the task's chats ran on another host", async () => {
+  it("offers Sweep when the task's chats ran on another host", async () => {
     // `worktreesByEpicId` is THIS host's listing, so it is silent about a Task
     // whose agents ran elsewhere. Gating on it alone made the host picker
     // unreachable for exactly the multi-host Tasks it exists for.
     testState.worktreesByEpicId = new Map();
     testState.items = [historyItem({ chatHostIds: ["host-elsewhere"] })];
     renderPanel("page", "/");
+    await openRowMenu();
 
-    const sweep = await screen.findByRole("button", {
-      name: /^sweep worktrees for /i,
-    });
-    expect(sweep.getAttribute("aria-disabled")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^no worktrees to sweep for /i }),
-    ).toBeNull();
+    expect(screen.getByTestId("epics-list-row-sweep-menu")).not.toBeNull();
   });
 
-  it("keeps the row Sweep action faded when the row cannot answer at all", async () => {
+  it("offers no Sweep when the row cannot answer at all", async () => {
     // `null` is a serving peer that predates `chatHostIds` - silence, not
-    // evidence of another machine. It must not enable the affordance on its
-    // own, or every row on an older peer would claim a multi-host Task.
+    // evidence of another machine. It must not offer Sweep on its own, or
+    // every row on an older peer would claim a multi-host Task.
     testState.worktreesByEpicId = new Map();
     testState.items = [historyItem({ chatHostIds: null })];
     renderPanel("page", "/");
+    await openRowMenu();
 
-    const disabled = await screen.findByRole("button", {
-      name: /^no worktrees to sweep for /i,
-    });
-    expect(disabled.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByTestId("epics-list-row-sweep-menu")).toBeNull();
   });
 
   it("shows task PR pills without replacing the row navigation layer", async () => {
@@ -3317,12 +3160,9 @@ describe("<EpicsListPanel />", () => {
 
     const pr = await screen.findByRole("link", { name: "Open PR #84 Open" });
     expect(pr.getAttribute("href")).toBe("https://github.com/acme/app/pull/84");
-    const pills = screen.getByTestId("task-history-prs-epic-from-history");
-    expect(pills.className).toContain("opacity-0");
-    expect(pills.className).toContain("group-hover/list-row:opacity-100");
-    expect(pills.className).toContain(
-      "group-focus-within/list-row:opacity-100",
-    );
+    // Among the row's actions, so Right reaches it and Tab does not.
+    expect(pr.closest("[data-history-row-actions]")).not.toBeNull();
+    expect(pr.getAttribute("tabindex")).toBe("-1");
     expect(
       screen.getByRole("link", { name: /open task open from landing/i }),
     ).not.toBeNull();
@@ -3382,14 +3222,24 @@ describe("<EpicsListPanel />", () => {
     ).not.toBeNull();
   });
 
-  it("keeps the activity timestamp visible when a task has no PR pills", async () => {
+  it.each([
+    { sort: "recent" as const, shown: "2025-03-04T00:00:00.000Z" },
+    { sort: "created-desc" as const, shown: "2025-01-02T00:00:00.000Z" },
+  ])("states the time the $sort sort shows", async ({ sort, shown }) => {
+    testState.items = [
+      historyItem({
+        createdAtMs: Date.parse("2025-01-02T00:00:00.000Z"),
+        updatedAtMs: Date.parse("2025-03-04T00:00:00.000Z"),
+        recentAtMs: Date.parse("2025-03-04T00:00:00.000Z"),
+      }),
+    ];
+    useHistorySearchStore.setState({
+      search: { ...DEFAULT_HISTORY_SEARCH, sort },
+    });
     renderPanel("page", "/");
 
-    const updated = await screen.findByText("activity about 2 hours ago");
-    expect(updated.className).not.toContain("group-hover/list-row:opacity-0");
-    expect(updated.className).not.toContain(
-      "group-focus-within/list-row:opacity-0",
-    );
+    const row = await screen.findByTestId("epics-list-row");
+    expect(row.querySelector("time")?.getAttribute("datetime")).toBe(shown);
   });
 
   it("offers both context-menu actions for an epic row", async () => {
@@ -3451,11 +3301,9 @@ describe("<EpicsListPanel />", () => {
     expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
   });
 
-  it("mounts no context menu for a phase row in browser mode (no windows bridge)", async () => {
-    // Browser build: no windows bridge, so Open in New Window is unavailable and
-    // the phase row already suppresses Open in Background. With no action left,
-    // the row must not wrap itself in a context menu - right-click must never
-    // pop an empty menu.
+  it("offers only Select and Delete for a phase row in browser mode (no windows bridge)", async () => {
+    // Browser build: no windows bridge, so Open in New Window is unavailable,
+    // and a phase has no rename, pin or background open.
     testState.items = [
       historyItem({
         id: "history-phase-web",
@@ -3465,12 +3313,11 @@ describe("<EpicsListPanel />", () => {
       }),
     ];
     renderPanel("page", "/");
+    await openRowMenu();
 
-    fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
-
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
-    expect(screen.queryByTestId("epics-list-row-open-new-window")).toBeNull();
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Select", "Delete"]);
   });
 
   it("shows the running activity status on history rows", async () => {
@@ -3487,29 +3334,25 @@ describe("<EpicsListPanel />", () => {
     testState.activityByEpicId.set("epic-from-history", "background");
     renderPanel("page", "/");
 
-    const backgroundIcon = await screen.findByTestId(
+    const backgroundMark = await screen.findByTestId(
       "epics-list-row-background-activity-epic-from-history",
     );
-    expect(
-      backgroundIcon
-        .closest("[data-status-glyph]")
-        ?.getAttribute("data-status-glyph"),
-    ).toBe("background");
+    expect(backgroundMark.getAttribute("data-status-dot")).toBe("background");
     expect(anyTooltipHasText("Background activity — agent idle")).toBe(true);
   });
 
-  it("selects a history row from the outside checkbox without opening the epic", async () => {
+  it("selects a history row from its menu without opening the epic", async () => {
     const router = renderPanel("page", "/");
+    await openRowMenu();
 
-    const checkbox = await screen.findByRole("checkbox", {
-      name: /select open from landing/i,
-    });
-    expect(checkbox.getAttribute("aria-checked")).toBe("false");
-
-    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByTestId("epics-list-row-select-menu"));
 
     expect(router.state.location.pathname).toBe("/");
-    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Select Open from landing" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
     expect(
       screen.getByTestId("epics-list-delete-selected").matches(":disabled"),
     ).toBe(false);
@@ -3536,7 +3379,7 @@ describe("<EpicsListPanel />", () => {
     ).toBe(false);
   });
 
-  it("drops the Rename menu entry in selection mode", async () => {
+  it("mounts no row menu in selection mode", async () => {
     renderPanel("page", "/");
 
     fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
@@ -3553,10 +3396,8 @@ describe("<EpicsListPanel />", () => {
     await startSelectingTasks();
     fireEvent.contextMenu(screen.getByTestId("epics-list-row-card"));
 
-    expect(
-      await screen.findByTestId("epics-list-row-open-background"),
-    ).not.toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+    // The row is one checkbox while selecting, with no menu of its own.
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("keeps bulk Sweep closed for a selection where no task owns a worktree", async () => {
@@ -3646,12 +3487,15 @@ describe("<EpicsListPanel />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
+    // Entering again starts from nothing selected.
+    await startSelectingTasks();
     expect(
       screen
-        .getAllByTestId("epics-list-row-select")
+        .getAllByRole("checkbox")
         .every((checkbox) => checkbox.getAttribute("aria-checked") === "false"),
     ).toBe(true);
-    expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
   });
 
   it("toggles Select all to Deselect all once every row is selected", async () => {
@@ -4651,6 +4495,9 @@ describe("<EpicsListPanel />", () => {
         await Promise.resolve();
       });
       if (transition !== "unmount") {
+        // A new search ends selecting; nothing is left checked behind it.
+        expect(screen.queryByTestId("epics-list-row-select")).toBeNull();
+        await startSelectingTasks();
         expect(
           screen
             .getByTestId("epics-list-row-select")
@@ -4879,25 +4726,20 @@ describe("<EpicsListPanel />", () => {
     ];
     renderPanel("page", "/");
 
-    const viewerCheckbox = await screen.findByRole("checkbox", {
-      name: /select viewer history item/i,
-    });
-    expect(viewerCheckbox.className).toContain("opacity-0");
-    expect(viewerCheckbox.className).toContain(
-      "group-hover/list-row:opacity-50",
-    );
-
     await startSelectingTasks();
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
 
     const checkboxes = screen.getAllByTestId("epics-list-row-select");
-    expect(checkboxes[0].getAttribute("aria-checked")).toBe("false");
-    expect(checkboxes[0].getAttribute("aria-disabled")).toBe("true");
-    expect(checkboxes[1].getAttribute("aria-checked")).toBe("true");
+    const viewerCheckbox = screen.getByRole("checkbox", {
+      name: "Select Viewer history item",
+    });
+    expect(checkboxes).toContain(viewerCheckbox);
+    expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
+    expect(viewerCheckbox.getAttribute("aria-disabled")).toBe("true");
     expect(
       screen
-        .getAllByTestId("epics-list-row-card")[0]
-        .getAttribute("data-selection-disabled"),
+        .getByRole("checkbox", { name: "Select Open from landing" })
+        .getAttribute("aria-checked"),
     ).toBe("true");
 
     fireEvent.click(screen.getByTestId("epics-list-delete-selected"));
@@ -4975,9 +4817,6 @@ describe("<EpicsListPanel />", () => {
 
     const select = await openSelectTasksItem();
     expect(select.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByTestId("epics-list-row-select").className).toContain(
-      "opacity-0",
-    );
   });
 
   it.each(["search changes", "host changes", "user changes"])(
@@ -5918,7 +5757,7 @@ describe("<EpicsListPanel />", () => {
         statusTestId: "epics-list-row-provenance-local-only-factory-active",
       },
     ])(
-      "keeps the coloured FactoryBadge beside the $label before the title",
+      "keeps the coloured FactoryBadge before the title and the $label after it",
       async ({ itemOverrides, activity, indicator, statusTestId }) => {
         testState.items = [
           historyItem({
@@ -5948,11 +5787,11 @@ describe("<EpicsListPanel />", () => {
         expect(badge.fill).toBe("#3fa66a");
         expect(row.querySelector("svg.lucide-layers")).toBeNull();
         expect(
-          statusEl.compareDocumentPosition(badge.svg) &
+          badge.svg.compareDocumentPosition(titleEl) &
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
         expect(
-          badge.svg.compareDocumentPosition(titleEl) &
+          titleEl.compareDocumentPosition(statusEl) &
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
       },
@@ -5997,7 +5836,8 @@ describe("<EpicsListPanel />", () => {
       expect(
         within(busyRow).getByTestId("epics-list-row-activity-busy-task"),
       ).toBeTruthy();
-      expect(busyRow.querySelector("svg.lucide-layers")).toBeNull();
+      // Working adds a mark after the title; the icon stays.
+      expect(busyRow.querySelector("svg.lucide-layers")).not.toBeNull();
       expect(findFactoryBadge(busyRow)).toBeNull();
 
       expect(phaseRow.querySelector("svg.lucide-layers")).not.toBeNull();
@@ -6016,7 +5856,9 @@ describe("<EpicsListPanel />", () => {
       });
       renderPanel("page", "/");
 
-      const taskOne = await screen.findByRole("checkbox", {
+      await screen.findByRole("button", { name: "More" });
+      await startSelectingTasks();
+      const taskOne = screen.getByRole("checkbox", {
         name: "Select Task One",
       });
       fireEvent.click(taskOne);
@@ -6058,12 +5900,14 @@ describe("<EpicsListPanel />", () => {
       await waitFor(() => {
         expect(screen.queryByTestId("delete-tasks-confirm")).toBeNull();
         expect(screen.queryByTestId("epics-list-delete-selected")).toBeNull();
-        expect(
-          screen
-            .getAllByTestId("epics-list-row-select")
-            .every((cb) => cb.getAttribute("aria-checked") === "false"),
-        ).toBe(true);
+        expect(screen.queryByRole("checkbox", { name: /^Select / })).toBeNull();
       });
+      await startSelectingTasks();
+      expect(
+        screen
+          .getAllByTestId("epics-list-row-select")
+          .every((cb) => cb.getAttribute("aria-checked") === "false"),
+      ).toBe(true);
     });
 
     it("renders the unsupported filter state and withholds rows and pagination when filterUnsupported is set", async () => {

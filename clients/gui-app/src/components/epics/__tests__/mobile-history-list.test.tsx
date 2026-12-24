@@ -2052,6 +2052,14 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
         renderPanel("page", "/");
 
+        // Desktop rows state the time compactly, in a `time` element.
+        if (width === DESKTOP_VIEWPORT_WIDTH) {
+          const row = await screen.findByTestId("epics-list-row");
+          expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
+            new Date(1_700_000_000_000).toISOString(),
+          );
+          return;
+        }
         expect(
           await screen.findByText("updated about 2 hours ago"),
         ).not.toBeNull();
