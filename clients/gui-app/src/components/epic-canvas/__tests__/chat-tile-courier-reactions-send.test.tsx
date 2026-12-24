@@ -88,8 +88,16 @@ vi.mock(
   },
 );
 
+// A finger's pointer, under which a bubble's actions open on a tap.
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
+
 beforeEach(() => {
   tabProviders.providers = null;
+  pointer.coarse = false;
 });
 
 /** What the tab's computer says about installing the chat's Claude Code. */
@@ -105,6 +113,27 @@ function toastTexts(): string[] {
     .flatMap((entry) =>
       "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
     );
+}
+
+/** A finger's tap on the words of the bot's bubble. */
+async function tapBotBubble(): Promise<void> {
+  const words = screen.getByText(
+    "The release notes are consistent with the changelog.",
+  );
+  // With the keyboard down: the composer takes focus as the tile mounts here,
+  // which a phone does not do.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement) act(() => focused.blur());
+  // jsdom's stand-in geometry gives the message box the list's whole height,
+  // which would leave no message on screen for the overlay to open over.
+  for (const list of document.querySelectorAll<HTMLElement>(
+    '[style*="--transcript-end-inset"]',
+  )) {
+    list.style.setProperty("--transcript-end-inset", "0px");
+  }
+  fireEvent.pointerDown(words);
+  fireEvent.click(words);
+  await settleLegendList();
 }
 
 const STAGED_PICK: WorktreeIntent = {
@@ -246,6 +275,34 @@ describe("React on a bot's bubble, through the chat tile", () => {
 
     expect(chatHarness.sent).toHaveLength(sentBefore);
     expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+  });
+
+  it("sends nothing from the phone's message menu during an install, says why and closes it, and sends once installed", async () => {
+    pointer.coarse = true;
+    await botConversation(REACTIONS_MINOR);
+    await tapBotBubble();
+    const heart = screen.getByRole("button", { name: "Heart" });
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(heart);
+    await settleLegendList();
+
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+    expect(
+      screen.queryByRole("dialog", { name: "Message actions" }),
+    ).toBeNull();
+
+    publishClaudeInstall({ status: "installed" });
+    await tapBotBubble();
+    fireEvent.click(screen.getByRole("button", { name: "Heart" }));
+    await settleLegendList();
+
+    expect(
+      chatHarness.sent.slice(sentBefore).map((frame) => frame.kind),
+    ).toEqual(["send"]);
   });
 
   it("keeps one react callback as the chat's settings and actions are renewed, and a press uses the latest of both", async () => {
