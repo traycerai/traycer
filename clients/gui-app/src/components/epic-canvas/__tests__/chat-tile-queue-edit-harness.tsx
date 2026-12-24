@@ -55,6 +55,7 @@ import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import {
   createEpicSessionTestHarness,
@@ -233,6 +234,7 @@ function createChatHarness(): {
       callbacks = null;
       submitCapture.onSubmitMessage = null;
       submitCapture.onSideChat = null;
+      submitCapture.onSettingsChange = null;
       submitCapture.mentionRoots = [];
       submitCapture.runWorkingDirectory = null;
       selectorCapture.editSessionId = null;
@@ -270,6 +272,8 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  /** Whether the chat's controls wait for its task's session; read at a render. */
+  actsHeld: boolean;
 } = {
   turnRunning: true,
   shells: [],
@@ -280,6 +284,7 @@ export const hostState: {
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  actsHeld: false,
 };
 
 export function emitChatSnapshot(
@@ -540,6 +545,7 @@ export function resetQueueEditTileTest(): void {
   resetFocusedComposerControlsForTests();
   submitCapture.onSubmitMessage = null;
   submitCapture.onSideChat = null;
+  submitCapture.onSettingsChange = null;
   createChatCapture.calls.length = 0;
   createChatMutationTestState.mutateAsync = null;
   hostState.boundFolder = LOCAL_FOLDER;
@@ -550,6 +556,7 @@ export function resetQueueEditTileTest(): void {
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.actsHeld = false;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;
@@ -613,18 +620,20 @@ function renderChatTileIn(
   });
   const tile = () => (
     <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
-      <OpeningBotContext value={opening}>
-        <ChatTile
-          node={
-            ownerUserId === undefined
-              ? CHAT_ARTIFACT
-              : { ...CHAT_ARTIFACT, ownerUserId }
-          }
-          viewTabId="tab-queue-edit-steer"
-          tileId="pane-queue-edit-steer"
-          isActive
-        />
-      </OpeningBotContext>
+      <SurfaceHoldContext value={hostState.actsHeld ? "acts" : "none"}>
+        <OpeningBotContext value={opening}>
+          <ChatTile
+            node={
+              ownerUserId === undefined
+                ? CHAT_ARTIFACT
+                : { ...CHAT_ARTIFACT, ownerUserId }
+            }
+            viewTabId="tab-queue-edit-steer"
+            tileId="pane-queue-edit-steer"
+            isActive
+          />
+        </OpeningBotContext>
+      </SurfaceHoldContext>
     </TabHostProvider>
   );
   const tree = () => (

@@ -686,7 +686,7 @@ export function restoredPlacementAtPresentation(
           liveRouteMatches
           livePresented={livePresented}
           maySettle
-          liveReadOnly={false}
+          sessionHold="none"
           composing={false}
         >
           <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />

@@ -1,8 +1,10 @@
 import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
+  useCallback,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ContextType,
   type ReactNode,
@@ -31,6 +33,10 @@ import {
   TombstonedProfileContext,
   type TombstonedProfileResolver,
 } from "@/components/chat/use-tombstoned-profile-label";
+import {
+  useSurfaceHold,
+  type SurfaceHold,
+} from "@/components/epic-canvas/surface-host/surface-hold";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   TabHostContext,
@@ -219,7 +225,7 @@ interface RestoredChatComposerOwnerProps {
   readonly liveRouteMatches: boolean;
   readonly livePresented: boolean;
   readonly maySettle: boolean;
-  readonly liveReadOnly: boolean;
+  readonly sessionHold: SurfaceHold;
   readonly composing: boolean;
   readonly onSettled?: (instanceId: string) => void;
   readonly children: ReactNode;
@@ -290,7 +296,7 @@ export function RestoredChatComposerOwner(
     placement,
     refused,
   ]);
-  const { input, hideDock, liveInert, dockInert } = restoredDockPresentation(
+  const { input, hideDock, dockHold, rowsHold } = restoredDockPresentation(
     props,
     placement,
     live,
@@ -303,8 +309,8 @@ export function RestoredChatComposerOwner(
         <ComposerDockPane
           binding={binding}
           hidden={hideDock}
-          dockInert={dockInert}
-          rowsInert={liveInert}
+          dockHold={dockHold}
+          rowsHold={rowsHold}
           onDock={setDock}
           onDockRows={setDockRows}
           contexts={live?.contexts ?? inherited}
@@ -345,8 +351,7 @@ export function OpeningChatComposerOwner(props: {
   /** The record still names the tile the dock was made for. */
   readonly routeMatches: boolean;
   readonly presented: boolean;
-  readonly liveReadOnly: boolean;
-  readonly composing: boolean;
+  readonly sessionHold: SurfaceHold;
   readonly children: ReactNode;
 }): ReactNode {
   const { tile, hostId } = props;
@@ -387,7 +392,6 @@ export function OpeningChatComposerOwner(props: {
     [binding, dock, dockRows, props.routeMatches],
   );
   const inherited = useComposerSlotContexts();
-  const liveInert = live !== null && props.liveReadOnly && !props.composing;
   const { preLive } = props;
   const openingInput = useMemo<ChatComposerProps | null>(
     () =>
@@ -413,8 +417,10 @@ export function OpeningChatComposerOwner(props: {
       <ComposerDockPane
         binding={binding}
         hidden={!props.presented}
-        dockInert={liveInert}
-        rowsInert={liveInert}
+        // Before the live chat's box the opening's own takes follow-ups, which
+        // wait for the task as the first message does.
+        dockHold={live === null ? "none" : props.sessionHold}
+        rowsHold="none"
         onDock={setDock}
         onDockRows={setDockRows}
         contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
@@ -442,8 +448,9 @@ function sameLiveSlot(
 function ComposerDockPane(props: {
   readonly binding: BoundRestoredChatDraft;
   readonly hidden: boolean;
-  readonly dockInert: boolean;
-  readonly rowsInert: boolean;
+  readonly dockHold: SurfaceHold;
+  /** The live chat's rows alone, while the box beside them takes a draft. */
+  readonly rowsHold: SurfaceHold;
   readonly onDock: (element: HTMLDivElement | null) => void;
   readonly onDockRows: (element: HTMLDivElement | null) => void;
   readonly contexts: ComposerSlotContexts;
@@ -454,11 +461,29 @@ function ComposerDockPane(props: {
     contexts,
     input,
     hidden,
-    dockInert,
-    rowsInert,
+    dockHold,
+    rowsHold,
     onDock,
     onDockRows,
   } = props;
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
+  const setDockElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      dockRef.current = element;
+      onDock(element);
+    },
+    [onDock],
+  );
+  const setRowsElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      rowsRef.current = element;
+      onDockRows(element);
+    },
+    [onDockRows],
+  );
+  const dockHeld = useSurfaceHold(dockHold, dockRef);
+  const rowsHeld = useSurfaceHold(rowsHold, rowsRef);
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -478,13 +503,20 @@ function ComposerDockPane(props: {
       style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
     >
       <div
-        ref={onDock}
+        ref={setDockElement}
         data-restored-chat-composer={binding.tile.chatId}
-        className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
+        className={cn(
+          "group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]",
+          dockHeld.className,
+        )}
         data-chat-lower-surfaces-overlay=""
-        inert={dockInert}
+        inert={dockHeld.inert}
       >
-        <div ref={onDockRows} className="contents" inert={rowsInert} />
+        <div
+          ref={setRowsElement}
+          className={cn("contents", rowsHeld.className)}
+          inert={rowsHeld.inert}
+        />
         {input === null ? null : (
           <TabHostContext value={binding.hostId}>
             <ComposerStartupTileContext value={binding.tile}>
@@ -584,14 +616,14 @@ function restoredDockPresentation(
 ) {
   const { binding, livePresented, showPending } = props;
   const pending = verdict === "pending";
-  const liveReadOnly = props.liveReadOnly || !livePresented;
-  // Let a composed word finish while the live write controls are held.
-  const liveInert =
-    (liveReadOnly || (pending && !props.maySettle)) && !props.composing;
+  // A word being composed finishes first: an inert field ends it.
+  const shut = props.composing ? "acts" : "all";
+  const hold =
+    !livePresented || (pending && !props.maySettle) ? shut : props.sessionHold;
   return {
     hideDock: !pending && !livePresented,
-    liveInert,
-    dockInert: liveInert && !pending,
+    dockHold: pending ? "none" : hold,
+    rowsHold: pending ? hold : "none",
     input:
       binding === null || placement === null
         ? null
@@ -601,8 +633,8 @@ function restoredDockPresentation(
             verdict,
             pendingDraft: placement.pendingDraft,
             showPending,
-            liveReadOnly,
-            inertForHostChange: livePresented && liveInert,
+            liveReadOnly: !livePresented || hold === "all",
+            inertForHostChange: livePresented && hold === "all",
           }),
   };
 }

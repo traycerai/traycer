@@ -111,8 +111,8 @@ function emitVerdict(
 }
 
 /** A bot's conversation with a single-choice question pending. */
-async function askedBot(): Promise<void> {
-  renderChatTile();
+async function askedBot(): Promise<{ rerender: () => void }> {
+  const tile = renderChatTile();
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
@@ -125,6 +125,7 @@ async function askedBot(): Promise<void> {
   publishBot();
   emitPendingQuestion("Which path should we take?");
   await screen.findByRole("region", { name: "Question from the agent" });
+  return tile;
 }
 
 function chip(card: HTMLElement, name: string): HTMLButtonElement {
@@ -170,6 +171,26 @@ describe("a bot's simple question card", () => {
 
     expect(chip(card(), "Option A").disabled).toBe(false);
     expect(chip(card(), "Skip").disabled).toBe(false);
+  });
+
+  it("keeps the question while the task's session is made again, and answers once it is back", async () => {
+    const tile = await askedBot();
+    emitVerdict({ kind: "bot" }, { kind: "allowed" });
+    const answered = (): ReadonlyArray<string> =>
+      chatHarness.sent
+        .map((frame) => frame.kind)
+        .filter((kind) => kind.startsWith("interview"));
+
+    hostState.actsHeld = true;
+    act(() => tile.rerender());
+    fireEvent.click(chip(card(), "Option A"));
+    fireEvent.click(chip(card(), "Skip"));
+    expect(answered()).toEqual([]);
+
+    hostState.actsHeld = false;
+    act(() => tile.rerender());
+    fireEvent.click(chip(card(), "Option A"));
+    expect(answered()).toEqual(["interviewAnswer"]);
   });
 
   it("is closed while the chat's computer runs an older Traycer", async () => {

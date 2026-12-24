@@ -59,8 +59,7 @@ async function mountBox(hold: (content: JsonContent) => void) {
             }}
             routeMatches
             presented
-            liveReadOnly={false}
-            composing={false}
+            sessionHold="none"
           >
             {null}
           </OpeningChatComposerOwner>

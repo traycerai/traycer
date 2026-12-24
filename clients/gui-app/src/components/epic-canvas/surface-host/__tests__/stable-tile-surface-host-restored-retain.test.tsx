@@ -20,6 +20,7 @@ import {
   getTileSurfaceMembership,
   resetTileSurfaceMembershipForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import { actPastEvictionFrameAndTask } from "@/components/epic-canvas/surface-host/__tests__/evicted-surface-hold-fixture";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import {
@@ -536,20 +537,20 @@ it("lets a composing restored record and its dock finish before applying inert",
     mayConfirm: () => true,
     mayEdit: () => true,
   };
-  function publish(readOnly: boolean): void {
+  function publish(hold: SurfaceHold): void {
     act(() => {
       publishTileSurfaceEnvironment(
         buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
           presentation: {
             topLevelVisible: true,
             topLevelFocused: false,
-            readOnly,
+            hold,
           },
         }),
       );
     });
   }
-  publish(false);
+  publish("none");
   render(
     <SelectedRestoredChatDraftContext value={binding}>
       <StableTileSurfaceHost renderRecordBody={() => <ConfirmedBody />} />
@@ -562,7 +563,7 @@ it("lets a composing restored record and its dock finish before applying inert",
   if (rows === null) throw new Error("the restored rows outlet is missing");
 
   act(() => reportChatTileComposing(CHAT_ID, true));
-  publish(true);
+  publish("all");
   expect(dock.closest("[inert]")).toBeNull();
   expect(rows.closest("[inert]")).toBeNull();
   expect(body.closest("[inert]")).toBeNull();

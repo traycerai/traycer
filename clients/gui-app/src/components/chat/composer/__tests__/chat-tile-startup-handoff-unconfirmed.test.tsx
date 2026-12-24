@@ -40,6 +40,8 @@ import {
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CHAT_STREAM_RECONNECTING_COPY } from "@/components/chat/composer/chat-composer-delivery-status";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 
 // The desktop move IPC is the boundary between the source and destination
@@ -262,9 +264,11 @@ describe("text typed before the chat's host answers", () => {
     expect(editor.textContent).toContain("confirmed draft");
   });
 
-  it("keeps the confirmed restored editor's ordinary Send presentation under a host-read-only hold", async () => {
+  it("keeps the box live and Send's look while the task's session is made again, and says why Enter waits", async () => {
     const { RestoredComposerContext } =
       await import("../restored-chat-composer-context");
+    const { SurfaceHoldContext } =
+      await import("@/components/epic-canvas/surface-host/surface-hold");
     answers.showToolbar = true;
     answers.harnesses = [harnessRow("claude", {})];
     setCommittedSettings({
@@ -284,36 +288,36 @@ describe("text typed before the chat's host answers", () => {
       return null;
     }
     function confirmedOwnerUi(options: {
-      readonly readOnly: boolean;
+      readonly hold: SurfaceHold;
       readonly composing: boolean;
       readonly presented: boolean;
     }): ReactNode {
-      const inert =
-        !options.presented || (options.readOnly && !options.composing);
       return (
         <QueryClientProvider client={queryClient}>
           <TooltipProvider delayDuration={0}>
-            <div inert={inert} data-testid="hosted-record">
-              <RestoredChatComposerOwner
-                binding={RESTORED_BINDING}
-                showPending
-                liveRouteMatches
-                livePresented={options.presented}
-                maySettle
-                liveReadOnly={options.readOnly}
-                composing={options.composing}
-              >
-                <ConfirmRestoredDraft />
-                <ChatLowerDock tile={TILE} onElement={() => undefined}>
-                  <TileContext value={TILE}>
-                    <Surfaces
-                      {...surfaceProps(true, {
-                        restoredDraft: { mayEdit: () => true },
-                      })}
-                    />
-                  </TileContext>
-                </ChatLowerDock>
-              </RestoredChatComposerOwner>
+            <div inert={!options.presented} data-testid="hosted-record">
+              <SurfaceHoldContext value={options.hold}>
+                <RestoredChatComposerOwner
+                  binding={RESTORED_BINDING}
+                  showPending
+                  liveRouteMatches
+                  livePresented={options.presented}
+                  maySettle
+                  sessionHold={options.hold}
+                  composing={options.composing}
+                >
+                  <ConfirmRestoredDraft />
+                  <ChatLowerDock tile={TILE} onElement={() => undefined}>
+                    <TileContext value={TILE}>
+                      <Surfaces
+                        {...surfaceProps(true, {
+                          restoredDraft: { mayEdit: () => true },
+                        })}
+                      />
+                    </TileContext>
+                  </ChatLowerDock>
+                </RestoredChatComposerOwner>
+              </SurfaceHoldContext>
             </div>
           </TooltipProvider>
         </QueryClientProvider>
@@ -321,7 +325,7 @@ describe("text typed before the chat's host answers", () => {
     }
 
     const view = render(
-      confirmedOwnerUi({ readOnly: false, composing: false, presented: true }),
+      confirmedOwnerUi({ hold: "none", composing: false, presented: true }),
     );
     const editor = await screen.findByRole("textbox");
     const send = () =>
@@ -333,35 +337,37 @@ describe("text typed before the chat's host answers", () => {
     expect(editor.textContent).toContain("confirmed text");
 
     view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: false, presented: true }),
+      confirmedOwnerUi({ hold: "acts", composing: false, presented: true }),
+    );
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.closest("[inert]")).toBeNull();
+    expect(send().disabled).toBe(false);
+    expect(answers.submit?.sendDisabled).toBe(true);
+    expect(answers.submit?.sendDisabledHint).toBe(
+      CHAT_STREAM_RECONNECTING_COPY,
+    );
+
+    view.rerender(
+      confirmedOwnerUi({ hold: "none", composing: false, presented: true }),
+    );
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(send().disabled).toBe(false);
+    expect(answers.submit?.sendDisabled).toBe(false);
+    expect(answers.submit?.sendDisabledHint).toBeNull();
+    expect(editor.textContent).toContain("confirmed text");
+
+    view.rerender(
+      confirmedOwnerUi({ hold: "all", composing: false, presented: true }),
     );
     expect(screen.getByRole("textbox")).toBe(editor);
     expect(editor.closest("[inert]")).not.toBeNull();
     expect(send().disabled).toBe(false);
     expect(answers.submit?.sendDisabled).toBe(true);
 
+    // A hidden record stays inert while a word in it is composed, and its
+    // composer keeps the explicit send gate.
     view.rerender(
-      confirmedOwnerUi({ readOnly: false, composing: false, presented: true }),
-    );
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.closest("[inert]")).toBeNull();
-    expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(false);
-    expect(editor.textContent).toContain("confirmed text");
-
-    // The IME exemption removes inert, so the explicit send gate must remain.
-    view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: true, presented: true }),
-    );
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.closest("[inert]")).toBeNull();
-    expect(send().disabled).toBe(true);
-    expect(answers.submit?.sendDisabled).toBe(true);
-
-    // A hidden record stays inert even while composition exempts its inner
-    // read-only boundary, and its composer keeps the explicit send gate.
-    view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: true, presented: false }),
+      confirmedOwnerUi({ hold: "acts", composing: true, presented: false }),
     );
     expect(editor.isConnected).toBe(true);
     expect(editor.closest("[inert]")).not.toBeNull();
@@ -369,13 +375,18 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.submitDraft).not.toHaveBeenCalled();
     view.unmount();
 
-    // An ordinary hosted tile is inert under the same host hold, while its
-    // original Send prop stays false.
-    render(<div inert>{tileUi(TILE, true, undefined)}</div>);
-    const ordinaryEditor = await screen.findByRole("textbox");
-    expect(ordinaryEditor.closest("[inert]")).not.toBeNull();
+    // The box of a chat with no dock of its own is held the same way.
+    render(
+      <SurfaceHoldContext value="acts">
+        {tileUi(TILE, true, undefined)}
+      </SurfaceHoldContext>,
+    );
+    await screen.findByRole("textbox");
     expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(false);
+    expect(answers.submit?.sendDisabled).toBe(true);
+    expect(answers.submit?.sendDisabledHint).toBe(
+      CHAT_STREAM_RECONNECTING_COPY,
+    );
   });
 
   it("discards pre-verdict input in an owned agent chat when its message box closes", async () => {
@@ -402,7 +413,7 @@ describe("text typed before the chat's host answers", () => {
               liveRouteMatches
               livePresented
               maySettle
-              liveReadOnly={false}
+              sessionHold="none"
               composing={false}
             >
               <RestoredChatLiveVerdict

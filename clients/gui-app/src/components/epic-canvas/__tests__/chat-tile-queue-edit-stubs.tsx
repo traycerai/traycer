@@ -179,6 +179,7 @@ vi.mock("@/components/chat/composer/chat-composer", async (importActual) => {
     ChatComposer: (props: ComponentProps<typeof actual.ChatComposer>) => {
       submitCapture.onSubmitMessage = props.onSubmitMessage;
       submitCapture.onSideChat = props.onSideChat;
+      submitCapture.onSettingsChange = props.onSettingsChange;
       submitCapture.mentionRoots = props.mentionRoots;
       submitCapture.runWorkingDirectory = props.runWorkingDirectory;
       return <actual.ChatComposer {...props} />;

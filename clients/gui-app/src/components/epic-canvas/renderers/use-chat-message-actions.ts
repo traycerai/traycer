@@ -18,6 +18,7 @@ import type {
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
+import { useRefuseHeldAct } from "@/components/epic-canvas/surface-host/surface-hold";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
@@ -686,6 +687,7 @@ export function useChatMessageActions(
   input: ChatMessageActionsInput,
 ): ChatMessageActionsResult {
   const takeWritePress = useWritePress();
+  const refuseHeldAct = useRefuseHeldAct();
   // The chat is bound to this tab's host for life, so both its own staged
   // slot and the fork scratch slot it seeds belong to that host.
   const tabHostId = useTabHostId();
@@ -1318,6 +1320,7 @@ export function useChatMessageActions(
   const submitInlineEdit = useCallback(() => {
     if (activeInlineEdit === null) return;
     if (!canSaveEdit) return;
+    if (refuseHeldAct()) return;
     if (userMessageSenderForProfile(profile) === null) return;
     // Editing a previous message with reversible edits below it - or a history
     // this side cannot see the bottom of - prompts for a revert first;
@@ -1337,6 +1340,7 @@ export function useChatMessageActions(
     dispatchUi,
     performEditSubmit,
     profile,
+    refuseHeldAct,
     revertScope,
   ]);
 

@@ -232,7 +232,7 @@ describe("restored draft composer under the phone's single chip", () => {
                     liveRouteMatches
                     livePresented
                     maySettle
-                    liveReadOnly={false}
+                    sessionHold="none"
                     composing={false}
                   >
                     <ComposerStartupTileContext value={tile}>

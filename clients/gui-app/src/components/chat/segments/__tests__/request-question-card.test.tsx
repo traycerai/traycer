@@ -16,6 +16,7 @@ import type {
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
@@ -905,6 +906,35 @@ describe("RequestQuestionCard typed answers", () => {
     // Sent: the card's primary button is off, so Enter does nothing more.
     fireEvent.keyDown(dom, { key: "Enter" });
     expect(answersSent()).toHaveLength(1);
+  });
+
+  it("keeps a typed answer while the task's session is made again, and sends it once it is back", () => {
+    const request = inputRequest("held-text", TYPED_NAME, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, TYPED_NAME, null);
+    const cardWhile = (held: boolean) =>
+      withScope(
+        <SurfaceHoldContext value={held ? "acts" : "none"}>
+          <RequestQuestionCard askedAt={null} stamp={stamp} />
+        </SurfaceHoldContext>,
+      );
+    const { rerender } = render(cardWhile(false));
+    fireEvent.focus(screen.getByRole("textbox", { name: "Project name" }));
+    const { dom, editor } = theLiveEditor();
+
+    rerender(cardWhile(true));
+    act(() => {
+      editor.commands.setContent(paragraphOf({ type: "text", text: "Zeus" }));
+    });
+    fireEvent.keyDown(dom, { key: "Enter" });
+    expect(answersSent()).toEqual([]);
+    expect(theLiveEditor().dom).toBe(dom);
+
+    rerender(cardWhile(false));
+    fireEvent.keyDown(dom, { key: "Enter" });
+    expect(answersSent()).toEqual([
+      [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
+    ]);
   });
 
   it("mounts the Other editor live and focused the moment Other is picked", () => {

@@ -8,9 +8,11 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { SurfaceHoldContext } from "@/components/epic-canvas/surface-host/surface-hold";
 import { TeamEpicPersonalLine } from "@/components/chat/composer/team-epic-personal-line";
 import {
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -2702,6 +2704,7 @@ function LiveChatComposer(props: {
       sendDisabled={sendState.sendDisabled}
       sendDisabledHint={sendState.sendDisabledHint}
       sendDisabledNotice="toast"
+      inertForHostChange={use(SurfaceHoldContext) !== "none"}
       restoredDraft={restoredDraft ?? undefined}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}

@@ -79,6 +79,7 @@ import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import type { PaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -98,7 +99,7 @@ export interface TileSurfacePlacement {
 }
 
 export interface TileSurfacePresentation {
-  readonly readOnly?: boolean;
+  readonly hold?: SurfaceHold;
   readonly topLevelVisible: boolean;
   readonly topLevelFocused: boolean;
 }

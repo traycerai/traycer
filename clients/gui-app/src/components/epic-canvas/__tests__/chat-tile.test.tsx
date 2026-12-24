@@ -1647,6 +1647,7 @@ import {
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import type { SurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   group as canvasGroup,
@@ -16742,7 +16743,7 @@ describe("<ChatTile />", () => {
         CHAT_ARTIFACT.hostId,
       ),
     );
-    const publish = (readOnly: boolean): void => {
+    const publish = (hold: SurfaceHold): void => {
       act(() => {
         publishTileSurfaceEnvironment(
           buildSyntheticTileSurfaceEnvironment(instanceId, {
@@ -16756,20 +16757,20 @@ describe("<ChatTile />", () => {
             presentation: {
               topLevelVisible: true,
               topLevelFocused: true,
-              readOnly,
+              hold,
             },
           }),
         );
       });
     };
-    publish(false);
+    publish("none");
     const editor = await screen.findByTestId("composer-editor");
     const paragraph = editor.querySelector("p");
     if (paragraph === null) throw new Error("expected the editor paragraph");
     fireEvent.compositionStart(editor);
     paragraph.appendChild(document.createTextNode("composedword"));
 
-    publish(true);
+    publish("all");
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(editor.closest("[inert]")).toBeNull();

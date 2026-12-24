@@ -609,7 +609,7 @@ describe("the view eye in a chat tile's lower surface", () => {
           liveRouteMatches
           livePresented
           maySettle
-          liveReadOnly={false}
+          sessionHold="none"
           composing={false}
         >
           {inner}
@@ -660,7 +660,7 @@ describe("the view eye in a chat tile's lower surface", () => {
           liveRouteMatches
           livePresented
           maySettle
-          liveReadOnly={false}
+          sessionHold="none"
           composing={false}
         >
           {inner}
