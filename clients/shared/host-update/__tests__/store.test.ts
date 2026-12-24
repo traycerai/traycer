@@ -3852,6 +3852,25 @@ describe("commitAttemptMutation - the boot the record was written in", () => {
     });
   });
 
+  // The record is read back before it is written. A boot id the reader drops
+  // leaves two records that differ in nothing else.
+  it("refuses to write a record whose boot would not read back", async () => {
+    const dir = await freshDir();
+    const handle = await acquireHandle(dir, "segment");
+    __setBootIdForTest("");
+
+    const outcome = await commitAttemptMutation({
+      handle,
+      intent: { kind: "create", request: baseCreateRequest({}) },
+    });
+
+    expect(outcome).toMatchObject({
+      kind: "rejected",
+      reason: "intent-invalid",
+    });
+    expect((await readUpdateAttemptRecord(dir)).kind).toBe("absent");
+  });
+
   it("drops the earlier boot when the running one is unknown", async () => {
     await expect(writeInTwoBoots(null)).resolves.toEqual({
       created: "boot-a",
