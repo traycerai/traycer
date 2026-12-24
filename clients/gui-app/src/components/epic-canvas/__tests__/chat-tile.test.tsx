@@ -11716,13 +11716,20 @@ describe("<ChatTile />", () => {
 
       await waitFor(() => {
         expect(
-          screen.getAllByText(
-            rest === "suspended"
-              ? /resting-box is suspended · resumes when you type/
-              : /resting-box is stopped · starts from a cold boot when you type/,
-          ),
+          screen.getAllByText(/resting-box is (suspended|stopped)/),
         ).toHaveLength(1);
       });
+      // Only a tile with a message box says what typing does.
+      expect(document.body.textContent.includes("when you type")).toBe(
+        ownsChat,
+      );
+      if (ownsChat) {
+        expect(document.body.textContent).toContain(
+          rest === "suspended"
+            ? "resting-box is suspended · resumes when you type"
+            : "resting-box is stopped · starts from a cold boot when you type",
+        );
+      }
       expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
       expect(document.body.textContent).not.toContain(
         "No sandbox is running this agent",
