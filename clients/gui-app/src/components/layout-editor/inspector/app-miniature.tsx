@@ -95,15 +95,18 @@ export function AppMiniature(props: {
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (box === null) return;
-    const update = () => {
+    const update = (width: number) => {
       // A width of 0 is "not laid out", not a zero-wide card.
-      const width = box.clientWidth;
       if (width === 0) return;
       setScale(width / frameWidth);
     };
-    update();
+    update(box.clientWidth);
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
+    // Its width is not rounded to a whole pixel, as `clientWidth` is: rounded
+    // down, the drawing stops short of the box's edge.
+    const observer = new ResizeObserver(([entry]) => {
+      update(entry.contentRect.width);
+    });
     observer.observe(box);
     return () => observer.disconnect();
   }, [frameWidth]);

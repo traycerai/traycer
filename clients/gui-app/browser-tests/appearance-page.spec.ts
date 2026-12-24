@@ -1204,6 +1204,46 @@ test.describe("a settings row's control", () => {
     });
   });
 
+  test("the applied preset's name is whole, and its check is off a desktop's picture", async () => {
+    const check = async (page: Page, width: number): Promise<void> => {
+      for (const [id, label] of [
+        ["default", "Default"],
+        ["compact", "Compact"],
+        ["detailed", "Detailed"],
+      ] as const) {
+        await page.evaluate(`(async () => {
+          const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+          useLayoutStore.getState().applyPreset("${id}");
+        })()`);
+        const card = page
+          .getByRole("button", { name: `Apply ${label}`, exact: true })
+          .locator("xpath=..");
+        const place = `${label}, ${String(width)}px wide`;
+        const mark = await boxOf(card.getByTestId("preset-applied-check"));
+        const picture = await boxOf(card.getByTestId("app-miniature"));
+        expect
+          .soft(mark.y >= picture.y + picture.height, `check, ${place}`)
+          .toBe(width >= 768);
+        const name = await card
+          .getByText(label, { exact: true })
+          .evaluate((node) => ({
+            needs: node.scrollWidth,
+            has: node.clientWidth,
+          }));
+        expect
+          .soft(name.has, `name, ${place}`)
+          .toBeGreaterThanOrEqual(name.needs);
+      }
+    };
+    await atEachSize("presets", check);
+    if (phonePage === null) throw new Error("the phone page did not open");
+    // The narrowest three cards in a row, then one card to a row.
+    for (const width of [360, 320]) {
+      await setWindow(phonePage, width, 700, 15);
+      await check(phonePage, width);
+    }
+  });
+
   for (const { name, section, item, columns } of [
     {
       name: "the wallpapers",
@@ -1514,25 +1554,33 @@ test.describe("landing, focus and fit", () => {
     const page = dialog();
     await openSection(page, "themes");
     // The room a scroll bar that always shows would take: headless Chrome
-    // draws none.
+    // draws none. It is the rows that lose it, and not the section, whose own
+    // width decides whether the pictures stand side by side.
     await page.evaluate(() => {
       const tag = document.createElement("style");
       tag.id = "scrollbar-gap";
-      tag.textContent =
-        "[data-settings-area-body]{border-inline-end:10px solid transparent}";
+      tag.textContent = "[data-settings-area-body] > *{margin-inline-end:10px}";
       document.head.append(tag);
     });
+    // 1184 is the narrowest window that has them side by side.
     for (const [width, height] of [
       [1280, 800],
       [1200, 864],
+      [1184, 864],
     ] as const) {
       await setWindow(page, width, height, 15);
       const names = page.getByText("Traycer Green", { exact: true });
       await expect(names).toHaveCount(2);
+      const [light, dark] = await Promise.all([
+        boxOf(names.first()),
+        boxOf(names.last()),
+      ]);
+      expect(dark.y, `${String(width)}px wide`).toBeCloseTo(light.y, 0);
       expect(
         await names.evaluateAll((nodes) =>
           nodes.every((node) => node.scrollWidth <= node.clientWidth),
         ),
+        `${String(width)}px wide`,
       ).toBe(true);
     }
   });

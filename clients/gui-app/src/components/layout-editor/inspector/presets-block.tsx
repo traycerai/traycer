@@ -247,10 +247,12 @@ function PresetCard(props: {
             {name}
           </span>
           {last ? (
+            // On a phone a third of the row holds the name alone, so there it
+            // stands on the picture's corner.
             <span
               aria-hidden
               data-testid="preset-applied-check"
-              className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground text-background"
+              className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground text-background max-md:absolute max-md:top-2 max-md:right-2"
             >
               <Check className="size-3" strokeWidth={3} />
             </span>

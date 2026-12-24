@@ -646,10 +646,15 @@ function SortableRowLine<Id extends string>(props: {
           {instructionsId === null ? null : (
             // The one place a finger picks the row up, so the one place that
             // is `touch-none`. The padding widens its hit area to a fingertip.
+            // The dock's narrower edge also holds the selected row's bar, so
+            // there it stands a little closer to the icon.
             <span
               aria-hidden
               data-row-grip
-              className="-my-2 -mr-4 -ml-5.5 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2"
+              className={cn(
+                "-my-2 box-content flex size-3.5 shrink-0 cursor-grab touch-none p-2",
+                page ? "-mr-3.5 -ml-6" : "-mr-4 -ml-5.5",
+              )}
             >
               <GripVertical className="size-3.5 text-muted-foreground" />
             </span>

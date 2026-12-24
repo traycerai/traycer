@@ -463,17 +463,19 @@ function ThemePicker({
         />
       </div>
       {/* Two tiles in a narrow section are snug inside, here and in the select,
-        so a built-in theme's whole name has room. */}
-      <div className="flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-2 md:@min-[28.75rem]/section:@max-[36rem]/section:px-1">
+        so a built-in theme's whole name has room, beside a scroll bar too. Most
+        of it comes off the end, where the pencil and the arrows bring blank
+        space of their own. */}
+      <div className="flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-2 md:@min-[28.75rem]/section:@max-[36rem]/section:pr-0 md:@min-[28.75rem]/section:@max-[36rem]/section:pl-1">
         {label}
-        <div className="flex min-w-0 items-center gap-1 md:@min-[28.75rem]/section:@max-[36rem]/section:gap-0.5">
+        <div className="flex min-w-0 items-center gap-1 md:@min-[28.75rem]/section:@max-[36rem]/section:gap-0">
           <PopoverTrigger asChild>
             <button
               ref={trigger}
               type="button"
               aria-describedby={`${pickerId}-value`}
               aria-label={appearance === "light" ? "Light theme" : "Dark theme"}
-              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring md:@min-[28.75rem]/section:@max-[36rem]/section:gap-1.5 md:@min-[28.75rem]/section:@max-[36rem]/section:px-1.5"
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-border/70 bg-foreground/3 px-2.5 py-2 text-ui-sm outline-none transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring md:@min-[28.75rem]/section:@max-[36rem]/section:gap-1.5 md:@min-[28.75rem]/section:@max-[36rem]/section:pr-0.5 md:@min-[28.75rem]/section:@max-[36rem]/section:pl-1.5"
             >
               <PaletteSwatch colors={colors} />
               {/* One line, ellipsed - a name is user input and can be a single

@@ -64,7 +64,8 @@ const AREA_DESCRIPTIONS: Readonly<Record<SurfaceGroupId, string>> = {
 };
 
 const AREA_DETAILS: Readonly<Record<SurfaceGroupId, string>> = {
-  topBar: "Where tabs sit, Home tab",
+  // A narrow list wraps this, and not between "tabs" and "sit".
+  topBar: "Where tabs\u00a0sit, Home tab",
   sidebar: "Side, panels, their order",
   chat: "Width, minimap, message details",
   composer: "Toolbar, chips above the box",

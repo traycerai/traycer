@@ -1470,7 +1470,7 @@ describe("Settings - Layout", () => {
       const options = screen.getAllByRole("option");
       expect(options.map((option) => option.textContent)).toEqual([
         "Layout presetsHow much shows at once",
-        "Task tabsWhere tabs sit, Home tab",
+        "Task tabsWhere tabs\u00a0sit, Home tab",
         "SidebarSide, panels, their order",
         "Conversation, changedWidth, minimap, message details",
         "ComposerToolbar, chips above the box",
