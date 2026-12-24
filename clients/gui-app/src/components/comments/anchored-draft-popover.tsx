@@ -585,6 +585,11 @@ export function AnchoredDraftPopover(
         "fixed z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
         capturing && "invisible",
       )}
+      // A press on a part of the box that is no control, such as its title,
+      // focuses the box itself, where typing goes nowhere.
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) composer.current?.focus();
+      }}
     >
       <p className="mb-2 truncate text-ui-xs text-muted-foreground">{label}</p>
       {draft.generatedText ? (

@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { draw, markNode } from "./support/canvas-draw.ts";
+import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
   centreOf,
   fixture,
@@ -4031,24 +4032,9 @@ test("a press on a board lets go of the words selected on it before", async ({
 test.describe("a press that leaves the comment box open keeps the keyboard in it", () => {
   const COMMENT_BOX = '[data-slot="anchored-draft-popover"] [contenteditable]';
 
-  /**
-   * Types into the box just opened, leaving the caret before the last letter.
-   * The letter typed there is what makes the editor's own caret current: it
-   * hears of an arrow key a moment late, and a press can beat it.
-   */
-  async function typeAndStepBack(page: Page): Promise<void> {
-    await expect(page.locator(COMMENT_BOX)).toBeFocused();
-    await page.keyboard.type("clk");
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.type("i");
-    await expect(page.locator(COMMENT_BOX)).toHaveText("clik");
-  }
-
   /** The letter typed after the press goes where the caret was left. */
   async function expectStillTyping(page: Page): Promise<void> {
-    await expect(page.locator(COMMENT_BOX)).toBeFocused();
-    await page.keyboard.type("c");
-    await expect(page.locator(COMMENT_BOX)).toHaveText("click");
+    await expectTypingAtCaret(page, page.locator(COMMENT_BOX));
     // Outside the box, "c" is the shortcut that leaves comment mode.
     await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
   }
@@ -4066,7 +4052,7 @@ test.describe("a press that leaves the comment box open keeps the keyboard in it
     ]);
     await page.keyboard.press("c");
     await page.mouse.click(101, 495);
-    await typeAndStepBack(page);
+    await typeAndStepBack(page, page.locator(COMMENT_BOX));
   }
 
   test("after another click on the item commented on", async ({ page }) => {
@@ -4105,10 +4091,48 @@ test.describe("a press that leaves the comment box open keeps the keyboard in it
     await commentsToggle(page).click();
     const element = await pointOnBoard(page, "A", '[data-tid="name"]');
     await page.mouse.click(element.x, element.y);
-    await typeAndStepBack(page);
+    await typeAndStepBack(page, page.locator(COMMENT_BOX));
 
     await page.mouse.click(element.x, element.y);
 
     await expectStillTyping(page);
+  });
+
+  // The box is a dialog: a press on a part of it that is no control focuses
+  // the dialog itself.
+  for (const part of [
+    "its title",
+    "its padding",
+    "the space beside its buttons",
+  ] as const)
+    test(`after a press on ${part}`, async ({ page }) => {
+      await commentOnRectangle(page);
+      const dialog = page.getByRole("dialog", { name: "New comment" });
+      const box = await boxOf(dialog);
+      const title = await boxOf(dialog.getByText("rectangle", { exact: true }));
+      const buttons = await boxOf(
+        dialog.getByRole("button", { name: "Cancel" }),
+      );
+      const points = {
+        "its title": { x: title.x + 4, y: title.y + title.height / 2 },
+        "its padding": { x: box.x + 3, y: box.y + box.height / 2 },
+        "the space beside its buttons": {
+          x: box.x + 30,
+          y: buttons.y + buttons.height / 2,
+        },
+      };
+
+      await page.mouse.click(points[part].x, points[part].y);
+
+      await expectStillTyping(page);
+    });
+
+  // Only the box's own focus is passed on to the field, never its buttons'.
+  test("and Tab still goes from the field to its buttons", async ({ page }) => {
+    await commentOnRectangle(page);
+
+    await page.keyboard.press("Tab");
+
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
   });
 });
