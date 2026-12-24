@@ -52,6 +52,24 @@ export function clearClosedLandingSelection(
     : { ...snapshot, activeLandingDraftId, activeRoute };
 }
 
+/** `landing` with the open draft its route names selected, if none is. */
+export function selectRoutedLandingDraft<
+  Landing extends Pick<
+    PerWindowSnapshot,
+    "landingDrafts" | "activeLandingDraftId" | "activeRoute"
+  >,
+>(landing: Landing): Landing {
+  if (landing.activeLandingDraftId !== null) return landing;
+  const routed = landing.landingDrafts.find(
+    (draft) =>
+      isLandingDraftOpenHere(draft) &&
+      isLandingDraftRoute(landing.activeRoute, draft.id),
+  );
+  return routed === undefined
+    ? landing
+    : { ...landing, activeLandingDraftId: routed.id };
+}
+
 /**
  * `landing` with one open draft left open: the one in front, else the newest.
  * The rest keep their text in the Drafts control.

@@ -221,13 +221,35 @@ describe("the landing draft store on a full origin", () => {
       version: seed.useLandingDraftStore.persist.getOptions().version,
     });
     window.localStorage.setItem(seed.LANDING_DRAFT_PERSIST_KEY, shared);
+    const loaded = await coldStore();
+    expect(loaded.useLandingDraftStore.getState().drafts).toHaveLength(300);
+    expect(
+      window.localStorage.getItem(seed.LANDING_DRAFT_PERSIST_KEY),
+    ).toBeNull();
+    const accountKey = landingDraftKey(BROWSER_OWNER);
+    const accountPayload = window.localStorage.getItem(accountKey);
+    if (accountPayload === null)
+      throw new Error("expected the account's landing draft entry");
+    const accountState: unknown = JSON.parse(accountPayload);
+    if (
+      typeof accountState !== "object" ||
+      accountState === null ||
+      !("state" in accountState) ||
+      typeof accountState.state !== "object" ||
+      accountState.state === null ||
+      !("drafts" in accountState.state) ||
+      !Array.isArray(accountState.state.drafts)
+    ) {
+      throw new Error("expected the account entry to hold its draft rows");
+    }
+    expect(accountState.state.drafts).toHaveLength(300);
     const availableUnits = 20_000;
     const fill = QUOTA - storedUnits() - FILLER_KEY.length - availableUnits;
     window.localStorage.setItem(FILLER_KEY, "x".repeat(fill));
     expect(QUOTA - storedUnits()).toBe(availableUnits);
+    expect(availableUnits).toBeLessThan(shared.length / 2);
 
-    const cold = await coldStore();
-    const store = cold.useLandingDraftStore.getState();
+    const store = loaded.useLandingDraftStore.getState();
     const newTaskId = store.createDraft(null);
     store.setDraftIntro(newTaskId, {
       kind: "task",
@@ -248,20 +270,35 @@ describe("the landing draft store on a full origin", () => {
 
     for (const row of rows) {
       expect(() =>
-        cold.adoptLandingDraft(row.id, "placement-host"),
+        loaded.adoptLandingDraft(row.id, "placement-host"),
       ).not.toThrow();
     }
     expect(() =>
-      cold.useLandingDraftStore
+      loaded.useLandingDraftStore
         .getState()
         .setDraftContent(newTaskId, text("before and after adoption"), null),
     ).not.toThrow();
+    for (const row of rows) {
+      expect(
+        loaded.useLandingDraftStore
+          .getState()
+          .drafts.find(({ id }) => id === row.id)?.adoption,
+      ).toEqual({ state: "adopted", hostId: "placement-host" });
+    }
 
     const reloaded = await coldStore();
-    expect(
-      reloaded.useLandingDraftStore
-        .getState()
-        .drafts.find(({ id }) => id === newTaskId)?.content,
-    ).toEqual(text("before and after adoption"));
+    const finalRows = reloaded.useLandingDraftStore.getState().drafts;
+    expect(finalRows).toHaveLength(301);
+    expect(finalRows.find(({ id }) => id === newTaskId)?.content).toEqual(
+      text("before and after adoption"),
+    );
+    for (const row of rows) {
+      const finalRow = finalRows.find(({ id }) => id === row.id);
+      expect(finalRow?.content).toEqual(row.content);
+      expect(finalRow?.adoption).toEqual({
+        state: "adopted",
+        hostId: "placement-host",
+      });
+    }
   });
 });

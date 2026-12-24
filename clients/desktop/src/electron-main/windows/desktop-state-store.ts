@@ -47,6 +47,7 @@ import {
   keepFrontLandingDraftOpen,
   projectLandingLayout,
   retainLandingPlacements,
+  selectRoutedLandingDraft,
   stripShowsTabs,
 } from "./landing-layout";
 
@@ -806,16 +807,7 @@ export class DesktopStateStore {
   }
 
   private intakeUnclaimed(windowId: string, snapshot: PerWindowSnapshot): void {
-    snapshot = clearClosedLandingSelection(snapshot);
-    if (snapshot.activeLandingDraftId === null) {
-      const routed = snapshot.landingDrafts.find(
-        (draft) =>
-          isLandingDraftOpenHere(draft) &&
-          isLandingDraftRoute(snapshot.activeRoute, draft.id),
-      );
-      if (routed !== undefined)
-        snapshot = { ...snapshot, activeLandingDraftId: routed.id };
-    }
+    snapshot = selectRoutedLandingDraft(clearClosedLandingSelection(snapshot));
     if (
       snapshot.landingPlacements !== undefined &&
       snapshot.activeLandingDraftId !== null &&
@@ -3679,7 +3671,9 @@ function parseLandingAccounts(
           return [
             [
               id,
-              severalDraftTabs ? landing : keepFrontLandingDraftOpen(landing),
+              severalDraftTabs
+                ? landing
+                : keepFrontLandingDraftOpen(selectRoutedLandingDraft(landing)),
             ],
           ];
         }),

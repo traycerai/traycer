@@ -632,37 +632,43 @@ describe("a replacement after an open draft is deleted", () => {
     },
   );
 
-  it("keeps the deleted draft's place while another open draft is re-keyed", async () => {
-    const stream = await loadRows([
-      landingDocument("place-c", 1, "C text"),
-      landingDocument("place-a", 1, "A text"),
-    ]);
-    vi.useFakeTimers();
-    openTab("place-c", "C text");
-    openTab("place-a", "A text");
-    const task = addTaskTab("place-task-t");
-    selectRef(task);
-    emitDelete(stream, "place-a", 1);
-    await flushFrameWork(0);
-    const cNext = replacementOf("place-c-next", "place-c", "C replacement");
-    emitUpsert(stream, cNext, 2);
-    await flushFrameWork(20);
-    emitDelete(stream, "place-c", 3);
-    await flushFrameWork(20);
-    const aNext = replacementOf("place-a-next", "place-a", "A replacement");
-    emitUpsert(stream, aNext, 4);
-    await flushFrameWork(20);
+  it.each([
+    { label: "T selected", selectA: false },
+    { label: "A selected", selectA: true },
+  ])(
+    "keeps the deleted draft's place while another open draft is re-keyed with $label",
+    async ({ selectA }) => {
+      const stream = await loadRows([
+        landingDocument("place-c", 1, "C text"),
+        landingDocument("place-a", 1, "A text"),
+      ]);
+      vi.useFakeTimers();
+      openTab("place-c", "C text");
+      openTab("place-a", "A text");
+      const task = addTaskTab("place-task-t");
+      selectRef(selectA ? { kind: "draft", id: "place-a" } : task);
+      emitDelete(stream, "place-a", 1);
+      await flushFrameWork(0);
+      const cNext = replacementOf("place-c-next", "place-c", "C replacement");
+      emitUpsert(stream, cNext, 2);
+      await flushFrameWork(20);
+      emitDelete(stream, "place-c", 3);
+      await flushFrameWork(20);
+      const aNext = replacementOf("place-a-next", "place-a", "A replacement");
+      emitUpsert(stream, aNext, 4);
+      await flushFrameWork(20);
 
-    expectLayout(
-      [
-        { kind: "draft", id: cNext.draftId },
-        { kind: "draft", id: aNext.draftId },
-        task,
-      ],
-      task,
-      null,
-    );
-  });
+      expectLayout(
+        [
+          { kind: "draft", id: cNext.draftId },
+          { kind: "draft", id: aNext.draftId },
+          task,
+        ],
+        selectA ? { kind: "draft", id: aNext.draftId } : task,
+        selectA ? aNext.draftId : null,
+      );
+    },
+  );
 
   it("restores a split draft as its own tab before the task side", async () => {
     const stream = await loadRows([

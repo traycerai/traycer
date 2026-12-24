@@ -2519,22 +2519,22 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
   ) => {
     const landingDrafts = Array.from({ length: count }, (_, index) => ({
       ...draft(`${prefix}-${String(index)}`),
-      content: {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [
-              { type: "text", text: `${prefix} content ${String(index)}` },
-            ],
-          },
-        ],
-      },
+      content: landingContent(prefix, index),
       lastTouchedAt: index + 1,
       closed: false,
     }));
     return { landingDrafts, activeLandingDraftId: activeId };
   };
+
+  const landingContent = (prefix: string, index: number) => ({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: `${prefix} content ${String(index)}` }],
+      },
+    ],
+  });
 
   async function seedLegacyWindows(): Promise<void> {
     const seed = new DesktopStateStore({ filePath, logger });
@@ -2618,6 +2618,48 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
     );
   }
 
+  async function seedRoutedLegacyWindow(): Promise<void> {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    await afterBatch(
+      seed.setWindowSnapshots(
+        { seed: snapshotWithTab("seed-tab", "Seed") },
+        [],
+        null,
+      ),
+    );
+    await seed.flush();
+    const saved: unknown = JSON.parse(await readFile(filePath, "utf8"));
+    if (!isRecord(saved)) throw new Error("expected the desktop state file");
+    const { severalDraftTabs: _severalDraftTabs, ...mainWritten } = saved;
+    const rows = landingRows("routed", null, 3);
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        ...mainWritten,
+        windows: {},
+        landingByAccount: {
+          [alice]: {
+            windows: {
+              "window-routed": {
+                tasks: {
+                  ...snapshotWithTab("routed-task-tab", "Routed"),
+                  epicTabs: [],
+                  activeTabId: null,
+                  activeRoute: null,
+                },
+                ...rows,
+                activeRoute: "/draft/routed-0",
+                placements: [],
+              },
+            },
+            lineage: {},
+          },
+        },
+      }),
+    );
+  }
+
   async function startAndClaim(): Promise<{
     store: DesktopStateStore;
     windows: PerWindowState;
@@ -2652,24 +2694,41 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
           projection.landingDrafts.find(({ id }) => id === frontId),
         ).not.toHaveProperty("closedOnThisDevice");
         for (const row of projection.landingDrafts) {
-          expect(row.content).toEqual({
-            type: "doc",
-            content: [
-              {
-                type: "paragraph",
-                content: [
-                  {
-                    type: "text",
-                    text: `${windowId === "window-front" ? "front" : "newest"} content ${row.id.slice(-1)}`,
-                  },
-                ],
-              },
-            ],
-          });
+          const prefix = windowId === "window-front" ? "front" : "newest";
+          expect(row.content).toEqual(
+            landingContent(prefix, Number(row.id.slice(prefix.length + 1))),
+          );
           if (row.id !== frontId) {
             expect(row.closedOnThisDevice).toBe(true);
           }
         }
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it("keeps the draft named by the legacy route when the saved selection is null", async () => {
+    await seedRoutedLegacyWindow();
+    const { windows, stop } = await startAndClaim();
+    try {
+      const projection = windows.get("window-routed");
+      expect(projection.landingDrafts.map(({ id }) => id).sort()).toEqual([
+        "routed-0",
+        "routed-1",
+        "routed-2",
+      ]);
+      expect(projection.activeLandingDraftId).toBe("routed-0");
+      expect(
+        projection.landingDrafts
+          .filter((row) => row.closedOnThisDevice !== true)
+          .map(({ id }) => id),
+      ).toEqual(["routed-0"]);
+      for (const row of projection.landingDrafts) {
+        expect(row.content).toEqual(
+          landingContent("routed", Number(row.id.slice("routed-".length))),
+        );
+        if (row.id !== "routed-0") expect(row.closedOnThisDevice).toBe(true);
       }
     } finally {
       stop();
@@ -2761,6 +2820,16 @@ describe("the first 1.5.4 multi-draft desktop start", () => {
 
     const secondStart = await startAndClaim();
     const projection = secondStart.windows.get("window-front");
+    expect(projection.landingDrafts.map(({ id }) => id).sort()).toEqual(
+      Array.from({ length: 5 }, (_, index) => `front-${String(index)}`).sort(),
+    );
+    for (const row of projection.landingDrafts) {
+      expect(row.content).toEqual(
+        landingContent("front", Number(row.id.slice("front-".length))),
+      );
+      if (!reopened.includes(row.id) && row.id !== "front-2")
+        expect(row.closedOnThisDevice).toBe(true);
+    }
     expect(
       projection.landingDrafts
         .filter((row) => row.closedOnThisDevice !== true)
