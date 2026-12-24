@@ -596,3 +596,38 @@ describe("ChatDraftTile DraftEditor sending", () => {
     }
   });
 });
+
+describe("ChatDraftTile without a draft to open", () => {
+  it("says a draft that is no longer stored is gone, with no retry", async () => {
+    const rig = await mountDraftTile(() => Promise.resolve(), [], {});
+    await changeChatDraft(rig.draft, () => null);
+
+    rig.reload();
+
+    expect(
+      await screen.findByText(
+        "This draft is no longer saved on this device. Close this tab.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("offers a retry when the read fails, and opens the draft once storage answers", async () => {
+    const rig = await mountDraftTile(() => Promise.resolve(), [], {});
+    // Reads finish in the order asked, so the mounted tile's own is done too
+    // and cannot publish the draft again after the reload.
+    await readChatDraft(USER, rig.draft.id);
+    const broken = vi
+      .spyOn(IDBObjectStore.prototype, "get")
+      .mockImplementation(() => {
+        throw new DOMException("storage is broken", "UnknownError");
+      });
+
+    rig.reload();
+    expect(await screen.findByText("Couldn't open this draft.")).not.toBeNull();
+    broken.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: "Send" })).not.toBeNull();
+  });
+});

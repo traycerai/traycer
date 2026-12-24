@@ -569,6 +569,22 @@ describe("sweeping the drafts of closed tabs", () => {
     expect(await store.readChatDraft("user-2", theirs.id)).toBeDefined();
   });
 
+  it("keeps every draft it has not judged once the layout read is no longer the account's", async () => {
+    const store = await loadStore();
+    const drafts = [
+      await inState(store, USER, "unsent"),
+      await inState(store, USER, "unsent"),
+    ];
+    const reads: Array<Set<string>> = [new Set()];
+
+    await store.sweepClosedChatDrafts(USER, () => reads.shift() ?? null);
+
+    const kept = await Promise.all(
+      drafts.map((draft) => store.readChatDraft(USER, draft.id)),
+    );
+    expect(kept.filter((draft) => draft !== undefined)).toHaveLength(1);
+  });
+
   it("keeps drafts opened or marked open while the ownership snapshot is in flight, and deletes pre-existing closed ones", async () => {
     const store = await loadStore();
     const ownership = await import("@/lib/windows/desktop-epic-ownership");
