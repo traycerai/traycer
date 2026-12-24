@@ -28,6 +28,7 @@ import {
 import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -3949,6 +3950,15 @@ export class RemoteSession<
     this.localHostProvisionSupported = ack.data.capabilities.includes(
       STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
     );
+    if (
+      ack.data.capabilities.includes(STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP)
+    ) {
+      socket.surviveSleeps(() => {
+        // What is on screen may be from before the sleep, and a read that
+        // failed around it waits for this signal.
+        if (this.isReady()) this.emitAvailabilityRecovered();
+      });
+    }
     this.armPhaseTimer(
       generation,
       LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,

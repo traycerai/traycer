@@ -150,21 +150,37 @@ describe("host surface notification routing", () => {
     });
   });
 
-  it("keeps a setup notice's route through a desktop notification click", () => {
-    const route = setupImageFailedRow(null, null).payload;
-    if (route === null) throw new Error("expected a routable payload");
-    const envelope = buildNotificationActivationEnvelope({
-      route,
-      feed: { source: "cloud", id: "setup-failed-1" },
-      chimeEventType: "failure",
-      originHostId: null,
-      sender: null,
-    });
+  it.each([
+    ["without a chat", null],
+    [
+      "with a chat",
+      {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-B",
+        surface: "chat" as const,
+      },
+    ],
+  ])(
+    "keeps the route of a setup notice %s through a desktop notification click",
+    (_label, origin) => {
+      const route = setupImageFailedRow(origin, null).payload;
+      if (route === null) throw new Error("expected a routable payload");
+      const envelope = buildNotificationActivationEnvelope({
+        route,
+        feed: { source: "cloud", id: "setup-failed-1" },
+        chimeEventType: "failure",
+        originHostId: null,
+        sender: null,
+      });
 
-    expect(
-      parseNotificationActivationPayload(JSON.parse(JSON.stringify(envelope))),
-    ).toMatchObject({ kind: "v1", envelope: { route } });
-  });
+      expect(
+        parseNotificationActivationPayload(
+          JSON.parse(JSON.stringify(envelope)),
+        ),
+      ).toMatchObject({ kind: "v1", envelope: { route } });
+    },
+  );
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {
     const navigate = vi.fn();

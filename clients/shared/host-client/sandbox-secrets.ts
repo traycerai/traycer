@@ -316,7 +316,8 @@ export async function fetchTeamEnvironmentViaHttp(
  * Whether an environment has a provider: `GET .../secrets` counted by
  * `kind === "provider"` (its API keys) and `GET .../secrets/harness-connections`
  * counted by `status === "connected"` (its linked plans). Any member may read
- * both. A failure of either read is the result.
+ * both. A failure of either read is the result. The list leaves out each
+ * secret's holders and the removed ones; an older authn answers in full.
  */
 export async function fetchEnvironmentProvidersViaHttp(
   authnBaseUrl: string,
@@ -327,7 +328,10 @@ export async function fetchEnvironmentProvidersViaHttp(
   const [secrets, connections] = await Promise.all([
     // No trailing slash: the list route is `.../secrets` itself.
     call(
-      environmentsUrl(authnBaseUrl, `${environmentId}/secrets`),
+      environmentsUrl(
+        authnBaseUrl,
+        `${environmentId}/secrets?omit=holders,removed`,
+      ),
       "GET",
       null,
       bearerToken,

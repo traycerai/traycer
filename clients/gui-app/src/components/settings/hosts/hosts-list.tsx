@@ -31,7 +31,6 @@ export interface HostsListPaneProps {
   readonly query: string;
   readonly differs: boolean;
   readonly listSegment: HostsListSegment;
-  readonly canEdit: boolean;
   readonly reveal: { readonly hostId: string; readonly at: number } | null;
   readonly onQueryChange: (query: string) => void;
   readonly onToggleDiffers: () => void;
@@ -238,7 +237,6 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
               <HostsVirtualRowView
                 item={entry}
                 selectedHostId={props.selectedHostId}
-                canEdit={props.canEdit}
                 onClearHostFilter={props.onClearHostFilter}
                 onSelectHost={props.onSelectHost}
                 onExpandSuspended={props.onExpandSuspended}
@@ -257,7 +255,6 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
   readonly selectedHostId: string | null;
-  readonly canEdit: boolean;
   readonly onClearHostFilter: () => void;
   readonly onSelectHost: (host: HostListRowItem) => void;
   readonly onExpandSuspended: () => void;
@@ -329,7 +326,6 @@ function HostsVirtualRowView(props: {
             type="button"
             variant="outline"
             size="sm"
-            disabled={!props.canEdit}
             data-testid="hosts-remove-offline-sandboxes"
             onClick={props.onOpenRemoveOffline}
             className="w-full"

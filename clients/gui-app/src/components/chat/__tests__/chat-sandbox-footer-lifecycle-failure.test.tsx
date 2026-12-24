@@ -32,6 +32,12 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -257,6 +263,8 @@ beforeEach(() => {
   mocks.useRuntimeBinding = false;
   environmentListRequests.length = 0;
   mocks.requestFleetRefresh.mockReset();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   signedInAs("viewer");
 });
 
@@ -264,6 +272,8 @@ afterEach(() => {
   cleanup();
   mocks.binding = null;
   mocks.useRuntimeBinding = false;
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -297,9 +307,10 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
               error: new SandboxOperationError(refusal(402, "sandbox_frozen")),
               code: "sandbox_frozen",
               reference: "SBX-0507",
-              destroyRequest: undefined,
+              record: 1,
             }}
             busy={false}
+            onDetails={null}
             onRetry={null}
           />
         </QueryClientProvider>
@@ -326,6 +337,14 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     expect(alert.textContent).toContain("Couldn't stop e2e-sbx-live");
     expect(alert.textContent).toContain("SBX-0701");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-unreachable",
+      created: null,
+      returnTo: null,
+    });
 
     signedInAs("other-viewer");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
@@ -395,6 +414,14 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     expect(alert.textContent).toContain("Couldn't stop e2e-sbx-live");
     expect(alert.textContent).toContain("SBX-0701");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-unreachable",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it.each([
@@ -428,6 +455,15 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
       expect(
         screen.getByRole("button", { name: "Add credits ↗" }),
       ).toBeTruthy();
+
+      await userEvent.click(
+        within(alert).getByRole("button", { name: "Details" }),
+      );
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx-frozen-team",
+        created: null,
+        returnTo: null,
+      });
 
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

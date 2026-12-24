@@ -329,7 +329,7 @@ export function TaskBotsSearchList(props: {
             testId={undefined}
             variant={undefined}
           />
-          <ChatSearchWaitNote key={query} failing={failing} />
+          <ChatSearchWaitNote key={query} failing={failing} brief={null} />
         </div>
       ),
     });

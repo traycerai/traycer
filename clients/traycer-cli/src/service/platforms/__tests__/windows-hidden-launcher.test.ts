@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { startsSupervisor } from "../../../__tests__/support/cli-sea-choice";
 import { buildWindowsHiddenHostLauncher } from "../windows";
 import type { ServiceLabel } from "../../label";
 
@@ -622,6 +623,48 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
         "start",
         "--service-label",
         "ai.traycer.host.prod",
+      ]);
+    });
+  });
+
+  describe("which program each start line runs", () => {
+    const nonce = "0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac";
+
+    /** Every command line the launcher can start the host with, as its argv. */
+    function startArgs(id: string): readonly (readonly string[])[] {
+      const script = buildWindowsHiddenHostLauncher(cli, label(id));
+      let commandLine = "";
+      return trimmedLines(script)
+        .filter((line) => line.startsWith("commandLine ="))
+        .map((line) => {
+          commandLine = evaluateVbsStringExpression(
+            line.slice("commandLine =".length).trim(),
+            { adoptionNonce: nonce, commandLine },
+          );
+          return commandLineToArgv(commandLine).slice(1);
+        });
+    }
+
+    it.each([
+      "ai.traycer.host",
+      "ai.traycer.host.staging",
+      "ai.traycer.host.dev.slot-1",
+    ])("runs the supervisor for every labelled start (%s)", (id) => {
+      const labelled = ["host", "start", "--service-label", id];
+      const starts = startArgs(id);
+
+      expect(starts).toEqual([
+        ["host", "start"],
+        [...labelled, "--adoption-nonce", nonce],
+        labelled,
+        [...labelled, "--launcher-retry"],
+      ]);
+      // The first is what an older program without labels is started with.
+      expect(starts.map((args) => startsSupervisor(args))).toEqual([
+        false,
+        true,
+        true,
+        true,
       ]);
     });
   });

@@ -401,7 +401,7 @@ function ProposalFooter(
     versionId,
     turnOnCount,
   );
-  const { ask, asked } = useAskSetupBot(source, {
+  const { ask, asked, askOffReason } = useAskSetupBot(source, {
     environmentId,
     os: view.os,
   });
@@ -455,6 +455,7 @@ function ProposalFooter(
           sourceChat: props.sourceChat,
           ask,
           asked,
+          askOffReason,
           openSetup: onDecided === undefined ? openSetup : null,
           savedByViewer: props.savedByViewer,
         });
@@ -615,6 +616,8 @@ function useAskSetupBot(
 ): {
   readonly ask: ((prompt: string) => void) | undefined;
   readonly asked: boolean;
+  /** Why the bot can't be asked right now, or `null`. */
+  readonly askOffReason: string | null;
 } {
   const [asked, setAsked] = useState(false);
   const ask = askOf(source, target);
@@ -628,6 +631,7 @@ function useAskSetupBot(
             else void answer.then((given) => setAsked(given === "taken"));
           },
     asked,
+    askOffReason: ask?.offReason ?? null,
   };
 }
 
@@ -757,6 +761,7 @@ function proposalActions(input: {
   readonly ask: ((prompt: string) => void) | undefined;
   /** The bot has been asked, and one message is enough. */
   readonly asked: boolean;
+  readonly askOffReason: string | null;
   readonly openSetup: (() => void) | null;
   readonly savedByViewer: boolean;
 }): SandboxSetupFooterActions {
@@ -769,6 +774,7 @@ function proposalActions(input: {
     onPress: () => input.decide(intent),
     working: input.pendingAction === intent,
     disabled: pending,
+    offReason: null,
     opens: null,
   });
   const formFor = (
@@ -779,6 +785,7 @@ function proposalActions(input: {
     onPress: () => input.openForm(kind),
     working: false,
     disabled: pending,
+    offReason: null,
     opens: kind,
   });
   const askFor = (
@@ -792,6 +799,7 @@ function proposalActions(input: {
           onPress: () => ask(prompt),
           working: false,
           disabled: pending || input.asked,
+          offReason: pending || input.asked ? null : input.askOffReason,
           opens: null,
         };
   const go = (
@@ -802,6 +810,7 @@ function proposalActions(input: {
     onPress,
     working: false,
     disabled: false,
+    offReason: null,
     opens: null,
   });
   const openChat =

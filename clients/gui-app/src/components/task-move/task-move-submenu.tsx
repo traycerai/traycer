@@ -80,7 +80,7 @@ export function TaskMoveSubmenu(props: {
         <Move />
         Move to…
       </SubTrigger>
-      <SubContent>
+      <SubContent className="pointer-coarse:[&_[role=menuitem]]:min-h-12">
         {targets.length === 0 ? null : <Label>Teams</Label>}
         {targets.map((team) => (
           <Item

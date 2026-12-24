@@ -10,10 +10,10 @@ import {
 } from "@traycer-clients/shared/worktree/classify-worktree";
 import {
   callHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { cliError, CLI_ERROR_CODES, toCliError } from "../runner/errors";
 import { parsePositiveIntegerArg } from "../runner/parse-positive-integer-arg";
 import type { CommandFn } from "../runner/runner";

@@ -36,6 +36,7 @@ export function SandboxSetupBuildControls(props: {
             onPress: onOpenLog,
             working: false,
             disabled: false,
+            offReason: null,
           }}
           variant="outline"
           className={undefined}
@@ -59,6 +60,7 @@ function ImageAction(props: ImageActionProps) {
               onPress: actions.cancel,
               working: actions.sending === "cancel",
               disabled: actions.sending !== null,
+              offReason: null,
             }}
             variant="ghost"
             className={undefined}
@@ -82,6 +84,7 @@ function ImageAction(props: ImageActionProps) {
               onPress: actions.build,
               working: actions.sending === "build",
               disabled: actions.sending !== null,
+              offReason: null,
             }}
             variant="outline"
             className={undefined}

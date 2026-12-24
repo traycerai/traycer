@@ -1,13 +1,22 @@
+import { useState } from "react";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 
 /**
- * What a tab's artifact is to its tile, from the artifact's pin: `present`
- * draws the tile, `deleted` says the artifact was deleted, `missing` says it
- * no longer exists.
+ * What the task can confirm about a tab's artifact. A pending record cannot
+ * establish that a saved tab's artifact was removed.
  */
-export type ArtifactTabAnswer = "present" | "deleted" | "missing";
+export type ArtifactTabAnswer = "present" | "pending" | "deleted" | "missing";
 
 /** What keeps a tab's tile drawn whatever its pin says. */
 export interface ArtifactTabProtection {
@@ -17,27 +26,54 @@ export interface ArtifactTabProtection {
   readonly isPendingCreate: boolean;
   /** Its body is held for this user across a change of session. */
   readonly bodyHeld: boolean;
+  readonly projectedPresent: boolean;
 }
 
 /**
- * An artifact tab's answer where the task is read through the index lane,
- * from the row pin the tab holds while it is shown; `null` where the task is
- * not, or for a tab that names no artifact, whose deletion the projection
- * still decides.
- *
- * A pin not answered yet draws the tile: waiting closes nothing. A deletion
- * marker ends a held body's protection, as a tombstone does; an artifact the
- * serving computer does not know keeps a held body's tile.
+ * Use the pin for an indexed task or wait until an index or whole-list
+ * projection can answer. A deletion marker ends a held body's protection.
  */
 export function useArtifactTabAnswer(
   tab: Pick<EpicCanvasTileRef, "id" | "type">,
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer | null {
-  const view = useArtifactPin(
-    isEpicArtifactKind(tab.type) ? tab.id : null,
-    "row",
+  const isArtifact = isEpicArtifactKind(tab.type);
+  const active = useArtifactIndexSession();
+  const display = useArtifactIndexDisplaySession();
+  const view = useArtifactPinOn(display, isArtifact ? tab.id : null, "row");
+  const projected = useMaybeEpicStore(
+    projectionHasArtifactRecords,
+    projectionHasArtifactRecords(null),
   );
-  if (view === null) return null;
+  const shown = usePreviouslyShownArtifact(
+    tab.id,
+    isArtifact && (protection.projectedPresent || view?.state === "live"),
+  );
+  const whileLoading =
+    shown || protection.isPendingCreate || protection.bodyHeld
+      ? "present"
+      : "pending";
+  if (view === null) return isArtifact && !projected ? whileLoading : null;
+  // The store keeps old answers for drawing even after they lose standing.
+  const confirmed =
+    active !== null &&
+    (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(tab.id));
+  if (!confirmed) return whileLoading;
+  if (view.state === "pending") return projected ? "present" : whileLoading;
+  return answeredArtifactTab(view, protection);
+}
+
+/** A warm tab keeps its tile across the handoff between record sources. */
+function usePreviouslyShownArtifact(id: string, present: boolean): boolean {
+  const [lastPresent, setLastPresent] = useState<string | null>(null);
+  if (present && lastPresent !== id) setLastPresent(id);
+  return present || lastPresent === id;
+}
+
+function answeredArtifactTab(
+  view: Exclude<ArtifactPinView, { readonly state: "pending" }>,
+  protection: ArtifactTabProtection,
+): ArtifactTabAnswer {
   switch (view.state) {
     case "deleted":
       return protection.isSelfDeleted || protection.isPendingCreate
@@ -47,7 +83,6 @@ export function useArtifactTabAnswer(
       return protection.isPendingCreate || protection.bodyHeld
         ? "present"
         : "missing";
-    case "pending":
     case "live":
       return "present";
   }
@@ -62,5 +97,5 @@ export function tabRemoval(
   projectedDeleted: boolean,
 ): "deleted" | "missing" | null {
   if (answer === null) return projectedDeleted ? "deleted" : null;
-  return answer === "present" ? null : answer;
+  return answer === "deleted" || answer === "missing" ? answer : null;
 }

@@ -40,7 +40,7 @@ function columnOf(row: HTMLElement, node: HTMLElement): Element {
 }
 
 describe("LayoutFormRow", () => {
-  it("puts a stacked row's control after the label block, with no chevron slot after it", () => {
+  it("puts a stacked row's control after the label block", () => {
     const row = renderRow(true, null);
     const label = columnOf(row, screen.getByText("Side"));
     const control = columnOf(
@@ -60,17 +60,15 @@ describe("LayoutFormRow", () => {
     expect(row.lastElementChild).toBe(control);
   });
 
-  it("keeps an unstacked row's control in a column beside the label, before the chevron slot", () => {
+  it("ends an unstacked row on its control, in a column beside the label", () => {
     const row = renderRow(false, null);
     const control = columnOf(
       row,
       screen.getByRole("button", { name: "The control" }),
     );
 
-    // The last child is the reserved chevron slot, so this control's right
-    // edge lines up with a list row's.
-    expect(control.nextElementSibling).toBe(row.lastElementChild);
-    expect(row.lastElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(columnOf(row, screen.getByText("Side"))).not.toBe(control);
+    expect(row.lastElementChild).toBe(control);
   });
 
   it("draws the revert after the label only while the row is changed", async () => {
