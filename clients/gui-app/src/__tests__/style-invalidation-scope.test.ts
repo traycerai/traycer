@@ -23,7 +23,8 @@ import { describe, expect, it } from "vitest";
  *   `data-join-active`). A `:has()` on a local component root stays allowed.
  * - the same selector spelled as a Tailwind variant (`has-[...]`,
  *   `group-has-[...]`, `[&:has(...)]`) on the app-scope owners - the column
- *   frame, the shell and the root route components. `group-has-*` on a tab or
+ *   frame, the shell, the root route components and the frame around an open
+ *   chat, whose descendants are the whole transcript. `group-has-*` on a tab or
  *   row host is a local group and stays allowed everywhere else.
  *
  * The CSS check reads selectors through lightningcss, so nesting, `:is()` /
@@ -38,8 +39,9 @@ const SRC_DIR = path.resolve(
   "..",
 );
 
-/** Files whose classes style the whole window; a `has` variant here is app-scope. */
+/** Files whose classes style the whole window or a whole chat; a `has` variant here is app-scope. */
 const APP_SCOPE_TSX = [
+  "components/epic-canvas/surface-host/stable-tile-surface-host.tsx",
   "components/layout/app-column-frame.tsx",
   "components/layout/app-shell.tsx",
   "routes/root-route-components.tsx",
@@ -278,7 +280,7 @@ describe("has variants on the app-scope owners", () => {
     expect(HAS_VARIANT.test("this.hasError = true")).toBe(false);
   });
 
-  it("appears in none of the column frame, the shell or the root route components", () => {
+  it("appears in none of the files whose elements hold the whole window or a whole chat", () => {
     const offences = APP_SCOPE_TSX.filter((file) =>
       HAS_VARIANT.test(
         readFileSync(path.join(SRC_DIR, file), "utf8")
