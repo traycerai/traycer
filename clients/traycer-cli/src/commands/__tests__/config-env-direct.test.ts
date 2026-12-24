@@ -3458,6 +3458,69 @@ describe("config saves on a team's computer or sandbox", () => {
     });
   });
 
+  /**
+   * The team file, its credential issued at `TEAM_ISSUED_AT`, beside the
+   * host's mark that the team's time here has ended.
+   */
+  const TEAM_ISSUED_AT = 1_700_000_000;
+  async function writeEndedTeamFile(mark: string): Promise<void> {
+    await writeHostCredential("team-credential.json", {
+      ...TEAM_CLAIMS,
+      iat: TEAM_ISSUED_AT,
+    });
+    await writeEnrollmentRecord(
+      join(
+        hostHomeDir(config.environment),
+        "identity",
+        "team-credential.json.ended",
+      ),
+      mark,
+    );
+  }
+
+  it.each([
+    { label: "the credential's own second", mark: String(TEAM_ISSUED_AT) },
+    { label: "nothing yet", mark: "" },
+  ])(
+    "asks for a sign-in when the team's ended mark holds $label",
+    async ({ mark }) => {
+      await writeEndedTeamFile(mark);
+      await seedSomethingToChange();
+      runHost("host-test-1", {});
+
+      await expectRefusedWithoutWriting(
+        setOne,
+        CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
+        signedOutCliError().message,
+      );
+    },
+  );
+
+  it("saves through the running host during an authn outage once the team's time has ended", async () => {
+    await signInAndEnroll();
+    await writeEndedTeamFile(String(TEAM_ISSUED_AT));
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": { key: "SAVE_KEY", value: "new" },
+    });
+
+    await setOne(makeCtx());
+
+    expect(hostMethodsAsked()).toEqual(["config.env.set"]);
+  });
+
+  it("still knows the team from a credential issued after the ended mark", async () => {
+    await writeEndedTeamFile(String(TEAM_ISSUED_AT - 1));
+    await seedSomethingToChange();
+    runHost("host-test-1", {});
+
+    await expectRefusedWithoutWriting(
+      setOne,
+      CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+      TEAM_COMPUTER_LINE,
+    );
+  });
+
   it("refuses a save whose computer was given to a team before the write", async () => {
     await signInAndEnroll();
     await seedSomethingToChange();

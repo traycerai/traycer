@@ -80,6 +80,12 @@ const storedClaims = z.object({
   cls: z.undefined().optional(),
 });
 
+function tokenPayload(token: string): unknown {
+  return JSON.parse(
+    Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
+  );
+}
+
 interface StoredHostAuth {
   readonly token: string;
   readonly expiresAtMs: number;
@@ -112,11 +118,7 @@ async function readStoredHostAuth(
       const { token } = credentialRecord.parse(
         JSON.parse(await readFile(join(directory, filename), "utf8")),
       );
-      const claims = storedClaims.parse(
-        JSON.parse(
-          Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
-        ),
-      );
+      const claims = storedClaims.parse(tokenPayload(token));
       if (hostId !== null && claims.hostId !== hostId) {
         wrongHost = true;
         continue;
@@ -145,6 +147,26 @@ async function readStoredHostAuth(
 }
 
 /**
+ * Whether the host wrote beside its team file that the team's time here has
+ * ended. The mark covers every credential issued up to the second it holds. A
+ * mark without a usable second covers the credential beside it.
+ */
+async function teamTimeEnded(teamFile: string): Promise<boolean> {
+  const mark = await readFile(`${teamFile}.ended`, "utf8").catch(() => null);
+  if (mark === null) return false;
+  try {
+    const ended = z.number().int().parse(JSON.parse(mark));
+    const { token } = credentialRecord.parse(
+      JSON.parse(await readFile(teamFile, "utf8")),
+    );
+    const { iat } = z.object({ iat: z.number() }).parse(tokenPayload(token));
+    return iat <= ended;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Whether the host's own credential files say a team owns this machine. A
  * team's computer keeps its team file until it leaves the team, whatever the
  * file holds, and the personal credential of whoever gave it to the team may
@@ -160,7 +182,7 @@ export async function hostCredentialNamesTeam(): Promise<boolean> {
     () => true,
     () => false,
   );
-  if (kept) return true;
+  if (kept) return !(await teamTimeEnded(teamFile));
   const stored = await readStoredHostAuth(null, "stored-identity");
   return stored?.identity.kind === "team";
 }
