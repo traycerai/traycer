@@ -128,6 +128,9 @@ const INTERRUPTED_UNTYPED_CODES: ReadonlyMap<string, string> = new Map([
   // it, who or what does.
   [PROVIDER_OUTDATED_ERROR_CODE, "Out of date"],
   [PROVIDER_OUTDATED_HOST_OWNER_ERROR_CODE, "Out of date"],
+  // The computer running the agent could not save the turn; the host's message
+  // says to free some space.
+  ["LOCAL_STORAGE_FULL", "The computer is out of disk space"],
 ]);
 
 export interface UntypedCodePresentation {
