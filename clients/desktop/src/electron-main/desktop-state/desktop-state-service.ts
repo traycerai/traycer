@@ -4928,6 +4928,15 @@ export class DesktopStateService {
         if (kind === null) return true;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
+        // A send leaves its box an id for the next text typed there. Until an
+        // edit takes that id, another draft of the chat, as one a host sends
+        // from another device, fills the box under its own.
+        if (
+          row !== null &&
+          !slot.used &&
+          !this.takenDraftAddresses.has(row.draftId)
+        )
+          return true;
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
         // replace it.
