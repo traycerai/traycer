@@ -227,6 +227,8 @@ export function createTrackedFs(control: FsControl): TrackedFs {
         }
         await nodeDesktopStateFs.writeFile(path, data);
       }),
+    writeUnforced: (path, data) =>
+      activity.wrap(() => nodeDesktopStateFs.writeUnforced(path, data)),
     rename: (from, to) =>
       activity.wrap(() => nodeDesktopStateFs.rename(from, to)),
     syncDirectory: (path) =>

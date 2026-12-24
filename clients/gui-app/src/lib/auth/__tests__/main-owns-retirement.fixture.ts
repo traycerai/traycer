@@ -1273,6 +1273,7 @@ export function holdingFs(hold: WriteHold): DesktopStateFs {
     syncDirectory: (path) => nodeDesktopStateFs.syncDirectory(path),
     unlink: (path) => nodeDesktopStateFs.unlink(path),
     writeFile: (path, data) => heldWrite(hold, path, data),
+    writeUnforced: (path, data) => nodeDesktopStateFs.writeUnforced(path, data),
   };
 }
 

@@ -153,6 +153,10 @@ class MemoryFs implements DesktopStateFs {
     this.files.set(path, data);
   }
 
+  async writeUnforced(path: string, data: string): Promise<void> {
+    this.files.set(path, data);
+  }
+
   async rename(from: string, to: string): Promise<void> {
     const data = this.files.get(from);
     if (data === undefined) throw enoent(from);

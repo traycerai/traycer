@@ -58,7 +58,14 @@ import type { PreferenceOperationOutcome } from "@traycer-clients/shared/prefere
 import { landingStagingSlot } from "@/stores/worktree/worktree-intent-staging-persisted";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
-import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
   DesktopStateAwaitDurableRequest,
@@ -88,6 +95,14 @@ import type {
 } from "../../ipc-contracts/desktop-state-types";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { PENDING_INDEX_WRITE_ID } from "./pending-index-write";
+import {
+  carryOut,
+  deleteFile,
+  replaceFile,
+  writeCopy,
+  type CopiedFile,
+  type FileSteps,
+} from "./second-copy";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
 import {
@@ -115,6 +130,11 @@ const IMPORT_COPY_FILE_NAME = "import-copy.json";
 const IMPORT_COPY_STEM = "import-copy";
 /** How long neither index file may help, unchanged, before the person is told. */
 const INDEX_FAULT_NOTICE_MS = 30_000;
+/**
+ * The records kept with a second copy: the unsent words of every chat. No
+ * confirmed save names one; its rollback knows the file only.
+ */
+const COPIED_STEMS: readonly string[] = ["composer-drafts-by-task"];
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
 /** The last delay repeats. */
@@ -227,6 +247,8 @@ export interface DesktopStateFs {
   readFile(path: string): Promise<string>;
   /** Write and fsync. */
   writeFile(path: string, data: string): Promise<void>;
+  /** Write without fsync. */
+  writeUnforced(path: string, data: string): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   syncDirectory(path: string): Promise<void>;
   unlink(path: string): Promise<void>;
@@ -237,6 +259,7 @@ export const nodeDesktopStateFs: DesktopStateFs = {
   readdir: (path) => readdir(path),
   readFile: (path) => readFile(path, "utf8"),
   writeFile: (path, data) => writeFileDurably(path, data, 0o600),
+  writeUnforced: (path, data) => writeFile(path, data, { mode: 0o600 }),
   rename: (from, to) => rename(from, to),
   syncDirectory: (path) => syncDirectory(path),
   unlink: (path) => unlink(path),
@@ -607,6 +630,17 @@ type ReadResult =
     }
   | { readonly kind: "error"; readonly error: unknown };
 
+type FileText =
+  | { readonly kind: "text"; readonly text: string | null }
+  | { readonly kind: "error"; readonly error: unknown };
+
+/** What a record's file holds, or its copy when the file gives no answer. */
+interface RecordRead {
+  readonly result: ReadResult;
+  /** The file's text, while its copy does not hold the same. */
+  readonly copyOwed: string | null;
+}
+
 /**
  * The main process's owner of a person's choices in files: one JSON file per
  * routed store, one per account for an account-scoped store, and
@@ -713,6 +747,8 @@ export class DesktopStateService {
   private tmpCounter = 0;
   /** The highest `generation` read from a file. */
   private highestGeneration = 0;
+  /** By stem. */
+  private readonly copiedFiles = new Map<string, CopiedFile>();
   private readonly accountRetirementCleanups =
     new Set<AccountRetirementCleanup>();
   private readonly scopedDeletes: ScopedDelete[] = [];
@@ -798,6 +834,13 @@ export class DesktopStateService {
       this.routesByKey.set(route.key, route);
       if (route.scope === "device") {
         this.records.set(route.file, newRecordUnit(route, null, route.file));
+      }
+      if (COPIED_STEMS.includes(route.file)) {
+        this.copiedFiles.set(route.file, {
+          path: this.pathOf(route.file),
+          copyPath: this.pathOf(`${route.file}-copy`),
+          copyOnly: false,
+        });
       }
     }
     this.legacyAppliers.set("drafts", {
@@ -1743,7 +1786,7 @@ export class DesktopStateService {
       if (outcome.kind === "uncertain") {
         const rollback =
           previous.text === null
-            ? await this.unlinkStemFile(path)
+            ? await this.unlinkStemFile(unit.stem)
             : await this.writeStemFile(unit.stem, previous.text);
         const live = await this.readExistingText(path);
         // If the read also faults, the atomic operation's phase identifies the live bytes.
@@ -2622,9 +2665,7 @@ export class DesktopStateService {
       }
       // A clear accepted during the apply retired the family.
       if (this.legacyPending.get(family) !== pending) continue;
-      const removed = await this.unlinkStemFile(
-        this.pathOf(legacyStem(family)),
-      );
+      const removed = await this.unlinkStemFile(legacyStem(family));
       if (removed.kind !== "committed") {
         owed = true;
         this.noteOutcome(this.legacyWork, `legacy-${family}`, removed);
@@ -2974,7 +3015,7 @@ export class DesktopStateService {
       await this.finishLedgerRecovery();
     } else {
       for (const unit of this.records.values()) {
-        if (unit.unlinkOwed) await this.writeRecord(unit);
+        if (unit.unlinkOwed || unit.dirty) await this.writeRecord(unit);
       }
     }
     return true;
@@ -2997,6 +3038,7 @@ export class DesktopStateService {
     for (const unit of this.records.values()) {
       if (
         unit.unlinkOwed ||
+        unit.dirty ||
         unit.heldEdits.length > 0 ||
         unit.rereadOwed ||
         this.pendingLandingPrunes.has(unit)
@@ -3155,7 +3197,8 @@ export class DesktopStateService {
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
-    const result = await this.readEnvelope(this.pathOf(unit.stem));
+    const read = await this.readRecord(unit);
+    const { result } = read;
     switch (result.kind) {
       case "missing":
         return;
@@ -3171,6 +3214,7 @@ export class DesktopStateService {
           unit.durable = unit.current;
           unit.marked = result.imported;
           unit.emailSource = result.imported ? result.importedFrom : null;
+          await this.settleCopy(unit, read);
           return;
         }
         if (!this.clearWork.files.includes(`${unit.stem}.json`)) {
@@ -3205,6 +3249,59 @@ export class DesktopStateService {
           );
         }
     }
+  }
+
+  private async readRecord(unit: RecordUnit): Promise<RecordRead> {
+    const text = await this.readExistingText(this.pathOf(unit.stem));
+    const result = this.resultOf(text);
+    const file = this.copiedFiles.get(unit.stem);
+    if (file === undefined) return { result, copyOwed: null };
+    const copyText = await this.readExistingText(file.copyPath);
+    if (text.kind === "text" && isUsable(unit.route, result)) {
+      const same = copyText.kind === "text" && copyText.text === text.text;
+      return { result, copyOwed: same ? null : text.text };
+    }
+    const copy = this.resultOf(copyText);
+    // One that can't be opened may hold the words: a save now would delete it.
+    if (copy.kind === "error") return { result: copy, copyOwed: null };
+    if (!isUsable(unit.route, copy)) return { result, copyOwed: null };
+    file.copyOnly = copy.kind === "ok";
+    return { result: copy, copyOwed: null };
+  }
+
+  /** After a read, make the file and its copy hold the same text again. */
+  private async settleCopy(
+    unit: RecordUnit,
+    { copyOwed }: RecordRead,
+  ): Promise<void> {
+    const file = this.copiedFiles.get(unit.stem);
+    if (file === undefined) return;
+    if (copyOwed !== null) await this.carryOut(writeCopy(file, copyOwed));
+    if (!file.copyOnly) return;
+    this.options.logger.warn(
+      "[desktop-state] could not use this store's file; using its copy",
+      { store: unit.route.key },
+    );
+    unit.dirty = true;
+  }
+
+  private carryOut(steps: FileSteps): Promise<void> {
+    const fs = this.options.fs;
+    return carryOut(steps, async (step) => {
+      switch (step.kind) {
+        case "read":
+          return fs.readFile(step.path);
+        case "write":
+          await fs.writeUnforced(step.path, step.data);
+          return null;
+        case "rename":
+          await fs.rename(step.from, step.to);
+          return null;
+        case "unlink":
+          await this.unlinkIfPresent(step.path);
+          return null;
+      }
+    });
   }
 
   /** Hold the record's edits and read its file again after the next delay. */
@@ -3298,14 +3395,13 @@ export class DesktopStateService {
   }
 
   private async readEnvelope(path: string): Promise<ReadResult> {
-    let raw: string;
-    try {
-      raw = await this.options.fs.readFile(path);
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return { kind: "missing" };
-      return { kind: "error", error };
-    }
-    const result = parseEnvelope(raw);
+    return this.resultOf(await this.readExistingText(path));
+  }
+
+  private resultOf(read: FileText): ReadResult {
+    if (read.kind === "error") return read;
+    if (read.text === null) return { kind: "missing" };
+    const result = parseEnvelope(read.text);
     if (result.kind === "ok" || result.kind === "newer")
       this.highestGeneration = Math.max(
         this.highestGeneration,
@@ -3555,12 +3651,7 @@ export class DesktopStateService {
     this.directoryEntryDurable = true;
   }
 
-  private async readExistingText(
-    path: string,
-  ): Promise<
-    | { readonly kind: "text"; readonly text: string | null }
-    | { readonly kind: "error"; readonly error: unknown }
-  > {
+  private async readExistingText(path: string): Promise<FileText> {
     try {
       return { kind: "text", text: await this.options.fs.readFile(path) };
     } catch (error) {
@@ -3573,7 +3664,8 @@ export class DesktopStateService {
    * Temp file and fsync, rename over the old file, fsync the folder. A
    * failure before the rename leaves the old file as it was. Creating the
    * folder syncs its parent first; that failure is `failed`, not uncertain,
-   * because the rename has not happened.
+   * because the rename has not happened. A second copy follows the folder's
+   * fsync and does not change the outcome.
    */
   private async writeStemFile(
     stem: string,
@@ -3584,22 +3676,29 @@ export class DesktopStateService {
       this.options.directory,
       `${stem}.${process.pid}.${this.tmpCounter}.tmp`,
     );
+    const file = this.copiedFiles.get(stem);
     try {
       await this.ensureDirectoryEntry();
       await this.options.fs.mkdir(this.options.directory);
       await this.options.fs.writeFile(tmp, content);
-      await this.options.fs.rename(tmp, this.pathOf(stem));
+      if (file === undefined)
+        await this.options.fs.rename(tmp, this.pathOf(stem));
+      else await this.carryOut(replaceFile(file, tmp));
     } catch (error) {
       await this.unlinkQuietly(tmp);
       return { kind: "failed", error };
     }
-    return this.syncFolder();
+    const outcome = await this.syncFolder();
+    if (file !== undefined) await this.carryOut(writeCopy(file, content));
+    return outcome;
   }
 
-  /** Unlink a file if it is there, then fsync the folder. */
-  private async unlinkStemFile(path: string): Promise<WriteOutcome> {
+  /** Unlink a file if it is there, and its copy, then fsync the folder. */
+  private async unlinkStemFile(stem: string): Promise<WriteOutcome> {
+    const file = this.copiedFiles.get(stem);
     try {
-      await this.unlinkIfPresent(path);
+      if (file === undefined) await this.unlinkIfPresent(this.pathOf(stem));
+      else await this.carryOut(deleteFile(file));
     } catch (error) {
       return { kind: "failed", error };
     }
@@ -3680,7 +3779,7 @@ export class DesktopStateService {
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
-      outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
+      outcome = await this.unlinkStemFile(unit.stem);
     } else {
       return;
     }
@@ -3704,7 +3803,8 @@ export class DesktopStateService {
 
   /** Retry a read that obscured a scoped cutoff's leftover file on startup. */
   private async checkScopedUnlink(unit: RecordUnit): Promise<boolean> {
-    const result = await this.readEnvelope(this.pathOf(unit.stem));
+    const read = await this.readRecord(unit);
+    const { result } = read;
     if (result.kind === "error") {
       this.noteRecordReadFailure(unit, result.error);
       this.scheduleRetry(unit, () => this.writeRecord(unit));
@@ -3726,6 +3826,7 @@ export class DesktopStateService {
           unit.durable = unit.current;
           unit.marked = result.imported;
           unit.emailSource = result.importedFrom;
+          await this.settleCopy(unit, read);
           this.emitRecord(null, unit);
           await this.retireAfterCommit(unit, result.imported);
         }
@@ -5706,6 +5807,12 @@ function settlePending(pending: PendingImport): void {
   const waiters = [...pending.waiters];
   pending.waiters.clear();
   for (const waiter of waiters) waiter();
+}
+
+/** Whether a read says what the record is: its value, or that a newer version wrote it. */
+function isUsable(route: DesktopStateRoute, result: ReadResult): boolean {
+  if (result.kind === "ok") return asRouteRecord(route, result.body) !== null;
+  return result.kind === "newer";
 }
 
 function hasFile(unit: RecordUnit): boolean {

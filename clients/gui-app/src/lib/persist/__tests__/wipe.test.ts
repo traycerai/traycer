@@ -1304,6 +1304,10 @@ class SettingsUnlinkFs implements DesktopStateFs {
     return nodeDesktopStateFs.writeFile(path, data);
   }
 
+  writeUnforced(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeUnforced(path, data);
+  }
+
   rename(from: string, to: string): Promise<void> {
     return nodeDesktopStateFs.rename(from, to);
   }
@@ -1369,6 +1373,10 @@ class RefusingFs implements DesktopStateFs {
 
   writeFile(path: string, data: string): Promise<void> {
     return nodeDesktopStateFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): Promise<void> {
+    return nodeDesktopStateFs.writeUnforced(path, data);
   }
 
   rename(from: string, to: string): Promise<void> {

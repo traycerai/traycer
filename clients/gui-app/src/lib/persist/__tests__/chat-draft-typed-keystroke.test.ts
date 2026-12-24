@@ -320,7 +320,7 @@ it("keeps what was typed over an older saved record while main could not read it
     {
       ...nodeDesktopStateFs,
       readFile: (path) =>
-        unreadable && path.includes("/composer-drafts-by-task.")
+        unreadable && path.includes("/composer-drafts-by-task")
           ? Promise.reject(
               Object.assign(new Error("cannot read composer record"), {
                 code: "EACCES",

@@ -301,6 +301,8 @@ function createTrackedFs(control: FsControl): TrackedFs {
         if (failure !== null) throw failure;
         await nodeDesktopStateFs.writeFile(path, data);
       }),
+    writeUnforced: (path, data) =>
+      activity.wrap(() => nodeDesktopStateFs.writeUnforced(path, data)),
     rename: (from, to) =>
       activity.wrap(async () => {
         if (basename(to) === "layout.json") counts.layoutRenames += 1;
