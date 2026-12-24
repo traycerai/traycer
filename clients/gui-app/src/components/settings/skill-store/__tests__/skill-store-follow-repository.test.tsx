@@ -463,9 +463,10 @@ describe("Follow or Import", () => {
     readonly said: string;
   }>([
     {
+      // GitHub's own spelling of it, not the one that was typed.
       followedAlready: "another branch",
       subpath: "",
-      other: { ...FOLLOWED, ref: "next" },
+      other: { ...FOLLOWED, owner: "Acme", ref: "next" },
       follow: answered({ added: 0, sourceId: "source-2" }),
       said: "Following acme/skills · main. Its skills arrive in a minute.",
     },

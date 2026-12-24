@@ -14,6 +14,16 @@ export function repositoryName({
   return `${owner}/${repo}`;
 }
 
+/** GitHub takes a name in any case, and a repository just found is spelled as the person typed it. */
+function isSameRepository(
+  one: SkillRepositoryPlace,
+  other: SkillRepositoryPlace,
+): boolean {
+  return (
+    repositoryName(one).toLowerCase() === repositoryName(other).toLowerCase()
+  );
+}
+
 /** Its name, and its folder too when only that is followed or imported, which tells two rows of one repository apart. */
 export function repositoryNameWithFolder(
   repository: SkillRepositoryPlace,
@@ -31,7 +41,9 @@ export function repositoryNameAmong(
   const name = repositoryNameWithFolder(repository);
   return repositories.some(
     (other) =>
-      repositoryNameWithFolder(other) === name && other.ref !== repository.ref,
+      isSameRepository(other, repository) &&
+      other.subpath === repository.subpath &&
+      other.ref !== repository.ref,
   )
     ? `${name} · ${repositoryRef(repository)}`
     : name;
@@ -49,7 +61,7 @@ export function followedRepositoryName(
   const others = repositories.filter(
     (other) =>
       other.follow !== null &&
-      repositoryName(other) === repositoryName(repository) &&
+      isSameRepository(other, repository) &&
       (other.ref !== repository.ref || other.subpath !== repository.subpath),
   );
   return others.length === 0
@@ -67,8 +79,7 @@ export function isFollowed(
     repositories.some(
       (repository) =>
         repository.follow !== null &&
-        repositoryName(repository).toLowerCase() ===
-          repositoryName(source).toLowerCase() &&
+        isSameRepository(repository, source) &&
         repository.ref === source.ref &&
         repository.subpath === source.subpath,
     )
