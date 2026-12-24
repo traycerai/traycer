@@ -30,7 +30,7 @@ const FILE_ONLY: JsonContent = {
   ],
 };
 
-/** The stored drafts, oldest first: text, empty, an attachment only. */
+/** Six stored drafts, oldest first: three with text, two empty, one attachment. */
 const STORED_DRAFTS: readonly {
   readonly id: string;
   readonly content: JsonContent | null;
@@ -52,8 +52,7 @@ const STORED_DRAFTS: readonly {
 /**
  * A person upgrading with six stored drafts open (three with text, one an
  * attachment only, two empty), plus Settings and History: the tabs behind the
- * Tasks list screenshots. The tab commands are the real ones, so the device's
- * rule for how many drafts stay open decides what is left.
+ * Tasks list screenshots.
  */
 export function seedDraftsAndSystemTabs(): void {
   for (const { id, content } of STORED_DRAFTS) {
