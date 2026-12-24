@@ -36,6 +36,7 @@ function mountToolbar(note: CanvasNote): Mock<UpdateNote> {
     navigation: {},
     resize: () => undefined,
     setNoteText: () => undefined,
+    removeNote: () => undefined,
     updateNote,
     editingNote: null,
     setEditingNote: () => undefined,
