@@ -759,8 +759,53 @@ describe("Add skill from a repository", () => {
       await within(dialog).findByRole("button", { name: "Add 1 skill" }),
     );
 
-    const notice = await findNotice("Couldn't import these skills.");
-    expect(within(notice).getByText(cause)).toBeTruthy();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      `Couldn't import these skills. ${cause}`,
+    );
+  });
+
+  it("counts what is ticked of all that can come, and ticks at most 64 or none with the header's box", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: BRANCH_SCAN_SOURCE,
+        truncated: false,
+        skills: Array.from({ length: 90 }, (_, index) => skillAt(index)),
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+    const found = await within(dialog).findByRole("group", {
+      name: "Skills found",
+    });
+    const boxes = within(found).getAllByRole("checkbox");
+    const rows = boxes.slice(1);
+    const ticked = () =>
+      rows.filter((box) => box.getAttribute("aria-checked") === "true").length;
+    const header = (name: "Select all" | "Clear selection") =>
+      within(found).getByRole("checkbox", { name });
+
+    expect(within(found).getByText("64 of 90")).toBeTruthy();
+    expect(ticked()).toBe(64);
+
+    await user.click(header("Clear selection"));
+    expect(within(found).getByText("0 of 90")).toBeTruthy();
+    expect(ticked()).toBe(0);
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add 0 skills" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    for (const row of rows.slice(0, 3)) await user.click(row);
+    expect(within(found).getByText("3 of 90")).toBeTruthy();
+
+    await user.click(header("Clear selection"));
+    await user.click(header("Select all"));
+    expect(within(found).getByText("64 of 90")).toBeTruthy();
+    expect(ticked()).toBe(64);
   });
 
   it("imports the skills here, with no pull request, while new skills made in Traycer become pull requests", async () => {

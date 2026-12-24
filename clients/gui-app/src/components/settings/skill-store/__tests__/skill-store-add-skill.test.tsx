@@ -708,7 +708,7 @@ describe("Add skill while new skills become pull requests", () => {
     {
       why: "Traycer may not write there",
       problem: { kind: "no_write_access" },
-      told: "Traycer can't write to acme/skills.",
+      line: "Couldn't open the pull request. Traycer can't write to acme/skills.",
     },
     {
       why: "the repository has the name",
@@ -717,7 +717,7 @@ describe("Add skill while new skills become pull requests", () => {
         name: "deploy-notes",
         in: "repository",
       },
-      told: "acme/skills already has a skill named deploy-notes. Rename it in the file.",
+      line: "Couldn't open the pull request. acme/skills already has a skill named deploy-notes. Rename it in the file.",
     },
     {
       why: "the environment has the name",
@@ -726,43 +726,43 @@ describe("Add skill while new skills become pull requests", () => {
         name: "deploy-notes",
         in: "environment",
       },
-      told: "Already here. Rename it in the file.",
+      line: "Couldn't open the pull request. Already here. Rename it in the file.",
     },
     {
       why: "their own pull request adds it",
       problem: { kind: "already_proposed", name: "deploy-notes", number: 4 },
-      told: "Your pull request #4 in acme/skills already adds deploy-notes. Change it there.",
+      line: "Couldn't open the pull request. Your pull request #4 in acme/skills already adds deploy-notes. Change it there.",
     },
     {
       why: "their pull request was merged",
       problem: { kind: "already_merged", name: "deploy-notes", number: 4 },
-      told: "Your pull request #4 was merged. deploy-notes will be here soon.",
+      line: "Couldn't open the pull request. Your pull request #4 was merged. deploy-notes will be here soon.",
     },
     {
       why: "a file cannot be changed there",
       problem: { kind: "file_refused", file: ".github/workflows/ci.yml" },
-      told: "A pull request can't change .github/workflows/ci.yml. Remove it from the skill.",
+      line: "Couldn't open the pull request. A pull request can't change .github/workflows/ci.yml. Remove it from the skill.",
     },
     {
       why: "it is being opened already",
       problem: { kind: "busy" },
-      told: "A pull request for deploy-notes is being opened. Try again in a moment.",
+      line: "Couldn't open the pull request. A pull request for deploy-notes is being opened. Try again in a moment.",
     },
     {
       why: "GitHub refuses",
       problem: { kind: "github", cause: "Repository is archived" },
       // The server sends a cause with no full stop.
-      told: /^GitHub didn't take the pull request: Repository is archived\.?$/,
+      line: "Couldn't open the pull request. GitHub didn't take the pull request: Repository is archived.",
     },
     {
       why: "someone else changed the pull request",
       problem: { kind: "changed_there", file: "SKILL.md", number: 4 },
       // The ticket words no sentence for this one.
-      told: /SKILL\.md.*#4/,
+      line: /^Couldn't open the pull request\. .*SKILL\.md.*#4/,
     },
   ])(
     "stays open and says why the pull request was not opened when $why",
-    async ({ problem, told }) => {
+    async ({ problem, line }) => {
       const shell = shellRaisingNewSkills();
       shell.onWrite = () =>
         answered({
@@ -776,9 +776,9 @@ describe("Add skill while new skills become pull requests", () => {
 
       await user.click(await openPullRequestButton(dialog));
 
-      const notice = await findNotice("Couldn't open the pull request.");
-      expect(within(notice).getByText(told)).toBeTruthy();
-      expect(noticeIsShown("Couldn't add deploy-notes.")).toBe(false);
+      const reason = await within(dialog).findByText(line);
+      expect(reason.getAttribute("role")).toBe("alert");
+      expect(noticeIsShown("Couldn't open the pull request.")).toBe(false);
       expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
       expect(await openPullRequestButton(dialog)).toBeTruthy();
     },
@@ -852,8 +852,9 @@ describe("Add skill while new skills become pull requests", () => {
 
     await user.click(await openPullRequestButton(dialog));
 
-    expect(await findNotice("Couldn't open the pull request.")).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Add skill" })).toBeTruthy();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Couldn't open the pull request.",
+    );
   });
 });
 
@@ -874,9 +875,9 @@ describe("Add skill, whatever the store answers to Add", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
-    const notice = await findNotice("Couldn't add deploy-notes.");
-    expect(within(notice).getByText("The skill is too large.")).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Add skill" })).toBeTruthy();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Couldn't add deploy-notes. The skill is too large.",
+    );
   });
 
   it("says Sent for approval, closes and marks a skill that is live here only", async () => {
@@ -898,39 +899,79 @@ describe("Add skill, whatever the store answers to Add", () => {
     );
   });
 
-  it.each([
-    {
-      answer: "that it came too late",
-      written: {
-        status: 409,
-        body: { outcome: "stale", skillId: "s-1", version: "v2" },
-      },
-      told: "This changed while you were looking.",
-    },
-    {
-      answer: "a refusal",
-      written: { status: 409, body: { code: "skill_name_held" } },
-      told: "Couldn't add deploy-notes.",
-    },
-  ])(
-    "stays open and says so when the store answers $answer",
-    async ({ written, told }) => {
-      const shell = new SkillStoreShell();
-      shell.onWrite = () => written;
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const dialog = await giveDeployNotes(user);
+  it("stays open and says so when the store answers that it came too late", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({
+      status: 409,
+      body: { outcome: "stale", skillId: "s-1", version: "v2" },
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
 
-      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
-      expect(await findNotice(told)).toBeTruthy();
-      await waitFor(() => {
-        expect(
-          within(dialog)
-            .getByRole("button", { name: "Add" })
-            .hasAttribute("disabled"),
-        ).toBe(false);
-      });
-    },
-  );
+    expect(
+      await findNotice("This changed while you were looking."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add skill" })).toBeTruthy();
+  });
+
+  it("keeps the reason for a refusal in the dialog until the next press or Replace", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => ({ status: 409, body: { code: "skill_name_held" } });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    const add = within(dialog).getByRole("button", { name: "Add" });
+    const said = "Couldn't add deploy-notes.";
+
+    await user.click(add);
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(said);
+    expect(noticeIsShown(said)).toBe(false);
+    await waitFor(() => {
+      expect(add.hasAttribute("disabled")).toBe(false);
+    });
+
+    const release = shell.hold("write");
+    await user.click(add);
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    release();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(said);
+
+    await waitFor(() => {
+      expect(add.hasAttribute("disabled")).toBe(false);
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await within(dialog).findByText("deploy-notes");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("says the repository cannot be read, and leaves Open pull request off", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.failing.set("repository/list", {
+      kind: "answered",
+      status: 500,
+      text: null,
+    });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const dialog = await giveDeployNotes(user);
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Couldn't read which repository it goes to. Close this and try again.",
+    );
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Open pull request" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
 });
