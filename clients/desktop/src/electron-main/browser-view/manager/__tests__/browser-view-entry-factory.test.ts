@@ -16,6 +16,8 @@ import { BrowserViewEntryFactory } from "../browser-view-entry-factory";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { BrowserViewUserActivation } from "../browser-view-user-activation";
 import { BrowserViewFind } from "../browser-view-find";
+import { BrowserViewGuestRest } from "../browser-view-guest-rest";
+import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import type { MouseSender } from "../browser-view-mouse-aim";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
 import { BrowserViewPopups } from "../browser-view-popups";
@@ -27,6 +29,7 @@ import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../../ipc-contracts/guest-pr
 import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
+import { PageWithHosts } from "../../../windows/__tests__/page-with-hosts";
 import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
 
 function identity(registrationId: string): BrowserViewNativeIdentity {
@@ -127,8 +130,10 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
   const report = (entry: BrowserViewEntry): void => {
     reports.push(userActivation.isReportingActivatedCommit(entry));
   };
+  const throttling = new BrowserViewGuestThrottling();
   const factory = new BrowserViewEntryFactory({
     entries,
+    throttling,
     annotations: new BrowserViewAnnotationHost({
       entries,
       send,
@@ -203,7 +208,23 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     navigations,
     reports,
     reportedRefusals,
+    throttling,
   };
+}
+
+/** A tab showing a page, whose hosts are kept as Electron keeps them. */
+function createTabWithPage() {
+  const h = createHarness({ now: 0 }, false);
+  const page = new PageWithHosts();
+  vi.spyOn(h.contents, "setBackgroundThrottling").mockImplementation(
+    (allowed) => page.setBackgroundThrottling(allowed),
+  );
+  for (const event of ["did-frame-navigate", "did-fail-provisional-load"]) {
+    page.on(event, (...args: unknown[]) => h.contents.emit(event, ...args));
+  }
+  page.beginLoad();
+  page.arrive();
+  return { ...h, page };
 }
 
 describe("connector return popup refusal", () => {
@@ -971,5 +992,96 @@ describe("BrowserViewEntryFactory userActivated", () => {
     h.emit("did-navigate", "https://example.test/again", 200, "OK");
 
     expect(h.reports).toEqual([true, false]);
+  });
+});
+
+describe("BrowserViewEntryFactory pages that arrive after a reader changed", () => {
+  it("rests a page that started under a command and arrived after it", () => {
+    const h = createTabWithPage();
+    const command = h.throttling.hold(h.entry);
+    h.page.beginLoad();
+    command.release();
+
+    h.page.arrive();
+    h.page.hideWindow();
+
+    expect(h.page.isBackground()).toBe(true);
+  });
+
+  it("rests an iframe that started under a command and arrived after it", () => {
+    const h = createTabWithPage();
+    const command = h.throttling.hold(h.entry);
+    h.page.beginFrameLoad();
+    command.release();
+
+    h.page.arriveInFrame();
+    h.page.hideWindow();
+
+    expect(h.page.isFrameBackground()).toBe(true);
+  });
+
+  it("draws a page that arrives in a hidden window until its last reader ends", () => {
+    const h = createTabWithPage();
+    const command = h.throttling.hold(h.entry);
+    const stream = h.throttling.hold(h.entry);
+    h.page.hideWindow();
+    h.page.beginLoad();
+    command.release();
+
+    h.page.arrive();
+
+    expect(h.page.isBackground()).toBe(false);
+    stream.release();
+    expect(h.page.isBackground()).toBe(true);
+  });
+
+  it("draws a page whose reader started while it was on its way to a hidden window", () => {
+    const h = createTabWithPage();
+    h.page.hideWindow();
+    h.page.beginLoad();
+    h.throttling.hold(h.entry);
+
+    h.page.arrive();
+
+    expect(h.page.isBackground()).toBe(false);
+  });
+
+  it("draws an error page that arrives in a hidden window until its reader ends", () => {
+    const h = createTabWithPage();
+    h.page.hideWindow();
+    const stream = h.throttling.hold(h.entry);
+    h.page.beginLoad();
+
+    h.page.arriveAsErrorPage();
+
+    expect(h.page.isBackground()).toBe(false);
+    stream.release();
+    expect(h.page.isBackground()).toBe(true);
+  });
+
+  it("rests a page that arrives while the copy that puts the tab to sleep is pending", async () => {
+    const h = createTabWithPage();
+    h.page.hideWindow();
+    h.contents.deferCaptures = true;
+    const rest = new BrowserViewGuestRest({
+      drawHolds: new BrowserViewDrawHolds(() => false),
+      throttling: h.throttling,
+      holdWindowDrawing: () => ({ release: () => undefined }),
+      pickReset: () => "copy",
+    });
+    const command = h.throttling.hold(h.entry);
+    h.page.beginLoad();
+    command.release();
+    const capture = vi.spyOn(h.contents, "capturePage");
+    rest.afterHandBack(h.entry);
+    h.page.beginCopy();
+
+    h.page.arrive();
+    h.page.endCopy();
+    h.contents.resolveNextCapture(Uint8Array.from([1]));
+    await capture.mock.results.at(0)?.value;
+
+    expect(h.page.isBackground()).toBe(true);
+    expect(capture).toHaveBeenCalledOnce();
   });
 });
