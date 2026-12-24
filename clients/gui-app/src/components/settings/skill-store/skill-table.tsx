@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -270,7 +271,12 @@ function GroupHeading(props: {
       <button
         type="button"
         aria-expanded={!props.folded}
-        onClick={props.onToggle}
+        onClick={({ currentTarget }) => {
+          flushSync(props.onToggle);
+          // A long group folded from its middle ends above the view, and its
+          // heading with it.
+          currentTarget.scrollIntoView({ block: "nearest" });
+        }}
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <ChevronRight
