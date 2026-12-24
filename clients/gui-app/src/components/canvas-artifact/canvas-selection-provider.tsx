@@ -418,12 +418,11 @@ export function CanvasSelectionProvider(
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
         const current = byEpicId[epicId];
-        // The same item clicked again keeps its comment, which moves to the
-        // click with its box.
+        // The same item clicked again, in whichever pane, keeps its comment,
+        // which moves to the click with its box.
         const kept =
           point.on !== null &&
-          ownsAnchoredDraft(current, owner) &&
-          current.artifactId === artifactId &&
+          current?.artifactId === artifactId &&
           current.anchor.kind === "canvas-point" &&
           current.anchor.noteId === point.on.noteId
             ? current
@@ -447,7 +446,7 @@ export function CanvasSelectionProvider(
         if (kept !== null) {
           // A send with no answer yet is repeated as it was, from its own
           // `submission`, or the comment could be saved twice.
-          setDraft(epicId, { ...kept, ...target, rect });
+          setDraft(epicId, { ...kept, ...owner, ...target, rect });
           focusOpenDraft(epicId);
           return;
         }

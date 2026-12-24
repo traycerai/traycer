@@ -19,7 +19,6 @@ import {
 import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
-  ownsAnchoredDraft,
   takeDraftTurn,
   useAnchoredDraftStore,
   yieldOpenDraft,
@@ -27,12 +26,10 @@ import {
 
 function matchesDraft(
   current: AnchoredCommentDraft | undefined,
-  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
 ): current is AnchoredCommentDraft {
   if (
-    !ownsAnchoredDraft(current, owner) ||
-    current.artifactId !== selection.artifactId ||
+    current?.artifactId !== selection.artifactId ||
     current.selection?.boardPath !== selection.boardPath
   )
     return false;
@@ -74,13 +71,12 @@ function withInsertedId(
 }
 
 /**
- * What a new pick keeps of the reader's open comment. Asked to select again,
- * they get their text on whatever they pick; otherwise only the same element
- * keeps it.
+ * What a new pick keeps of the reader's open comment, whichever pane it was
+ * opened in. Asked to select again, they get their text on whatever they pick;
+ * otherwise only the same element keeps it.
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
-  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
   target: Pick<AnchoredCommentDraft, "anchor" | "quotedText">,
 ):
@@ -91,12 +87,11 @@ function keptFromDraft(
       Partial<Pick<AnchoredCommentDraft, "anchor">>)
   | null {
   if (
-    ownsAnchoredDraft(current, owner) &&
-    current.artifactId === selection.artifactId &&
+    current?.artifactId === selection.artifactId &&
     current.selectAgain === true
   )
     return { draftId: crypto.randomUUID(), content: current.content };
-  if (!matchesDraft(current, owner, selection)) return null;
+  if (!matchesDraft(current, selection)) return null;
   const { draftId, content } = current;
   // An id is this element's only on the page it was picked in: on another
   // version the same place can hold a different element.
@@ -175,7 +170,7 @@ export async function openFrameCommentDraft(
   );
   const store = useAnchoredDraftStore.getState();
   const current = store.byEpicId[args.epicId];
-  const kept = keptFromDraft(current, args, selection, anchor);
+  const kept = keptFromDraft(current, selection, anchor);
   if (!yieldOpenDraft(args.epicId, kept !== null)) return null;
   store.setDraft(args.epicId, {
     tileId: args.tileId,
