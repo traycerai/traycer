@@ -303,7 +303,7 @@ function ActivityTable(props: {
     );
   return (
     <TableBox label="Activity" rowCount={props.rows.length + 1}>
-      <div className="@max-xl/skills:hidden">
+      <div className="@max-xl/skills:sr-only">
         <TableHeads columns={COLUMNS}>
           <span role="columnheader" className="ps-3">
             Skill
@@ -420,7 +420,7 @@ function ActivityRow(props: {
       aria-rowindex={props.rowIndex}
       className={cn(
         "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm",
-        // Narrow, the heads are hidden, so the first row draws no line under the box's own.
+        // Narrow, only a screen reader has the heads, so the first row draws no line under the box's own.
         props.rowIndex === FIRST_ROW_INDEX && "@max-xl/skills:border-t-0",
         COLUMNS.grid,
       )}

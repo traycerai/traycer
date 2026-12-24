@@ -54,8 +54,16 @@ for (const width of NARROW_WIDTHS) {
   }) => {
     const table = await openActivity(page, width);
 
+    // The heads take no room on the screen, and a screen reader still has them.
     for (const head of HEADS) {
-      await expect(table.getByText(head, { exact: true })).toBeHidden();
+      const column = table.getByRole("columnheader", {
+        name: head,
+        exact: true,
+      });
+      await expect(column).toHaveCount(1);
+      const heads = await boxOf(column.locator("../.."));
+      expect(heads.width).toBeLessThanOrEqual(1);
+      expect(heads.height).toBeLessThanOrEqual(1);
     }
     const scroll = await table.evaluate((element) => ({
       clientWidth: element.clientWidth,
