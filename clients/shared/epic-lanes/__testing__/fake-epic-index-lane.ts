@@ -693,6 +693,10 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   private deletionsRevision = 1;
   /** Bumped on every change to the index, so cached levels are read again. */
   private indexVersion = 0;
+  private cachedView: {
+    readonly version: number;
+    readonly view: IndexView;
+  } | null = null;
 
   constructor(options: FakeEpicIndexLaneOptions) {
     this.autoConnect = options.autoConnect;
@@ -1272,7 +1276,13 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
   }
 
   private viewFor(): IndexView {
-    return new IndexView(this.entries);
+    if (this.cachedView?.version !== this.indexVersion) {
+      this.cachedView = {
+        version: this.indexVersion,
+        view: new IndexView(this.entries),
+      };
+    }
+    return this.cachedView.view;
   }
 
   private computeLevel(

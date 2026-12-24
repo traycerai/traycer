@@ -1,11 +1,14 @@
 /**
- * A real runtime worker driven through state declarations, shared by the
- * worker-realm suites. `openRecordsWorker` opens the worker with a recording
- * stream client; the helpers emit the status and records frames that declare
- * an artifact pair.
+ * A real runtime core driven through state declarations, with a recording
+ * stream client on the other side of its bridge. The helpers emit the status
+ * and records frames that declare an artifact pair.
  */
 import { expect } from "vitest";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
+import {
+  createMessagePortTransport,
+  type BridgeMessageEventLike,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { createRecordingStreamClient } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import type {
@@ -13,10 +16,16 @@ import type {
   RecordingStreamClient,
 } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import { createRecordingAccountingPort } from "../../../test-support/accounting-port-fixture";
+import { startEpicRuntimeWorkerHost } from "../epic-runtime-worker-host";
+import {
+  buildProxiedRuntimeFactories,
+  installEpicRuntimeCore,
+} from "../install-epic-runtime-core";
 import type { EpicRuntimeProjection } from "../../epic-runtime-projection";
 import {
   spawnEpicRuntimeWorker,
   type EpicRuntimeWorkerHandle,
+  type RuntimeWorkerLike,
 } from "../spawn-epic-runtime-worker";
 
 /** A worker opened by {@link openRecordsWorker}, and what it has published. */
@@ -58,6 +67,45 @@ export function bootProbeWorker(): Worker {
     new URL("../test-support/boot-probe-worker-entry.ts", import.meta.url),
     { type: "module" },
   );
+}
+
+function messageChannelWorker(): RuntimeWorkerLike {
+  // Both ports deliver cloned messages in send order, after the posting call
+  // returns. Each pair owns its own worker host, core and stream proxy.
+  const { port1, port2 } = new MessageChannel();
+  const host = startEpicRuntimeWorkerHost(createMessagePortTransport(port2));
+  installEpicRuntimeCore(host, buildProxiedRuntimeFactories);
+  port1.start();
+  return {
+    postMessage: (message, transfers) => port1.postMessage(message, transfers),
+    addEventListener: (kind, listener) =>
+      port1.addEventListener(kind, listener),
+    removeEventListener: (kind, listener) =>
+      port1.removeEventListener(kind, listener),
+    terminate: () => {
+      host.shutdown();
+      port1.close();
+      port2.close();
+    },
+    onWorkerFault: () => {},
+  };
+}
+
+function recordsWorkerTarget(
+  entry: "boot-probe" | "task-state" | undefined,
+): RuntimeWorkerLike {
+  if (entry === undefined) return messageChannelWorker();
+  const worker = entry === "task-state" ? taskStateWorker() : bootProbeWorker();
+  return {
+    postMessage: (message, transfers) => worker.postMessage(message, transfers),
+    addEventListener: (_kind, listener) =>
+      worker.addEventListener("message", listener),
+    removeEventListener: (_kind, listener) =>
+      worker.removeEventListener("message", listener),
+    terminate: () => worker.terminate(),
+    onWorkerFault: (listener) =>
+      worker.addEventListener("error", (error) => listener(error.message)),
+  };
 }
 
 export const RECORDS = "epic.state.subscribe";
@@ -177,6 +225,7 @@ export async function openRecordsWorker(options: {
   readonly statusMinor: 3 | 4;
   readonly hostId?: string;
   readonly waitForRecordsLead?: boolean;
+  readonly bootProbe?: true | undefined;
   /** Answers each write the worker sends; committed to `hostId` when absent. */
   readonly writeCommand?: (
     commandId: string,
@@ -189,6 +238,7 @@ export async function openRecordsWorker(options: {
       major: options.major,
       statusMinor: options.statusMinor,
       waitForRecordsLead: options.waitForRecordsLead === true,
+      bootProbe: options.bootProbe,
     },
     {
       hostId: options.hostId ?? null,
@@ -204,6 +254,15 @@ export async function openRecordsWorker(options: {
   );
 }
 
+/** The worker module an open boots through; `undefined` for the message channel. */
+function workerEntry(
+  taskState: boolean | undefined,
+  bootProbe: true | undefined,
+): "boot-probe" | "task-state" | undefined {
+  if (taskState === true) return "task-state";
+  return bootProbe === true ? "boot-probe" : undefined;
+}
+
 /** {@link openRecordsWorker} with main's end given: a store, or `null`. */
 export async function openRecordsWorkerWith(
   options: {
@@ -212,6 +271,7 @@ export async function openRecordsWorkerWith(
     readonly waitForRecordsLead: boolean;
     /** Boots the task-selected entry instead of the pin-off boot probe. */
     readonly taskState?: boolean;
+    readonly bootProbe?: true | undefined;
     /** Receives the control for main's method support; every method is supported until set. */
     readonly onSupportControl?: (control: MethodSupportControl) => void;
   },
@@ -220,8 +280,9 @@ export async function openRecordsWorkerWith(
   const { major, statusMinor } = options;
   const hostId = main.hostId ?? "worker-records-host";
   const recording = createRecordingStreamClient();
-  const worker =
-    options.taskState === true ? taskStateWorker() : bootProbeWorker();
+  const worker = recordsWorkerTarget(
+    workerEntry(options.taskState, options.bootProbe),
+  );
   const supportOverrides = new Map<
     string,
     "unknown" | "supported" | "unsupported"
@@ -246,17 +307,7 @@ export async function openRecordsWorkerWith(
     epicId: "worker-records-task",
     hostId,
     windowLabel: "records-worker-test",
-    createWorker: () => ({
-      postMessage: (message, transfers) =>
-        worker.postMessage(message, transfers),
-      addEventListener: (_kind, listener) =>
-        worker.addEventListener("message", listener),
-      removeEventListener: (_kind, listener) =>
-        worker.removeEventListener("message", listener),
-      terminate: () => worker.terminate(),
-      onWorkerFault: (listener) =>
-        worker.addEventListener("error", (error) => listener(error.message)),
-    }),
+    createWorker: () => worker,
     relay: {
       log: () => {},
       fatal: (message) => faults.push(message),
@@ -311,7 +362,7 @@ export async function openRecordsWorkerWith(
     rawCallId += 1;
     const callId = rawCallId;
     return new Promise((resolve) => {
-      const onMessage = (event: MessageEvent): void => {
+      const onMessage = (event: BridgeMessageEventLike): void => {
         const frame: unknown = event.data;
         if (
           typeof frame === "object" &&
@@ -324,7 +375,10 @@ export async function openRecordsWorkerWith(
         }
       };
       worker.addEventListener("message", onMessage);
-      worker.postMessage({ frame: "call", callId, call: { kind, request } });
+      worker.postMessage(
+        { frame: "call", callId, call: { kind, request } },
+        [],
+      );
     });
   };
   try {

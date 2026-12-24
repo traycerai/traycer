@@ -30,12 +30,15 @@ interface HeldWrite {
 }
 
 /** A state@2 session whose host requests wait for the test to answer them. */
-async function openLane(hostId: string) {
+async function openLane(options: {
+  readonly hostId: string;
+  readonly bootProbe?: true;
+}) {
   const held: HeldWrite[] = [];
   const rig = await openRecordsWorker({
     major: 2,
     statusMinor: 4,
-    hostId,
+    ...options,
     writeCommand: (commandId, intent) =>
       new Promise<WriteCommandOutcome>((resolve) => {
         held.push({ commandId, intent, answer: resolve });
@@ -196,7 +199,7 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("admits it with no projection stamp, while a title write beside it is stamped", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         await enqueue(rig, {
@@ -237,7 +240,7 @@ describe("a lane write in the real runtime", () => {
     }
 
     it("is refused at admission, and is never sent, whatever becomes of the first move in the queue's history", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         const first = await enqueue(rig, moveIntent("b", "a", null));
         await vi.waitFor(() => {
@@ -278,7 +281,7 @@ describe("a lane write in the real runtime", () => {
 
   describe("the send guard", () => {
     it("keeps a write queued while the records gate is closed with no record mode, then sends it on the same cycle", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         const head = await enqueue(rig, renameIntent("head", "Head", EPOCH));
         const queued = await enqueue(
@@ -313,7 +316,7 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("abandons a queued write without sending it when the session falls back to state@1 records, and sends the state@1 write behind it", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
         const lane = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
@@ -364,7 +367,7 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("abandons a queued write once the record mode is on another epoch, and never sends it", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
         const queued = await enqueue(
@@ -395,7 +398,7 @@ describe("a lane write in the real runtime", () => {
     it.each(["editor", null] as const)(
       "holds an already queued write while the role is unanswered, then receives %s",
       async (role) => {
-        const { rig, held } = await openLane("worker-records-host");
+        const { rig, held } = await openLane({ hostId: "worker-records-host" });
         try {
           const head = await enqueue(rig, renameIntent("head", "Head", EPOCH));
           const queued = await enqueue(
@@ -468,7 +471,10 @@ describe("a lane write in the real runtime", () => {
     );
 
     it("refuses a lane write on a read-only role, and sends it once the role is granted and the write is made again", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({
+        hostId: "worker-records-host",
+        bootProbe: true,
+      });
       try {
         rig.status.emitFrame(
           { ...statusSnapshot(EPOCH, "state2Index1"), permissionRole: null },
@@ -488,9 +494,16 @@ describe("a lane write in the real runtime", () => {
 
         grantOwner(rig.status, 1);
         await rig.settle();
-        await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         await vi.waitFor(() => {
-          expect(held).toHaveLength(1);
+          expect(held.map((write) => write.commandId)).toEqual([sent]);
+        });
+        held[0].answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent)).toMatchObject({
+            state: "committed",
+            resolution: { kind: "committed", hostId: "worker-records-host" },
+          });
         });
       } finally {
         rig.handle.dispose();
@@ -500,7 +513,7 @@ describe("a lane write in the real runtime", () => {
 
   describe("evidence through the bridge", () => {
     it("supersedes a queued write on a peer value, and its host request never goes out", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
         const queued = await enqueue(
@@ -526,7 +539,7 @@ describe("a lane write in the real runtime", () => {
 
     describe("record modes passing before main sends under the current one", () => {
       async function unknownMarked() {
-        const { rig, held } = await openLane("worker-records-host");
+        const { rig, held } = await openLane({ hostId: "worker-records-host" });
         const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         held[0]?.answer({
           ok: false,
@@ -579,7 +592,7 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("lets evidence carrying the old cycle decide nothing after a same-epoch re-declare, and the new cycle decide", async () => {
-      const { rig } = await openLane("worker-records-host");
+      const { rig } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
         const queued = await enqueue(
@@ -612,7 +625,7 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("commits an unknown outcome on an echo to the host the attempt went to", async () => {
-      const { rig, held } = await openLane("worker-records-host");
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         held[0]?.answer({
@@ -645,7 +658,7 @@ describe("a lane write in the real runtime", () => {
 
   describe("adoption", () => {
     async function openPoolWithHeld() {
-      const lane = await openLane(POOL_HOST_ID);
+      const lane = await openLane({ hostId: POOL_HOST_ID });
       lane.rig.handle.currentUser("worker-records-viewer", 1);
       await lane.rig.settle();
       await vi.waitFor(() => {
@@ -1490,8 +1503,8 @@ describe("a lane write in the real runtime", () => {
   describe("dispose", () => {
     it("settles nothing when an armed 30 s bound comes due after the runtime is disposed", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const live = await openLane("worker-records-host");
-      const gone = await openLane("worker-records-host");
+      const live = await openLane({ hostId: "worker-records-host" });
+      const gone = await openLane({ hostId: "worker-records-host" });
       try {
         const lost = async (lane: typeof live): Promise<string> => {
           const commandId = await enqueue(

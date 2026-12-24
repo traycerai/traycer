@@ -85,15 +85,20 @@ async function reached(
   });
 }
 
-async function lostReply(seam: LaneSeam, index: number): Promise<void> {
-  seam.requests.at(index)?.answer({
+function dropReply(seam: LaneSeam, index: number): string {
+  const request = seam.requests.at(index);
+  if (request === undefined) throw new Error("no such request");
+  request.answer({
     ok: false,
     failure: { kind: "unknown-outcome", reason: "dropped" },
   });
+  return request.commandId;
+}
+
+async function lostReply(seam: LaneSeam, index: number): Promise<void> {
+  const commandId = dropReply(seam, index);
   await vi.waitFor(() => {
-    const request = seam.requests.at(index);
-    if (request === undefined) throw new Error("no such request");
-    expect(seam.commandOf(request.commandId).delivery).toBe("unknown-outcome");
+    expect(seam.commandOf(commandId).delivery).toBe("unknown-outcome");
   });
 }
 
@@ -171,9 +176,9 @@ describe("an answer the pin showed before dispatch, and one that came after", ()
     seam.records.settle();
     await seam.worker.settle();
 
-    await lostReply(seam, 0).catch(() => undefined);
-
-    await reached(seam, sent, { state: "committed" });
+    const completed = seam.handle.store.getState().waitForWriteCommand(sent);
+    dropReply(seam, 0);
+    await expect(completed).resolves.toMatchObject({ state: "committed" });
     expect(seam.commandOf(sent).resolution).toMatchObject({
       kind: "committed",
       hostId: SEAM_HOST,

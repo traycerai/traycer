@@ -413,7 +413,11 @@ describe("a task-selected worker through a held connection and a refused line", 
 
 describe("the boot probe entry, pin off", () => {
   it("opens its state subscription as before, with no explicit line and no pair gate", async () => {
-    const worker = await openRecordsWorker({ major: 1, statusMinor: 4 });
+    const worker = await openRecordsWorker({
+      major: 1,
+      statusMinor: 4,
+      bootProbe: true,
+    });
     workers.push(worker);
 
     expect(worker.latest(RECORDS).requiredVersion).toBeNull();
