@@ -125,6 +125,10 @@ const extraHostsMock = vi.hoisted<{
   directory: HostDirectoryEntry[];
   options: HostScopeOption[];
 }>(() => ({ directory: [], options: [] }));
+const hostListsMock = vi.hoisted(() => ({
+  listsResolved: true,
+  listsFailed: false,
+}));
 const remoteHostAvailableMock = vi.hoisted<{ current: boolean }>(() => ({
   current: true,
 }));
@@ -695,7 +699,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
       hosts,
       readHosts: () => [...hosts.slice(0, 2), ...extraHostsMock.options],
       isLoading: false,
-      listsFailed: false,
+      ...hostListsMock,
       retryLists: spies.retryBrowserHosts,
     };
   },
@@ -1014,7 +1018,33 @@ describe("rendered Open palette on a cold pool", () => {
     expect(
       screen.queryByPlaceholderText("Search folders and hosts…"),
     ).toBeNull();
-    expect(lastTileOpen().ref.type).toBe("terminal");
+    const opened = lastTileOpen().ref;
+    expect(opened.type).toBe("terminal");
+    expect(opened).toMatchObject({ hostId: DEFAULT_COMPUTER.hostId });
+    expect(launchedTerminalCwd(opened)).toBe("/work/active-repo");
+  });
+
+  it.each([
+    ["are still loading", { listsResolved: false, listsFailed: false }],
+    ["failed to load", { listsResolved: true, listsFailed: true }],
+  ])("asks where New terminal goes while the host lists %s", (_what, lists) => {
+    Object.assign(hostListsMock, lists);
+    try {
+      mountDefaultComputer();
+      renderOpenPalette("Terminals");
+
+      fireEvent.click(screen.getByRole("option", { name: "New terminal" }));
+
+      expect(
+        screen.getByPlaceholderText("Search folders and hosts…"),
+      ).toBeTruthy();
+      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(hostListsMock, {
+        listsResolved: true,
+        listsFailed: false,
+      });
+    }
   });
 
   it("ignores click and Enter on the terminal folder Retry after the owner disappears", () => {

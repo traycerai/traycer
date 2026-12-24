@@ -1431,7 +1431,9 @@ describe("resource charts", () => {
         layout="detail"
       />,
     );
-    expect(screen.getByText("Couldn't load resource usage.")).toBeTruthy();
+    expect(
+      screen.getByText("Couldn't load CPU, memory or disk usage."),
+    ).toBeTruthy();
     expect(screen.queryByText("Disk activity")).toBeNull();
     expect(screen.queryByText("Read")).toBeNull();
   });
@@ -1458,7 +1460,9 @@ describe("resource charts", () => {
       />,
     );
     expect(screen.queryByText("Loading…")).toBeNull();
-    expect(screen.getByText("Couldn't load resource usage.")).toBeTruthy();
+    expect(
+      screen.getByText("Couldn't load CPU, memory or disk usage."),
+    ).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
   it("uses the caller's sandbox payer when the panel owner is none", () => {

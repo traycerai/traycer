@@ -323,7 +323,7 @@ type EnvOverrideEditorProps = {
   readonly disabled: boolean;
   readonly onFreshAddOpenChange: ((open: boolean) => void) | undefined;
   readonly namePlaceholder: string;
-  readonly emptyLabel: string;
+  readonly emptyLabel: ReactNode;
   /**
    * A short note under a row, by key ("Pending", "dev-box uses: error · Use
    * everywhere"). An empty map for a list with nothing to say.

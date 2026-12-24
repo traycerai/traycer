@@ -980,7 +980,7 @@ describe("account sandbox usage scope", () => {
     };
     const { sandboxRequests } = renderPanel(null);
     await screen.findByText("Sandbox usage unavailable.");
-    await screen.findByText("Couldn't load resource usage.");
+    await screen.findByText("Couldn't load CPU, memory or disk usage.");
     const retries = screen.getAllByRole("button", { name: /^Retry/ });
     expect(retries).toHaveLength(1);
     const asked = [sandboxRequests.length, resourceRequests.length];

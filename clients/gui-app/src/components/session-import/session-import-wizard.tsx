@@ -478,7 +478,7 @@ function SessionImportEmptyState(props: {
       )}
       {state.scanWindow !== null && state.phase !== "failed" ? (
         <Button variant="outline" size="xs" onClick={props.onSearchAllTime}>
-          Look in all time
+          Search all time
         </Button>
       ) : null}
       {view.hiddenImportedCount > 0 && state.importedSupport === "supported" ? (
@@ -633,8 +633,15 @@ function SessionImportFilters(
             size="sm"
           />
         </div>
+        <ImportedVisibilityToggle
+          tone={tone}
+          showImported={props.showImported}
+          support={props.importedSupport}
+          onChange={props.onShowImportedChange}
+        />
         {/* Rendered even before the first group lands: on an empty result the
-            window picker is the one control that can bring older work in. */}
+            window picker is the one control that can bring older work in. Last
+            in the row, its menu opens over nothing. */}
         <ScanWindowSelect
           tone={tone}
           scanWindow={scanWindow}
@@ -651,12 +658,6 @@ function SessionImportFilters(
             onToggle={onToggleProvider}
           />
         ))}
-        <ImportedVisibilityToggle
-          tone={tone}
-          showImported={props.showImported}
-          support={props.importedSupport}
-          onChange={props.onShowImportedChange}
-        />
       </div>
     </div>
   );
@@ -1107,7 +1108,7 @@ function SessionImportFooter(props: {
           className={cn(
             "onboarding-button tabular-nums",
             view.visibleSelectedCount === 0
-              ? "onboarding-button--quiet"
+              ? "onboarding-button--outline"
               : "onboarding-button--primary",
           )}
           disabled={!canSubmit || view.selectedCount === 0}
@@ -1191,7 +1192,7 @@ function HiddenSelectionNote(props: {
           : `Your search hides ${hidden.toLocaleString()} selected`}
       </p>
       <Button type="button" variant="ghost" size="sm" onClick={props.onClear}>
-        Clear all {view.selectedCount.toLocaleString()}
+        Deselect all {view.selectedCount.toLocaleString()}
       </Button>
     </div>
   );

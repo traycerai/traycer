@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
+import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 
 /**
  * Marks a result control (a row, an expand toggle, a show-more button) as a
@@ -78,10 +79,13 @@ export function useChatSearchKeyboardNav(
   });
   const onInputKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-        scopeRef.current
-          ?.querySelector<HTMLElement>(`[${ENTER_TARGET_ATTRIBUTE}]`)
-          ?.click();
+      if (isPlainEnter(event)) {
+        const target = scopeRef.current?.querySelector<HTMLElement>(
+          `[${ENTER_TARGET_ATTRIBUTE}]`,
+        );
+        if (target === null || target === undefined) return;
+        event.preventDefault();
+        target.click();
         return;
       }
       if (listNavigationKey(event) !== "ArrowDown") return;

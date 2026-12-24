@@ -1525,7 +1525,7 @@ function ReadAloudButton({
 
   return (
     <TooltipWrapper
-      label={reading ? "Sbottom reading" : "Read reply aloud"}
+      label={reading ? "Stop reading" : "Read reply aloud"}
       side="bottom"
       sideOffset={undefined}
       align={undefined}

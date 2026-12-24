@@ -1056,8 +1056,11 @@
     background-color: transparent;
     color: inherit;
   }
-  /* The row the arrow keys are on, in a menu, a select or a searched list. */
+  /* The row the arrow keys are on, in a menu, a select or a searched list, and
+     the result Enter opens. */
   [data-highlighted],
+  [data-enter-target],
+  [role="option"][data-active="true"],
   [cmdk-item][data-selected="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -1695,12 +1698,12 @@ html[data-chips-as-twins]
     var(--muted-foreground) 85%,
     transparent
   );
+  /* The edge of a list's active or hovered row: a fill that shows at 3:1 on
+     its surface would hide the row's muted text. */
+  --row-cue: color-mix(in srgb, var(--foreground) 80%, transparent);
   /* Text that matches the query (`ui/search-match.ts`). Its own text colour,
      because plain foreground on the tint falls under 4.5:1 in the low-contrast
-     palettes. */
-  /* The edge of a list's active or hovered row. Its fill alone clears no
-     contrast on a dark surface without hiding the row's muted text. */
-  --row-cue: transparent;
+     palettes; its underline shows the match where the tint is faint. */
   --search-match: color-mix(in srgb, var(--primary) 18%, transparent);
   --search-match-foreground: color-mix(in srgb, var(--foreground) 80%, black);
 }
@@ -1760,21 +1763,24 @@ html[data-chips-as-twins]
     --row-highlight: var(--raised-row-highlight);
     --muted-foreground: var(--raised-muted-foreground);
   }
-  /* A menu's active row, edged as the lists' are (`--row-cue`). */
-  :root.dark
-    :is(
-      [data-slot="dropdown-menu-item"],
-      [data-slot="dropdown-menu-checkbox-item"],
-      [data-slot="dropdown-menu-radio-item"],
-      [data-slot="dropdown-menu-sub-trigger"],
-      [data-slot="context-menu-item"],
-      [data-slot="context-menu-checkbox-item"],
-      [data-slot="context-menu-radio-item"],
-      [data-slot="context-menu-sub-trigger"],
-      [data-slot="select-item"]
-    ):focus {
-    box-shadow: inset 0 0 0 1px var(--row-cue);
-  }
+}
+
+/* A menu's active row, edged as the lists' are (`--row-cue`), in a window of
+   any width. A phone's menus and a touch menu follow the finger, not the
+   keys. */
+:root:not(.traycer-phone-layout-only)
+  :is(
+    [data-slot="dropdown-menu-item"],
+    [data-slot="dropdown-menu-checkbox-item"],
+    [data-slot="dropdown-menu-radio-item"],
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="context-menu-item"],
+    [data-slot="context-menu-checkbox-item"],
+    [data-slot="context-menu-radio-item"],
+    [data-slot="context-menu-sub-trigger"],
+    [data-slot="select-item"]
+  ):focus:not([data-appearance="touch-menu"] *) {
+  box-shadow: inset 0 0 0 1px var(--row-cue);
 }
 
 .theme-base-dark {

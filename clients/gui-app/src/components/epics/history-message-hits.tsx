@@ -484,6 +484,13 @@ function messageCountProjection(
   status: ChatSearchMessageHitsStatus,
 ): HistoryCount {
   if (status.kind === "computer-needed") return null;
+  // None yet, with messages still being read: not an answer of none.
+  if (
+    status.kind === "ready" &&
+    status.recheck !== null &&
+    listedAgents(status.results).count === 0
+  )
+    return "pending";
   const projection = projectSearchCount(
     status.kind === "ready"
       ? {

@@ -1843,7 +1843,7 @@ function AttachmentSection({
         )}
       >
         {canAddMore
-          ? `Click, paste or drop up to ${MAX_REPORT_IMAGES} screenshots`
+          ? `Click, paste or drop up to ${MAX_REPORT_IMAGES} screenshots. They are never posted publicly.`
           : `${MAX_REPORT_IMAGES} screenshots attached`}
       </div>
       {isIngesting ? (

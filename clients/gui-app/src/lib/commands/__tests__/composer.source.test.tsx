@@ -22,6 +22,10 @@ import {
   resetActiveModelPickerForTests,
 } from "@/lib/commands/active-model-picker-registry";
 import {
+  buildCmdkValue,
+  paletteFilter,
+} from "@/components/command-palette/palette-cmdk-controller";
+import {
   registerActiveDraftsControl,
   resetActiveDraftsControlForTests,
 } from "@/lib/commands/active-drafts-control-registry";
@@ -554,17 +558,73 @@ describe("composerSource", () => {
     expect(item?.shortcut).toBe(null);
   });
 
-  it("hides Change model… when no picker is registered", () => {
-    // A focused composer with no active picker (e.g. locked/pending) registers
-    // its controls but not a picker, so the toggle would no-op.
+  it("ends the model page with the composer's full picker, under its live chord, only where one is registered", () => {
+    const fixtures = catalogMock.harnesses;
+    catalogMock.harnesses = [
+      ...fixtures,
+      { ...signedOutClaude(), authStatus: undefined, models: [] },
+    ];
+    try {
+      registerFocusedComposerControls(
+        "landing",
+        stubControls({}),
+        TEST_HOST_CLIENT,
+        null,
+      );
+      const page = (): ReadonlyArray<CommandItem> => {
+        const subpage = captureItems(null, "landing").find(
+          (item) => item.id === "composer:switch-model",
+        )?.subpage;
+        if (subpage === null || subpage === undefined) {
+          throw new Error("expected a model subpage");
+        }
+        return collectSubpageItems(subpage, "landing");
+      };
+      expect(page().map((item) => item.id)).not.toContain(
+        "composer:all-models",
+      );
+
+      registerActiveModelPicker({
+        toggle: () => undefined,
+        getSelectionSummary: () => "base",
+      });
+
+      const last = page().at(-1);
+      expect(last).toMatchObject({
+        id: "composer:all-models",
+        label: "Browse all models…",
+        actionId: "composer.model-picker.toggle",
+        description: "Claude Code",
+      });
+      expect(last?.shortcut).toBeTruthy();
+      expect(last?.keywords).toContain("Claude Code");
+    } finally {
+      catalogMock.harnesses = fixtures;
+    }
+  });
+
+  it("finds Change model… by harness and reasoning, and gives it no chord", () => {
     registerFocusedComposerControls(
       "landing",
       stubControls({}),
       TEST_HOST_CLIENT,
       null,
     );
-    const ids = captureItems(null, "landing").map((i) => i.id);
-    expect(ids).not.toContain("composer:open-model-picker");
+    registerActiveModelPicker({
+      toggle: () => undefined,
+      getSelectionSummary: () => "base",
+    });
+    const item = captureItems(null, "landing").find(
+      (row) => row.id === "composer:switch-model",
+    );
+    if (item === undefined) throw new Error("expected the model row");
+
+    expect(item.shortcut).toBeNull();
+    for (const query of ["harness", "reasoning"]) {
+      expect(
+        paletteFilter(buildCmdkValue(item), query, [...item.keywords]),
+      ).toBeGreaterThan(0);
+    }
   });
 
   it("shows Change model… with the active selection when a picker is registered", () => {

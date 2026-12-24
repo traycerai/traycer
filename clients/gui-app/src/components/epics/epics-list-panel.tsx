@@ -459,17 +459,22 @@ function useHistoryDeleteConfirmation(
 
 /**
  * Not for a query alone, which its field clears, nor beside the same thing
- * under "No tasks match".
+ * under "No tasks match". Neither of those resets a sort the person chose, so
+ * with one there is still something left for this to clear.
  */
 function offersClearAll(
   search: HistorySearchState,
   noMatchClears: HistoryNoMatchClear,
 ): boolean {
-  return hasActiveHistoryFilters({
-    ...search,
-    ...(noMatchClears === "filters" ? NO_HISTORY_FILTERS : {}),
-    query: "",
-  });
+  if (!hasActiveHistoryFilters(search)) return false;
+  return (
+    search.sortExplicit ||
+    hasActiveHistoryFilters({
+      ...search,
+      ...(noMatchClears === "filters" ? NO_HISTORY_FILTERS : {}),
+      query: "",
+    })
+  );
 }
 
 function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {

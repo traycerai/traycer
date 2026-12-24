@@ -232,7 +232,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.next": {
     id: "attention.next",
-    label: "Next item needing attention",
+    label: "Next alert of any kind",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",
@@ -244,7 +244,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.prev": {
     id: "attention.prev",
-    label: "Previous item needing attention",
+    label: "Previous alert of any kind",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",
@@ -268,7 +268,7 @@ export const ACTION_META: Readonly<Record<ActionId, ActionMeta>> = {
   },
   "attention.needsYou": {
     id: "attention.needsYou",
-    label: "Next item that needs you",
+    label: "Next item waiting for you",
     description: "Open a preview in the current task.",
     category: "epics",
     kind: "chord",

@@ -55,6 +55,7 @@ import {
   buildCmdkValue,
   handlePalettePageNavigation,
   paletteFilter,
+  rankScore,
   subpageSearchHint,
   usePaletteController,
   usePaletteScrollReset,
@@ -391,16 +392,24 @@ export function RootView(props: RootViewProps) {
     // not a task titled with it). cmdk 1.1.1 means to reorder groups by score
     // but looks each one up by its generated id against a `data-value` that
     // holds the heading, so it never finds one and the default order stands.
-    const bestScore = (bucket: CommandGroupBucket): number =>
-      Math.max(
-        ...bucket.items.map((item) =>
-          paletteFilter(buildCmdkValue(item), effectiveQuery, [
-            ...item.keywords,
-          ]),
-        ),
-      );
+    // Rows are ranked here too: cmdk moves their nodes as it ranks them and
+    // never moves them back, so an order it alone knew would outlive the search.
     return ordered
-      .map((bucket) => ({ bucket, score: bestScore(bucket) }))
+      .map((bucket) => {
+        const ranked = bucket.items
+          .map((item) => ({
+            item,
+            score: rankScore(
+              { value: buildCmdkValue(item), keywords: item.keywords },
+              effectiveQuery,
+            ),
+          }))
+          .toSorted((a, b) => b.score - a.score);
+        return {
+          bucket: { ...bucket, items: ranked.map(({ item }) => item) },
+          score: ranked[0].score,
+        };
+      })
       .toSorted((a, b) => b.score - a.score)
       .map(({ bucket }) => bucket);
   }, [

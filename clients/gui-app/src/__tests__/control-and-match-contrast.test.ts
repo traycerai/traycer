@@ -46,6 +46,16 @@ function mixes(token: string): Readonly<Record<ResolvedThemeMode, number>> {
 const SURFACES = ["--background", "--canvas", "--card", "--popover"] as const;
 const MODES = ["light", "dark"] as const;
 
+/** How much of its popover a dark raised surface keeps. */
+function raisedShare(): number {
+  const found =
+    /--raised-surface:\s*color-mix\(in srgb,\s*var\(--popover\)\s*(\d+)%/.exec(
+      css,
+    );
+  if (found === null) throw new Error("--raised-surface: expected a dark mix");
+  return Number(found[1]) / 100;
+}
+
 /** The surfaces a dark list is on, with a menu's and a popover's lifted one. */
 function darkGrounds(
   tokens: ReadonlyMap<string, string>,
@@ -56,7 +66,7 @@ function darkGrounds(
       "raised",
       compositeOverBackground(
         themeToken(tokens, "--foreground"),
-        0.1,
+        1 - raisedShare(),
         themeToken(tokens, "--popover"),
       ),
     ],
@@ -194,18 +204,18 @@ describe("colours index.css mixes from every built-in theme", () => {
     }
   });
 
-  it("a dark list's active row is edged at 3:1", () => {
-    const cue =
-      /--row-cue: color-mix\(in srgb, var\(--foreground\) (\d+)%, transparent\)/.exec(
-        css,
-      );
-    if (cue === null) throw new Error("--row-cue: expected a dark mix");
+  it.each(MODES)("a list's active row is edged at 3:1, mode=%s", (mode) => {
+    const alpha = mixes("row-cue")[mode];
     for (const preset of themePresets()) {
-      const tokens = resolveThemeTokens(preset, "dark");
-      for (const [name, surface] of darkGrounds(tokens)) {
+      const tokens = resolveThemeTokens(preset, mode);
+      const grounds =
+        mode === "dark"
+          ? darkGrounds(tokens)
+          : SURFACES.map((name) => [name, themeToken(tokens, name)] as const);
+      for (const [name, surface] of grounds) {
         const edge = compositeOverBackground(
           themeToken(tokens, "--foreground"),
-          Number(cue[1]) / 100,
+          alpha,
           surface,
         );
         expect(
@@ -266,7 +276,7 @@ describe("colours index.css mixes from every built-in theme", () => {
           ).toBeGreaterThanOrEqual(4.5);
           if (dark) {
             expect(
-              contrastRatio(mark, plain),
+              contrastRatio(mark, under),
               `${preset} ${surface} ${row} fill`,
             ).toBeGreaterThanOrEqual(3);
           }

@@ -62,7 +62,9 @@ import {
   CommandEmpty,
   CommandNoMatch,
   CommandGroup,
+  CommandShortcut,
 } from "@/components/ui/command";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import {
   buildCmdkValue,
@@ -1285,6 +1287,11 @@ function FlatSubpageRows(props: {
       {item.statusBadge !== undefined ? (
         <RowStatusBadge>{item.statusBadge}</RowStatusBadge>
       ) : null}
+      {item.shortcut === null ? null : (
+        <CommandShortcut>
+          {formatChordForDisplay(item.shortcut)}
+        </CommandShortcut>
+      )}
       {item.current === true ? (
         <CheckIcon
           aria-hidden

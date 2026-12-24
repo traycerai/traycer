@@ -15,6 +15,7 @@ import {
   formatSource,
 } from "@/components/settings/panels/host-settings-panel-model";
 import { SettingsGroup } from "@/components/settings/settings-group";
+import { basenameOfPath } from "@/lib/path";
 import type { HostInstallSourceTag } from "@traycer-clients/shared/platform/runner-host";
 
 /**
@@ -164,6 +165,17 @@ function InstallRecordFacts(props: {
         copy={null}
         testId={undefined}
       />
+      {record.source.kind === "registry" ||
+      record.source.value.length === 0 ? null : (
+        <HostOverviewFact
+          label="File"
+          value={basenameOfPath(record.source.value)}
+          kind="code"
+          tone="default"
+          copy={{ value: record.source.value, label: "Copy file path" }}
+          testId="settings-host-install-file"
+        />
+      )}
       <HostOverviewFact
         label="Installed"
         value={formatInstallDate(record.installedAt)}

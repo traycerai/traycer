@@ -519,7 +519,12 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       >
         <SwitcherTileIcon tileKind={target.kind} />
         <span className="flex min-w-0 flex-col">
-          <span className="wrap-anywhere">
+          <span
+            className={cn(
+              "wrap-anywhere",
+              selected === id && "font-medium text-primary",
+            )}
+          >
             <ChoiceName
               name={name}
               fullName={target.kind === "local" ? target.hostName : name}
@@ -550,6 +555,8 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       variant="embedded"
       selection="flat"
       label="Switch environment"
+      // Enter on opening keeps the environment the pages are about.
+      defaultValue={selected}
       filter={(_value, search, keywords) =>
         keywords?.some((text) =>
           text.toLowerCase().includes(search.trim().toLowerCase()),

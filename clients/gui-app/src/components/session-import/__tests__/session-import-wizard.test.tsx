@@ -953,7 +953,7 @@ describe("<SessionImportWizard />", () => {
     expect(screen.getAllByTestId("session-import-group")).toHaveLength(2);
   });
 
-  it("names the sessions a search hides on the Import button, and Clear all drops them and focuses the search", () => {
+  it("names the sessions a search hides on the Import button, and Deselect all drops them and focuses the search", () => {
     renderWizard(vi.fn());
     act(() => {
       requireCallbacks().onGroup(
@@ -977,7 +977,7 @@ describe("<SessionImportWizard />", () => {
     fireEvent.change(search, { target: { value: "no matching session" } });
     expect(submit.textContent).toBe("Import 3 hidden sessions");
 
-    const clear = screen.getByRole("button", { name: "Clear all 3" });
+    const clear = screen.getByRole("button", { name: "Deselect all 3" });
     clear.focus();
     fireEvent.click(clear);
 
@@ -1874,6 +1874,10 @@ describe("<SessionImportWizard /> on a phone", () => {
         name: "Select all available sessions shown",
       }),
     ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Import 2 hidden sessions" })
+        .className,
+    ).toContain("onboarding-button--outline");
     fireEvent.click(
       screen.getByRole("button", { name: "Import 2 hidden sessions" }),
     );

@@ -1637,6 +1637,27 @@ describe("History scope bar: badges", () => {
     expect(badgeOf("messages")).toBe("0");
   });
 
+  it("does not say no messages match while they are still being read", async () => {
+    testState.items = [];
+    const stillReading = readyHits([], false);
+    if (stillReading.kind !== "ready") throw new Error("expected ready hits");
+    seedSearch({ ...stillReading, recheck: () => {} });
+    renderScoped("all");
+    await screen.findByRole("tablist");
+    const spoken = () =>
+      screen
+        .getAllByRole("status")
+        .map((status) => status.textContent)
+        .join(" ");
+
+    expect(await screen.findByText(/^No tasks match/)).toBeTruthy();
+    expect(spoken()).toMatch(/Searching messages on [^…]+…/);
+
+    setHits(readyHits([], false));
+
+    expect(await screen.findByText(/^No tasks or messages match/)).toBeTruthy();
+  });
+
   describe("Messages, when it could not be asked", () => {
     it("has no badge with no host client", async () => {
       seedSearch(readyHits(["chat-hit"], false));

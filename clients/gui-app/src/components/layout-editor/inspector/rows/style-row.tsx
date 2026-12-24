@@ -52,13 +52,15 @@ export function StyleRow(props: {
   );
   const keys = [styleKey];
   const changed = changedControlKeys(regionId, keys).length > 0;
+  // Pictures nobody can pick from are not drawn: the row's reason stands alone.
+  const off = props.availability.kind === "disabled";
 
   return (
     <LayoutFormRow
       anchor={props.anchor}
       icon={props.icon}
       label={label}
-      description={props.description}
+      description={off ? null : props.description}
       onRevert={
         changed
           ? () => {
@@ -71,17 +73,18 @@ export function StyleRow(props: {
       availability={props.availability}
       depth={props.depth}
       control={
-        <StyleExamples
-          label={label}
-          styleKey={styleKey}
-          labelPlacement={labelPlacement}
-          examples={examples}
-          regionId={regionId}
-          values={values}
-          arrangement={arrangement}
-          matches={matches}
-          disabled={props.availability.kind === "disabled"}
-        />
+        off ? null : (
+          <StyleExamples
+            label={label}
+            styleKey={styleKey}
+            labelPlacement={labelPlacement}
+            examples={examples}
+            regionId={regionId}
+            values={values}
+            arrangement={arrangement}
+            matches={matches}
+          />
+        )
       }
     />
   );
@@ -100,7 +103,6 @@ function StyleExamples(props: {
   readonly values: LayoutValues;
   readonly arrangement: LayoutArrangement;
   readonly matches: ReadonlyArray<boolean>;
-  readonly disabled: boolean;
 }): ReactNode {
   const {
     label,
@@ -117,7 +119,6 @@ function StyleExamples(props: {
     <PicturedOptions
       label={label}
       value={checked === -1 ? null : examples[checked].id}
-      disabled={props.disabled}
       labelPlacement={labelPlacement}
       onChange={(id) => {
         const example = examples.find((candidate) => candidate.id === id);

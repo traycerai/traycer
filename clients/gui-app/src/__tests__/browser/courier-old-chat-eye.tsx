@@ -144,8 +144,12 @@ const FIND = PARAMS.get("find") === "1";
 const LONG = PARAMS.get("long") === "1";
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
-/** `?unsent=1`: the bot's one reply is text it did not send to the person. */
-const UNSENT = PARAMS.get("unsent") === "1";
+/**
+ * `?unsent=1`: the bot's one reply is text it did not send to the person.
+ * `?unsent=tools`: that text is one line, with a pane of tool calls after it.
+ */
+const UNSENT_PARAM = PARAMS.get("unsent");
+const UNSENT = UNSENT_PARAM === "1" || UNSENT_PARAM === "tools";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
@@ -398,8 +402,40 @@ function unsentRows(): Chat["messages"] {
       ).join(" "),
       NEW_AT,
     ),
-    assistantMessage("message-unsent", lines.join("\n\n"), NEW_AT + 1),
+    UNSENT_PARAM === "tools"
+      ? replyThenTools("message-unsent", NEW_AT + 1)
+      : assistantMessage("message-unsent", lines.join("\n\n"), NEW_AT + 1),
   ];
+}
+
+/** A one-line reply, and after it more tool activity than a short pane holds. */
+function replyThenTools(
+  messageId: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  const base = assistantMessage(messageId, "The answer is 42.", timestamp);
+  return messageSchema.parse({
+    ...base,
+    blocks: [
+      ...(base.role === "assistant" ? base.blocks : []),
+      // Subagent cards, which stay drawn: a run of tool calls folds into a row.
+      ...Array.from({ length: 12 }, (_, index) => ({
+        type: "subagent",
+        blockId: `${messageId}-agent-${String(index)}`,
+        agentType: null,
+        name: `Helper ${String(index + 1)}`,
+        task: "Check the branch history.",
+        progressUpdates: [],
+        result: null,
+        status: "completed",
+        timestamp,
+        startedAt: timestamp,
+        spawnToolCallId: null,
+        stopped: false,
+        workflowMeta: null,
+      })),
+    ],
+  });
 }
 
 function firstTranscript(): Chat["messages"] {

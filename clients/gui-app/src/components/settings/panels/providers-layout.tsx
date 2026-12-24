@@ -419,7 +419,12 @@ export function ProviderSections(props: {
               environmentName={props.environmentName}
             />
           ) : null}
-          <div {...layout.pickerProps} className="contents">
+          {/* With neither shape drawn it keeps an empty box of its own: what has
+              none takes no focus. */}
+          <div
+            {...layout.pickerProps}
+            className={single ? "w-full" : "contents"}
+          >
             {mobile || single ? null : (
               <div {...slotProps}>
                 <TabsList

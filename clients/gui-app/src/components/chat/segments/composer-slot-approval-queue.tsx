@@ -401,7 +401,7 @@ function ApprovalCommand(props: {
   const { command, purpose } = props;
   const [whole, setWhole] = useState(false);
   const lines = command.split("\n");
-  const hidden = whole ? 0 : lines.length - COMMAND_LINES_AT_REST;
+  const extra = lines.length - COMMAND_LINES_AT_REST;
   return (
     <>
       {purpose === null || purpose === command ? null : (
@@ -411,20 +411,23 @@ function ApprovalCommand(props: {
       )}
       <RequestCommand
         command={
-          hidden > 0
+          extra > 0 && !whole
             ? lines.slice(0, COMMAND_LINES_AT_REST).join("\n")
             : command
         }
       />
-      {hidden > 0 ? (
+      {extra > 0 ? (
         <Button
           type="button"
           variant="muted"
           size="xs"
           className="self-start"
-          onClick={() => setWhole(true)}
+          aria-expanded={whole}
+          onClick={() => setWhole(!whole)}
         >
-          Show {hidden} more {hidden === 1 ? "line" : "lines"}
+          {whole
+            ? "Show less"
+            : `Show ${extra} more ${extra === 1 ? "line" : "lines"}`}
         </Button>
       ) : null}
     </>

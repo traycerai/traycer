@@ -21,7 +21,7 @@ import {
  */
 const SELECTED_UTILITIES = [
   "data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))]",
-  "data-[selected=true]:border-primary/35",
+  "data-[selected=true]:border-row-cue",
   "data-[selected=true]:shadow-sm",
   "data-[selected=true]:text-foreground",
   "data-[selected=true]:*:[svg]:text-primary",
@@ -48,7 +48,7 @@ async function emittedSelectors(
   // palette edit.
   const source = [
     '@import "tailwindcss";',
-    "@theme { --color-primary: #7c3aed; --color-foreground: #111111; }",
+    "@theme { --color-primary: #7c3aed; --color-foreground: #111111; --color-row-cue: #888888; }",
   ].join("\n");
   const compiler = await compile(source, {
     base: process.cwd(),

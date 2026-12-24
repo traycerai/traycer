@@ -1307,9 +1307,10 @@ function railEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
           unstackRail(now, entry.id),
         ),
         covers: ["rail:stack", "arrangement:rail"],
-        controls: [buttonControl(entry.id, "Remove stack")],
+        controls: [buttonControl(entry.id, "Unstack")],
       });
-      for (const member of railStackMembers(entry.id) ?? []) {
+      const members = railStackMembers(entry.id) ?? [];
+      for (const member of members) {
         entries.push({
           id: `rail-structure:unstack:${member}`,
           source: "rail-structure",
@@ -1319,9 +1320,11 @@ function railEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
             unstackRailPanel(now, member),
           ),
           covers: ["rail:stack", "arrangement:rail"],
-          controls: [
-            buttonControl(entry.id, `Unstack ${regionFacts(member).name}`),
-          ],
+          // A pair's chips have no remove: the stack's own does the same.
+          controls:
+            members.length > 2
+              ? [buttonControl(entry.id, `Unstack ${regionFacts(member).name}`)]
+              : [],
         });
       }
     }

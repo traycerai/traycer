@@ -20,8 +20,6 @@ export function PicturedOptions(props: {
   /** The checked option's id, or `null` when none matches. */
   readonly value: string | null;
   readonly onChange: (id: string) => void;
-  /** Every option inert, while the setting does not apply. */
-  readonly disabled: boolean;
   /**
    * `beside` names a small picture before it, in a column every option shares
    * so the pictures line up; `above` names a tall one over it, which then has
@@ -29,7 +27,7 @@ export function PicturedOptions(props: {
    */
   readonly labelPlacement: "beside" | "above";
 }): ReactNode {
-  const { label, options, value, onChange, disabled } = props;
+  const { label, options, value, onChange } = props;
   const above = props.labelPlacement === "above";
   return (
     // The radios need an owner, or a screen reader announces orphans with no
@@ -38,7 +36,6 @@ export function PicturedOptions(props: {
       aria-label={label}
       value={value ?? ""}
       onValueChange={onChange}
-      disabled={disabled}
       className={cn(
         "gap-1.5",
         above ? "flex flex-col" : "grid grid-cols-[auto_auto_minmax(0,1fr)]",
@@ -54,7 +51,7 @@ export function PicturedOptions(props: {
           <div
             key={option.id}
             className={cn(
-              "relative grid items-center gap-x-2.5 rounded-lg border border-border bg-card px-2.5 py-2 text-left transition-colors has-disabled:opacity-50",
+              "relative grid items-center gap-x-2.5 rounded-lg border border-border bg-card px-2.5 py-2 text-left transition-colors",
               above
                 ? "grid-cols-[auto_minmax(0,1fr)] gap-y-2"
                 : "col-span-3 grid-cols-subgrid",
