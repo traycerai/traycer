@@ -245,6 +245,7 @@ function DashboardWidget(
           window={props.metricsWindow}
           failed={props.metricsFailed}
           tooManyLabels={plan.tooManyLabels.has(widget.widgetId)}
+          hiddenByLabels={plan.hiddenByLabels.has(widget.widgetId)}
           labelFilterActive={labelFilterActive}
         />
       );

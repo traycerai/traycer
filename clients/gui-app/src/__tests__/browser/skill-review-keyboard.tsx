@@ -1,0 +1,258 @@
+import { useEffect, useRef, type ReactNode } from "react";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { SkillsPage } from "@/components/settings/skill-store/skills-page";
+import { useHostBinding } from "@/lib/host";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { TestRouterProvider } from "../with-test-router";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  mountFixturePage,
+} from "./chat-tree-fixture-session";
+import "@/lib/theme-applier";
+import "@/index.css";
+import { createPageQueryClient } from "./page-query-client";
+
+/**
+ * WHERE THE KEYBOARD GOES WHEN A WINDOW OVER NEEDS APPROVAL CLOSES, in real
+ * Chrome.
+ *
+ * The real `SkillsPage` inside a modal window, which stands for Settings: a
+ * window that closes over it hands the keyboard to the whole of it unless the
+ * page says where. Real focus is the claim; jsdom keeps it on a control that a
+ * browser would drop it from.
+ *
+ * Three changes wait, listed oldest first: `alpha` and `bravo`, ordinary ones, and
+ * `imported-notes`, a repository's update to a skill the team has edited, which
+ * is accepted only through "Replace & accept". The store settles whatever it is
+ * asked to.
+ *
+ * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
+ * the fixture's runner host accepts, and the runner host answers the store.
+ */
+
+const NOW = Date.now();
+const MINUTE = 60_000;
+const SIGN_IN_TOKEN = "skill-review-keyboard-token";
+const VIEWER_ID = "user-viewer";
+const ENVIRONMENT = {
+  environmentId: "env-skill-review-keyboard",
+  name: "Acme",
+  personal: false,
+} as const;
+const OWNER = { kind: "team", name: "Acme" } as const;
+const PLACES = [{ kind: "environment" }] as const;
+
+/** A version with one file, whose text stands for its fingerprint too. */
+function versionOf(version: string, name: string) {
+  return {
+    version,
+    name,
+    gone: false,
+    places: PLACES,
+    files: [{ path: "SKILL.md", sha256: `sha-${version} text` }],
+  };
+}
+
+interface Waiting {
+  readonly name: string;
+  readonly minutesAgo: number;
+  /** The repository the change comes from; null for a bot's own. */
+  readonly source: string | null;
+}
+
+const WAITING: readonly Waiting[] = [
+  { name: "alpha", minutesAgo: 30, source: null },
+  { name: "bravo", minutesAgo: 20, source: null },
+  { name: "imported-notes", minutesAgo: 10, source: "acme/kit" },
+];
+
+const settled = new Set<string>();
+
+function listedSkill(waiting: Waiting) {
+  const { name, source } = waiting;
+  return {
+    skillId: name,
+    owner: OWNER,
+    mode: "supervised",
+    reviewer: true,
+    ...(source === null
+      ? {}
+      : { source: { kind: "repo", label: source, customized: true } }),
+    shared: `${name}-ours`,
+    inUse: {
+      version: `${name}-ours`,
+      name,
+      description: `What ${name} does.`,
+      places: PLACES,
+      changedAt: NOW - 180 * MINUTE,
+    },
+    waiting: settled.has(name)
+      ? []
+      : [
+          {
+            version: `${name}-next`,
+            environment: OWNER,
+            gone: false,
+            name,
+            by:
+              source === null
+                ? { person: null, bot: { name: "Scribe" } }
+                : { person: null, bot: null, source },
+            reason: "",
+            at: NOW - waiting.minutesAgo * MINUTE,
+          },
+        ],
+  };
+}
+
+const VERSIONS = new Map(
+  WAITING.flatMap(({ name }) =>
+    [`${name}-ours`, `${name}-next`].map(
+      (version) => [version, versionOf(version, name)] as const,
+    ),
+  ),
+);
+
+/** A write is taken as asked: its skill no longer waits. */
+function settle(operation: unknown): object {
+  if (
+    typeof operation !== "object" ||
+    operation === null ||
+    !("skillId" in operation)
+  )
+    throw new Error("A write names its skill.");
+  const skillId = String(operation.skillId);
+  settled.add(skillId);
+  return { outcome: "live", skillId, version: `${skillId}-settled` };
+}
+
+function answerTo(route: SkillsRoute, body: object): object {
+  if (route === "list")
+    return {
+      reviewer: true,
+      newSkillsMode: "supervised",
+      skills: WAITING.map(listedSkill),
+    };
+  if (route === "version" && "version" in body)
+    return VERSIONS.get(String(body.version)) ?? {};
+  if (route === "files" && "sha256" in body && Array.isArray(body.sha256))
+    return {
+      files: body.sha256.map((sha) => ({
+        sha256: String(sha),
+        content: btoa(String(sha).replace(/^sha-/, "")),
+      })),
+    };
+  if (route === "write" && "operation" in body) return settle(body.operation);
+  if (route === "history") return { versions: [] };
+  if (route === "deleted") return { skills: [] };
+  if (route === "activity") return { readAt: NOW, seenUpTo: NOW, skills: [] };
+  if (route === "seen") return { seenUpTo: NOW };
+  throw new Error(`The page does not ask for ${route}.`);
+}
+
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  user: { ...baseUser.user, id: VIEWER_ID },
+});
+
+/** A runner host that accepts the fixture's sign-in and serves the store. */
+class StoreRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return Promise.resolve(
+      bearer === SIGN_IN_TOKEN
+        ? { kind: "valid" as const, user: fixtureUser }
+        : { kind: "rejected" as const },
+    );
+  }
+
+  override skillsRequest(
+    _bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return Promise.resolve().then(() => ({
+      kind: "answered" as const,
+      status: 200,
+      text: JSON.stringify(answerTo(route, body)),
+    }));
+  }
+}
+
+const runnerHost = new StoreRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: null,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
+await runnerHost.tokenStore.signIn(
+  { token: SIGN_IN_TOKEN, refreshToken: "skill-review-keyboard-refresh" },
+  credentialsIdentityFromAuthenticatedUser(fixtureUser),
+);
+
+function SignedInSettings(): ReactNode {
+  const auth = useHostBinding()?.auth ?? null;
+  const started = useRef(false);
+  useEffect(() => {
+    if (auth === null || started.current) return;
+    started.current = true;
+    void auth.ingestProjectedSessionSnapshot({
+      status: "signed-in",
+      token: SIGN_IN_TOKEN,
+      profile: {
+        userId: VIEWER_ID,
+        userName: "Keyboard Viewer",
+        email: "keyboard@example.invalid",
+        avatarUrl: null,
+      },
+      contextMetadata: { userId: VIEWER_ID, username: "Keyboard Viewer" },
+      signedOutCause: null,
+    });
+  }, [auth]);
+  return (
+    <DialogPrimitive.Root open>
+      <DialogPrimitive.Content
+        aria-describedby={undefined}
+        className="h-safe-dvh overflow-auto bg-background p-4 text-foreground"
+      >
+        <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
+        <SkillsPage environment={ENVIRONMENT} canAdd={false} />
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Root>
+  );
+}
+
+const queryClient = createPageQueryClient();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "skill-review-keyboard",
+  extra: {},
+});
+
+export function Page(): ReactNode {
+  return (
+    <TestRouterProvider>
+      <FixtureProviders
+        queryClient={queryClient}
+        runnerHost={runnerHost}
+        messengerFactory={messengerFactory}
+      >
+        <ThemeProvider>
+          <SignedInSettings />
+        </ThemeProvider>
+      </FixtureProviders>
+    </TestRouterProvider>
+  );
+}
+
+mountFixturePage(Page);

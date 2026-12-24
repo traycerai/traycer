@@ -630,10 +630,10 @@ export const skillNameTakenSchema = z.object({
 const activityChangeSchema = z.object({
   /**
    * The version it made; null when it left nothing of the skill here (a
-   * removal, or a move to where this environment is not), and from a server
-   * from before it was sent.
+   * removal, or a move to where this environment is not). A server from before
+   * it was sent leaves it out.
    */
-  version: z.string().nullable().default(null),
+  version: z.string().nullable().optional(),
   /** The version used here just before it; null for a creation. */
   before: z.string().nullable(),
   at: z.number(),
@@ -694,8 +694,35 @@ const pullRequestEventSchema = z.object({
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
 /**
+ * An admin's decision on a change that waited. One press can settle several,
+ * each a decision of its own at the same moment. An accepted one that changed
+ * what is used here is also among its skill's `changes`, at that moment.
+ */
+const skillDecisionSchema = z.object({
+  /** The version that was asked for. */
+  request: z.string(),
+  at: z.number(),
+  outcome: z.enum(["accepted", "declined"]),
+  kind: z.enum(["new", "change", "removal", "restore", "update"]),
+  skillId: z.string(),
+  name: z.string(),
+  owner: ownerSchema,
+  /** The version the admin decided against; null when nothing of the skill was here. */
+  before: z.string().nullable(),
+  /** What accepting it made, or the text that was declined; null for a removal. */
+  version: z.string().nullable(),
+  /** The admin, with their agent when it carried the decision. */
+  by: authorSchema,
+  askedBy: authorSchema,
+  /** The person decided it themselves. */
+  mine: z.boolean(),
+});
+export type SkillDecision = z.infer<typeof skillDecisionSchema>;
+
+/**
  * `activity`: each skill changed after the read's start, newest change first,
- * and what happened to pull requests since then, newest first.
+ * and what happened to pull requests and what admins decided since then, each
+ * newest first.
  * `readAt` is the store's clock when it read, what the person's seen moment
  * moves to once they have looked; `seenUpTo` is that moment, null when they
  * never looked.
@@ -705,6 +732,7 @@ export const skillActivitySchema = z.object({
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
   pullRequests: z.array(pullRequestEventSchema).default([]),
+  decisions: z.array(skillDecisionSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
 
