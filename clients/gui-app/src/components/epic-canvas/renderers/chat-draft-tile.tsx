@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
@@ -19,6 +20,12 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import {
+  appendBlocks,
+  buildQuoteBlockquote,
+  type QuoteTextSnapshot,
+} from "@/components/chat/quote/append-quote-to-draft";
+import { CourierThreadDraftMessage } from "@/components/courier/courier-thread-draft-message";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -2108,6 +2115,12 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
+      <DraftStartMessage
+        draft={draft}
+        editorRef={editorRef}
+        active={active}
+        sending={pending}
+      />
       <ComposerBody
         pickerStore={pickerStore}
         editorRef={editorRef}
@@ -2167,6 +2180,42 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         onSelectionChange={local.onSelectionChange}
       />
     </div>
+  );
+}
+
+/** The message a thread draft was started on, whose quotes go in its box. */
+function DraftStartMessage(props: {
+  readonly draft: ChatDraft;
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly active: boolean;
+  readonly sending: boolean;
+}) {
+  const { draft, editorRef, active, sending } = props;
+  const canQuote = active && !sending;
+  const quoteIntoBox = useCallback(
+    (quote: QuoteTextSnapshot): boolean => {
+      const editor = editorRef.current;
+      if (editor === null || !editor.isReady()) return false;
+      editor.setContent(
+        appendBlocks(editor.getJSON(), [
+          buildQuoteBlockquote(quote),
+          { type: "paragraph" },
+        ]),
+        null,
+      );
+      return true;
+    },
+    [editorRef],
+  );
+  if (!draft.startMessage) return null;
+  return (
+    <CourierThreadDraftMessage
+      epicId={draft.epicId}
+      draftId={draft.id}
+      message={draft.startMessage}
+      active={canQuote}
+      onQuote={quoteIntoBox}
+    />
   );
 }
 

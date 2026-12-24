@@ -11,7 +11,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
+import type {
+  ThreadFork,
+  ThreadStartMessage,
+} from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
 import type { AnnotationImageAtom } from "@/lib/composer/annotation-image-atoms";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -52,6 +55,11 @@ interface DraftTarget {
    * that cannot read it. `undefined` in a draft saved by an earlier build.
    */
   anchorText: string | null | undefined;
+  /**
+   * The message the thread is started on, shown over its box. `undefined` in
+   * a draft saved by an earlier build.
+   */
+  startMessage: ThreadStartMessage | null | undefined;
 }
 
 export interface ChatDraft extends DraftTarget, DraftBody {
