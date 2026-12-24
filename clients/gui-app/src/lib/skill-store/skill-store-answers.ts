@@ -32,6 +32,23 @@ const newSkillsModeSchema = skillModeSchema.extract([
 export type NewSkillsMode = z.infer<typeof newSkillsModeSchema>;
 
 /**
+ * What a skill's dropdown sets: its mode, or `auto_update_proposing`, which is
+ * `auto_update` on a followed skill whose agents' changes go back to its
+ * repository as pull requests.
+ */
+export type SkillSetting = SkillMode | "auto_update_proposing";
+
+/** A setting as the store takes it. */
+export function skillSettingFields(setting: SkillSetting): {
+  readonly mode: SkillMode;
+  readonly agentsPropose?: true;
+} {
+  return setting === "auto_update_proposing"
+    ? { mode: "auto_update", agentsPropose: true }
+    : { mode: setting };
+}
+
+/**
  * Where a skill from a repository is changed: here, for an imported one
  * (`traycer`), or in its repository, for one of a repository the environment
  * follows (`git`).
@@ -232,6 +249,15 @@ const waitingChangeSchema = z.object({
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
+/** A pull request still open in a followed skill's repository: who proposed the change, and when. */
+const skillPullRequestSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  by: authorSchema,
+  at: z.number(),
+});
+export type SkillPullRequest = z.infer<typeof skillPullRequestSchema>;
+
 const inUseSchema = z.object({
   version: z.string(),
   name: z.string(),
@@ -255,6 +281,10 @@ const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
   mode: skillModeSchema,
+  /** With `auto_update` on a followed skill: agents' changes go back to its repository as pull requests. */
+  agentsPropose: z.boolean().default(false),
+  /** Oldest first. A server from before they were sent leaves them out. */
+  pullRequests: z.array(skillPullRequestSchema).default([]),
   /** Whether a sourced skill carries local edits distinct from its source marker. */
   customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
@@ -340,6 +370,10 @@ export function skillIsCustomized(skill: ListedSkill): boolean {
  */
 export function skillIsFollowed(skill: ListedSkill): boolean {
   return skill.source !== null && skill.source.home === "git";
+}
+
+export function skillSettingOf(skill: ListedSkill): SkillSetting {
+  return skill.agentsPropose ? "auto_update_proposing" : skill.mode;
 }
 
 /** A listed skill with a copy in use here: the only kind that opens. */
@@ -508,6 +542,8 @@ export const skillWrittenSchema = z.discriminatedUnion("outcome", [
     mode: skillModeSchema,
     held: z.array(z.unknown()),
     released: z.array(z.unknown()),
+    /** Auto-update put the repository's version in place of edits made here. */
+    resetFromCustomized: z.boolean().default(false),
   }),
 ]);
 export type SkillWritten = z.infer<typeof skillWrittenSchema>;
@@ -621,6 +657,19 @@ export function skillName(skill: ListedSkill): string {
 export function isNewSkill(skill: ListedSkill): boolean {
   return skill.shared === null && skill.inUse === null;
 }
+
+/** A repository the environment has skills from, and those of its skills in use here. */
+const skillRepositorySchema = z.object({
+  /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+  mayPropose: z.boolean().default(false),
+  skills: z.array(z.object({ skillId: z.string() })),
+});
+export type SkillRepository = z.infer<typeof skillRepositorySchema>;
+
+/** `repository/list`: the repositories followed and imported from. */
+export const skillRepositoriesSchema = z.object({
+  repositories: z.array(skillRepositorySchema),
+});
 
 export const skillRepositorySourceSchema = z.object({
   label: z.string(),

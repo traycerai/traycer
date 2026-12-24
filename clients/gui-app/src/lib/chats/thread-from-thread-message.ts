@@ -1,8 +1,9 @@
 import { toast } from "sonner";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import {
-  createBotThread,
+  createBotThreadWithDraft,
   sideConversationOf,
+  type ThreadFork,
 } from "@/lib/bots-in-tasks/start-thread";
 import { chatForkSource } from "@/lib/chats/chat-fork-source";
 import { sourceOwnerUserId } from "@/lib/chats/cross-question-thread";
@@ -20,6 +21,8 @@ export function startThreadFromThreadMessage(input: {
   /** The host the thread's tab is bound to. */
   readonly hostId: string;
   readonly assistantMessageId: string;
+  /** The text of the bubble it is started from. */
+  readonly text: string;
   readonly worktreeBinding: WorktreeBinding | null;
 }): void {
   const side = sideConversationOf(input.taskId, input.chatId, input.hostId);
@@ -37,7 +40,7 @@ export function startThreadFromThreadMessage(input: {
     ownerKind: "chat",
     ownerId: input.chatId,
   });
-  createBotThread(input.taskId, side.botChatId, null, {
+  const fork: ThreadFork = {
     forkSource: chatForkSource(
       {
         sourceChatId: input.chatId,
@@ -52,5 +55,10 @@ export function startThreadFromThreadMessage(input: {
       stagedIntent,
     ),
     titlePrefix: null,
+  };
+  createBotThreadWithDraft(input.taskId, side.botChatId, null, {
+    draft: null,
+    fork,
+    startMessage: { from: "bot", text: input.text },
   });
 }

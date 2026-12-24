@@ -3,7 +3,7 @@ import {
   type FactoryDashboardConfig,
   type FactoryWidget,
 } from "@traycer/protocol/host/factory-dashboard";
-// Older configurations include the usage panel. Usage has its own task action.
+// Older configurations include the usage panel. Usage has its own fixed tab.
 export type DashboardWidgetConfig = Exclude<FactoryWidget, { source: "usage" }>;
 
 /**

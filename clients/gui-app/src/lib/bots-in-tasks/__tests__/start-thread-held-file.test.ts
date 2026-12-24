@@ -330,6 +330,7 @@ async function refusedThreadDraftSend() {
       fork: null,
       anchorTitle: null,
       anchorText: null,
+      startMessage: null,
     },
     null,
   );

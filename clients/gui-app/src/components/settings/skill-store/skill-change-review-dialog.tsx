@@ -66,6 +66,7 @@ import {
   alreadyRemovedLine,
   changeFrom,
   customizedMark,
+  skillModeOptions,
   sourceMark,
   whyLine,
   type SkillMark,
@@ -638,8 +639,10 @@ function CompetingNewSkillReview(props: {
               <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
               <SkillModeSelect
                 value={mode}
-                source={skillSourceOf(props.skill)}
-                personal={props.skill.owner.kind === "user"}
+                options={skillModeOptions(
+                  skillSourceOf(props.skill),
+                  props.skill.owner.kind === "user",
+                )}
                 disabled={props.writing}
                 memberReadOnly={!props.skill.reviewer}
                 pending={false}
@@ -1116,8 +1119,10 @@ function NewSkillReviewSummary(props: {
           <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
           <SkillModeSelect
             value={props.mode}
-            source={skillSourceOf(props.skill)}
-            personal={props.skill.owner.kind === "user"}
+            options={skillModeOptions(
+              skillSourceOf(props.skill),
+              props.skill.owner.kind === "user",
+            )}
             disabled={false}
             memberReadOnly={!props.skill.reviewer}
             pending={false}

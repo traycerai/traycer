@@ -52,6 +52,7 @@ import {
   NAME_ALREADY_HERE,
   NAME_IS_TRAYCERS,
   notASkillLine,
+  skillModeOptions,
 } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 
@@ -839,12 +840,12 @@ function RepositoryImportForm(props: {
           <dd className="min-w-0">
             <SkillModeSelect
               value={props.mode}
-              source={
+              options={skillModeOptions(
                 followSourceLabel === null
                   ? null
-                  : { kind: "repo", label: followSourceLabel }
-              }
-              personal={props.environment.personal}
+                  : { kind: "repo", label: followSourceLabel },
+                props.environment.personal,
+              )}
               disabled={props.pending}
               memberReadOnly={props.memberReadOnly}
               pending={false}
@@ -968,8 +969,7 @@ function ReadSkillForm(props: {
           <dd className="min-w-0">
             <SkillModeSelect
               value={props.mode}
-              source={null}
-              personal={props.environment.personal}
+              options={skillModeOptions(null, props.environment.personal)}
               disabled={props.pending}
               memberReadOnly={props.memberReadOnly}
               pending={false}
