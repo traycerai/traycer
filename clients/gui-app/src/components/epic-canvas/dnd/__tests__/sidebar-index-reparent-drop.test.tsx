@@ -62,13 +62,11 @@ import {
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import {
   clearSidebarReparentPreview,
+  clearSpringLoad,
   updateSidebarReparentPreview,
-  type LastReparentDrop,
   type ReparentRefs,
   type SidebarReparentTarget,
-  type SpringLoadEntry,
 } from "@/components/epic-canvas/dnd/root-dnd-reparent-preview";
-import type { ResolvedEpicCanvasDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import {
   bindSidebarDrag,
   sidebarDragBinding,
@@ -190,6 +188,8 @@ const FOLDERS = new Set(["p0", "p1", "p2", "b", "k", "kd", "e"]);
 const NO_TAB = getEpicSessionController().readTabSnapshot("none", "none");
 
 const rigs: LaneSeam[] = [];
+/** Every gesture's refs: a hover arms a real timer that outlives its case. */
+const gestures: ReparentRefs[] = [];
 const errors = vi.spyOn(appLogger, "error");
 
 beforeEach(() => {
@@ -213,6 +213,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const refs of gestures.splice(0)) clearSpringLoad(refs.springLoad);
   for (const seam of rigs.splice(0)) seam.dispose();
   place.session = null;
   place.handle = null;
@@ -347,11 +348,13 @@ const PANEL_TARGET: SidebarReparentTarget = {
 };
 
 function refsOf(): ReparentRefs {
-  return {
-    lastResolved: { current: null as ResolvedEpicCanvasDrop | null },
-    lastReparent: { current: null as LastReparentDrop | null },
-    springLoad: { current: null as SpringLoadEntry | null },
+  const refs: ReparentRefs = {
+    lastResolved: { current: null },
+    lastReparent: { current: null },
+    springLoad: { current: null },
   };
+  gestures.push(refs);
+  return refs;
 }
 
 function lit(): string | null {
