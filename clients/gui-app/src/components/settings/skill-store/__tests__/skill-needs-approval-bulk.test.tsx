@@ -437,13 +437,13 @@ describe("Needs approval rows and Variation A header", () => {
     expect(
       within(strip)
         .getByRole("button", { name: "Decline" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(
       within(strip)
         .getByRole("button", { name: "Accept" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(
       within(strip).getByRole("button", { name: "Review with an agent" }),
     ).toBeTruthy();
@@ -462,13 +462,13 @@ describe("Needs approval rows and Variation A header", () => {
     expect(
       within(strip)
         .getByRole("button", { name: "Decline" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
     expect(
       within(strip)
         .getByRole("button", { name: "Accept" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
 
     // Clicking a row body opens its review dialog without toggling its checkbox.
     await user.click(needsApprovalRowButton(strip, "beta", false));

@@ -688,6 +688,8 @@ const pullRequestEventSchema = z.object({
   url: z.string(),
   /** Who proposed it, on every event: who merged or closed it is not known. */
   by: authorSchema,
+  /** The person raised it by hand; false for what became of it. */
+  mine: z.boolean().default(false),
 });
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
