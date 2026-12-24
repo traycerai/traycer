@@ -18,6 +18,7 @@ import {
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
   TOOLS_ACTION_SNAPSHOT,
+  confirmDisconnect,
 } from "./environment-connectors-support";
 import { poolSource } from "./team-configuration-test-support";
 import {
@@ -237,6 +238,40 @@ describe("Disconnect on a partly connected server named by hand", () => {
         await waitFor(() => expect(screen.queryByText(NAME)).toBeNull());
     },
   );
+
+  it("holds Remove while the service's Disconnect is unanswered", async () => {
+    const { harness } = mountHandNamed("browser", "disconnected");
+    const answer = Promise.withResolvers<void>();
+    harness.cloudResponses.set(`POST ${DISCONNECT_PATH}`, async () => {
+      await answer.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({ status: "disconnected" }),
+      };
+    });
+    const buttons = ["Reconnect", "Disconnect", NAME, `Remove ${NAME}`];
+    const button = (name: string): HTMLElement =>
+      within(requireSingleItem(NAME)).getByRole("button", { name });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => expect(controls()).toEqual(buttons));
+    await settled(harness);
+    expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", false);
+
+    await press(NAME, "Disconnect");
+    confirmDisconnect();
+    await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
+    await waitFor(() =>
+      expect(button("Disconnect")).toHaveProperty("disabled", true),
+    );
+    expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", true);
+
+    answer.resolve();
+    await settled(harness);
+    await waitFor(() =>
+      expect(button(`Remove ${NAME}`)).toHaveProperty("disabled", false),
+    );
+    expect(controls()).toEqual(buttons);
+  });
 
   it("speaks of your bots in Personal", async () => {
     const { harness } = mountHandNamed("browser", "disconnected");

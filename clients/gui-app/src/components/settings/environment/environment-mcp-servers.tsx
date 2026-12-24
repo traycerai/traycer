@@ -2813,7 +2813,7 @@ function NamedServerControls(props: ServerControlsProps): ReactNode {
           type="button"
           size="icon-sm"
           variant="ghost"
-          disabled={pending}
+          disabled={pending || service?.held === true}
           aria-label={`Remove ${props.displayName}`}
           onClick={props.onRemove}
         >

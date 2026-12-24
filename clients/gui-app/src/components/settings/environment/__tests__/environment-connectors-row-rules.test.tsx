@@ -24,7 +24,6 @@ import {
   expectNoBrokenRows,
   expectRulesWithReadFailed,
   failServicesRead,
-  githubStateAt,
   githubSummary,
   mountSweep,
   offeredTo,
@@ -46,6 +45,7 @@ import {
 import {
   GITHUB_ACCOUNT_STATUS_REASONS,
   connectorInstallStatusSchema,
+  githubAccountActions,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -54,9 +54,10 @@ import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connect
 // A row is decided by its own service's summary and server entry, so a page here
 // holds different states for different services. No service draws a state that
 // is the same for it as another, and the services the page treats alike share
-// their states out between the classes. GitHub walks its own states along the
-// same steps. The full sweep, one state for every catalogue service at a time,
-// runs nightly in `environment-connectors-row-rules.measure.ts`.
+// their states out between the classes. GitHub walks its own states once along
+// the first steps. The full sweep, one state for every catalogue service at a
+// time and every pair of GitHub accounts, runs nightly in
+// `environment-connectors-row-rules.measure.ts`.
 
 // The two forms of a stored sign-in that can't be used reach the page with the
 // same `authType`, `oauthConnected`, `oauthPresent` and `ownCredential`. They
@@ -147,6 +148,32 @@ function cellsOf(service: Service, server: ServerState): SummaryVariant[] {
   ];
 }
 
+// The accounts here differ only in status and reason. Of those two the page
+// reads, to decide a line's buttons, whether the account is connected and what
+// `githubAccountActions` offers for it. The heading and the top button follow
+// from the same values. So two pairs with the same two kinds of line, in either
+// order, can't differ. Each status with each reason is still drawn alone.
+function lineKind(account: GithubState["accounts"][number]): string {
+  return JSON.stringify([
+    account.status === "connected",
+    githubAccountActions(account.status, account.statusReason),
+  ]);
+}
+
+function combinationOf(state: GithubState): string {
+  return state.accounts.map(lineKind).sort().join(" + ");
+}
+
+/** No account, each account alone, and the first pair of each combination. */
+const DRAWN_GITHUB_STATES = GITHUB_STATES.filter(
+  (state, at) =>
+    state.accounts.length < 2 ||
+    GITHUB_STATES.findIndex(
+      (other) => combinationOf(other) === combinationOf(state),
+    ) === at,
+);
+const NO_ACCOUNT = GITHUB_STATES[0];
+
 interface Step {
   /** The state each service holds; a service past its last one is absent. */
   readonly cells: ReadonlyMap<string, SummaryVariant>;
@@ -188,7 +215,7 @@ function stepsOf(server: ServerState): Step[] {
               .filter(({ service }) => service.hasAddress)
               .map(({ service }) => service.id),
       ),
-      github: githubStateAt(before + step),
+      github: DRAWN_GITHUB_STATES.at(before + step) ?? NO_ACCOUNT,
     };
   });
 }
@@ -267,12 +294,22 @@ describe("connector rows over every service and state", () => {
     expect([...drawn].filter((cell) => !needed.has(cell))).toEqual([]);
   });
 
-  it("draws every GitHub state", () => {
+  it("draws each GitHub account alone and each combination of two lines", () => {
     const drawn = CLASSES.flatMap((server) =>
       stepsOf(server).map((step) => step.github),
     );
-    expect(new Set(drawn.map((state) => state.name))).toEqual(
-      new Set(GITHUB_STATES.map((state) => state.name)),
+    // Each once: after them the row stays without an account.
+    const withAccounts = drawn.filter((state) => state.accounts.length > 0);
+    expect(new Set(withAccounts).size).toBe(withAccounts.length);
+    const namesUnderTwo = (states: readonly GithubState[]) =>
+      new Set(
+        states
+          .filter((state) => state.accounts.length < 2)
+          .map((state) => state.name),
+      );
+    expect(namesUnderTwo(drawn)).toEqual(namesUnderTwo(GITHUB_STATES));
+    expect(new Set(drawn.map(combinationOf))).toEqual(
+      new Set(GITHUB_STATES.map(combinationOf)),
     );
     // A status or reason no account state could be built with would drop out.
     const accounts = drawn.flatMap((state) => state.accounts);
