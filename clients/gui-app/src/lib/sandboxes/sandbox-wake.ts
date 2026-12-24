@@ -1,6 +1,8 @@
 import {
+  matchQuery,
   MutationObserver as QueryMutationObserver,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -15,9 +17,13 @@ import {
   type SandboxWakeLimit,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type {
+  HostListResponse,
+  HostSandboxState,
+} from "@traycer/protocol/host/host-status";
 import type {
   SandboxListResponse,
   SandboxSummary,
@@ -927,6 +933,103 @@ export function wakeSandboxOnPickWithOutcome(
     report: (show) => show(),
     onOriginSignIn: null,
   });
+}
+
+/**
+ * For a picker whose next step runs on the host itself: wakes it, or joins the
+ * wake under way, and waits until this app can dial it, for as long as a wake
+ * may take. `false` when it did not wake or cannot be dialled, which has been
+ * said, or when `signal` ended the wait.
+ */
+export async function wakeSandboxOnPickAndReach(
+  host: HostScopeOption,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { hostId } = host;
+  const binding = getHostBindingSnapshot();
+  if (binding === null) return false;
+  const listKey = sandboxQueryKeys.list(
+    binding.auth,
+    binding.auth.chosenSignIn().userId,
+  );
+  const listedNow = (): ListedSandbox =>
+    readListedSandbox(binding.directory, hostId, listKey);
+  const beforeWake = listedNow();
+  const outcome = isSleepingSandboxPick(host)
+    ? await wakeSandboxOnPickWithOutcome(host, null)
+    : await startSandboxWake(queryClient, binding, hostId, null);
+  if (outcome?.kind !== "awake" || signal.aborted) return false;
+  return new Promise((resolve) => {
+    const finish = (reached: boolean): void => {
+      clearTimeout(limit);
+      stopRows();
+      stopList();
+      signal.removeEventListener("abort", cancel);
+      resolve(reached);
+    };
+    const cancel = (): void => finish(false);
+    const fail = (): void => {
+      finish(false);
+      toastWakeFailed();
+    };
+    const check = (): void => {
+      if (endedSince(beforeWake, listedNow())) fail();
+      else if (hostListsCaughtUp(binding.directory, hostId)) finish(true);
+    };
+    const limit = setTimeout(
+      fail,
+      wakeBudgetMs(host.sandbox?.summary ?? undefined),
+    );
+    const stopRows = subscribeAnyHostRowChanged(check);
+    const stopList = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        matchQuery({ queryKey: listKey }, event.query)
+      )
+        check();
+    });
+    signal.addEventListener("abort", cancel);
+    check();
+  });
+}
+
+/** What the host list and the sandbox list say of one sandbox. */
+interface ListedSandbox {
+  readonly hostState: HostSandboxState | null;
+  readonly row: SandboxSummary | null;
+}
+
+function readListedSandbox(
+  directory: HostDirectoryService,
+  hostId: string,
+  listKey: QueryKey,
+): ListedSandbox {
+  const entry = directory.findById(hostId);
+  return {
+    hostState:
+      entry !== null && isRemoteHostDirectoryEntry(entry)
+        ? (entry.sandbox?.state ?? null)
+        : null,
+    row:
+      queryClient
+        .getQueryData<SandboxListResponse | null>(listKey)
+        ?.sandboxes.find((row) => row.hostId === hostId) ?? null,
+  };
+}
+
+/**
+ * Whether either list says the sandbox failed or is gone, so it gets no route.
+ * A list that said so before the wake may not have caught up with it.
+ */
+function endedSince(before: ListedSandbox, now: ListedSandbox): boolean {
+  return (
+    (hasEnded(now.hostState) && now.hostState !== before.hostState) ||
+    (hasEnded(now.row?.state) && now.row !== before.row)
+  );
+}
+
+function hasEnded(state: HostSandboxState | null | undefined): boolean {
+  return state === "failed" || state === "destroying" || state === "destroyed";
 }
 
 /** The pool start owns the notice while its readiness deadline is running. */

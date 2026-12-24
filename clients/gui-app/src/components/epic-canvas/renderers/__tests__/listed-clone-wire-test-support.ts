@@ -55,6 +55,7 @@ export function listedCloneComputer(hostId: string, viewer: string) {
     onChange: () => ({ dispose() {} }),
     getLocalHostId: () => null,
     getLocalEntry: () => null,
+    knownHostIds: () => [entry.hostId],
     list: () => Promise.resolve([entry]),
     findById: (id: string) => (id === hostId ? entry : null),
     refresh: () => Promise.resolve([entry]),
