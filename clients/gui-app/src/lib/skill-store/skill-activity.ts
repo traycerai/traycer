@@ -170,11 +170,12 @@ function knownMaker({ by }: ActivityChange): string | null {
   return by.person;
 }
 
-/** What was decided on, as Needs approval calls it. A change of where it applies is a Change. */
+/** What was decided on. A change of where a skill applies is a Change. */
 const DECIDED_KINDS = {
   new: "New skill",
   change: "Change",
   removal: "Removal",
+  restore: "Restore",
   update: "Update",
 } as const;
 

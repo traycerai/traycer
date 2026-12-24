@@ -29,9 +29,12 @@ export const REVIEW_DIFF_HEADINGS: DiffHeadings = {
   after: "Proposed",
 };
 
-/** A change an admin declined, beside the version they kept. */
+/**
+ * A change an admin declined, beside the version it was decided against, which
+ * another change accepted at once may have replaced.
+ */
 export const DECLINED_DIFF_HEADINGS: DiffHeadings = {
-  before: "Kept",
+  before: "Before",
   after: "Declined",
 };
 

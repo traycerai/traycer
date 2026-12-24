@@ -597,15 +597,15 @@ export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
  * what is used here is also among its skill's `changes`, at that moment.
  */
 const skillDecisionSchema = z.object({
-  /** The version that was asked for: which decision this is. */
+  /** The version that was asked for. */
   request: z.string(),
   at: z.number(),
   outcome: z.enum(["accepted", "declined"]),
-  kind: z.enum(["new", "change", "removal", "update"]),
+  kind: z.enum(["new", "change", "removal", "restore", "update"]),
   skillId: z.string(),
   name: z.string(),
   owner: ownerSchema,
-  /** The version the admin decided against; null for a new skill. */
+  /** The version the admin decided against; null when nothing of the skill was here. */
   before: z.string().nullable(),
   /** What accepting it made, or the text that was declined; null for a removal. */
   version: z.string().nullable(),

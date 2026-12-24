@@ -114,7 +114,8 @@ export function ActivityTab(props: {
     if ("decision" in each)
       return (
         <DecisionRow
-          key={each.decision.request}
+          // A declined update can wait again and be decided on once more.
+          key={`${each.decision.request}:${String(each.at)}`}
           {...row}
           decision={each.decision}
           opens={opensFor(each.decision.skillId)}
