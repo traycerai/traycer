@@ -191,6 +191,8 @@ describe("the mode and update source", () => {
     expect(untouchedRepo.mode).toBe("supervised");
     expect(untouchedRepo.source).toEqual({
       kind: "repo",
+      // A server from before it was sent: the repository was imported.
+      home: "traycer",
       label: "acme/skills",
       refKind: "branch",
       ref: null,
@@ -206,6 +208,7 @@ describe("the mode and update source", () => {
     expect(skillIsCustomized(untouchedRepo)).toBe(false);
     expect(customizedRepo.source).toEqual({
       kind: "repo",
+      home: "traycer",
       label: "acme/skills",
       refKind: "branch",
       ref: null,
@@ -221,6 +224,7 @@ describe("the mode and update source", () => {
     expect(skillIsCustomized(customizedRepo)).toBe(true);
     expect(fullRepo.source).toEqual({
       kind: "repo",
+      home: "traycer",
       label: "acme/skills",
       refKind: "pinned",
       ref: "4f2a9c1000000000000000000000000000000000",
