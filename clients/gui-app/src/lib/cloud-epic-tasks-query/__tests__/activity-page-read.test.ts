@@ -18,6 +18,8 @@ const START = new Date("2026-12-24T09:00:00Z").getTime();
 
 /** Delivers to every other channel of the name, as between windows. */
 class FakeBroadcastChannel {
+  /** How much later than the turn a page arrives. */
+  static delayMs = 0;
   static readonly open = new Set<FakeBroadcastChannel>();
   private readonly listeners = new Set<(event: { data: unknown }) => void>();
   constructor(readonly name: string) {
@@ -32,9 +34,12 @@ class FakeBroadcastChannel {
   postMessage(data: unknown): void {
     for (const other of FakeBroadcastChannel.open) {
       if (other === this || other.name !== this.name) continue;
-      for (const listener of other.listeners) {
-        listener({ data: structuredClone(data) });
-      }
+      const copy: unknown = structuredClone(data);
+      const deliver = (): void => {
+        for (const listener of other.listeners) listener({ data: copy });
+      };
+      if (FakeBroadcastChannel.delayMs === 0) deliver();
+      else setTimeout(deliver, FakeBroadcastChannel.delayMs);
     }
   }
 }
@@ -56,6 +61,7 @@ class FakeLocks {
   ): Promise<unknown> {
     if (this.held.has(name)) {
       if (options.ifAvailable === true) return run(null);
+      options.signal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const queue = this.waiting.get(name) ?? [];
         this.waiting.set(name, queue);
@@ -160,6 +166,7 @@ describe("a task list read for hidden windows", () => {
 
   afterEach(() => {
     FakeBroadcastChannel.open.clear();
+    FakeBroadcastChannel.delayMs = 0;
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -188,6 +195,19 @@ describe("a task list read for hidden windows", () => {
       "success",
       "success",
     ]);
+  });
+
+  it("is still sent once when the page arrives after the next window's turn", async () => {
+    FakeBroadcastChannel.delayMs = 20;
+    const first = await openWindow(false);
+    const second = await openWindow(false);
+
+    const reads = [first.refreshSince(START), second.refreshSince(START)];
+    await vi.advanceTimersByTimeAsync(20);
+    await Promise.all(reads);
+
+    expect(second.serve).not.toHaveBeenCalled();
+    expect(second.listed()).toEqual(["served"]);
   });
 
   it("a window that can be seen always reads for itself and never waits", async () => {
@@ -304,7 +324,7 @@ describe("a task list read for hidden windows", () => {
     void stuck.refreshSince(START);
 
     const read = hidden.refreshSince(START);
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(5_250);
     await read;
 
     expect(hidden.serve).toHaveBeenCalledTimes(1);
