@@ -1561,9 +1561,23 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     });
   });
 
+  it("ends comment mode in the active pane, and keeps the element the other pane has picked", async () => {
+    const { first, second } = twoPanes();
+    const secondSets = vi.fn<(enabled: boolean) => void>();
+    reportCommentingView(second, true, secondSets);
+    await answer(first.pick(), element("div.a"));
+    activateTile("tile-second", "artifact-a");
+
+    pressEscape();
+
+    expect(secondSets).toHaveBeenCalledWith(false);
+    expect(selectedSelector()).toBe("div.a");
+  });
+
   describe("with a comment half written on a board element", () => {
     /** A comment on an element, open in the first pane with words typed. */
     async function writingOnElement(): Promise<{
+      readonly first: MountedProvider;
       readonly second: MountedProvider;
       readonly draftId: string;
     }> {
@@ -1584,22 +1598,59 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       await answer(first.pick(), element("div.a"));
       await settle();
       typeInOpenBox();
-      return { second, draftId: openDraft().draftId };
+      return { first, second, draftId: openDraft().draftId };
     }
 
-    async function pickInOtherPane(
-      second: MountedProvider,
+    async function pickIn(
+      provider: MountedProvider,
       picked: CanvasElement,
     ): Promise<void> {
-      await answer(second.pick(), picked);
+      await answer(provider.pick(), picked);
       await settle();
     }
+
+    /** The view is shown the page as someone else's change left it. */
+    function serveChangedPage(provider: MountedProvider): void {
+      act(() => provider.events().onServedSource?.(BOARD, "sha-2"));
+    }
+
+    // The element has no id, so after a change its place may hold another.
+    it("asks before a pick at its place in the other pane takes it, once something else changed the page", async () => {
+      const { second, draftId } = await writingOnElement();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(second);
+
+      await pickIn(second, element("div.a"));
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-first",
+        content: WORDS,
+      });
+    });
+
+    it("keeps it, without asking, on a pick at its place in its own pane after such a change", async () => {
+      const { first, draftId } = await writingOnElement();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(first);
+
+      await pickIn(first, element("div.a"));
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        draftId,
+        tileId: "tile-first",
+        content: WORDS,
+        selection: { servedSha256: "sha-2" },
+      });
+    });
 
     it("moves it, with its words, to the other pane on a pick of the same element, without asking", async () => {
       const { second, draftId } = await writingOnElement();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
-      await pickInOtherPane(second, element("div.a"));
+      await pickIn(second, element("div.a"));
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraft()).toMatchObject({
@@ -1613,7 +1664,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { second, draftId } = await writingOnElement();
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
-      await pickInOtherPane(second, { ...element("div.b"), marker: 2 });
+      await pickIn(second, { ...element("div.b"), marker: 2 });
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(openDraft()).toMatchObject({
@@ -1633,7 +1684,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       );
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
-      await pickInOtherPane(second, { ...element("div.b"), marker: 2 });
+      await pickIn(second, { ...element("div.b"), marker: 2 });
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraft()).toMatchObject({

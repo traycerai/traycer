@@ -59,6 +59,8 @@ import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-an
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCanvasSelectionStore } from "../canvas-selection-store";
+import { textSelection } from "./canvas-edit-test-support";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   activateTile,
@@ -735,6 +737,58 @@ describe("a comment on an item drawn on the canvas", () => {
       expect(secondAfter[1]).toBeCloseTo(300, 6);
     });
   });
+});
+
+describe("Escape with a board playing and an element of the canvas picked", () => {
+  const BOARD = "boards/home.html";
+
+  afterEach(() => useCanvasSelectionStore.getState().clear());
+
+  /** An element picked by the view `by`, or by none, as an opened comment's is. */
+  function pickElement(by: symbol | null): void {
+    const selection = {
+      ...textSelection(null, {}),
+      artifactId: ARTIFACT_ID,
+      boardPath: BOARD,
+    };
+    const state = useCanvasSelectionStore.getState();
+    if (by === null) state.select(selection);
+    else
+      state.completePick(
+        by,
+        state.beginPick(by, ARTIFACT_ID, BOARD),
+        selection,
+      );
+  }
+
+  it.each([
+    { holder: "another view", by: Symbol("another view"), stops: true },
+    { holder: "no view", by: null, stops: false },
+  ])(
+    "stops the board only when the element is not this view's to let go: held by $holder",
+    ({ by, stops }) => {
+      projections.layout = storeFromFixture({
+        pages: [{ id: "page-1", name: "Flow" }],
+        boards: { [BOARD]: { x: 0, y: 0, w: 400, h: 300, title: "Home" } },
+        notes: {},
+        order: [BOARD],
+      });
+      render(tree("canvas-tile"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Play Home on canvas" }),
+      );
+      act(() => pickElement(by));
+
+      fireEvent.keyDown(screen.getByLabelText("Canvas"), {
+        key: "Escape",
+        code: "Escape",
+      });
+
+      expect(
+        screen.queryByRole("button", { name: "Stop Home (Escape)" }) === null,
+      ).toBe(stops);
+    },
+  );
 });
 
 describe("a click in comment mode while a zoom is under way", () => {
