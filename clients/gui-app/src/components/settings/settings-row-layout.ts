@@ -52,3 +52,12 @@ export const SETTINGS_ROW_STACK = {
    */
   controlLine: "max-md:w-full",
 } as const;
+
+/**
+ * A list's scope, search and filter, held at the top of a scrolling pane that
+ * is padded `pt-4` while its rows pass under. Desktop only: a phone keeps the
+ * height for rows. The fill follows the surface Settings is drawn on, a dialog
+ * or a tab.
+ */
+export const SETTINGS_STICKY_TOOLBAR =
+  "flex flex-col gap-3 bg-background in-data-[slot=dialog-content]:bg-popover md:sticky md:-top-4 md:z-10 md:-mt-3 md:-mb-2 md:pt-3 md:pb-2";

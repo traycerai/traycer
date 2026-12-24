@@ -1,5 +1,4 @@
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { useRef, useState, type ReactNode } from "react";
 import {
   useMutation,
@@ -16,7 +15,6 @@ import {
   looksDialable,
   resolveLocalEntry,
 } from "@/components/host/local-host-entry";
-import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
 import {
   busyRestartMessage,
   HOST_CHANGED_DESCRIPTION,
@@ -295,6 +293,7 @@ function UnboundServiceRestartFlow(
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      busy={null}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -327,6 +326,7 @@ function ForceOnlyRestartFlow(props: LocalHostRestartFlowProps): ReactNode {
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      busy={null}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -543,85 +543,72 @@ function CooperativeFirstRestartFlow(
     );
   };
 
-  const confirmOpen = props.requested && forceOffer === null;
-  const busyOpen = props.requested && forceOffer !== null;
+  const askPending = restart.isPending || serviceRestart.isPending;
+  const forceNow = (): void => {
+    const liveHostId = liveHostIdNow();
+    if (liveHostId !== null && isOfferStale(forceOffer, liveHostId)) {
+      refuseForHostChange();
+      return;
+    }
+    forceRestart.mutate();
+  };
   return (
-    <>
-      <RestartHostConfirmDialog
-        hostId={localHostId}
-        open={confirmOpen}
-        onOpenChange={(open) => {
-          if (!open) close();
-        }}
-        isPending={
-          restart.isPending ||
-          forceRestart.isPending ||
-          serviceRestart.isPending
-        }
-        onConfirm={() => {
-          const action = decideConfirmAction(
-            liveHostIdNow(),
-            localHostId,
-            cooperativeClient !== null,
-            looksDialable(localEntry),
-          );
-          if (action === "host-changed") {
-            refuseForHostChange();
-            return;
-          }
-          if (props.firstLeg === "service") {
-            // Never the force fallback below: with no id to fence to, the
-            // service leg refuses rather than kill an unasked host.
-            if (localHostId === null) {
-              close();
-              toastHostRestartDeclined(SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE);
-              return;
+    <RestartHostConfirmDialog
+      hostId={localHostId}
+      open={props.requested}
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+      busy={
+        forceOffer === null
+          ? null
+          : {
+              message: forceOffer.message,
+              // The service ask runs under the respawn's mutation key too.
+              isForcing:
+                (forceRestart.isPending || respawnInFlight) && !askPending,
+              onForce: forceNow,
             }
-            dispatchService(localHostId);
+      }
+      isPending={askPending || (forceOffer === null && forceRestart.isPending)}
+      onConfirm={() => {
+        const action = decideConfirmAction(
+          liveHostIdNow(),
+          localHostId,
+          cooperativeClient !== null,
+          looksDialable(localEntry),
+        );
+        if (action === "host-changed") {
+          refuseForHostChange();
+          return;
+        }
+        if (props.firstLeg === "service") {
+          // Never the force fallback below: with no id to fence to, the
+          // service leg refuses rather than kill an unasked host.
+          if (localHostId === null) {
+            close();
+            toastHostRestartDeclined(SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE);
             return;
           }
-          if (action === "cooperative" && localHostId !== null) {
-            dispatchCooperative(localHostId);
-            return;
-          }
-          if (action === "offer-force" && localHostId !== null) {
-            setForceOffer({
-              hostId: localHostId,
-              message: UNREACHABLE_CLIENT_MESSAGE,
-            });
-            return;
-          }
-          forceRestart.mutate();
-        }}
-      />
-      <HostBusyForceDeferDialog
-        purpose="restart"
-        detail={null}
-        idleAction={null}
-        open={busyOpen}
-        title="Host is busy"
-        message={forceOffer?.message ?? ""}
-        isForcing={forceRestart.isPending || respawnInFlight}
-        forceLabel="Force restart"
-        forceDestructive
-        onForce={() => {
-          const liveHostId = liveHostIdNow();
-          if (liveHostId !== null && isOfferStale(forceOffer, liveHostId)) {
-            refuseForHostChange();
-            return;
-          }
-          forceRestart.mutate();
-        }}
-        onDefer={close}
-      >
-        {busyOpen ? (
-          <HostRestartSessions
-            hostId={forceOffer.hostId}
-            disabled={forceRestart.isPending || respawnInFlight}
-            onNavigate={close}
-          />
-        ) : null}
-      </HostBusyForceDeferDialog>
-    </>
+          dispatchService(localHostId);
+          return;
+        }
+        if (action === "cooperative" && localHostId !== null) {
+          dispatchCooperative(localHostId);
+          return;
+        }
+        // Once a force is on offer, only its own button may end work: asking
+        // again never falls through to the respawn.
+        const onlyOffers = action === "offer-force" || forceOffer !== null;
+        if (onlyOffers && localHostId !== null) {
+          setForceOffer({
+            hostId: localHostId,
+            message: UNREACHABLE_CLIENT_MESSAGE,
+          });
+          return;
+        }
+        forceRestart.mutate();
+      }}
+    />
   );
 }

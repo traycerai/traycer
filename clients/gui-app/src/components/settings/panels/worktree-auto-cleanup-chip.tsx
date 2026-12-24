@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { WorktreeAutoCleanupPolicyState } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -42,6 +44,7 @@ import {
   AUTO_CLEANUP_DAY_PRESETS,
   AUTO_CLEANUP_PAUSED_COPY,
   autoCleanupDaysError,
+  autoCleanupTurnOnExplanation,
 } from "@/components/settings/panels/worktree-auto-cleanup-copy";
 import {
   formatResetCountdown,
@@ -58,8 +61,8 @@ import {
  * Settings ▸ Worktrees ▸ Automatic cleanup — the per-HOST opt-in, as ONE chip
  * in the inventory's own toolbar.
  *
- * Default off, and the switch inside the popover is the whole opt-in: nothing
- * here schedules, simulates or retries cleanup client-side. A host that does
+ * Default off, and the switch inside the popover, with the question it asks
+ * before turning on, is the whole opt-in: nothing here schedules, simulates or retries cleanup client-side. A host that does
  * not advertise the capability renders a disabled chip with the explanation in
  * a tooltip and no popover at all, because deletion authority is the host's
  * alone.
@@ -419,12 +422,11 @@ function AutoCleanupPopoverPanel(props: {
               tone="muted"
             />
           ) : null}
-          <Switch
+          <AutoCleanupSwitch
             ref={switchRef}
-            aria-label="Automatic cleanup"
-            checked={enabled}
-            disabled={policy === null || busy || !canEdit}
-            onCheckedChange={props.onSetEnabled}
+            policy={policy}
+            disabled={!focusable}
+            onSetEnabled={props.onSetEnabled}
           />
         </div>
       </div>
@@ -461,6 +463,60 @@ function AutoCleanupPopoverPanel(props: {
         />
       ) : null}
     </PopoverContent>
+  );
+}
+
+/**
+ * Off writes at once. On asks first, with what it will delete.
+ *
+ * The question is a child of the popover's content, so opening it does not
+ * close the popover it was asked from.
+ */
+function AutoCleanupSwitch({
+  ref,
+  policy,
+  disabled,
+  onSetEnabled,
+}: {
+  readonly ref: RefObject<HTMLButtonElement | null>;
+  readonly policy: WorktreeAutoCleanupPolicyState | null;
+  readonly disabled: boolean;
+  readonly onSetEnabled: (next: boolean) => void;
+}): ReactNode {
+  const enabled = policy !== null && policy.enabled;
+  const [asking, setAsking] = useState(false);
+  // Turned on elsewhere, or no longer ours to turn on: nothing left to ask.
+  if (asking && (enabled || disabled)) setAsking(false);
+  return (
+    <>
+      <Switch
+        ref={ref}
+        aria-label="Automatic cleanup"
+        checked={enabled}
+        disabled={disabled}
+        onCheckedChange={(next) => {
+          if (next) setAsking(true);
+          else onSetEnabled(false);
+        }}
+      />
+      {policy === null ? null : (
+        <ConfirmDestructiveDialog
+          open={asking}
+          onOpenChange={setAsking}
+          title="Turn on automatic cleanup?"
+          description={autoCleanupTurnOnExplanation(policy.inactivityDays)}
+          cascadeSummary={null}
+          actionLabel="Turn on"
+          tone="neutral"
+          isPending={false}
+          blockedReason={null}
+          onConfirm={() => {
+            setAsking(false);
+            onSetEnabled(true);
+          }}
+        />
+      )}
+    </>
   );
 }
 

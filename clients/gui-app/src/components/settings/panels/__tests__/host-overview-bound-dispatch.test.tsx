@@ -209,14 +209,7 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
     expect(screen.queryByTestId("host-overview-operation-restart")).toBeNull();
   });
 
-  it("(n3) the bound confirmation marks itself as an UPDATE, like the region's force and unlike the force-restart beside it", async () => {
-    // `HostBusyForceDeferDialog` grew a `purpose` in `main` precisely because
-    // one page can mount more than one of these and a pin on the shared test
-    // id cannot tell them apart. Force here dispatches a bound UPDATE method
-    // on both legs — an activation's restart is the update finishing, not a
-    // `host.restart` — so this dialog is an update's. Falsification: pass
-    // `purpose="restart"` at the bound dialog in `host-overview-panel.tsx`
-    // and the assertion below reddens.
+  it("(n3) the bound confirmation is headed by its own offer, not by 'Host is busy'", async () => {
     const fixture = parkedActivationFixture({}, 2);
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -227,10 +220,8 @@ describe("HostOverviewPanel — the bound control takes the page's gates (ticket
       await screen.findByTestId("host-overview-operation-restart"),
     );
     const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(dialog.getAttribute("data-purpose")).toBe("update");
-    // And the heading is the bound offer's own, not the "Host is busy" the
-    // two legacy confirmations state: this park is typically an idle host
-    // waiting to be restarted.
+    // This park is typically an idle host waiting to be restarted, so the
+    // heading names that rather than a busy host.
     expect(dialog.textContent).toContain("Restart to finish the update");
   });
 

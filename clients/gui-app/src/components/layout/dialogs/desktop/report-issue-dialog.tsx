@@ -502,6 +502,8 @@ export function ReportIssueDialog(
   const [reviewExpanded, setReviewExpanded] = useState(false);
   const [gateErrorVisible, setGateErrorVisible] = useState(false);
   const [logsTouchedByUser, setLogsTouchedByUser] = useState(false);
+  const [diagnosticsTouchedByUser, setDiagnosticsTouchedByUser] =
+    useState(false);
   const [previewDraft, setPreviewDraft] =
     useState<DesktopSupportBuildPublicDraftResult | null>(null);
   const [previewTitle, setPreviewTitle] = useState("");
@@ -791,18 +793,27 @@ export function ReportIssueDialog(
   };
 
   function selectType(nextType: DesktopReportType): void {
-    setForm((prev) => {
-      if (logsTouchedByUser) return { ...prev, type: nextType };
-      // App and host logs follow the report type until the user changes them.
-      const logsOn = nextType === "bug";
-      return {
-        ...prev,
-        type: nextType,
-        includeDesktopLog: logsOn,
-        includeHostLog: logsOn,
-        includeOtherHostLogs: logsOn,
-      };
-    });
+    // Each group of switches follows the report type until the user changes
+    // one of them.
+    const logsOn = nextType === "bug";
+    const diagnosticsOn = nextType !== "idea";
+    setForm((prev) => ({
+      ...prev,
+      type: nextType,
+      ...(logsTouchedByUser
+        ? {}
+        : {
+            includeDesktopLog: logsOn,
+            includeHostLog: logsOn,
+            includeOtherHostLogs: logsOn,
+          }),
+      ...(diagnosticsTouchedByUser
+        ? {}
+        : {
+            includeBrowserDiagnostics: diagnosticsOn,
+            includeDiagnostics: diagnosticsOn,
+          }),
+    }));
   }
 
   // N1: every capture-screen action that produces a report artifact - Send,
@@ -897,6 +908,7 @@ export function ReportIssueDialog(
             otherHostLogs={otherHostLogs.query}
             onOtherHostLogsOffered={setOtherHostLogsOffered}
             onLogsTouched={() => setLogsTouchedByUser(true)}
+            onDiagnosticsTouched={() => setDiagnosticsTouchedByUser(true)}
             onSelectType={selectType}
             attachments={attachments}
             legacyContext={legacyContext}
@@ -1038,6 +1050,7 @@ function CaptureScreenBody({
   otherHostLogs,
   onOtherHostLogsOffered,
   onLogsTouched,
+  onDiagnosticsTouched,
   onSelectType,
   attachments,
   legacyContext,
@@ -1067,6 +1080,7 @@ function CaptureScreenBody({
   readonly otherHostLogs: UseQueryResult<readonly SupportOtherHostLog[]> | null;
   readonly onOtherHostLogsOffered: (offered: boolean) => void;
   readonly onLogsTouched: () => void;
+  readonly onDiagnosticsTouched: () => void;
   readonly onSelectType: (type: DesktopReportType) => void;
   readonly attachments: UseReportIssueAttachmentsResult;
   // KB2: the legacy machine-text context (non-migrated surfaces) is no
@@ -1252,12 +1266,14 @@ function CaptureScreenBody({
             setForm((prev) => ({ ...prev, includeOtherHostLogs: checked }));
           }}
           onToggleBrowserDiagnostics={(checked) => {
+            onDiagnosticsTouched();
             setForm((prev) => ({
               ...prev,
               includeBrowserDiagnostics: checked,
             }));
           }}
           onToggleDiagnostics={(checked) => {
+            onDiagnosticsTouched();
             setForm((prev) => ({ ...prev, includeDiagnostics: checked }));
           }}
         />

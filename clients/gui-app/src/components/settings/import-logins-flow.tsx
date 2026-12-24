@@ -514,14 +514,18 @@ function SiteChecklist(props: {
   const selectedOutside =
     selected.length -
     visible.filter((site) => !unticked.has(site.domain)).length;
-  const toggle = (domain: string, checked: boolean): void => {
+  const tick = (domains: readonly string[], checked: boolean): void => {
     setUnticked((current) => {
       const next = new Set(current);
-      if (checked) next.delete(domain);
-      else next.add(domain);
+      for (const domain of domains) {
+        if (checked) next.delete(domain);
+        else next.add(domain);
+      }
       return next;
     });
   };
+  // The two bulk buttons act on what the search shows, and on nothing else.
+  const visibleDomains = visible.map((site) => site.domain);
   return (
     <>
       {props.scan.protectedCookieCount > 0 ? (
@@ -570,9 +574,9 @@ function SiteChecklist(props: {
               <button
                 type="button"
                 className="underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-50"
-                disabled={props.pending}
+                disabled={props.pending || visible.length === 0}
                 onClick={() => {
-                  setUnticked(new Set());
+                  tick(visibleDomains, true);
                 }}
               >
                 Select all
@@ -580,9 +584,9 @@ function SiteChecklist(props: {
               <button
                 type="button"
                 className="underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-50"
-                disabled={props.pending}
+                disabled={props.pending || visible.length === 0}
                 onClick={() => {
-                  setUnticked(new Set(sites.map((site) => site.domain)));
+                  tick(visibleDomains, false);
                 }}
               >
                 Select none
@@ -603,7 +607,7 @@ function SiteChecklist(props: {
                     disabled={props.pending}
                     aria-label={`Import logins for ${site.domain}`}
                     onCheckedChange={(checked) => {
-                      toggle(site.domain, checked === true);
+                      tick([site.domain], checked === true);
                     }}
                   />
                   <span className="min-w-0 flex-1 truncate font-mono text-foreground">

@@ -788,9 +788,9 @@ describe("a bridge-route restart confirm during a foreground run", () => {
 });
 
 // ---------------------------------------------------------------------------
-// The three busy/force/defer offers (`HostBusyForceDeferDialog`,
-// testid `host-busy-force-defer-dialog`, `data-purpose` "restart" | "update")
-// - each opens from live work a click discovered, arms independently of the
+// The three busy offers - the restart window's busy step
+// (`RestartHostConfirmDialog`, `host-busy-force`) and the two update offers
+// (`HostBusyForceDeferDialog`, `host-busy-force-defer-dialog`) - each opens from live work a click discovered, arms independently of the
 // restart confirm above, and is never re-checked against a foreground run
 // that starts while it sits open.
 // ---------------------------------------------------------------------------
@@ -1065,8 +1065,7 @@ describe("the busy verdict's Force restart during a foreground run", () => {
     fireEvent.click(screen.getByTestId("host-overview-restart"));
     fireEvent.click(await screen.findByTestId("confirm-action"));
 
-    const offer = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(offer.getAttribute("data-purpose")).toBe("restart");
+    await screen.findByTestId("host-busy-force");
     expect(restartHostIfIdle).not.toHaveBeenCalled();
 
     act(() => {
@@ -1074,7 +1073,7 @@ describe("the busy verdict's Force restart during a foreground run", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(restartHostIfIdle).not.toHaveBeenCalled();
   });
@@ -1096,7 +1095,7 @@ describe("the busy verdict's Force restart during a foreground run", () => {
     await openHostOverviewMenu();
     fireEvent.click(screen.getByTestId("host-overview-restart"));
     fireEvent.click(await screen.findByTestId("confirm-action"));
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
     fireEvent.click(screen.getByTestId("host-busy-force"));
     await waitFor(() => {
@@ -1150,8 +1149,7 @@ describe("the staged-wait Force update… offer during a foreground run", () => 
     fireEvent.click(
       await screen.findByTestId("host-overview-operation-force-update"),
     );
-    const offer = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(offer.getAttribute("data-purpose")).toBe("update");
+    await screen.findByTestId("host-busy-force-defer-dialog");
 
     act(() => {
       pushLifecycleView(lifecycleView("foreground", MANAGED_IDLE));
@@ -1238,8 +1236,7 @@ describe("the bound-dispatch offer during a foreground run", () => {
     fireEvent.click(
       await screen.findByTestId("host-overview-operation-force-update"),
     );
-    const offer = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(offer.getAttribute("data-purpose")).toBe("update");
+    await screen.findByTestId("host-busy-force-defer-dialog");
 
     act(() => {
       pushLifecycleView(lifecycleView("foreground", MANAGED_IDLE));

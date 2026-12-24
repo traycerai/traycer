@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Bot, ChevronRight, Lock, Search } from "lucide-react";
+import { SETTINGS_STICKY_TOOLBAR } from "@/components/settings/settings-row-layout";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { useConfigurationEnvironmentId } from "@/components/settings/environment/configuration-source";
 import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
@@ -127,7 +128,10 @@ export function SkillListTab(props: {
             })
           }
         />
-        <SkillSearch value={props.search} onChange={props.onSearch} />
+        {/* This page scrolls in the unpadded pane. */}
+        <div className={cn(SETTINGS_STICKY_TOOLBAR, "md:top-0")}>
+          <SkillSearch value={props.search} onChange={props.onSearch} />
+        </div>
         <div
           aria-label="Skills"
           className="@container/skills flex flex-col overflow-hidden rounded-lg border border-border/60"

@@ -172,6 +172,11 @@ export interface AppLocalNotificationsState {
   markAllAsRead: (readAt: number) => void;
   markAsDisplayed: (id: string, updatedAt: number) => void;
   mergeForegroundDisplayed: (entry: AppLocalNotificationInput) => void;
+  /**
+   * Clears each id as it stood at that `updatedAt`. A failure that recurs
+   * keeps its id, and the one that happened since is left.
+   */
+  clear: (updatedAtById: ReadonlyMap<string, number>) => void;
   clearAll: () => void;
   resetForTests: () => void;
 }
@@ -862,6 +867,22 @@ export function createAppLocalNotificationsStore(initialName: string) {
               ...state.byId,
               [entry.id]: displayedEntry,
             });
+            const projection = projectAppLocalNotifications(byId);
+            return {
+              byId,
+              orderedIds: projection.orderedIds,
+              unreadCount: projection.unreadCount,
+            };
+          });
+        },
+
+        clear: (updatedAtById) => {
+          set((state) => {
+            const byId = Object.fromEntries(
+              Object.entries(state.byId).filter(
+                ([id, entry]) => updatedAtById.get(id) !== entry.updatedAt,
+              ),
+            );
             const projection = projectAppLocalNotifications(byId);
             return {
               byId,

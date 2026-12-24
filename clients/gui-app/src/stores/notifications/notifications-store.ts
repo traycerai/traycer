@@ -58,6 +58,7 @@ interface NotificationsState {
   readonly revision: number;
   markAsRead: (notificationId: string) => void;
   markAllAsRead: () => void;
+  clear: (ids: ReadonlySet<string>) => void;
   clearAll: () => void;
   reset: () => void;
 }
@@ -253,6 +254,18 @@ function createNotificationsStore(
             if (entry.get("readAt") === null) {
               entry.set("readAt", Date.now());
             }
+          }
+        }, LOCAL_ORIGIN);
+      },
+
+      clear: (ids) => {
+        const doc = replica.getDoc();
+        const arr = getNotificationsArray(doc);
+        doc.transact(() => {
+          // Backwards, so a removal never moves an entry still to be read.
+          for (let i = arr.length - 1; i >= 0; i--) {
+            const id = arr.get(i).get("id");
+            if (typeof id === "string" && ids.has(id)) arr.delete(i, 1);
           }
         }, LOCAL_ORIGIN);
       },

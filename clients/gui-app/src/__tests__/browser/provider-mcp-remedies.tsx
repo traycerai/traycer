@@ -36,7 +36,15 @@ type Scenario =
   | "old-empty"
   | "old-row"
   | "after-remedy"
-  | "after-enable";
+  | "after-enable"
+  | "many";
+
+/**
+ * `?pane=page|dialog` puts the tab in the Providers page's scrolling section
+ * pane (the classes of `providers-layout`'s TabsContent), on the surface
+ * Settings is drawn on there. Without it the tab sits in the plain page.
+ */
+const PANE_SURFACE = new URLSearchParams(window.location.search).get("pane");
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "mcp-browser-fixture",
@@ -157,6 +165,23 @@ let releaseDeferredRemedy: (() => void) | null = null;
 
 function listResult() {
   switch (scenario) {
+    case "many":
+      return {
+        providers: [],
+        native: {
+          ok: true as const,
+          kind: "mcp" as const,
+          servers: Array.from({ length: 40 }, (_unused, index) =>
+            server({
+              name: `tool-${String(index)}`,
+              enabled: true,
+              modern: true,
+              confirmation: null,
+            }),
+          ),
+          notices: [],
+        },
+      };
     case "blocking":
       return {
         providers: [],
@@ -424,15 +449,32 @@ export function FixtureTab(): ReactNode {
     };
   }, []);
   const oldHost = scenario === "old-empty" || scenario === "old-row";
+  const tab = (
+    <ProviderMcpTab
+      key={view}
+      providerId="kimi"
+      providerLabel="Kimi"
+      capabilities={oldHost ? OLD_CAPABILITIES : NEW_CAPABILITIES}
+      cliBinaryResolved
+    />
+  );
+  if (PANE_SURFACE === null)
+    return <main className="mx-auto w-full max-w-3xl p-4">{tab}</main>;
+  const dialog = PANE_SURFACE === "dialog";
   return (
-    <main className="mx-auto w-full max-w-3xl p-4">
-      <ProviderMcpTab
-        key={view}
-        providerId="kimi"
-        providerLabel="Kimi"
-        capabilities={oldHost ? OLD_CAPABILITIES : NEW_CAPABILITIES}
-        cliBinaryResolved
-      />
+    <main
+      data-testid="surface"
+      data-slot={dialog ? "dialog-content" : undefined}
+      className={`flex h-screen flex-col overflow-y-auto px-5 md:overflow-hidden ${
+        dialog ? "bg-popover" : "bg-background"
+      }`}
+    >
+      <div
+        data-testid="pane"
+        className="-mx-5 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:overflow-y-auto"
+      >
+        {tab}
+      </div>
     </main>
   );
 }

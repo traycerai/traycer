@@ -10,12 +10,6 @@ import {
 
 export interface HostBusyForceDeferDialogProps {
   readonly children?: ReactNode;
-  /**
-   * What Force does here, exposed as `data-purpose` on the dialog: a page
-   * can mount one of each (the Overview's force-restart and force-update
-   * dialogs), and a pin on the shared test id alone cannot tell them apart.
-   */
-  readonly purpose: "restart" | "update";
   readonly open: boolean;
   /**
    * The dialog's heading, and REQUIRED rather than defaulted.
@@ -42,7 +36,7 @@ export interface HostBusyForceDeferDialogProps {
   readonly forceLabel: string;
   /**
    * Whether Force is destructive-styled. True wherever it ENDS running work
-   * (Force restart, Force update), which is every caller but one: the
+   * (Force update), which is every caller but one: the
    * Overview's bound activation offer, whose button is "Restart host" and
    * stays an ordinary button, as Restart does everywhere else on that page.
    * Required rather than defaulted, so each caller states which it is.
@@ -102,7 +96,7 @@ export function HostBusyForceDeferDialog(props: HostBusyForceDeferDialogProps) {
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col overflow-hidden sm:max-w-md"
         data-testid="host-busy-force-defer-dialog"
-        data-purpose={props.purpose}
+        data-purpose="update"
       >
         <div className="flex shrink-0 flex-col gap-1.5 p-5">
           <DialogTitle>{props.title}</DialogTitle>

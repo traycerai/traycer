@@ -64,6 +64,7 @@ import type {
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV113,
+  HostNotificationSeverity,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
@@ -3189,6 +3190,17 @@ describe("NotificationsPopover", () => {
       ]),
     );
 
+    // These filters hide the one loaded row; with them off, Mark all read
+    // takes the whole feed again.
+    expect(
+      screen
+        .getByTestId("notifications-mark-all-read")
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    act(() => {
+      resetPopoverFilters();
+    });
+    useNotificationsPopoverStore.setState({ open: true });
     fireEvent.click(screen.getByTestId("notifications-mark-all-read"));
     const markAllCalls = trackSpy.mock.calls.filter(
       (call) => call[0] === AnalyticsEvent.NotificationsMarkedAllRead,
@@ -3867,4 +3879,197 @@ describe("listed unread Mark all read gates", () => {
       expect(buttons.every((button) => !button.disabled)).toBe(true);
     },
   );
+});
+
+describe("Mark read and Clear under a filter", () => {
+  function entryIdsSent(method: string): unknown[] {
+    return hostRequestMock.mock.calls
+      .filter((call) => call[0] === method)
+      .map((call) => (isRecord(call[1]) ? call[1]["entryId"] : undefined));
+  }
+
+  function sent(method: string): boolean {
+    return hostRequestMock.mock.calls.some((call) => call[0] === method);
+  }
+
+  function showCloudRows(
+    rows: ReadonlyArray<HostNotificationsCloudFeedRow>,
+    version: number,
+  ): void {
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [...rows],
+      summary: {
+        totalCount: rows.length,
+        unreadCount: rows.length,
+        attentionCount: 0,
+      },
+      version,
+    });
+  }
+
+  function onlySeverities(
+    severities: ReadonlyArray<HostNotificationSeverity>,
+  ): void {
+    useNotificationsPopoverStore.setState({
+      severities: new Set(severities),
+    });
+  }
+
+  function renderFiltered(): void {
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+  }
+
+  function bulkButtonNamed(name: string): HTMLElement {
+    return screen.getByRole("button", { name });
+  }
+
+  beforeEach(() => {
+    cleanup();
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-popover", userName: "U", email: "u@example.com" },
+        { userId: "user-popover", username: "U" },
+        [],
+      );
+    hostRequestMock.mockReset();
+    hostRequestMock.mockImplementation((method: string) =>
+      method.startsWith("host.notifications.cloudFeed.")
+        ? Promise.resolve({ status: "applied", version: 2 })
+        : defaultHostRequest(method),
+    );
+    __resetNotificationsStoreForTests();
+    __resetHostNotificationsStoreForTests();
+    __resetAppLocalNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    useCloudNotificationsStore.setState({ accountId: "user-popover" });
+    notificationFeedMode.value = "cloud";
+    resetPopoverFilters();
+    activeHostIdRef.value = mockLocalHostEntry.hostId;
+    bindHostClient();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPopoverFilters();
+    hostBindingState.current = null;
+    useCloudNotificationsStore.getState().reset();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  it("marks only the shown rows read, by id, and names how many", async () => {
+    showCloudRows(
+      [
+        cloudApproval("shown", mockLocalHostEntry.hostId),
+        cloudDone("hidden", null),
+      ],
+      1,
+    );
+    onlySeverities(["needs_action"]);
+    renderFiltered();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+
+    await waitFor(() => {
+      expect(entryIdsSent("host.notifications.cloudFeed.markRead")).toEqual([
+        "shown",
+      ]);
+    });
+    expect(sent("host.notifications.cloudFeed.markAllRead")).toBe(false);
+    expect(
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId("hidden")
+      ]?.entry.readAt,
+    ).toBeNull();
+    act(() => {
+      resetPopoverFilters();
+    });
+    expect(bulkButtonNamed("Mark all read")).toBeTruthy();
+    expect(bulkButtonNamed("Clear all…")).toBeTruthy();
+  });
+
+  it("asks before clearing the shown rows, then clears those alone", async () => {
+    showCloudRows(
+      [
+        cloudApproval("shown", mockLocalHostEntry.hostId),
+        cloudDone("hidden", null),
+      ],
+      1,
+    );
+    seedUnreadAppLocal("hidden-local");
+    onlySeverities(["needs_action"]);
+    renderFiltered();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 1…" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Clear 1 notification?",
+    );
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    expect(sent("host.notifications.cloudFeed.clear")).toBe(false);
+
+    fireEvent.click(bulkButtonNamed("Clear 1…"));
+    // Arrives under the question: it was not in the count.
+    act(() => {
+      showCloudRows(
+        [
+          cloudApproval("shown", mockLocalHostEntry.hostId),
+          cloudApproval("late", mockLocalHostEntry.hostId),
+          cloudDone("hidden", null),
+        ],
+        2,
+      );
+    });
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(entryIdsSent("host.notifications.cloudFeed.clear")).toEqual([
+        "shown",
+      ]);
+    });
+    expect(sent("host.notifications.cloudFeed.clearAll")).toBe(false);
+    expect(sent("host.notifications.clearAll")).toBe(false);
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([
+      "hidden-local",
+    ]);
+  });
+
+  it("leaves a shown host row out of the Clear count and says it stays", async () => {
+    notificationFeedMode.value = "local";
+    applyHostSnapshot([hostFailure("host-row", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    seedUnreadAppLocal("local-row");
+    onlySeverities(["failure"]);
+    renderFiltered();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 1…" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "1 more shown can't be cleared this way, so it stays too.",
+    );
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+    });
+    expect(Object.keys(useHostNotificationsStore.getState().byId)).toContain(
+      "host-row",
+    );
+    expect(sent("host.notifications.clearAll")).toBe(false);
+  });
+
+  it("disables both buttons, plainly named, when the filter shows nothing they reach", async () => {
+    notificationFeedMode.value = "local";
+    applyHostSnapshot([hostDone("read-row", 100, 90)], {
+      unreadCount: 0,
+      attentionCount: 0,
+    });
+    onlySeverities(["done"]);
+    renderFiltered();
+
+    await screen.findByTestId("notification-entry");
+    for (const name of ["Mark all read", "Clear all…"])
+      expect(bulkButtonNamed(name).hasAttribute("disabled")).toBe(true);
+  });
 });

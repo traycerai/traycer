@@ -48,7 +48,10 @@ import type { SkillsMutateData } from "@/hooks/providers/native-response-map";
 import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-list-query";
 import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
+import {
+  SETTINGS_ROW_STACK,
+  SETTINGS_STICKY_TOOLBAR,
+} from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { ProviderSkillComposerDialog } from "./provider-skill-composer-dialog";
@@ -665,64 +668,66 @@ function ProviderSkillsTabBody({
           {ANTIGRAVITY_SERVER_SKILLS_READ_ONLY_NOTICE}
         </div>
       ) : null}
-      {/*
+      <div className={SETTINGS_STICKY_TOOLBAR}>
+        {/*
         Global/project is WHERE the skill files live (host vs workspace). The
         composer's "Available to" control is a different axis — this provider's
         own folder vs the environment — and must not look like a second scope
         picker.
       */}
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2",
-          SETTINGS_ROW_STACK.container,
-        )}
-      >
-        {globalOnly ? (
-          <p className="text-ui-xs text-muted-foreground">
-            Applies to every folder on this host.
-          </p>
-        ) : (
-          <McpScopePicker
-            multiScope={multiScope}
-            effectiveScope={effectiveScope}
-            targets={targets}
-            workspaceRoot={workspaceRoot}
-            loading={workspacesLoading}
-            browsePending={browsePending}
-            locationLabel="Skills location"
-            onBrowse={canEdit ? handleBrowse : null}
-            onSelectGlobal={() => {
-              setScope("global");
-            }}
-            onSelectProject={(path) => {
-              setWorkspaceRoot(path);
-              setScope("project");
-            }}
-          />
-        )}
-        <SkillEntryButton
-          canAuthor={canAuthorHere}
-          disabled={isMutating}
-          onOpen={openComposer}
-        />
-      </div>
-
-      {!projectNeedsWorkspace ? (
-        <div className="flex items-center gap-2">
-          <ProviderListSearch
-            query={searchQuery}
-            onQueryChange={setSearchQuery}
-            resultCount={searchResultCount}
-            resourceLabel="skills"
-          />
-          <SkillSourceFilterMenu
-            skills={skills}
-            providerLabel={providerLabel}
-            hiddenSources={hiddenSources}
-            onHiddenSourcesChange={setHiddenSources}
+        <div
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2",
+            SETTINGS_ROW_STACK.container,
+          )}
+        >
+          {globalOnly ? (
+            <p className="text-ui-xs text-muted-foreground">
+              Applies to every folder on this host.
+            </p>
+          ) : (
+            <McpScopePicker
+              multiScope={multiScope}
+              effectiveScope={effectiveScope}
+              targets={targets}
+              workspaceRoot={workspaceRoot}
+              loading={workspacesLoading}
+              browsePending={browsePending}
+              locationLabel="Skills location"
+              onBrowse={canEdit ? handleBrowse : null}
+              onSelectGlobal={() => {
+                setScope("global");
+              }}
+              onSelectProject={(path) => {
+                setWorkspaceRoot(path);
+                setScope("project");
+              }}
+            />
+          )}
+          <SkillEntryButton
+            canAuthor={canAuthorHere}
+            disabled={isMutating}
+            onOpen={openComposer}
           />
         </div>
-      ) : null}
+
+        {!projectNeedsWorkspace ? (
+          <div className="flex items-center gap-2">
+            <ProviderListSearch
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              resultCount={searchResultCount}
+              resourceLabel="skills"
+            />
+            <SkillSourceFilterMenu
+              skills={skills}
+              providerLabel={providerLabel}
+              hiddenSources={hiddenSources}
+              onHiddenSourcesChange={setHiddenSources}
+            />
+          </div>
+        ) : null}
+      </div>
 
       <SkillsListBody
         markTarget={{ entryKind: "skills", providerId, scope: effectiveScope }}

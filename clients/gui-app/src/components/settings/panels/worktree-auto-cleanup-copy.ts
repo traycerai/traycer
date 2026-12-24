@@ -111,6 +111,13 @@ export function autoCleanupRunSummaryLine(counts: {
   return parts.join(", ");
 }
 
+/** What turning cleanup on starts, asked before it does. */
+export function autoCleanupTurnOnExplanation(inactivityDays: number): string {
+  const days =
+    inactivityDays === 1 ? "1 day" : `${String(inactivityDays)} days`;
+  return `Worktrees on this host that go unused for ${days} will be deleted without asking you. It only takes ones with no uncommitted changes, whose work is merged or pushed. A deleted worktree can't be brought back.`;
+}
+
 /**
  * The inactivity threshold a draft would send, or the reason it cannot be sent.
  * Pure so the bounds rule is testable without rendering the control — and the

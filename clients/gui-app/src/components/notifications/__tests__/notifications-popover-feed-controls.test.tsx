@@ -79,6 +79,8 @@ import {
   changedWithoutApprovalLine,
   waitingSkillRequest,
 } from "./skill-bell-fixtures";
+import type { SkillChangeLine } from "@/stores/notifications/skill-change-lines-store";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -3089,3 +3091,102 @@ function signInUserA(): void {
     contextMetadata: { userId: "user-a", username: "a" },
   });
 }
+
+describe("skill news under a filter", () => {
+  beforeEach(() => {
+    hostRequestMock.mockReset();
+    hostBindingState.current = null;
+    __resetHostNotificationsStoreForTests();
+    __resetAppLocalNotificationsStoreForTests();
+    __resetNotificationsStoreForTests();
+    resetPopoverFilters();
+    signInUserA();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPopoverFilters();
+    useSkillChangeLinesStore.setState(
+      useSkillChangeLinesStore.getInitialState(),
+      true,
+    );
+    useSkillReviewRequestsStore.setState(
+      useSkillReviewRequestsStore.getInitialState(),
+      true,
+    );
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function teamLine(at: number): SkillChangeLine {
+    return {
+      ...changedWithoutApprovalLine(9, at),
+      configurationId: "env-team",
+      environmentId: "env-team",
+    };
+  }
+
+  /** Renders the center and answers the moves of the seen moment it starts. */
+  function renderForMoves(severity: HostNotificationSeverity): () => unknown[] {
+    useNotificationsPopoverStore.setState({
+      severities: new Set(
+        [...ALL_NOTIFICATION_SEVERITIES].filter((each) => each !== severity),
+      ),
+    });
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider
+          router={buildRouter(() => (
+            <PopoverShell />
+          ))}
+        />
+      </QueryClientProvider>,
+    );
+    return () =>
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((mutation) => mutation.state.variables);
+  }
+
+  it("leaves a shown line unread when reading it would read a hidden older row", async () => {
+    useSkillReviewRequestsStore.setState({
+      userId: "user-a",
+      requests: [waitingRequestOf("notes", 100)],
+      seenUpTo: new Map(),
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [teamLine(500), changedWithoutApprovalLine(1, 500)],
+    });
+    const moves = renderForMoves("needs_action");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-1", upTo: 500 }]),
+    );
+  });
+
+  it("leaves a shown waiting row unread when reading it would read a hidden older line", async () => {
+    useSkillReviewRequestsStore.setState({
+      userId: "user-a",
+      requests: [
+        waitingRequestOf("notes", 300),
+        personalWaitingRequestOf("journal", 300),
+      ],
+      seenUpTo: new Map(),
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [teamLine(100)],
+    });
+    const moves = renderForMoves("info");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-personal", upTo: 300 }]),
+    );
+  });
+});

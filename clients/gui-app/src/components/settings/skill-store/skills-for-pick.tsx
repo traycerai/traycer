@@ -19,6 +19,7 @@ import {
   useSkillListQuery,
   type SkillListAnswer,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useKeepBotSkillCount } from "@/hooks/skill-store/use-bot-skill-count";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -169,6 +170,12 @@ export function SkillsForPick(props: {
     listing.list === undefined
       ? undefined
       : listedRows(listing.list.groups).length;
+  useKeepBotSkillCount(
+    props.pick,
+    list.data,
+    rowCount,
+    listing.shipped.kind !== "listed",
+  );
   return (
     <>
       <Tabs

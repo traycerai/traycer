@@ -746,7 +746,6 @@ describe("<HostBusyForceDeferDialog/> Force is destructive only where it consent
   function dialog(forceDestructive: boolean) {
     return (
       <HostBusyForceDeferDialog
-        purpose="restart"
         idleAction={null}
         open
         title="Host is busy"
@@ -1946,8 +1945,7 @@ describe("the staged-wait Force update… dialog dispatches through the same bus
       await screen.findByTestId("host-overview-operation-force-update"),
     );
 
-    const dialog = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(dialog.getAttribute("data-purpose")).toBe("update");
+    await screen.findByTestId("host-busy-force-defer-dialog");
     const force = screen.getByTestId("host-busy-force");
     expect(force.textContent).toContain("Force update");
     expect(force.getAttribute("data-variant")).toBe("destructive");

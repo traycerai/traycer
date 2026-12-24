@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { openSkillsPage } from "@/components/settings/skill-store/open-skills-page";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useBotSkillCount } from "@/hooks/skill-store/use-bot-skill-count";
 import { useSkillStoreViewer } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
 import { readSkillPlaces } from "@/lib/skill-store/skill-store-call";
@@ -21,6 +22,7 @@ export function BotSkillsField(props: {
 }): ReactNode {
   const labelId = useId();
   const { auth, userId } = useSkillStoreViewer();
+  const count = useBotSkillCount(props.chatId);
   const browse = useMutation<SkillsPick>({
     mutationKey: skillStoreMutationKeys.browseBot(props.taskId, props.chatId),
     mutationFn: async () => {
@@ -54,6 +56,14 @@ export function BotSkillsField(props: {
     >
       <span id={labelId} className="text-ui-sm font-medium text-foreground">
         Skills
+        {count === null ? null : (
+          <>
+            {" "}
+            <span className="font-normal text-muted-foreground tabular-nums">
+              {count}
+            </span>
+          </>
+        )}
       </span>
       <Button
         type="button"

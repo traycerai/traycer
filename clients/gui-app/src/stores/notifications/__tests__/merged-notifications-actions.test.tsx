@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -22,6 +23,8 @@ import {
 } from "@traycer/protocol/notifications/notification-entry";
 import {
   __resetAppLocalNotificationsStoreForTests,
+  chatStreamErrorNotification,
+  emitChatStreamErrorNotification,
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -36,6 +39,7 @@ import {
   globalFeedId,
   useAttentionNotificationIds,
   useMergedNotificationRow,
+  useMergedNotificationRows,
   useMergedNotificationsActions,
   type MergedNotificationRow,
   type MergedNotificationsActions,
@@ -198,6 +202,15 @@ vi.mock("sonner", () => ({
 
 import { toast } from "sonner";
 import { toastFromHostError } from "@/lib/host-error-toast";
+
+function unsupportedDetails(): FatalErrorDetails {
+  return {
+    code: "E_HOST_UNSUPPORTED",
+    reason: "Method not advertised by this host",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+}
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -3266,5 +3279,170 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
 
     expect(markReadCalls).toEqual(["entry-a", "entry-a", "entry-c"]);
     firstManualRead.resolve?.({ status: "unavailable", version: null });
+  });
+});
+
+describe("bulk actions over chosen rows", () => {
+  beforeEach(() => {
+    hostRequestMock.mockReset();
+    hostRequestMock.mockImplementation(defaultHostRequest);
+    hostBindingState.current = null;
+    notificationFeedMode.value = "local";
+    notificationFeedModeSettling.value = false;
+    negotiatedMinors.byMethod.clear();
+    floorsRequested.calls.length = 0;
+    confirmedWriteSpy.mockClear();
+    // The cloud-feed mutations re-read the live verdict at dispatch; a
+    // `cloud` feed mode below stands for a session that holds one.
+    signInForActions();
+    vi.mocked(toastFromHostError).mockClear();
+    vi.mocked(toast.error).mockClear();
+    __resetNotificationsStoreForTests();
+    __resetHostNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    // An opened session for the signed-in account owns the rows seeded below.
+    useCloudNotificationsStore.setState({ accountId: "user-actions" });
+    __resetAppLocalNotificationsStoreForTests();
+    useAppLocalNotificationsStore.getState().activateIdentity("user-actions");
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: { unreadCount: 0, attentionCount: 0 },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    hostBindingState.current = null;
+    notificationFeedMode.value = "local";
+    notificationFeedModeSettling.value = false;
+    negotiatedMinors.byMethod.clear();
+    floorsRequested.calls.length = 0;
+    useAuthStore.getState().setSignedOut();
+    __resetHostNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    __resetAppLocalNotificationsStoreForTests();
+  });
+
+  function renderChosen(): {
+    readonly current: {
+      readonly actions: MergedNotificationsActions;
+      readonly rows: readonly MergedNotificationRow[];
+    };
+  } {
+    return renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        rows: useMergedNotificationRows(),
+      }),
+      { wrapper: createWrapper() },
+    ).result;
+  }
+
+  it.each([
+    {
+      verb: "markRowsAsRead",
+      method: "host.notifications.cloudFeed.markRead",
+    },
+    { verb: "clearRows", method: "host.notifications.cloudFeed.clear" },
+  ] as const)(
+    "$verb sends cloud rows at most four at a time, past a failed one",
+    async ({ verb, method }) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      const sends: Array<PromiseWithResolvers<unknown>> = [];
+      const sentIds: unknown[] = [];
+      let inFlight = 0;
+      let mostInFlight = 0;
+      hostRequestMock.mockImplementation((called: string, params: unknown) => {
+        if (called !== method) return defaultHostRequest(called);
+        const send = Promise.withResolvers<unknown>();
+        sends.push(send);
+        sentIds.push(isRecord(params) ? params["entryId"] : undefined);
+        inFlight += 1;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        return send.promise.finally(() => {
+          inFlight -= 1;
+        });
+      });
+      const ids = Array.from({ length: 9 }, (_unused, n) => `entry-${n}`);
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: ids.map((id, n) => cloudDone(id, n + 1, null)),
+        summary: { totalCount: 9, unreadCount: 9, attentionCount: 0 },
+        version: 10,
+      });
+      const result = renderChosen();
+
+      act(() => {
+        result.current.actions[verb](result.current.rows);
+      });
+
+      await waitFor(() => expect(sends).toHaveLength(4));
+      if (verb === "markRowsAsRead") {
+        // A row shows read only once its own send has started.
+        expect(
+          result.current.rows.filter((row) => row.readAt !== null),
+        ).toHaveLength(4);
+      }
+      for (let n = 0; n < ids.length; n += 1) {
+        await waitFor(() => expect(sends.length).toBeGreaterThan(n));
+        await act(async () => {
+          if (n === 0) sends[n].reject(new Error("relay dropped it"));
+          else sends[n].resolve({ status: "applied", version: 11 + n });
+          await sends[n].promise.catch(() => undefined);
+        });
+      }
+
+      expect([...sentIds].sort()).toEqual(ids);
+      expect(mostInFlight).toBe(4);
+    },
+  );
+
+  it("clearRows takes the chosen app-local and room rows and no other", () => {
+    bindHostClient();
+    useAppLocalNotificationsStore.getState().activateIdentity("user-actions");
+    for (const id of ["chosen", "kept"])
+      emitChatStreamErrorNotification({
+        hostId: id,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        details: unsupportedDetails(),
+      });
+    const result = renderChosen();
+
+    act(() => {
+      result.current.actions.clearRows(
+        result.current.rows.filter((row) => row.originHostId === "chosen"),
+      );
+    });
+
+    expect(result.current.rows.map((row) => row.originHostId)).toEqual([
+      "kept",
+    ]);
+  });
+
+  it("clearRows leaves a failure that happened again after its row was chosen", () => {
+    bindHostClient();
+    const failure = chatStreamErrorNotification({
+      hostId: "host-a",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      details: unsupportedDetails(),
+    });
+    useAppLocalNotificationsStore.getState().upsertRecurringFailure(failure);
+    const result = renderChosen();
+    const chosen = result.current.rows;
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().upsertRecurringFailure({
+        ...failure,
+        updatedAt: failure.updatedAt + 1_000,
+      });
+    });
+    act(() => {
+      result.current.actions.clearRows(chosen);
+    });
+
+    expect(result.current.rows).toHaveLength(1);
   });
 });

@@ -586,6 +586,61 @@ describe("<ImportLoginsDialog /> choose-sites step", () => {
     expect(importConfirmButton().disabled).toBe(true);
   });
 
+  it("Select all and Select none act on the sites a search shows, and the import sends the ticked ones", async () => {
+    const bridge = new TestBridge({});
+    bridge.sources = [source({})];
+    bridge.scanBySourceId.set(
+      "source-1",
+      scan({
+        sites: [
+          { domain: "example.com", cookieCount: 1, unlock: null },
+          { domain: "example.org", cookieCount: 1, unlock: null },
+          { domain: "other.net", cookieCount: 1, unlock: null },
+        ],
+      }),
+    );
+    renderDialog(bridge);
+    await pickSource(/Google Chrome/);
+    await screen.findByText("example.com");
+    const search = (value: string): void => {
+      fireEvent.change(
+        screen.getByRole("searchbox", { name: "Filter sites" }),
+        {
+          target: { value },
+        },
+      );
+    };
+    const press = (name: "Select all" | "Select none"): void => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    };
+
+    search("example");
+    press("Select none");
+    expect(
+      screen.getByText("1 of 3 sites selected · 1 outside this filter"),
+    ).not.toBeNull();
+
+    search("nothing-matches");
+    for (const name of ["Select all", "Select none"])
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      ).toBe(true);
+
+    search("");
+    press("Select none");
+    expect(screen.getByText("0 of 3 sites selected")).not.toBeNull();
+    search(".org");
+    press("Select all");
+    search("");
+    expect(screen.getByText("1 of 3 sites selected")).not.toBeNull();
+
+    fireEvent.click(importConfirmButton());
+    await waitFor(() => {
+      expect(bridge.importCalls).toHaveLength(1);
+    });
+    expect(bridge.importCalls[0]?.domains).toEqual(["example.org"]);
+  });
+
   it("freezes Select all and Select none while the import is pending", async () => {
     const bridge = new TestBridge({});
     bridge.deferImport = true;

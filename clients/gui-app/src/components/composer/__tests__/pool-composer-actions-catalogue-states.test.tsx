@@ -20,7 +20,10 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
+import {
+  budgetCatalogue,
+  readinessCatalogue,
+} from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const harness = vi.hoisted(() => ({
@@ -87,6 +90,23 @@ const UNREACHABLE: SandboxCatalogueFetchResult = {
 };
 const UNREACHABLE_MESSAGE = "Couldn't reach Traycer. Try again in a moment.";
 const SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
+const NOT_STARTED = "Nothing has started. Press again to start at this price.";
+const PRICE_NOT_LOADED =
+  "The price couldn't be loaded, so nothing was started.";
+// The smallest listed size is larger than the staged one and there are no unit
+// rates, so the answer is creatable and carries no price for it.
+const UNPRICED: SandboxCatalogueFetchResult = {
+  kind: "ok",
+  catalogue: {
+    providers: budgetCatalogue(480_000).providers.map((provider) => ({
+      ...provider,
+      shapes: [
+        { cpus: 8, memoryMb: 16384, diskMb: 20480, default: false },
+        { cpus: 2, memoryMb: 4096, diskMb: 20480, default: true },
+      ],
+    })),
+  },
+};
 
 function renderActions() {
   const queryClient = new QueryClient({
@@ -108,6 +128,12 @@ function renderActions() {
 
 function startButton(): HTMLElement {
   return screen.getByRole("button", { name: "Start a sandbox" });
+}
+
+/** The price line the button names as its description. */
+function offerText(): string {
+  const id = startButton().getAttribute("aria-describedby");
+  return document.getElementById(id ?? "")?.textContent ?? "";
 }
 
 async function failedCatalogue(): Promise<HTMLElement> {
@@ -171,10 +197,16 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     expect(startButton().hasAttribute("disabled")).toBe(true);
   });
 
-  it("re-reads a failed catalogue when Start a sandbox is pressed, then creates Personal", async () => {
+  it("only shows the price on the first press after a failed read, and creates on the second", async () => {
     harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
     const button = await failedCatalogue();
     harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+
+    fireEvent.click(button);
+
+    await screen.findByText(NOT_STARTED);
+    expect(offerText()).toContain("an hour");
+    expect(harness.createSandbox).not.toHaveBeenCalled();
 
     fireEvent.click(button);
 
@@ -189,6 +221,56 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
         }),
       ),
     );
+  });
+
+  it("does not take the second half of a double click as an answer to the price", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    const button = await failedCatalogue();
+    harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+    fireEvent.click(button, { detail: 1 });
+    await screen.findByText(NOT_STARTED);
+
+    fireEvent.click(button, { detail: 2 });
+
+    // A press that counts clears the line at once.
+    expect(screen.queryByText(NOT_STARTED)).not.toBeNull();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("cancels the click of a held Enter key", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    const button = await failedCatalogue();
+
+    expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+    expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  });
+
+  it("says the price couldn't be loaded and creates nothing when the answer has none for the row", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
+    const button = await failedCatalogue();
+    harness.getSandboxCatalogue.mockResolvedValue(UNPRICED);
+
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+        PRICE_NOT_LOADED,
+      ),
+    );
+    expect(screen.queryByText(NOT_STARTED)).toBeNull();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("starts on exactly one click when the price is already shown", async () => {
+    harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+    renderActions();
+    await waitFor(() => expect(offerText()).toContain("an hour"));
+
+    fireEvent.click(startButton(), { detail: 1 });
+
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledTimes(1));
   });
 
   it("shows one error toast with the catalogue's message and creates nothing when the re-read fails too", async () => {
@@ -226,7 +308,7 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     ).toBeGreaterThan(0);
   });
 
-  it("offers the team's row as failed in the chevron and creates for that team once the catalogue answers", async () => {
+  it("offers the team's row as failed in the chevron and creates for that team on the press after its price is shown", async () => {
     harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
     await failedCatalogue();
     fireEvent.pointerDown(
@@ -239,6 +321,21 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
     const teamRow = rows[1];
     expect(teamRow.getAttribute("aria-disabled")).not.toBe("true");
     harness.getSandboxCatalogue.mockResolvedValue(OFFERED);
+
+    fireEvent.click(teamRow);
+
+    // The menu stays open and the row shows its own price, so nothing under the
+    // button (aria-hidden behind the menu) asks for another press.
+    await waitFor(() => {
+      expect(teamRow.textContent).not.toContain(SIZES_NOT_LOADED);
+      expect(
+        screen
+          .getByRole("button", { name: "Start a sandbox", hidden: true })
+          .getAttribute("aria-busy"),
+      ).toBe("false");
+    });
+    expect(screen.queryByText(NOT_STARTED)).toBeNull();
+    expect(harness.createSandbox).not.toHaveBeenCalled();
 
     fireEvent.click(teamRow);
 
@@ -271,7 +368,7 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
       },
     },
   ])(
-    "creates nothing when the sign-in changes while $via re-reads the catalogue",
+    "offers and creates nothing when the sign-in changes while $via re-reads the catalogue",
     async ({ press }) => {
       harness.getSandboxCatalogue.mockResolvedValue(UNREACHABLE);
       await failedCatalogue();
@@ -292,8 +389,13 @@ describe("PoolComposerActions while the sandbox catalogue has not answered", () 
       });
 
       await waitFor(() =>
-        expect(startButton().getAttribute("aria-busy")).toBe("false"),
+        expect(
+          screen
+            .getByRole("button", { name: "Start a sandbox", hidden: true })
+            .getAttribute("aria-busy"),
+        ).toBe("false"),
       );
+      expect(screen.queryByText(NOT_STARTED)).toBeNull();
       expect(harness.createSandbox).not.toHaveBeenCalled();
       expect(harness.getTeamEnvironment).not.toHaveBeenCalled();
       expect(harness.toastError).not.toHaveBeenCalled();

@@ -62,6 +62,11 @@ export interface ConfirmDestructiveDialogProps {
    */
   dismissableWhilePending?: boolean;
   /**
+   * An action of the children's own is running, which shows its own progress:
+   * the confirm button is inert beside it, and Cancel only closes.
+   */
+  childActionPending?: boolean;
+  /**
    * Why this action cannot be performed at all, or `null` when it can.
    *
    * Disables confirm and renders the reason. Deliberately not optional: a
@@ -94,6 +99,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   } = props;
   const danger = props.tone !== "neutral";
   const closeLocked = isPending && props.dismissableWhilePending !== true;
+  const acting = isPending || props.childActionPending === true;
 
   /**
    * The control the dialog was opened FROM, so Escape and Cancel have somewhere
@@ -224,18 +230,16 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           >
             {/* Once dispatched there is nothing left to cancel: the action
                 runs regardless and this button only closes the dialog. */}
-            {isPending && !closeLocked ? "Close" : "Cancel"}
+            {acting && !closeLocked ? "Close" : "Cancel"}
           </Button>
           <Button
             type="button"
             variant={danger ? "destructive" : "default"}
             size="sm"
             disabled={blockedReason !== null}
-            aria-disabled={
-              isPending || blockedReason !== null ? true : undefined
-            }
+            aria-disabled={acting || blockedReason !== null ? true : undefined}
             onClick={() => {
-              if (isPending || blockedReason !== null) return;
+              if (acting || blockedReason !== null) return;
               onConfirm();
             }}
             data-testid="confirm-action"

@@ -354,7 +354,7 @@ export function memberRemovedToastBody(
   return `${memberName} is no longer in ${teamName}.`;
 }
 
-/** How much a role may change: a lower one is a demotion, and confirms. */
+/** How much a role may change. */
 const ROLE_RANK: Readonly<Record<TeamRole, number>> = {
   viewer: 0,
   editor: 1,
@@ -369,11 +369,24 @@ const ROLE_WORDS: Readonly<Record<TeamRole, string>> = {
 };
 
 /**
- * Whether changing `from` to `to` takes something away. Only a demotion asks:
- * a promotion gives, so it is written straight through.
+ * Whether changing `from` to `to` is confirmed first: a lower role takes
+ * something away, and an admin can change everyone else's role.
  */
-export function isRoleDemotion(from: TeamRole, to: TeamRole): boolean {
-  return ROLE_RANK[to] < ROLE_RANK[from];
+export function roleChangeAsksFirst(from: TeamRole, to: TeamRole): boolean {
+  if (from === to) return false;
+  return to === "admin" || ROLE_RANK[to] < ROLE_RANK[from];
+}
+
+/** What becoming an admin gives, from the role held before. */
+function adminGrantLine(
+  memberName: string,
+  teamName: string,
+  currentRole: TeamRole,
+): string {
+  const people = `${memberName} will be able to invite and remove people and change everyone's role, including yours.`;
+  return ROLE_RANK[currentRole] < ROLE_RANK.editor
+    ? `${people} They will also be able to change ${teamName}'s settings.`
+    : people;
 }
 
 export function demotionLossLine(memberName: string): string {
@@ -387,7 +400,7 @@ export function demotionViewerLossLine(
   return `${memberName} can no longer change ${teamName}'s settings. They can still see them.`;
 }
 
-export function demotionConfirmTitle(
+export function roleChangeTitle(
   memberName: string,
   teamName: string,
   nextRole: TeamRole,
@@ -396,17 +409,19 @@ export function demotionConfirmTitle(
 }
 
 /**
- * What the demotion takes away: the admin powers, the editing, or both when
- * an admin goes straight to viewer.
+ * What the change gives an admin, or takes away: the admin powers, the
+ * editing, or both when an admin goes straight to viewer.
  */
-export function demotionConfirmBody(
+export function roleChangeBody(
   memberName: string,
   teamName: string,
   currentRole: TeamRole,
   nextRole: TeamRole,
 ): string {
+  if (nextRole === "admin")
+    return adminGrantLine(memberName, teamName, currentRole);
   const lines: string[] = [];
-  if (currentRole === "admin" && nextRole !== "admin") {
+  if (currentRole === "admin") {
     lines.push(demotionLossLine(memberName));
   }
   if (ROLE_RANK[nextRole] < ROLE_RANK.editor) {
@@ -415,7 +430,7 @@ export function demotionConfirmBody(
   return lines.join(" ");
 }
 
-export function demotionConfirmLabel(nextRole: TeamRole): string {
+export function roleChangeConfirmLabel(nextRole: TeamRole): string {
   return `Change to ${ROLE_WORDS[nextRole]}`;
 }
 

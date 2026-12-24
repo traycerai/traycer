@@ -5842,6 +5842,9 @@ aria-live="polite"` carrying the equivalent text for
       error is a line inside the popover, not a reason to withhold the
       control). Accessible name is `Automatic cleanup settings`, and
       `aria-expanded` comes from the Radix trigger.
+    - **Turning on asks first** (`ConfirmDestructiveDialog`, focus on Cancel):
+      after how many days, which worktrees, and that they can't be brought
+      back. Only **Turn on** writes the policy. Turning off writes at once.
     - **Writes carry the revision they read.** `expectedRevision` is required by
       the contract, so the toggle stays disabled until the policy read lands.
       A mismatch comes back as `AUTO_CLEANUP_POLICY_REVISION_CONFLICT`, which
@@ -6301,7 +6304,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        information. Other pickers pass `environmentLabelForHost={null}`.
   - **The destructive rule.** Force update…, Force restart… and Apply now end
     running work, so they are destructive-styled wherever they appear: the
-    update card, the drain-gate row, and the busy dialogs
+    update card, the drain-gate row, the restart window once its host is busy
+    (`RestartHostConfirmDialog`), and the busy dialogs
     (`HostBusyForceDeferDialog`'s required `forceDestructive`, true at every
     caller but the bound activation offer, whose button is "Restart host").
     Restart and Update now stay ordinary buttons. Every confirmation still
@@ -6483,8 +6487,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     queries, the mutations and every dialog stay in `host-overview-panel.tsx`,
     so the update card in the strip, the answer card and the version list
     on Updates are still one `useHostOverviewUpdates` instance. The dialogs
-    open over whichever tab is showing: the restart confirm, the three "Host
-    is busy" force-or-defer dialogs (restart, staged-update force, bound
+    open over whichever tab is showing: the restart window, which asks and,
+    when the host is busy, says so and offers Force restart apart from its
+    other buttons, the two force-or-defer dialogs (staged-update force, bound
     dispatch), the restart offer that opens by itself after an update started
     here has installed, and the Doctor sheet. The trigger and phone-`Select`
     badges (the Ports count, the Installation dot) hang on `HostOverviewTabs`'
@@ -7012,7 +7017,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
       lane re-asks at 5 s so a reinstalled CLI revives the region unprompted).
       Waiting costs a poll; firing into them costs the shot for the life of
       the park. Its confirmation is
-      the shared `HostBusyForceDeferDialog` with `purpose="update"` on both
+      the shared `HostBusyForceDeferDialog` on both
       legs, because Force here dispatches a bound UPDATE method even when the
       activation leg's effect is a restart, and with its own heading (an
       activation park is typically an idle host waiting to be restarted, so

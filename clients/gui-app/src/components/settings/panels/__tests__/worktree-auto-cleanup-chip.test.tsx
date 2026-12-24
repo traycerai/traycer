@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -89,6 +90,10 @@ async function loadedCleanupToggle(): Promise<HTMLElement> {
     ).toBe(false);
   });
   return screen.getByRole("switch", { name: "Automatic cleanup" });
+}
+
+async function confirmTurnOn(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
 }
 
 function policyFixture(
@@ -333,6 +338,7 @@ describe("WorktreeAutoCleanupChip", () => {
     await waitFor(() => {
       expect(requests).toEqual([false]);
     });
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     // The popover survives its own switch: turning cleanup off is not a reason
     // to close the surface the user is still reading.
     screen.getByTestId("worktree-auto-cleanup-popover");
@@ -350,6 +356,69 @@ describe("WorktreeAutoCleanupChip", () => {
       expect(chip().textContent).toBe("Cleanup off");
     });
   });
+
+  it.each([
+    [30, "30 days"],
+    [1, "1 day"],
+  ])(
+    "asks before turning on at %i, and sends only on Turn on",
+    async (inactivityDays, named) => {
+      const user = userEvent.setup();
+      const requests: Array<{
+        readonly enabled: boolean;
+        readonly expectedRevision: number;
+      }> = [];
+      let policy = policyFixture({ inactivityDays, revision: 4 });
+      renderChip(
+        clientWithPolicy({
+          get: () => policy,
+          set: (request) => {
+            requests.push({
+              enabled: request.enabled,
+              expectedRevision: request.expectedRevision,
+            });
+            policy = policyFixture({ ...request, revision: 5 });
+            return policy;
+          },
+        }),
+        noop,
+      );
+      await openPopover();
+      const toggle = await loadedCleanupToggle();
+
+      for (const dismiss of ["{Enter}", "{Escape}"]) {
+        await user.click(toggle);
+        const dialog = await screen.findByTestId("confirm-destructive-dialog");
+        expect(dialog.textContent).toContain(
+          `go unused for ${named} will be deleted`,
+        );
+        expect(dialog.textContent).toContain(
+          "no uncommitted changes, whose work is merged or pushed",
+        );
+        expect(dialog.textContent).toContain("can't be brought back");
+        await waitFor(() =>
+          expect(document.activeElement).toBe(
+            screen.getByTestId("confirm-cancel"),
+          ),
+        );
+        await user.keyboard(dismiss);
+        await waitFor(() =>
+          expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
+        );
+        screen.getByTestId("worktree-auto-cleanup-popover");
+        expect(toggle.getAttribute("aria-checked")).toBe("false");
+      }
+      expect(requests).toEqual([]);
+
+      await user.click(toggle);
+      await confirmTurnOn();
+
+      await waitFor(() =>
+        expect(toggle.getAttribute("aria-checked")).toBe("true"),
+      );
+      expect(requests).toEqual([{ enabled: true, expectedRevision: 4 }]);
+    },
+  );
 
   it("sends the current revision with a preset threshold change", async () => {
     const requests: Array<{
@@ -545,6 +614,7 @@ describe("WorktreeAutoCleanupChip", () => {
 
     await openPopover();
     fireEvent.click(await loadedCleanupToggle());
+    await confirmTurnOn();
 
     await waitFor(() => {
       screen.getByTestId("worktree-auto-cleanup-conflict");

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  demotionConfirmBody,
-  demotionConfirmLabel,
-  demotionConfirmTitle,
+  roleChangeBody,
+  roleChangeConfirmLabel,
+  roleChangeTitle,
   inviteSentBody,
-  isRoleDemotion,
+  roleChangeAsksFirst,
   legacyRoleNotice,
   memberDetailLine,
   memberRemovedToastBody,
@@ -107,51 +107,68 @@ describe("legacyRoleNotice", () => {
   });
 });
 
-/** NEW-154-23: a confirm on every demotion, and none on a promotion. */
+/** A lower role and the admin role are confirmed; other promotions are not. */
 describe("role changes that need a confirm", () => {
   it("treats admin to editor as a demotion", () => {
-    expect(isRoleDemotion("admin", "editor")).toBe(true);
+    expect(roleChangeAsksFirst("admin", "editor")).toBe(true);
   });
 
   it.each([
     ["editor", "admin"],
-    ["editor", "editor"],
-    ["viewer", "editor"],
     ["viewer", "admin"],
-  ] as const)("treats %s to %s as no demotion", (from, to) => {
-    expect(isRoleDemotion(from, to)).toBe(false);
+    ["editor", "viewer"],
+  ] as const)("asks before %s to %s", (from, to) => {
+    expect(roleChangeAsksFirst(from, to)).toBe(true);
+  });
+
+  it.each([
+    ["editor", "editor"],
+    ["admin", "admin"],
+    ["viewer", "editor"],
+  ] as const)("does not ask about %s to %s", (from, to) => {
+    expect(roleChangeAsksFirst(from, to)).toBe(false);
+  });
+
+  it("says a viewer made admin also gains the settings", () => {
+    const fromEditor = roleChangeBody("Priya", "Acme", "editor", "admin");
+    expect(fromEditor).toBe(
+      "Priya will be able to invite and remove people and change everyone's role, including yours.",
+    );
+    expect(roleChangeBody("Priya", "Acme", "viewer", "admin")).toBe(
+      `${fromEditor} They will also be able to change Acme's settings.`,
+    );
   });
 
   it("asks the question with the role being given", () => {
-    expect(demotionConfirmTitle("Priya", "Acme", "editor")).toBe(
+    expect(roleChangeTitle("Priya", "Acme", "editor")).toBe(
       "Change Priya's role in Acme to editor?",
     );
-    expect(demotionConfirmTitle("Priya", "Acme", "viewer")).toBe(
+    expect(roleChangeTitle("Priya", "Acme", "viewer")).toBe(
       "Change Priya's role in Acme to viewer?",
     );
   });
 
   it("says what an editor loses on the way to viewer", () => {
-    expect(demotionConfirmBody("Priya", "Acme", "editor", "viewer")).toBe(
+    expect(roleChangeBody("Priya", "Acme", "editor", "viewer")).toBe(
       "Priya can no longer change Acme's settings. They can still see them.",
     );
   });
 
   it("says both losses when an admin goes straight to viewer", () => {
-    expect(demotionConfirmBody("Priya", "Acme", "admin", "viewer")).toBe(
+    expect(roleChangeBody("Priya", "Acme", "admin", "viewer")).toBe(
       "Priya can no longer invite people or change roles. Priya can no longer change Acme's settings. They can still see them.",
     );
   });
 
   it("says what an admin loses on the way to editor", () => {
-    expect(demotionConfirmBody("Priya", "Acme", "admin", "editor")).toBe(
+    expect(roleChangeBody("Priya", "Acme", "admin", "editor")).toBe(
       "Priya can no longer invite people or change roles.",
     );
   });
 
   it("names the role on the button", () => {
-    expect(demotionConfirmLabel("editor")).toBe("Change to editor");
-    expect(demotionConfirmLabel("viewer")).toBe("Change to viewer");
+    expect(roleChangeConfirmLabel("editor")).toBe("Change to editor");
+    expect(roleChangeConfirmLabel("viewer")).toBe("Change to viewer");
   });
 });
 

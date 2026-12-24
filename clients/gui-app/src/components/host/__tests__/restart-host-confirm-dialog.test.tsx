@@ -6,9 +6,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
+import {
+  RestartHostConfirmDialog,
+  type RestartHostBusy,
+} from "@/components/host/restart-host-confirm-dialog";
 
 /**
  * `HostRestartSessions` pulls in `useFocusModel`, the terminal registry and
@@ -44,6 +48,7 @@ function Harness(): ReactNode {
       <RestartHostConfirmDialog
         hostId="host-a"
         open={open}
+        busy={null}
         isPending={false}
         onOpenChange={setOpen}
         onConfirm={() => {
@@ -127,5 +132,104 @@ describe("RestartHostConfirmDialog - navigation-close focus suppression", () => 
     await waitFor(() => {
       expect(document.activeElement).toBe(opener);
     });
+  });
+});
+
+interface Handlers {
+  readonly onConfirm: () => void;
+  readonly onForce: () => void;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+function handlers(): Handlers {
+  return { onConfirm: vi.fn(), onForce: vi.fn(), onOpenChange: vi.fn() };
+}
+
+function busyAnswer(on: Handlers, isForcing: boolean): RestartHostBusy {
+  return { message: "1 session is busy.", isForcing, onForce: on.onForce };
+}
+
+function dialogWith(on: Handlers, busy: RestartHostBusy | null): ReactNode {
+  return (
+    <RestartHostConfirmDialog
+      hostId="host-a"
+      open
+      busy={busy}
+      isPending={false}
+      onOpenChange={on.onOpenChange}
+      onConfirm={on.onConfirm}
+    />
+  );
+}
+
+describe("RestartHostConfirmDialog - the busy step", () => {
+  it("draws no Force restart while idle, and one press confirms", () => {
+    const on = handlers();
+    render(dialogWith(on, null));
+
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
+
+    expect(on.onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the window and the focus when the host answers busy, so Enter only asks again", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const view = render(dialogWith(on, null));
+    const dialog = screen.getByRole("dialog");
+    const action = screen.getByTestId("confirm-action");
+    action.focus();
+
+    view.rerender(dialogWith(on, busyAnswer(on, false)));
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(document.activeElement).toBe(action);
+    expect(action.textContent).toBe("Try again");
+    await user.keyboard("{Enter}");
+    expect(on.onConfirm).toHaveBeenCalledTimes(1);
+    expect(on.onForce).not.toHaveBeenCalled();
+  });
+
+  it("does not focus Force restart when it opens busy", async () => {
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    const dialog = screen.getByRole("dialog");
+
+    await waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+    expect(document.activeElement).not.toBe(
+      screen.getByTestId("host-busy-force"),
+    );
+  });
+
+  it("draws Force restart as destructive, apart from the footer, and deaf to a held key", () => {
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    const force = screen.getByTestId("host-busy-force");
+
+    expect(force.getAttribute("data-variant")).toBe("destructive");
+    const footer = screen.getByTestId("confirm-cancel").parentElement;
+    expect(footer?.contains(screen.getByTestId("confirm-action"))).toBe(true);
+    expect(footer?.contains(force)).toBe(false);
+    // A prevented keydown is what stops the button's native click.
+    expect(fireEvent.keyDown(force, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+    expect(on.onForce).not.toHaveBeenCalled();
+  });
+
+  it("while forcing, ignores Force and Try again and offers Close", () => {
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, true)));
+
+    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(on.onForce).not.toHaveBeenCalled();
+    expect(on.onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(on.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

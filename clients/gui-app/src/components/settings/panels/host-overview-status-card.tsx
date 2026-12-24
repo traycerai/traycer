@@ -232,9 +232,9 @@ export function HostOverviewNameAction(props: {
  * with Try again / Force restart / Dismiss inline. Its Force button dispatched
  * the bridge respawn on the FIRST press — so the same verdict was strictly more
  * destructive answered from Settings than from the Help menu, which has always
- * put an explicit force/defer confirm between the offer and the kill. The band
+ * put an explicit confirm between the offer and the kill. The band
  * is gone rather than fixed in place: one verdict, one affordance, and that
- * affordance is `HostBusyForceDeferDialog` (see `host-overview-panel.tsx` and
+ * affordance is `RestartHostConfirmDialog` (see `host-overview-panel.tsx` and
  * `local-host-restart-flow.tsx`). Re-adding an inline force control here would
  * put the two surfaces back out of step.
  */
