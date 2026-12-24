@@ -75,7 +75,7 @@ describe("readHostOwnershipViaHttp", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
     );
     expect(init?.method).toBeUndefined();
     expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -139,7 +139,7 @@ describe("readHostOwnershipViaHttp", () => {
     });
     expect(
       new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("include"),
-    ).toBe("owner,remoteAccess,sandboxState,binding");
+    ).toBe("owner,sandboxState,binding");
   });
 
   it.each([
@@ -223,7 +223,7 @@ describe("readHostOwnershipViaHttp", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [input, init] = fetchMock.mock.calls[0];
       expect(String(input)).toBe(
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
       );
       expect(init?.redirect).toBe("manual");
       expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -248,12 +248,12 @@ describe("naming the computer in the ownership read", () => {
     {
       reader: "the claim's read names it",
       read: () => readClaimableHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
-      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
     },
     {
       reader: "a read with its own wait does not",
       read: () => readHostOwnershipWithin(AUTHN, BEARER, HOST_ID, 1_000),
-      url: `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      url: `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
     },
   ])("$reader", async ({ read, url }) => {
     const fetchMock = stubFetch(() =>

@@ -1337,8 +1337,8 @@ export type EnvironmentHostRemoteAccess = z.infer<
  * How one host of the configuration stands on the subject: `state` an open
  * code with its `reason`, as of `at`, and when the host last reported. Both
  * times are null for a host that has not reported yet; neither is ever
- * filled in for it. `remoteAccess` is null for a sandbox, and absent from an
- * older sign-in service.
+ * filled in for it. An older sign-in service leaves `remoteAccess` out, or
+ * answers null for a sandbox.
  */
 export const environmentHistoryHostStateSchema = lazySchema(() =>
   z.object({

@@ -95,10 +95,7 @@ function hostRefusesEnvironmentSave(message: string): boolean {
   );
 }
 
-// `remoteAccess` keeps a computer left Off listed by an authn from before
-// Remote access was always on; nothing reads the field.
-const HOSTS_PATH =
-  "api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
+const HOSTS_PATH = "api/v3/hosts?include=binding,owner,sandboxState";
 
 const enrollmentHostSchema = z.object({ hostId: z.string().min(1) });
 

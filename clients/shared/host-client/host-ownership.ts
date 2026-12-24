@@ -78,9 +78,7 @@ async function readOwnership(
 ): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
-  // `remoteAccess` keeps a computer left Off listed by an authn from before
-  // Remote access was always on; nothing reads the field.
-  url.searchParams.set("include", "owner,remoteAccess,sandboxState,binding");
+  url.searchParams.set("include", "owner,sandboxState,binding");
   if (forClaim) url.searchParams.set("claimHostId", hostId);
   const abort = composeRequestAbort(null, timeoutMs);
   try {

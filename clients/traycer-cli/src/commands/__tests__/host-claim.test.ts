@@ -678,9 +678,9 @@ describe("buildHostClaimCommand", () => {
         exitCode: 0,
       });
       expect(requests.map(({ url }) => url)).toEqual([
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
         `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
       ]);
       expect(requests[1]?.init?.body).toBe(
         JSON.stringify({ environmentId: ENVIRONMENT_ID }),
@@ -705,9 +705,9 @@ describe("buildHostClaimCommand", () => {
         exitCode: 1,
       });
       expect(requests.map(({ url }) => url)).toEqual([
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
         `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
       ]);
       expect(mocks.confirmClaimedHostCredentialMock).not.toHaveBeenCalled();
     });
@@ -1059,9 +1059,9 @@ describe("buildHostClaimCommand", () => {
       expect.anything(),
     );
     expect(requests.map(({ url }) => url)).toEqual([
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding&claimHostId=${HOST_ID}`,
       `${AUTHN}/api/v3/hosts/${HOST_ID}/team-release`,
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CsandboxState%2Cbinding`,
     ]);
     const releaseRequest = requests[1];
     expect(releaseRequest.init?.method).toBe("POST");

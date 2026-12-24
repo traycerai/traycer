@@ -102,8 +102,7 @@ interface FetchCall {
   readonly expectedHostId: string | null;
 }
 
-const HOSTS_PATH =
-  "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState";
+const HOSTS_PATH = "/api/v3/hosts?include=binding,owner,sandboxState";
 const VARIABLE_ROWS_PATH =
   "/api/v3/environments/env-test-1/items?kind=variable";
 const SHELL_ROWS_PATH = "/api/v3/environments/env-test-1/items?kind=shell";
@@ -701,8 +700,7 @@ describe("config env direct environment storage", () => {
     expect(
       calls.some(
         (call) =>
-          call.path ===
-          "/api/v3/hosts?include=binding,owner,remoteAccess,sandboxState",
+          call.path === "/api/v3/hosts?include=binding,owner,sandboxState",
       ),
     ).toBe(false);
     expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
@@ -1680,7 +1678,7 @@ describe("config env direct environment storage", () => {
       websocketUrl: "ws://127.0.0.1:4321/rpc",
     });
     responseOverrides.set(
-      "GET /api/v3/hosts?include=binding,owner,remoteAccess,sandboxState",
+      "GET /api/v3/hosts?include=binding,owner,sandboxState",
       Response.json(
         { statusCode: 401, error: "unauthorized" },
         { status: 401 },
