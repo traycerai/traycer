@@ -108,7 +108,8 @@ async function open(page: Page, device: Device, query: string): Promise<void> {
     `${fixture("kept-thread-switch")}?steps=${String(LONG_STEPS)}${device.query}${query}`,
   );
   await page.waitForFunction(() => window.__switchProbe.ready());
-  await show(page, "long");
+  if ((await page.evaluate(() => window.__switchProbe.shown())) !== "long")
+    await show(page, "long");
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -275,6 +276,21 @@ for (const device of DEVICES) {
         ).toEqual([]);
       });
     }
+
+    // The first showing of a task mounts it while the long thread is on its way
+    // out (`?opensShort=left`), and measures every place on the canvas again.
+    test("left by the first showing of another task: the row they read has not moved", async ({
+      page,
+    }) => {
+      await open(page, device, "&opensShort=left");
+      const reading = await readInTheMiddle(page);
+      await show(page, "short");
+      await nextFrames(page, 3);
+      expectReadingHeld(
+        await framesOfReturn(page, { rowKey: reading.rowKey, marker: "" }),
+        reading,
+      );
+    });
 
     for (const { kind, name, tall } of LATE_CONTENT) {
       test(`${name} that arrives while hidden: a follower comes back at the end`, async ({
