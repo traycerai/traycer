@@ -1032,7 +1032,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
         devWindowTitle,
         preloadPath: config.preloadPath,
         windowId: request.windowId,
-        initialRoute: request.initialRoute,
         zoomFactor,
         placement,
       });

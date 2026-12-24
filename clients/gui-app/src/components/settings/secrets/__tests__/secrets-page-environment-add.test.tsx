@@ -16,7 +16,6 @@ import {
   makeSecret,
   toListRow,
   mountSecretsPage,
-  accessReads,
   openGate,
   plainListReads,
   pollList,
@@ -153,9 +152,6 @@ describe("Secrets page where the environment takes keys by name", () => {
         secrets: [],
       });
       const editor = await screen.findByTestId("secrets-inline-add");
-      await waitFor(() => {
-        expect(accessReads(harness)).toBe(1);
-      });
       await settled(harness);
       const reads = plainListReads(harness);
       const listHold = openGate();

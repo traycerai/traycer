@@ -18,7 +18,7 @@ const destinationPatternsInputSchema = lazySchema(() =>
   z.array(z.string().min(1).max(255)).max(16),
 );
 
-const SANDBOX_SECRET_ACCESS_MODES = ["fixed", "environment"] as const;
+export const SANDBOX_SECRET_ACCESS_MODES = ["fixed", "environment"] as const;
 export type SandboxSecretAccessMode =
   (typeof SANDBOX_SECRET_ACCESS_MODES)[number];
 

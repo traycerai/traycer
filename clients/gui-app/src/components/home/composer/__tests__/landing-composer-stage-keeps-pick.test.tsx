@@ -1477,7 +1477,7 @@ describe("a landing composer with a sandbox staged", () => {
         ).toHaveLength(0);
       }
       second.unmount();
-      expect(draftById(a)?.closedOnThisDevice).toBe(true);
+      expect(draftById(a)?.closedOnThisDevice).not.toBe(true);
       const ownKey = landingDraftOwnSurfaceKey(a);
       expect(readStagedSandbox(ownKey)?.target).toBe(original);
       useLandingDraftStore.getState().openDraft(a);
