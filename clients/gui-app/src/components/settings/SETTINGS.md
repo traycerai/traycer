@@ -1137,16 +1137,16 @@ move the person on. Changing page with the pager brings the top of the list into
 view. A link to a row clears the segment, the filter and the search, then opens
 the row's page. An Automations row that has not started yet is first on page 1.
 
-Every row is one line on the same grid (`panels/sandbox-row-layout.tsx`), its
-first column kept clear for selecting rows: a state dot, the name over what the
-sandbox is for, what it is doing over what happens next, its cost, and **⋯**.
-What it is for is the task's title, else **Created by {agent}**; a team's row
-leads with who started it. An awake row says how many sessions run and when it
-suspends, a sleeping one how it rests and when it is removed, and a row that
-needs the person names the problem, with a failure's support reference below it
-(`sandboxRowStatus` in `lib/sandboxes/sandbox-row-lines.ts`). The cost is the
-hourly price while awake and today's cost otherwise. Where the list is narrow
-the two status lines become one, under the name.
+Every row is one line on the same grid (`panels/sandbox-row-layout.tsx`): a
+state dot, the name over what the sandbox is for, what it is doing over what
+happens next, its cost, and **⋯**. What it is for is the task's title, else
+**Created by {agent}**; a team's row leads with who started it. An awake row
+says how many sessions run and when it suspends, a sleeping one how it rests and
+when it is removed, and a row that needs the person names the problem, with a
+failure's support reference below it (`sandboxRowStatus` in
+`lib/sandboxes/sandbox-row-lines.ts`). The cost is the hourly price while awake
+and today's cost otherwise. Where the list is narrow, what it is for has a line
+of its own under the name, and the two status lines become one under that.
 
 A row has no other button: its actions are in the **⋯** menu
 (`panels/sandbox-row-menu.tsx`), the state's main one first and **Destroy**

@@ -23,9 +23,10 @@ const TONE: Record<Exclude<SandboxRowLine["tone"], "plain">, string> = {
 
 /**
  * One line of the list on the grid every row shares: which sandbox, what it is
- * doing and what happens next, what it costs, and its menu. The first column
- * is kept clear for selecting rows. Where the list is narrow the two status
- * lines become one, under the name.
+ * doing and what happens next, what it costs, and its menu. Where the list is
+ * narrow, what it is for has a line of its own under the name, and the two
+ * status lines become one under that. Columns are counted from the row's end,
+ * where they are the same whatever the list puts in front of the dot.
  */
 export function SandboxRowLayout(props: {
   readonly name: string;
@@ -36,18 +37,18 @@ export function SandboxRowLayout(props: {
 }): ReactNode {
   const { status, cost } = props;
   return (
-    <div className="grid grid-cols-[1rem_0.5rem_minmax(0,1fr)_auto_1.75rem] items-center gap-x-3 gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[40rem]/sandboxes:min-h-15 @min-[40rem]/sandboxes:grid-cols-[1rem_0.5rem_minmax(0,1fr)_13rem_7.5rem_1.75rem] @min-[40rem]/sandboxes:gap-x-3.5 @min-[40rem]/sandboxes:pr-2.5 @min-[40rem]/sandboxes:pl-4">
+    <div className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto_1.75rem] items-center gap-x-3 gap-y-0.5 py-2.5 pr-1.5 pl-3.5 @min-[40rem]/sandboxes:min-h-15 @min-[40rem]/sandboxes:grid-cols-[0.5rem_minmax(0,1fr)_13rem_7.5rem_1.75rem] @min-[40rem]/sandboxes:gap-x-3.5 @min-[40rem]/sandboxes:pr-2.5 @min-[40rem]/sandboxes:pl-4">
       <span
         aria-hidden
         data-testid="sandboxes-row-dot"
         className={cn(
-          "col-start-2 row-start-1 size-2 rounded-full",
+          "-col-start-5 row-start-1 size-2 rounded-full @min-[40rem]/sandboxes:-col-start-6",
           DOT[status.dot],
         )}
       />
-      <div className="col-start-3 row-start-1 min-w-0">
+      <div className="contents @min-[40rem]/sandboxes:-col-start-5 @min-[40rem]/sandboxes:row-start-1 @min-[40rem]/sandboxes:block @min-[40rem]/sandboxes:min-w-0">
         <p
-          className="text-ui-sm font-medium text-foreground"
+          className="-col-start-4 row-start-1 min-w-0 text-ui-sm font-medium text-foreground"
           data-testid="sandboxes-row-name"
         >
           <TruncatedTextWithTooltip
@@ -62,7 +63,7 @@ export function SandboxRowLayout(props: {
         // its role with its text is not read out.
         key={status.role}
         role={status.role ?? undefined}
-        className="col-span-3 col-start-3 row-start-2 flex min-w-0 gap-x-1.5 @min-[40rem]/sandboxes:col-span-1 @min-[40rem]/sandboxes:col-start-4 @min-[40rem]/sandboxes:row-start-1 @min-[40rem]/sandboxes:block"
+        className="-col-start-4 -col-end-1 row-start-3 flex min-w-0 gap-x-1.5 @min-[40rem]/sandboxes:-col-end-3 @min-[40rem]/sandboxes:row-start-1 @min-[40rem]/sandboxes:block"
       >
         <p
           className={cn(
@@ -93,7 +94,7 @@ export function SandboxRowLayout(props: {
       </div>
       <p
         className={cn(
-          "col-start-4 row-start-1 self-start text-right text-ui-sm whitespace-nowrap tabular-nums @min-[40rem]/sandboxes:col-start-5 @min-[40rem]/sandboxes:self-center",
+          "-col-start-3 row-start-1 text-right text-ui-sm whitespace-nowrap tabular-nums",
           !cost.hourly && "text-muted-foreground",
         )}
         data-testid="sandboxes-row-cost"
@@ -103,7 +104,7 @@ export function SandboxRowLayout(props: {
           <span className="text-muted-foreground"> /h</span>
         ) : null}
       </p>
-      <div className="col-start-5 row-start-1 -mt-1 self-start @min-[40rem]/sandboxes:col-start-6 @min-[40rem]/sandboxes:mt-0 @min-[40rem]/sandboxes:self-center">
+      <div className="-col-start-2 row-start-1 -my-1 @min-[40rem]/sandboxes:my-0">
         {props.menu}
       </div>
     </div>
@@ -119,7 +120,7 @@ function RowPurpose(props: SandboxRowPurpose): ReactNode {
   if (starter === null && purpose === null) return null;
   return (
     <p
-      className="flex min-w-0 text-ui-xs text-muted-foreground"
+      className="-col-start-4 -col-end-1 row-start-2 flex min-w-0 text-ui-xs text-muted-foreground"
       data-testid="sandboxes-row-purpose"
     >
       {starter === null ? null : (

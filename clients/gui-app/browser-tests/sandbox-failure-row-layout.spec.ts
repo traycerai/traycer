@@ -93,13 +93,33 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
   for (const row of await page.getByTestId("sandboxes-row").all()) {
     const bounds = await box(row);
     const name = await box(row.getByTestId("sandboxes-row-name"));
+    // What it is for takes a whole line, as far as the menu, so it is not cut
+    // at the name's column.
+    const purposeLine = row.getByTestId("sandboxes-row-purpose");
+    const purpose = await box(purposeLine);
+    const trigger = await box(row.getByTestId("sandbox-row-menu"));
+    expect(purpose.x).toBeCloseTo(name.x, 0);
+    expect(purpose.y).toBeGreaterThanOrEqual(name.y + name.height);
+    expect(purpose.x + purpose.width).toBeCloseTo(trigger.x + trigger.width, 0);
+    expect(
+      await purposeLine
+        .locator("span")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true);
+    const padding = await row
+      .locator(":scope > div")
+      .evaluate((element) =>
+        Number.parseFloat(getComputedStyle(element).paddingLeft),
+      );
+    const dot = await box(row.getByTestId("sandboxes-row-dot"));
+    expect(dot.x - bounds.x).toBeCloseTo(padding, 0);
     for (const line of await row
       .locator(
         '[data-testid="sandboxes-row-state"], [data-testid="sandboxes-row-next"]',
       )
       .all()) {
       const drawn = await box(line);
-      expect(drawn.y).toBeGreaterThanOrEqual(name.y + name.height);
+      expect(drawn.y).toBeGreaterThanOrEqual(purpose.y + purpose.height);
       expect(drawn.y + drawn.height).toBeLessThanOrEqual(
         bounds.y + bounds.height,
       );
