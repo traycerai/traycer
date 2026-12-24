@@ -36,6 +36,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 vi.mock("@/lib/epics/epic-parking", () => ({
   useEpicParked: () => false,
+  subscribeEpicParking: () => () => undefined,
 }));
 vi.mock("@/lib/registries/chat-session-registry", async () => {
   const React = await import("react");

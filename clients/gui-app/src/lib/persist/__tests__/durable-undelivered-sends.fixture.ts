@@ -26,6 +26,7 @@ vi.mock("@/lib/windows/per-window-projection-debounce", () => ({
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
   drainDesktopTabsPersistence: () => Promise.resolve(),
+  subscribeDesktopRestoredRoute: () => () => undefined,
 }));
 vi.mock("@/lib/tab-recovery/history", () => ({
   resetTabRecoveryHistory: () => Promise.resolve(),
