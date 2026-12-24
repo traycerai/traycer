@@ -186,18 +186,18 @@ export function useHostEntryResolution(
   const retry = (): void => {
     void reread();
   };
-  const silentUnplaced =
-    own.state === "failed" && place.member === undefined && !place.awaited;
+  const unplaced = place.member === undefined && !place.awaited;
   return {
-    retryStatus: silentUnplaced ? retry : null,
+    retryStatus: own.state === "failed" && unplaced ? retry : null,
     refusalCount: place.refusalCount,
     refusalIdentity: place.refusalIdentity,
     failed: !own.unread && place.failed,
     retry,
     outcome,
     account: {
+      // A host asked again after it failed has still not answered.
       decides:
-        silentUnplaced ||
+        (own.state !== "ready" && unplaced) ||
         outcome?.kind === "abandon" ||
         (place.member !== undefined && !place.confirmed),
       listEntryHash: place.listEntryHash,
