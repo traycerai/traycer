@@ -187,7 +187,7 @@ export type RepositoryRow = {
   /** Null for a repository that skills were only imported from. */
   readonly follow?: { readonly newSkillsFolder?: string } | null;
   readonly mayPropose?: boolean;
-  /** Null when nobody knows whether everyone can read it. */
+  /** Null where GitHub has not said; a server from before it was sent leaves it out. */
   readonly isPublic?: boolean | null;
   readonly skills: readonly { readonly skillId: string }[];
   /** How many skills it held when last read; left out, nobody has counted them. */
