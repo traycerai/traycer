@@ -28,6 +28,7 @@ import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-ad
 import { CommentSidebarPanel } from "@/components/comments";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
@@ -155,6 +156,11 @@ interface PlayProbe {
   readonly draftAnchor: () => unknown;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /** A comment, on a drawn item or board A's element, with no answer yet. */
+  readonly addSavingComment: (
+    threadId: string,
+    on: { readonly noteId: string } | { readonly elementId: string },
+  ) => void;
   /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
@@ -679,6 +685,56 @@ probeWindow.__playProbe = {
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  addSavingComment: (threadId, on) => {
+    const anchor =
+      "noteId" in on
+        ? {
+            kind: "canvas-point" as const,
+            page: "page",
+            x: 0,
+            y: 0,
+            label: on.noteId,
+            noteId: on.noteId,
+          }
+        : {
+            kind: "element" as const,
+            artboard: BOARD_A_PATH,
+            elementId: on.elementId,
+            label: on.elementId,
+          };
+    const { kind, ...where } = anchor;
+    const content = { type: "doc", content: [] };
+    usePendingCommentStore.getState().add({
+      request: {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        content,
+        quotedText: "",
+        anchor,
+        ids: { threadId, commentId: `${threadId}-c1` },
+      },
+      thread: {
+        threadId,
+        resolved: false,
+        createdAt: 200,
+        comments: [],
+        data: { createdByUserId: "user-1", anchorKind: kind, ...where },
+      },
+      draft: {
+        tileId: "probe",
+        draftId: threadId,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        anchor,
+        quotedText: "",
+        rect: { x: 0, y: 0, width: 0, height: 0 },
+        selection: null,
+        retargeted: false,
+      },
+      status: { state: "saving" },
+    });
+  },
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {

@@ -447,7 +447,12 @@ function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
   return actions.selectionEnabled && (!actions.commentMode || showsInk(note));
 }
 
-/** A drawn item's box, which comment mode shows as something to comment on. */
+/**
+ * A drawn item's box, which comment mode shows as something to comment on. The
+ * item's bar and resize controls go beside it, not in it: React counts the
+ * pointer on them as still in the box, wherever they are drawn, and hears no
+ * leave when they close under it.
+ */
 function CanvasNoteBox({
   noteId,
   note,
@@ -527,13 +532,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const barVisible =
     actions.selectionEnabled && !readOnly && (selected || editing);
   return (
-    <CanvasNoteBox
-      noteId={data.path}
-      note={note}
-      size={{ width: width ?? drawn.width, height: height ?? drawn.height }}
-      selected={selected}
-      actions={actions}
-    >
+    <>
       <CanvasNoteToolbar id={data.path} note={note} visible={barVisible} />
       <NodeResizer
         // An ink mark's box lets the pointer through. Its corners take it
@@ -546,30 +545,38 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
         minHeight={12}
         onResizeEnd={onResizeEnd}
       />
-      <CanvasNoteContent
+      <CanvasNoteBox
+        noteId={data.path}
         note={note}
-        imageSource={imageSource}
-        inkGrabWidth={
-          pressActsOnInk(note, actions) ? INK_GRAB_SCREEN_WIDTH / zoom : null
-        }
-        viewOnly={readOnly}
-        editing={editing}
-        onEdit={() => actions.setEditingNote(data.path)}
-        onCommit={(text) => {
-          // A text label is its text and nothing else: left empty it would
-          // stay on the canvas as a placeholder nobody wrote.
-          if (type === "title" && (text ?? note.text ?? "").trim() === "")
-            actions.removeNote(data.path);
-          else if (text !== null) actions.setNoteText(data.path, text);
-          actions.setEditingNote(null);
-        }}
-        onGrow={(height) => {
-          const next = Math.ceil(height + (type === "title" ? 8 : 26));
-          // Grow around new text without undoing a manually enlarged note.
-          if (height > 0 && next > (note.h ?? (type === "title" ? 64 : 160)))
-            actions.growNoteHeight(data.path, next);
-        }}
-      />
-    </CanvasNoteBox>
+        size={{ width: width ?? drawn.width, height: height ?? drawn.height }}
+        selected={selected}
+        actions={actions}
+      >
+        <CanvasNoteContent
+          note={note}
+          imageSource={imageSource}
+          inkGrabWidth={
+            pressActsOnInk(note, actions) ? INK_GRAB_SCREEN_WIDTH / zoom : null
+          }
+          viewOnly={readOnly}
+          editing={editing}
+          onEdit={() => actions.setEditingNote(data.path)}
+          onCommit={(text) => {
+            // A text label is its text and nothing else: left empty it would
+            // stay on the canvas as a placeholder nobody wrote.
+            if (type === "title" && (text ?? note.text ?? "").trim() === "")
+              actions.removeNote(data.path);
+            else if (text !== null) actions.setNoteText(data.path, text);
+            actions.setEditingNote(null);
+          }}
+          onGrow={(height) => {
+            const next = Math.ceil(height + (type === "title" ? 8 : 26));
+            // Grow around new text without undoing a manually enlarged note.
+            if (height > 0 && next > (note.h ?? (type === "title" ? 64 : 160)))
+              actions.growNoteHeight(data.path, next);
+          }}
+        />
+      </CanvasNoteBox>
+    </>
   );
 });

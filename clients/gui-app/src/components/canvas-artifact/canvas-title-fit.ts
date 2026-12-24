@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
@@ -25,8 +26,22 @@ export function fittedTitleSize(
  * measured once.
  */
 const lineWidths = new WeakMap<CanvasNote, number>();
+let lineWidthChanges = 0;
+const lineWidthListeners = new Set<() => void>();
 export function setTitleLineWidth(note: CanvasNote, width: number): void {
+  const known = lineWidths.get(note);
   lineWidths.set(note, width);
+  if (known === undefined || known === width) return;
+  lineWidthChanges += 1;
+  lineWidthListeners.forEach((listener) => listener());
+}
+function onLineWidthChange(listener: () => void): () => void {
+  lineWidthListeners.add(listener);
+  return () => lineWidthListeners.delete(listener);
+}
+/** Changes when a width that `titleWords` has used does, as a font loads. */
+export function useTitleWidthVersion(): number {
+  return useSyncExternalStore(onLineWidthChange, () => lineWidthChanges);
 }
 function titleLineWidth(note: CanvasNote): number {
   const known = lineWidths.get(note);

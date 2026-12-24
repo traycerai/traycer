@@ -64,6 +64,7 @@ import {
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { notePinSpot } from "./canvas-geometry";
+import { useTitleWidthVersion } from "./canvas-title-fit";
 import type { CanvasPoint, PlacedNote } from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
@@ -411,10 +412,12 @@ export function CanvasCommentPointPins(props: {
     scope.epicId,
     scope.artifactId,
   );
-  const pins = useMemo(
-    () => canvasPins(ordered ?? [], activeThreadId, page, notes),
-    [ordered, activeThreadId, page, notes],
-  );
+  const titleWidthVersion = useTitleWidthVersion();
+  const pins = useMemo(() => {
+    // A Text's pin goes by the width of its words, which is not in `notes`.
+    void titleWidthVersion;
+    return canvasPins(ordered ?? [], activeThreadId, page, notes);
+  }, [ordered, activeThreadId, page, notes, titleWidthVersion]);
   return (
     <div
       // The stage clips the pins. Clipping here too would cut off a pin by
@@ -465,7 +468,11 @@ export function CanvasCommentPointPins(props: {
             }}
           >
             {number}
-            <PendingPinChip threadId={threadId} status={status} />
+            <PendingPinChip
+              threadId={threadId}
+              status={status}
+              side={after ? "right" : "left"}
+            />
           </button>
         );
       })}

@@ -27,6 +27,10 @@ interface PlayProbe {
     noteId: string,
     note: Readonly<Record<string, string | number>>,
   ) => void;
+  readonly addSavingComment: (
+    threadId: string,
+    on: { readonly noteId: string } | { readonly elementId: string },
+  ) => void;
   readonly addSecondThreadOnBoardA: () => void;
   readonly makeBoardBThreadOlder: () => void;
   readonly seedSidebarPinLayout: () => void;
@@ -3501,15 +3505,14 @@ test.describe("comments on items drawn on the canvas", () => {
     await expect
       .poll(async () => Math.abs((await boxOf(words)).width - before.width))
       .toBeGreaterThan(4);
-    await nextFrames(page, 2);
-    // A second comment draws the pins again.
-    await addThread(page, noteId, "second");
-
+    // Nothing else on the canvas changes, to draw the pins again.
     const after = await boxOf(words);
-    expectAt(await boxOf(pinOf(page, "first")), {
-      x: after.x + after.width,
-      y: after.y,
-    });
+    await expect
+      .poll(async () => {
+        const pin = await boxOf(pinOf(page, "first"));
+        return Math.hypot(pin.x - (after.x + after.width), pin.y - after.y);
+      })
+      .toBeLessThan(2);
   });
 
   test("a long flat oval drawn thick takes a press anywhere it is painted", async ({
@@ -3561,6 +3564,91 @@ test.describe("comments on items drawn on the canvas", () => {
     expect(pressed?.inPaint).toBeGreaterThan(500);
     expect(pressed?.missed).toBe(0);
   });
+
+  test("a comment being saved says so beside its pin, clear of a Text's words", async ({
+    page,
+  }) => {
+    await open(page);
+    const text = await addText(page, { x: 100, y: 480 }, "Launch");
+    await draw(page, "rect", [
+      { x: 320, y: 450 },
+      { x: 440, y: 540 },
+    ]);
+    for (const [threadId, on] of [
+      ["on-text", { noteId: await idOfNode(text) }],
+      ["on-rect", { noteId: await idOfNode(markNode(page, "rect")) }],
+      ["on-element", { elementId: "name" }],
+    ] as const)
+      await page.evaluate(
+        ([thread, target]) =>
+          (window as ProbeWindow).__playProbe?.addSavingComment(thread, target),
+        [threadId, on] as const,
+      );
+    const labelOf = (threadId: string) =>
+      pinOf(page, threadId).getByText("Saving");
+    const words = await boxOf(text.locator("[data-canvas-note-text]"));
+
+    const beside = await boxOf(labelOf("on-text"));
+    const pin = await boxOf(pinOf(page, "on-text"));
+    expect(beside.x).toBeGreaterThanOrEqual(pin.x + pin.width);
+    expect(beside.x).toBeGreaterThanOrEqual(words.x + words.width);
+    // Everything else keeps it on the left.
+    for (const threadId of ["on-rect", "on-element"]) {
+      const label = await boxOf(labelOf(threadId));
+      expect(label.x + label.width).toBeLessThanOrEqual(
+        (await boxOf(pinOf(page, threadId))).x,
+      );
+    }
+  });
+
+  // The bar and the corner handles are drawn over and beyond the item, and
+  // close as comment mode starts.
+  for (const rest of [
+    { on: "its colour bar", outlines: 0 },
+    { on: "a corner handle", outlines: 0 },
+    { on: "the item itself", outlines: 1 },
+  ] as const)
+    test(`C outlines a note only under the mouse, resting on ${rest.on}`, async ({
+      page,
+    }) => {
+      await open(page);
+      // 120 by 60 of the screen, below the boards.
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.addNote("sticky", {
+          type: "sticky",
+          page: "page",
+          x: 100,
+          y: 520,
+          w: 200,
+          h: 100,
+          text: "Ship it",
+        }),
+      );
+      const note = page.locator('.react-flow__node[data-id="note:sticky"]');
+      await note.click();
+      const bar = page.getByRole("toolbar", { name: "Note formatting" });
+      await expect(bar).toBeVisible();
+      const corner = await centreOf(
+        note.locator(".react-flow__resize-control.handle.bottom.right"),
+      );
+      const points = {
+        "its colour bar": await centreOf(bar),
+        // The handle's outer side, beyond the item.
+        "a corner handle": { x: corner.x + 2, y: corner.y + 2 },
+        "the item itself": await centreOf(note),
+      };
+      const at = points[rest.on];
+      await page.mouse.move(at.x, at.y);
+
+      await page.keyboard.press("c");
+
+      await expect(commentsToggle(page)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      await expect(bar).toBeHidden();
+      await expect(outlineOf(note)).toHaveCount(rest.outlines);
+    });
 
   // The band over such a shape is wider than the shape itself.
   for (const mark of ["rect", "oval"] as const)

@@ -270,6 +270,7 @@ export function FrameCommentPins(props: {
               <PendingPinChip
                 threadId={pin.threadId}
                 status={pendingStatuses.get(pin.threadId)}
+                side="left"
               />
             </button>
           ))}
