@@ -240,7 +240,7 @@ The selected location is recorded in `~/.traycer-bootstrap/location.json`, which
 
 ## Config Commands
 
-The shell and environment settings apply when Traycer starts the host and opens terminals. They are the same settings as [Settings › Shell](/settings/shell), stored in `cli/config.json` inside the selected data folder.
+The shell and environment settings apply when Traycer starts the host and opens terminals. They are the same settings as [Settings › Variables & shells](/settings/shell). On a computer running Personal, a change applies to Personal. On a local computer, it applies to that computer and is stored in `cli/config.json` inside the selected data folder.
 
 | Command | Purpose |
 | --- | --- |
@@ -459,7 +459,7 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer agent send ... --expect-reply` | Ask for a reply. Without it, the other agent never reports back. |
 | `traycer agent send ... --response-id <id>` | Answer a request you received from that agent. |
 | `traycer agent transcript --agent-id <id>` | Print another agent's conversation. |
-| `traycer agent selection-guide` | Print the agent selection guide, which says which coding agent, model, and reasoning effort to use. See [Settings › Agent selection](/settings/agents). |
+| `traycer agent selection-guide` | Print the agent selection guide, which says which coding agent, model, and reasoning effort to use. See [Settings › Agents](/settings/agents). |
 | `traycer agent list-harnesses` | List the coding agents enabled on this host, with the ids `--harness` accepts. |
 | `traycer agent list-harness-models <harness> [--host <name-or-id>]` | List a coding agent's models and their options. Use `--host` to list models on another computer or sandbox. A resting sandbox wakes before the models are listed. |
 | `traycer agent list-profiles <harness>` | List the accounts available for a coding agent, with their cached usage status. |
@@ -578,7 +578,7 @@ For example, an agent command run outside an agent ends with:
 
 These are the default paths. On Windows they are under `%USERPROFILE%\.traycer\`. After a [data-folder move](#data-folder), the same relative paths are inside the selected folder; `traycer data status` shows it.
 
-To change how much the CLI and the host log, use **CLI log level** and **Host log level** in [Settings › Host › Diagnostics](/settings/host-diagnostics).
+To change how much the CLI and the host log, use **CLI log level** and **Host log level** on the host's [Diagnostics](/settings/host-diagnostics) tab in **Settings › Hosts**.
 
 ## Environment Variables
 

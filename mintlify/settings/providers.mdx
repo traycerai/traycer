@@ -5,7 +5,15 @@ description: "Turn coding agents on and off, and configure their credentials, pr
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-**Providers** settings control the coding agents Traycer can run on a host. They apply to the host selected with the host switcher at the top of the Settings sidebar; see [Host Picker](/settings#host-picker).
+**Providers** settings control the coding agents Traycer can run. The page is in the **Environment** group of Settings, and the [environment you pick](/settings#environments) decides whose settings you see:
+
+| Environment | What the settings apply to |
+| --- | --- |
+| **Personal** | Every computer and sandbox running Personal. |
+| **A team** | Every host running the team. |
+| **A local computer** | That computer only. |
+
+With Personal or a team picked, use **Choose host** to change one host's settings instead, and **Environment** to go back to the shared ones. Some settings belong to a single host, such as the path of a provider's CLI.
 
 For which coding agents Traycer supports and what each one can do, see [Agents & Models](/agents-and-models/coding-agents).
 
@@ -36,7 +44,7 @@ If Traycer cannot read a provider's saved settings, a warning in **Providers** o
 
 Read the confirmation before resetting. Traycer keeps a copy of the settings file in the same folder, then resets only that provider. Its saved key, CLI choice, environment overrides, and launch arguments stop being used; other providers' settings are kept.
 
-After the reset, turn the provider on if needed and enter its key again if you use a stored key. Reapply any custom CLI choice, environment overrides, or launch arguments you still need. The result message names the backup. If it asks you to restart the host, restart the host selected in Settings to finish applying the reset.
+After the reset, turn the provider on if needed and enter its key again if you use a stored key. Reapply any custom CLI choice, environment overrides, or launch arguments you still need. The result message names the backup. If it asks you to restart the host, restart that host to finish applying the reset.
 
 ## Provider Tabs
 
@@ -150,7 +158,7 @@ Your choice also applies to existing agents from their next message, not to a tu
 
 ### Native Subagents
 
-On **CLI & Args**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate to [Traycer workers](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting on the host selected in Settings. If the switch is missing, update that host to a version that supports it.
+On **CLI & Args**, **Allow native subagents** is on by default. Turn it off to direct this provider's agents to delegate to [Traycer workers](/panels/agents) instead of the provider's built-in subagents. Each provider has its own setting. If the switch is missing, update the host to a version that supports it.
 
 Traycer disables the built-in subagent tools where the provider supports it. For other providers, the agent receives instructions to delegate to Traycer workers instead; this is not a tool-level restriction.
 
@@ -170,7 +178,7 @@ The **Env** tab sets environment variables for one provider. Each row has a name
 
 For Cursor, these variables reach only its configuration commands, such as MCP setup, and not agent turns.
 
-Shell-wide host environment variables live in [Shell](/settings/shell).
+Variables for every provider live in [Variables & shells](/settings/shell).
 
 ## Permissions
 

@@ -1,9 +1,9 @@
 ---
-title: "Agent selection"
+title: "Agents"
 description: "Edit the instructions Traycer agents follow when they pick a coding agent, model, and reasoning effort for a Traycer agent."
 ---
 
-**Agent selection** holds the instructions Traycer agents follow when they create or reconfigure a Traycer agent: which coding agent to use, which model, and how much reasoning effort.
+**Agents** holds the agent selection guide. Traycer agents follow it when they create or reconfigure a Traycer agent: which coding agent to use, which model, and how much reasoning effort.
 
 This page configures _how a coding agent gets chosen_. It does not manage the agents inside a Task; those are covered in [Agents](/panels/agents). For the coordination model, see [Agent-to-Agent](/concepts/agent-to-agent).
 
@@ -19,15 +19,23 @@ Agents read the guide before they create or reconfigure a Traycer agent.
 
 ## The Global Guide
 
-Settings edits the global guide on the host selected with the host switcher at the top of the Settings sidebar; see [Host Picker](/settings#host-picker). On that host, the file is:
+The page is in the **Environment** group of Settings, and the [environment you pick](/settings#environments) decides whose guide you edit:
+
+| Environment | Who follows the guide |
+| --- | --- |
+| **Personal** | Your agents on every computer and sandbox running Personal. |
+| **A team** | Agents on every host running the team. |
+| **A local computer** | Agents on that computer. |
+
+On each host, the guide is this file:
 
 ```text
 ~/.traycer/agent-selection-guide.md
 ```
 
-The editor has **Edit** and **Preview** tabs. It saves as you type and when you leave it; the status next to it reads **Saving…**, **Saved**, or **Not saved** if a save failed.
+The editor has **Edit** and **Preview** tabs. For Personal or a team, click **Save** when you are done. For a local computer, it saves as you type and when you leave it; the status next to it reads **Saving…**, **Saved**, or **Not saved** if a save failed.
 
-**Revert to default** replaces the guide with a default built from the providers available on that host. It asks first, and your custom instructions are lost.
+**Reset to default** replaces the guide with the default one. It asks first, and your custom instructions are lost.
 
 ## Workspace Guides
 

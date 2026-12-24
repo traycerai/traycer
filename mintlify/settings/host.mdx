@@ -1,27 +1,29 @@
 ---
-title: "Overview"
-description: "Check a host's health, update it, manage the data and ports it holds, and see how it is installed."
+title: "Hosts"
+description: "See the computers and sandboxes in an environment, check a host's health, update it, and manage the data and ports it holds."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-**Settings › Host › Overview** is one page about one host: the host chosen in the [host picker](/settings#host-picker) at the top of the Host group. The same page describes a host on this computer and a host on another machine.
+**Hosts** is the first section in the **Environment** group of Settings. It lists the computers and sandboxes of the [environment you pick](/settings#environments), with the selected host beside the list. When there is only one host, it opens full width. With a local computer picked, the section is called **Host** and shows that computer.
 
-The page has a header, a notices strip and five tabs: **Installation**, **Updates**, **Data**, **Ports** and **Mobile simulators**. It opens on **Installation**.
+To add a computer, click **Add a host**. See [Remote hosts](/concepts/hosts/remote-hosts).
+
+Each host has a header, a notices strip and six tabs: **Overview**, **Updates**, **Ports**, **Simulators**, **Data** and **Diagnostics**. It opens on **Overview**. In a narrow space, the tabs become a menu.
 
 ## Header
 
-The header stays at the top on every tab.
+The header stays the same on every tab.
 
 | Item | What it shows |
 |---|---|
 | Name | The host's name. Click the pencil (**Edit name**) to rename it. |
-| **Local** / **Remote** | Whether the host runs on this computer or on another machine. |
+| Kind | What the host is, such as **Computer** or **Sandbox**. |
 | Health | A status word, such as **Online**, **Offline** or **Restarting…**, with a detail such as when the host was last seen. See [Host Status](/reference/troubleshooting#host-status). |
 | Platform and version | The host's operating system, architecture and version. |
 | Running work | What is running on the host, such as "2 agents · 1 terminal working", or **Idle**. Check it before you restart. |
 
-The **⋯** menu holds **Restart**, **Run doctor**, **Reset name to default** (only when the host has a custom name) and **Copy host ID**.
+The **⋯** menu holds **Restart host**, **Run doctor**, **Reset name to default** (only when the host has a custom name) and **Copy host ID**. A sandbox has more actions there.
 
 If this computer's host isn't running, the header offers **Run doctor**. After you remove Traycer from this computer, it also offers **Reinstall Traycer**.
 
@@ -31,20 +33,25 @@ Between the header and the tabs, the page shows what is happening to the host ri
 
 | Notice | What it means |
 |---|---|
-| Offline notice | The host can't be reached, for example "Can't reach build-box — last seen 3h ago. Auto-update settings still apply at its next check-in; everything else here needs a connection." |
+| Offline notice | The host can't be reached. You can still change its auto-update setting; the rest needs a connection. |
 | Update card | An update in progress: downloading, installing, restarting or verifying. It also reports a wait, such as "Update waits for 2 sessions to finish", a failure, or "Updated to v1.5.1" when it is done. Its button is **Restart**, **Force update…** or **Force restart…**. |
 | Waiting for work | An update that is waiting for running work, such as "Waiting for 2 agents", with **Apply now — ends 2 agents**. |
 
 **Force update…**, **Force restart…** and **Apply now** end the running agents and terminals on that host. Each asks you to confirm and names what it will end.
 
-## Installation
+## Overview
+
+The **Overview** tab starts with the environment the host runs, with a button to move a computer to another one. **Settings for** the host links to its own [Providers](/settings/providers) and [Variables & shells](/settings/shell) settings, when it runs Personal or a team, and to its [Worktrees](/settings/worktrees).
+
+A sandbox's Overview also shows its costs, secrets and activity.
+
+### Installation
 
 | Group | What it shows |
 |---|---|
 | **About this host** | **Host ID** (with a copy button), **Added to account**, **Last seen**, **Last reported version** and **Platform**. These come from your account, so they show even when the host is offline. |
 | **Install record** | How the host was installed: **Version**, **Build**, **Source**, **Installed**, **Verification**, **SHA-256** and **Platform**. |
 | **OS service** | Whether the host is registered to start when you log in, with **Re-register** and **Deregister**. |
-| **Command-line tools** | This computer only. Appears when the `traycer` command you installed with a package manager (such as Homebrew, npm or winget) is older than the one bundled with the app. It shows the upgrade command to copy, and the **Installation** tab shows a dot. |
 | **Danger zone** | **Remove Traycer from this computer** for this computer's host, or **Remove from account** for a host on another machine. |
 
 The install record and OS service are read from the host, so they need a connection to it.
@@ -90,6 +97,8 @@ When there is something to act on, a card leads the tab:
 | **Update check failed** | The host couldn't check for updates. The card says why. |
 | **Updates aren't managed here** | This host's updates are handled outside this page, for example by whatever deploys it. |
 
+**Command-line tools.** On this computer, the tab also tells you when the `traycer` command you installed with a package manager (such as Homebrew, npm or winget) is older than the one bundled with the app. It shows the upgrade command to copy, and the **Updates** tab shows a dot.
+
 To check again, click **Check now** next to **Pick a different version**.
 
 While an update is in progress, the update card above the tabs reports progress, and **Check now** is hidden until it finishes.
@@ -126,18 +135,8 @@ On Windows, you can choose a data folder on a fixed local NTFS drive or move an 
 
 | Row | What it does |
 |---|---|
-| **Import your work** | **Import** brings work you started in Claude Code, Codex or OpenCode into Traycer as Tasks. See [First run and importing](/first-run). |
+| **Import your work** | **Import** brings work you started in Claude Code, Codex, Antigravity or OpenCode into Traycer as Tasks. See [First run and importing](/first-run). |
 | **Data migration** | **Re-attempt migration** retries moving this host's local Tasks to the cloud. |
-
-### Version History
-
-Version history keeps restorable versions of artifact edits made on this host. See [Version history and recovery](/panels/artifacts/version-history).
-
-| Row | What it does |
-|---|---|
-| **Capture versions** | Turns version capture on or off for this host. Turning it off asks "Turn off version history?"; edits made while it is off can't be recovered. |
-| **Retention** | Limits per artifact: **Days**, **Versions** and **MB**. History is pruned when any limit is reached. Click **Save retention**. Tightening a limit asks "Tighten retention?" and prunes older versions right away. |
-| **Clear version history** | **Clear version history…** removes every saved version from this host and from the cloud. Undo for agent turns isn't affected. |
 
 ### File Edit Snapshots
 
@@ -147,13 +146,13 @@ Version history keeps restorable versions of artifact edits made on this host. S
 
 ## Ports
 
-The Ports tab lists the port forwards on this host. **Forwards on this host** lists forwards this host's agents created, with **Stop** or **Clear**. **Ports other machines hold here** lists ports that other machines' forwards use on this host, with **Cut**. **Refresh** reads the lists again.
+The Ports tab lists the port forwards on this host. **Forwards on this host** lists forwards this host's agents created, with **Stop** or **Clear**. **Ports other hosts hold here** lists ports that other hosts' forwards use on this host, with **Cut**. **Refresh** reads the lists again.
 
 When anything is forwarded or held, the **Ports** tab shows a count. See [Port forwarding](/concepts/hosts/port-forwarding).
 
-## Mobile Simulators
+## Simulators
 
-Turn on **Use mobile simulators** to run this host’s simulators in Traycer and let agents use them. **Platforms** shows missing prerequisites; **Check again** rechecks after you install them. **Running now** provides **Power off** and **Keep running**. Set **Power off when idle** for unused devices Traycer started.
+On the **Simulators** tab, turn on **Use mobile simulators** to run this host’s simulators in Traycer and let agents use them. **Platforms** shows missing prerequisites; **Check again** rechecks after you install them. **Running now** provides **Power off** and **Keep running**. Set **Power off when idle** for unused devices Traycer started.
 
 See [Mobile simulators](/panels/simulators) for setup and controls.
 
@@ -174,4 +173,4 @@ For an issue fixed from a terminal, the card offers **Open in Terminal** on this
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/settings-host-doctor.mp4" label="Run host diagnostics and fix an issue" />
 
-Host environment variables live in [Shell](/settings/shell). Log levels live in [Diagnostics](/settings/host-diagnostics).
+The **Diagnostics** tab holds log levels and recent logs. See [Diagnostics (Host)](/settings/host-diagnostics).
