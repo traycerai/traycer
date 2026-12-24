@@ -1367,6 +1367,36 @@ describe("DesktopRunnerHost.runSandboxVerb once-recorded flag", () => {
   });
 });
 
+describe("DesktopRunnerHost.runSandboxVerb force flag", () => {
+  it("hands the bridge force on Suspend and Stop, and never on Resume", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "stopping" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    for (const verb of ["suspend", "stop", "resume"] as const)
+      await host.runSandboxVerb(
+        "bearer-1",
+        "sbx_1",
+        verb,
+        null,
+        87_000,
+        undefined,
+        true,
+        true,
+      );
+
+    expect(runSandboxVerb.mock.calls).toEqual([
+      ["bearer-1", "sbx_1", "suspend", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "stop", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "resume", null, 87_000, false, true],
+    ]);
+  });
+});
+
 describe("DesktopRunnerHost capacity wait compatibility", () => {
   it("keeps the old run bridge call shape when a legacy host cannot cancel", async () => {
     const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(

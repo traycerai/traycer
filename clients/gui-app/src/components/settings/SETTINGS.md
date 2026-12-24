@@ -1016,15 +1016,22 @@ Account; the rest is the app itself.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, and host access for this account." A row's heading
-  is **This session** or **Session**. The client kind is an outline badge
-  (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host**, or
-  **Unknown client**), and a revoked row adds **Signed out**. The next line
+  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  heading is **This session** or **Session**. The client kind is an outline
+  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
+  **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. Above the list, **GitHub for
+  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the person's own sandboxes while it is awake: signing it out stops it, so its
+  row goes, and a sandbox in use stays awake and says so. Signing out
+  everywhere stops each of them first, one in use too, ending its running
+  work, which the verification dialog says, and signs out even when a stop
+  fails: a toast then names the sandboxes that may
+  still be running. Above the list, **GitHub for
   bots and sandboxes** shows the person's own linked GitHub login with
   **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
