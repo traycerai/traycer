@@ -4713,7 +4713,12 @@ describe("<SandboxesSettingsPanel />", () => {
       });
     }
 
-    type SetupRead = "settings" | "version" | "edit" | "builds";
+    type SetupRead =
+      | "settings"
+      | "version"
+      | "edit"
+      | "repositories"
+      | "builds";
 
     /**
      * The setup account behind the real reads: Personal has an approved Linux
@@ -4739,6 +4744,8 @@ describe("<SandboxesSettingsPanel />", () => {
         page,
         edits: [] as unknown[],
         editStatus: 200,
+        /** The repositories of the approved Linux setup. */
+        repositories: [] as Array<typeof setupRepository>,
         /** Holds every later request for `read` until `release`. */
         hold: (read: SetupRead) => {
           const gate = {
@@ -4761,10 +4768,18 @@ describe("<SandboxesSettingsPanel />", () => {
         gate.reached.resolve();
         return gate.released.promise.then(answer);
       }
-      const settingsFor = (body: unknown): SandboxSetupSettings =>
-        JSON.stringify(body).includes('"os":"windows"')
-          ? setupSettings
-          : approvedScript(PERSONAL_SCRIPT).settings;
+      const settingsFor = (body: unknown): SandboxSetupSettings => {
+        if (JSON.stringify(body).includes('"os":"windows"'))
+          return setupSettings;
+        const { settings } = approvedScript(PERSONAL_SCRIPT);
+        return {
+          ...settings,
+          approved: {
+            ...settings.approved,
+            repositories: account.repositories,
+          },
+        };
+      };
       const editAnswer = () => ({
         status: account.editStatus,
         text: JSON.stringify({
@@ -4828,6 +4843,11 @@ describe("<SandboxesSettingsPanel />", () => {
             case "edit":
               account.edits.push(request.body);
               return answered("edit", editAnswer);
+            case "repositories":
+              return answered("repositories", () => ({
+                status: 200,
+                text: JSON.stringify({ approvals: [] }),
+              }));
             default:
               return cloud.transport(request);
           }
@@ -5006,60 +5026,10 @@ describe("<SandboxesSettingsPanel />", () => {
     });
 
     it("drops a repository change being saved when another configuration is picked", async () => {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "user-me", username: "me" },
-      });
-      mocks.realSetupReads = true;
-      mocks.catalogue = CATALOGUE;
-      mocks.personalEnvironmentId = PERSONAL_ENV;
-      mocks.configurations = [
-        { kind: "personal" },
-        {
-          kind: "team",
-          teamId: "team-acme",
-          teamName: "Acme",
-          environmentId: TEAM_ENV,
-        },
-      ];
-      host.environments = [
-        descriptor(PERSONAL_ENV, "user", "u1", "owner"),
-        descriptor(TEAM_ENV, "organization", "team-acme", "editor"),
-      ];
-      hostPage();
-      const { auth } = requireTeamEnvironmentAuthnBinding();
-      const cloud = auth.environmentCloud();
-      // Setup is drawn only once the builds read, which is not on this
-      // transport, has answered too.
-      Object.assign(auth, {
-        listSandboxSetupBuilds: () =>
-          Promise.resolve({ kind: "ok", value: { builds: [] } }),
-      });
-      const { settings } = approvedLinuxScript(PERSONAL_SCRIPT);
-      const linux = {
-        ...settings,
-        approved: { ...settings.approved, repositories: [setupRepository] },
-      };
-      const changes: unknown[] = [];
-      setTeamEnvironmentCloudOverride({
-        ...cloud,
-        bearer: { kind: "cloud", getBearerToken: () => "setup-token" },
-        onOriginSignIn: () => true,
-        transport: (request) => {
-          if (request.url.endsWith("/api/v3/sandbox-setup/repositories")) {
-            changes.push(request.body);
-            return new Promise<never>(() => undefined);
-          }
-          if (!request.url.endsWith("/api/v3/sandbox-setup/settings"))
-            return cloud.transport(request);
-          const body = JSON.stringify(request.body);
-          return Promise.resolve(
-            body.includes('"linux"')
-              ? { status: 200, text: JSON.stringify(linux) }
-              : { status: 404, text: "{}" },
-          );
-        },
-      });
+      const account = realSetupAccount();
+      account.repositories = [setupRepository];
+      addTeamConfiguration();
+      const change = account.hold("repositories");
       const addButton = () =>
         screen.findByRole<HTMLButtonElement>("button", {
           name: "Add repository",
@@ -5080,23 +5050,19 @@ describe("<SandboxesSettingsPanel />", () => {
           name: "Remove",
         }),
       );
-      await waitFor(() => expect(changes).toHaveLength(1));
+      await act(() => change.reached);
       fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
       expect((await addButton()).getAttribute("aria-busy")).toBe("true");
-      const locked = await scriptEditor();
+      const locked = await scriptEditor("Linux");
       pressEnter(locked);
       expect(locked.state.doc.toString()).toBe(PERSONAL_SCRIPT);
 
-      act(() => {
-        useSettingsEnvironmentPickStore.setState({
-          pick: { kind: "team", environmentId: TEAM_ENV },
-        });
-      });
+      pickTeam();
       const teamAdd = await addButton();
       await waitFor(() => expect(teamAdd.disabled).toBe(false));
       expect(teamAdd.getAttribute("aria-busy")).toBe("false");
       expect(teamAdd.getAttribute("aria-disabled")).toBeNull();
-      const editor = await scriptEditor();
+      const editor = await scriptEditor("Linux");
       pressEnter(editor);
       expect(editor.state.doc.toString()).not.toBe(PERSONAL_SCRIPT);
     });

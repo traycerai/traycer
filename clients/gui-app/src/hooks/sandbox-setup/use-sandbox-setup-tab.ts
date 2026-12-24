@@ -93,6 +93,10 @@ export function useSandboxSetupTab(
   const repositories = useSandboxSetupRepositoriesEdit({
     environmentId,
     platforms,
+    unanswered: {
+      linux: isUnanswered(linux),
+      windows: isUnanswered(windows),
+    },
     blocked: repositoriesBlock(platforms, unread !== null, unsaved),
   });
   return {
@@ -236,6 +240,11 @@ function useScriptEdit(
   };
 }
 
+/** With nothing to show, only an answer of no setup says there is none. */
+function isUnanswered(data: SandboxSetupData): boolean {
+  return data.kind !== "idle" && shownSandboxSetupAnswer(data) === null;
+}
+
 /**
  * A draft holds only while the shown answer still lets the person edit the
  * setup it began on. An answer of off, of no edit or of a new turn-on drops
@@ -243,9 +252,8 @@ function useScriptEdit(
  * is nothing to judge it by, so it waits for one.
  */
 function draftHolds(draft: ScriptDraft, data: SandboxSetupData): boolean {
-  const answer = shownSandboxSetupAnswer(data);
-  if (answer === null && data.kind !== "idle") return true;
-  const current = editableScript(answer);
+  if (isUnanswered(data)) return true;
+  const current = editableScript(shownSandboxSetupAnswer(data));
   return (
     current?.environmentId === draft.environmentId &&
     current.turnOnCount === draft.turnOnCount

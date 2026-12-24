@@ -5,6 +5,7 @@ import {
   isStaleSetupError,
   sandboxSetupRepositoryKey,
   type SandboxSetupApprovedVersion,
+  type SandboxSetupOs,
   type SandboxSetupRepositoriesChange,
   type SandboxSetupRepository,
 } from "@/components/sandbox-setup/sandbox-setup-account";
@@ -53,9 +54,11 @@ export interface SandboxSetupRepositoriesEdit {
 export function useSandboxSetupRepositoriesEdit(input: {
   readonly environmentId: string | null;
   readonly platforms: readonly PlatformSetupSettings[];
+  /** The systems missing from `platforms` until a read answers for them. */
+  readonly unanswered: Readonly<Record<SandboxSetupOs, boolean>>;
   readonly blocked: SandboxSetupRepositoriesBlock | null;
 }): SandboxSetupRepositoriesEdit {
-  const { environmentId, platforms, blocked } = input;
+  const { environmentId, platforms, unanswered, blocked } = input;
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
   const [surface, setSurface] =
@@ -65,15 +68,18 @@ export function useSandboxSetupRepositoriesEdit(input: {
     readonly approvals: readonly SandboxSetupApprovedVersion[];
   } | null>(null);
   const { holder, take } = useWriteSlot<string>();
+  const [lastEnvironmentId, setLastEnvironmentId] = useState(environmentId);
+  if (environmentId !== null && environmentId !== lastEnvironmentId)
+    setLastEnvironmentId(environmentId);
 
   const allowed =
     blocked === null && platforms.some(({ settings }) => settings.canEdit);
   if (surface !== null && !allowed) setSurface(null);
-  // An unread environment shows no settings, so the change waits for them.
   if (
     written !== null &&
-    environmentId !== null &&
-    written.approvals.every((approval) => showsApproval(platforms, approval))
+    written.approvals.every((approval) =>
+      showsApproval(platforms, unanswered, approval),
+    )
   ) {
     setWritten(null);
     setSurface(null);
@@ -89,7 +95,12 @@ export function useSandboxSetupRepositoriesEdit(input: {
       return auth.environmentCloud();
     },
     {
-      mutationKey: sandboxSetupQueryKeys.action(environmentId, "repositories"),
+      // Kept while the environment is unread: a new key forgets a change and
+      // its failure.
+      mutationKey: sandboxSetupQueryKeys.action(
+        lastEnvironmentId,
+        "repositories",
+      ),
       mutationFn: (request: SandboxSetupRepositoriesChange, cloud) =>
         changeSandboxSetupRepositories(cloud, request),
       onSuccess: refresh,
@@ -147,9 +158,11 @@ function failureOf(error: unknown, request: SandboxSetupRepositoriesChange) {
 /**
  * Whether the settings on screen were read after `approval`. A platform's
  * approvals are numbered upwards, so a read begun before it has a lower one.
+ * With no answer to show, the change waits for one.
  */
 function showsApproval(
   platforms: readonly PlatformSetupSettings[],
+  unanswered: Readonly<Record<SandboxSetupOs, boolean>>,
   approval: SandboxSetupApprovedVersion,
 ): boolean {
   const shown = platforms.find(
@@ -157,7 +170,7 @@ function showsApproval(
       target.environmentId === approval.environmentId &&
       target.os === approval.os,
   );
-  if (shown === undefined) return true;
+  if (shown === undefined) return !unanswered[approval.os];
   const { approved, setup } = shown.settings;
   return (
     setup.turnOnCount !== approval.turnOnCount ||

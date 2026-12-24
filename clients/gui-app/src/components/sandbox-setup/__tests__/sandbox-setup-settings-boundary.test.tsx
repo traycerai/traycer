@@ -6108,10 +6108,11 @@ describe("the setup's repositories", () => {
   /** Answers the held change with what "repositories" now serves. */
   function answerHeldChange(): void {
     const reply = state.accountResponses.get("repositories");
+    if (reply === undefined) throw new Error("no reply for the held change");
     act(() => {
       state.heldActionResolvers[0]({
-        status: 200,
-        text: JSON.stringify(reply?.body),
+        status: reply.status,
+        text: JSON.stringify(reply.body),
       });
     });
   }
@@ -6176,38 +6177,81 @@ describe("the setup's repositories", () => {
     );
   }
 
-  it("keeps the script box locked through an unread environment until the settings have the change", async () => {
-    serveScripted(linux);
-    serveGithub([widget]);
-    serveApproval(4);
-    const client = queryClient();
-    const page = (id: string | null) => (
+  function unreadablePage(client: QueryClient, id: string | null) {
+    return (
       <QueryClientProvider client={client}>
         <UnreadablePage environmentId={id} />
       </QueryClientProvider>
     );
-    const view = render(page(environmentId));
+  }
+
+  it.each([
+    { answers: "still cached", removed: false },
+    { answers: "gone from the cache", removed: true },
+  ])(
+    "keeps the script box locked through an unread environment until the settings have the change, the setup's answers $answers",
+    async ({ removed }) => {
+      serveScripted(linux);
+      serveGithub([widget]);
+      serveApproval(4);
+      const client = queryClient();
+      const view = render(unreadablePage(client, environmentId));
+      await openPicker();
+      fireEvent.click(await option(widget));
+      await writeSettles(client);
+
+      view.rerender(unreadablePage(client, null));
+      if (removed)
+        act(() => {
+          client.removeQueries({
+            queryKey: sandboxSetupQueryKeys.environment(
+              "setup-user",
+              environmentId,
+            ),
+          });
+        });
+      view.rerender(unreadablePage(client, environmentId));
+      await repositoryRow(both);
+      const editor = scriptEditor("Linux");
+      const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
+      pressEnter();
+      expect(scriptText(editor)).toBe("npm ci");
+
+      serveScripted({
+        ...linux,
+        versionId: movedVersion,
+        approvalNumber: 4,
+        approved: [both, widget],
+      });
+      await rereadSettings(client);
+      pressEnter();
+      expect(scriptText(editor)).not.toBe("npm ci");
+    },
+  );
+
+  it("says a repository change failed while its environment was unread, once it is read again", async () => {
+    serveLinux(linux);
+    serveGithub([widget]);
+    state.heldOperations.add("repositories");
+    const client = queryClient();
+    const view = render(unreadablePage(client, environmentId));
     await openPicker();
     fireEvent.click(await option(widget));
-    await writeSettles(client);
+    await act(() => callsReach(() => callsOf("repositories").length > 0));
 
-    view.rerender(page(null));
-    view.rerender(page(environmentId));
-    await repositoryRow(both);
-    const editor = scriptEditor("Linux");
-    const pressEnter = () => fireEvent.keyDown(editor, { key: "Enter" });
-    pressEnter();
-    expect(scriptText(editor)).toBe("npm ci");
+    view.rerender(unreadablePage(client, null));
+    state.accountResponses.set("repositories", missingRoute);
+    answerHeldChange();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    view.rerender(unreadablePage(client, environmentId));
 
-    serveScripted({
-      ...linux,
-      versionId: movedVersion,
-      approvalNumber: 4,
-      approved: [both, widget],
+    const section = await screen.findByRole("region", {
+      name: "Repositories",
     });
-    await rereadSettings(client);
-    pressEnter();
-    expect(scriptText(editor)).not.toBe("npm ci");
+    expect((await within(section).findByRole("alert")).textContent).toContain(
+      "Could not save setup.",
+    );
+    expect((await addButton()).getAttribute("aria-busy")).toBe("false");
   });
 
   it("cannot change repositories while a platform's settings could not be read, until Retry reads them", async () => {
