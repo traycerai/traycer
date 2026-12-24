@@ -355,70 +355,105 @@ function escapeArtifactText(
   inTableCell: boolean,
 ): string {
   let out = "";
+  let copied = 0;
   for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    out += escapesArtifactChar(text, i, inLink, inTableCell)
-      ? `\\${char}`
-      : char;
+    if (!escapesArtifactChar(text, i, inLink, inTableCell)) continue;
+    out += text.slice(copied, i) + "\\";
+    copied = i;
   }
-  return out;
+  return out + text.slice(copied);
 }
 
-// Characters that can open markup wherever they stand.
-const ALWAYS_ESCAPED_ARTIFACT_CHARS: ReadonlySet<string> = new Set([
-  "*",
-  "`",
-  "~",
-  "[",
+type ArtifactEscapeRule = (
+  text: string,
+  i: number,
+  inLink: boolean,
+  inTableCell: boolean,
+) => boolean;
+
+const always: ArtifactEscapeRule = () => true;
+
+// When each character that can form markup is escaped. A table rather than a
+// `switch`: the composer's recovery classification guard reads every
+// `case "..."` label in this file as a node or mark kind.
+const ARTIFACT_ESCAPES: ReadonlyMap<string, ArtifactEscapeRule> = new Map<
+  string,
+  ArtifactEscapeRule
+>([
+  ["*", always],
+  ["`", always],
+  ["~", always],
+  ["[", always],
+  [
+    "\\",
+    (text, i) => {
+      const next = text[i + 1];
+      // Before a newline a lone backslash is CommonMark's hard break.
+      return (
+        next === undefined || next === "\n" || ASCII_PUNCTUATION.test(next)
+      );
+    },
+  ],
+  ["]", (_text, _i, inLink) => inLink],
+  ["|", (_text, _i, _inLink, inTableCell) => inTableCell],
+  [
+    "_",
+    (text, i) => {
+      const previous = text[i - 1];
+      const next = text[i + 1];
+      return !(
+        previous !== undefined &&
+        next !== undefined &&
+        WORD_CHARACTER.test(previous) &&
+        WORD_CHARACTER.test(next)
+      );
+    },
+  ],
+  [
+    "<",
+    (text, i) => {
+      const next = text[i + 1];
+      return next !== undefined && HTML_OR_AUTOLINK_START.test(next);
+    },
+  ],
+  [
+    ":",
+    (text, i) =>
+      text.startsWith("//", i + 1) &&
+      EXTENDED_AUTOLINK_SCHEME.test(text.slice(Math.max(0, i - 5), i)),
+  ],
+  [".", (text, i) => text.slice(i - 3, i).toLowerCase() === "www"],
+  [
+    "@",
+    (text, i) => {
+      const previous = text[i - 1];
+      const next = text[i + 1];
+      return (
+        previous !== undefined &&
+        next !== undefined &&
+        EMAIL_LOCAL_CHARACTER.test(previous) &&
+        EMAIL_DOMAIN_START.test(next)
+      );
+    },
+  ],
+  ["&", (text, i) => ENTITY_REFERENCE.test(text.slice(i))],
 ]);
 
-// Lookups rather than a `switch`: the composer's recovery classification
-// guard reads every `case "..."` label in this file as a node or mark kind.
+// By character code, because every character of every text is looked up.
+const ARTIFACT_ESCAPES_BY_CODE = Array.from({ length: 128 }, (_, code) =>
+  ARTIFACT_ESCAPES.get(String.fromCharCode(code)),
+);
+
 function escapesArtifactChar(
   text: string,
   i: number,
   inLink: boolean,
   inTableCell: boolean,
 ): boolean {
-  const char = text[i];
-  const next = text[i + 1];
-  if (ALWAYS_ESCAPED_ARTIFACT_CHARS.has(char)) return true;
-  if (char === "\\") {
-    // Before a newline a lone backslash is CommonMark's hard break.
-    return next === undefined || next === "\n" || ASCII_PUNCTUATION.test(next);
-  }
-  if (char === "]") return inLink;
-  if (char === "|") return inTableCell;
-  if (char === "_") {
-    const previous = text[i - 1];
-    return !(
-      previous !== undefined &&
-      next !== undefined &&
-      WORD_CHARACTER.test(previous) &&
-      WORD_CHARACTER.test(next)
-    );
-  }
-  if (char === "<") {
-    return next !== undefined && HTML_OR_AUTOLINK_START.test(next);
-  }
-  if (char === ":") {
-    return (
-      text.startsWith("//", i + 1) &&
-      EXTENDED_AUTOLINK_SCHEME.test(text.slice(Math.max(0, i - 5), i))
-    );
-  }
-  if (char === ".") return text.slice(i - 3, i).toLowerCase() === "www";
-  if (char === "@") {
-    const previous = text[i - 1];
-    return (
-      previous !== undefined &&
-      next !== undefined &&
-      EMAIL_LOCAL_CHARACTER.test(previous) &&
-      EMAIL_DOMAIN_START.test(next)
-    );
-  }
-  if (char === "&") return ENTITY_REFERENCE.test(text.slice(i));
-  return false;
+  const code = text.charCodeAt(i);
+  if (!(code < ARTIFACT_ESCAPES_BY_CODE.length)) return false;
+  const rule = ARTIFACT_ESCAPES_BY_CODE[code];
+  return rule !== undefined && rule(text, i, inLink, inTableCell);
 }
 
 const artifactTextEscaping: TextRunEscaping = {
@@ -515,6 +550,15 @@ function escapeParagraphLineStarts(
       out += "\\";
       insertAt = -1;
     }
+    if (insertAt === -1) {
+      LINE_BREAK_OR_CODE.lastIndex = i;
+      const end = LINE_BREAK_OR_CODE.exec(rendered)?.index ?? rendered.length;
+      if (end > i) {
+        out += rendered.slice(i, end);
+        i = end;
+        continue;
+      }
+    }
     const char = rendered[i];
     if (char === "\\" && codeRun === 0) {
       out += rendered.slice(i, i + 2);
@@ -536,6 +580,9 @@ function escapeParagraphLineStarts(
   return out;
 }
 
+// What `escapeParagraphLineStarts` can't copy as it stands: a backslash takes
+// the next character with it, so a "`" behind it opens no code.
+const LINE_BREAK_OR_CODE = /[\n\\`]/g;
 const INDENTED_CODE_START = /^(?: {4}| {0,3}\t)/;
 const LIST_CONTINUATION_DEDENT = "    ";
 const ATX_HEADING_START = /^#{1,6}(?=[ \t]|$)/;
@@ -2178,9 +2225,12 @@ function serializeDocument(node: JsonContent, ctx: SerializerContext): string {
 // The trims below are scans: `/[ \t]+$/gm` and `/[ \t\n]+$/` retry a long
 // whitespace run from each of its positions when it is not at a line end.
 
+const SPACE_BEFORE_LINE_END = /[ \t](?:[\r\n\u2028\u2029]|$)/;
+
 // Drops the spaces and tabs before every line terminator and at the end, as
 // `/[ \t]+$/gm` did (its `$` also matches before `\r`, U+2028 and U+2029).
 function trimLineEnds(md: string): string {
+  if (!SPACE_BEFORE_LINE_END.test(md)) return md;
   return md
     .split(/(\r|\n|\u2028|\u2029)/)
     .map((part, index) => {

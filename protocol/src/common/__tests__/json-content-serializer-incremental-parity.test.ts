@@ -7,8 +7,10 @@ import {
   jsonContentToArtifactMarkdown,
 } from "../json-content-serializer";
 import {
+  ESCAPE_CONTEXTS,
   PARITY_OPTIONS,
   boundaryFixtures,
+  escapedTexts,
   randomizedWindow,
 } from "./json-content-serializer-parity-fixtures";
 
@@ -83,6 +85,21 @@ const RANDOM_WINDOW_DIGESTS = [
   "12ca75f14bd28cd0bf0b5658ff18e9866f9679399b623af146d343fd61fa42be",
 ] as const;
 
+// The same from 0737246e38a71b24fe984701fe69f3fc2a29d3db, which looked at the
+// text one character after the other.
+const ESCAPE_DIGESTS = {
+  paragraph: "828f6537914232d516dd0f367c53dbbcba93efb546a6c8576eb294c0693d3535",
+  "paragraph with bold text behind it":
+    "cb8b408b9c899df19d96155393ef862f004e30915f76c7d73af33ab71a640300",
+  link: "a842ec08c69f5b0bde069ca30925d5416a8c2f84d662d1fd26ca4f736d506c5b",
+  code: "f8251f2f8ab4d0b819001b29fde54a7dab647edd9d0de7d27809bb260f30a7c8",
+  heading: "36a2c05aced22337024ff4eb7506274b10eaccebfcc2040f67e3e940fc086dbf",
+  "list item":
+    "011e7f79b70be5387d01f9d08e3fd3b72882d9f4341244094353c1a201ff91d5",
+  "table cell":
+    "d22ec441d9d507555ccaf84ec1ee1ec0287718585e25aa8cd1d9ef6c420fe560",
+} as const;
+
 function digest(markdown: string): string {
   return createHash("sha256").update(markdown, "utf8").digest("hex");
 }
@@ -122,4 +139,14 @@ describe("incremental artifact serializer parity", () => {
       "f1d474275de7e94cd4cbcf3a42b0301d2f7830bae77536595d0e732fb4929ff6",
     );
   });
+
+  it.each(Object.entries(ESCAPE_DIGESTS))(
+    "matches frozen prior bytes for texts with markup in a %s",
+    (context, expected) => {
+      const written = escapedTexts().map((value) =>
+        incremental([ESCAPE_CONTEXTS[context](value)]),
+      );
+      expect(digest(JSON.stringify(written))).toBe(expected);
+    },
+  );
 });
