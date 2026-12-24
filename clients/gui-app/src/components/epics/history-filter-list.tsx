@@ -120,7 +120,7 @@ function FilterListSection(props: {
           variant="muted"
           size="sm"
           aria-expanded={expanded}
-          className="w-fit"
+          className="-ml-0.5 w-fit"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Show fewer" : "Show all"}

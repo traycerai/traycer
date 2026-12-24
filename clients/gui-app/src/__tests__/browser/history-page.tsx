@@ -375,6 +375,14 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.localHistory.read": () => ({
+        complete: true,
+        willComplete: false,
+        localHomeRows: [],
+        preservedRows: [],
+        tombstonedEpicIds: [],
+        localRows: "none",
+      }),
       "epic.listTasks": (request) => historyPage(request),
       "organization.history": (request) => historyPage(request),
       "chat.search": (request) => ({

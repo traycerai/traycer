@@ -46,6 +46,8 @@ export function HistoryPageLayout(props: {
   readonly taskList: ReactNode;
   /** The loaded tasks, for a screen reader, or null when that is not known. */
   readonly taskCount: string | null;
+  /** Whether reading again could complete a list that may be missing tasks. */
+  readonly retryCompletesList: boolean;
   readonly messageHits: HistoryMessageHitsInputs;
   /** The scroller: arrow keys walk the results in its DOM order. */
   readonly rowsScopeRef: RefObject<HTMLDivElement | null>;
@@ -162,7 +164,7 @@ export function HistoryPageLayout(props: {
                 onSearchChange(patch);
                 focusSearch();
               },
-              onRetry: () => void refresh(),
+              onRetry: props.retryCompletesList ? () => void refresh() : null,
             }}
           >
             {props.taskList}

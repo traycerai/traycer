@@ -1612,6 +1612,12 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       controls={props.controls}
       taskList={taskList}
       taskCount={historyTaskCount(props)}
+      retryCompletesList={
+        // Tasks only a computer holds cannot be checked against some filters,
+        // so with one on, every read leaves them out.
+        props.completeness?.cloudPage === "unavailable" ||
+        props.completeness?.localRows !== "suppressed-unprovable-filter"
+      }
       messageHits={messageHits}
       rowsScopeRef={rowsScopeRef}
     />

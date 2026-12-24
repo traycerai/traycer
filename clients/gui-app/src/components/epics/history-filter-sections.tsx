@@ -385,10 +385,11 @@ function environmentSection(
 ): HistoryFilterSection {
   const { search, onSearchChange, supported } = input;
   const selected = search.environmentIds ?? [];
+  const selectedIds = new Set(selected);
   const known = new Set(input.environments.map(({ value }) => value));
   const listed = supported
     ? input.environments
-    : input.environments.filter(({ value }) => selected.includes(value));
+    : input.environments.filter(({ value }) => selectedIds.has(value));
   const options = [
     ...listed.map(({ value, label, personal }) => ({
       value,
@@ -416,7 +417,7 @@ function environmentSection(
     group: "environment",
     heading: "Environments",
     options,
-    selected: new Set(selected),
+    selected: selectedIds,
     mode: null,
     onToggle: (id) =>
       onSearchChange({ environmentIds: withToggledValue(selected, id) }),
