@@ -55,25 +55,6 @@ export type SandboxSetupProposalRepositoriesToolInput = z.infer<
   typeof sandboxSetupProposalRepositoriesToolInputSchema
 >;
 
-export const sandboxSetupToolSwitchSchema = lazySchema(() =>
-  z.object({
-    switchId: z.string().min(1),
-    createdAt: z.number().int().nonnegative(),
-    changes: z
-      .array(
-        z.object({
-          tool: z.string().min(1),
-          previous: z.string().min(1).nullable(),
-          current: z.string().min(1).nullable(),
-        }),
-      )
-      .min(1),
-  }),
-);
-export type SandboxSetupToolSwitch = z.infer<
-  typeof sandboxSetupToolSwitchSchema
->;
-
 /** Record the link from a task's repository offer to the setup task it opened. */
 export const sandboxSetupRecordTaskStartedRequestSchema = lazySchema(() =>
   z.strictObject({
@@ -100,6 +81,63 @@ export type SandboxSetupSubscribeOpenRequest = z.infer<
   typeof sandboxSetupSubscribeOpenRequestSchema
 >;
 
+const toolSwitchSchemaV10 = lazySchema(() =>
+  z.object({
+    switchId: z.string().min(1),
+    createdAt: z.number().int().nonnegative(),
+    changes: z
+      .array(
+        z.object({
+          tool: z.string().min(1),
+          previous: z.string().min(1).nullable(),
+          current: z.string().min(1).nullable(),
+        }),
+      )
+      .min(1),
+  }),
+);
+
+/**
+ * FROZEN. A 1.0 reader requires `toolSwitches` and drops a frame without it,
+ * cards and all, so a host sends it an empty list.
+ */
+const subscribeServerFrameSchemaV10 = lazySchema(() =>
+  z.object({
+    kind: z.literal("task"),
+    hasBinaryPayload: z.literal(false),
+    state: z
+      .object({
+        cards: z.array(taskCardSchema),
+        toolSwitches: z.array(toolSwitchSchemaV10),
+      })
+      .nullable(),
+  }),
+);
+export type SandboxSetupSubscribeServerFrameV10 = z.infer<
+  typeof subscribeServerFrameSchemaV10
+>;
+
+/**
+ * The running version, once this host's sandbox-wide tools are switched to
+ * it. Set when the version arrives here and unchanged by later starts.
+ */
+const selectedSetupSchema = lazySchema(() =>
+  z.object({
+    versionId: z.uuid(),
+    /** Epoch milliseconds on the host's clock. */
+    switchedAt: z.number().int().nonnegative(),
+    /** Empty when the version changed no tool. */
+    changes: z.array(
+      z.object({
+        tool: z.string().min(1),
+        previous: z.string().min(1).nullable(),
+        current: z.string().min(1).nullable(),
+      }),
+    ),
+  }),
+);
+export type SandboxSetupSelected = z.infer<typeof selectedSetupSchema>;
+
 /** Each frame replaces the task view. Null clears it when setup is unavailable. */
 export const sandboxSetupSubscribeServerFrameSchema = lazySchema(() =>
   z.object({
@@ -108,8 +146,8 @@ export const sandboxSetupSubscribeServerFrameSchema = lazySchema(() =>
     state: z
       .object({
         cards: z.array(taskCardSchema),
-        /** Durable switch rows from the task's bounded chat history. */
-        toolSwitches: z.array(sandboxSetupToolSwitchSchema),
+        /** Null when not switched, or not known; a 1.0 host never sends it. */
+        selected: selectedSetupSchema.nullable().default(null),
       })
       .nullable(),
   }),
@@ -118,15 +156,26 @@ export type SandboxSetupSubscribeServerFrame = z.infer<
   typeof sandboxSetupSubscribeServerFrameSchema
 >;
 
+const subscribeClientFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("refresh"),
+    hasBinaryPayload: z.literal(false),
+  }),
+);
+
 export const sandboxSetupSubscribeV10 = defineStreamRpcContract({
   method: "sandboxSetup.subscribe",
   schemaVersion: { major: 1, minor: 0 } as const,
   openRequestSchema: sandboxSetupSubscribeOpenRequestSchema,
+  serverFrameSchema: subscribeServerFrameSchemaV10,
+  clientFrameSchema: subscribeClientFrameSchema,
+});
+
+/** 1.1 retires `state.toolSwitches`, drawn in every chat, for `state.selected`. */
+export const sandboxSetupSubscribeV11 = defineStreamRpcContract({
+  method: "sandboxSetup.subscribe",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  openRequestSchema: sandboxSetupSubscribeOpenRequestSchema,
   serverFrameSchema: sandboxSetupSubscribeServerFrameSchema,
-  clientFrameSchema: lazySchema(() =>
-    z.object({
-      kind: z.literal("refresh"),
-      hasBinaryPayload: z.literal(false),
-    }),
-  ),
+  clientFrameSchema: subscribeClientFrameSchema,
 });
