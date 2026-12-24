@@ -217,6 +217,43 @@ describe("what Remove tells a member, and what the store's answer says afterward
     },
   );
 
+  it.each([
+    {
+      who: "an admin that it goes from the whole team",
+      fields: { reviewer: true },
+      question: "Remove notes from Acme?",
+      line: "Agents of everyone in Acme stop using it. It stays under Deleted in Acme.",
+    },
+    {
+      who: "a member which team's admin decides for the rest",
+      fields: {},
+      question: "Remove notes?",
+      line: "Stops on these computers. An admin of Acme decides for the rest.",
+    },
+    {
+      who: "a member which team's admin it is sent to",
+      fields: { mode: "supervised" as const },
+      question: "Remove notes?",
+      line: "Sends the removal to an admin of Acme for approval.",
+    },
+  ])(
+    "tells $who, on a team's skill in Personal",
+    async ({ fields, question, line }) => {
+      mountSkillsPage(shellOf(everywhere(fields)), "personal", "admin");
+      const user = userEvent.setup();
+      const dialog = await openNotes(user);
+
+      await user.click(within(dialog).getByRole("button", { name: "More" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+
+      expect(
+        within(await screen.findByRole("dialog", { name: question })).getByText(
+          line,
+        ),
+      ).toBeTruthy();
+    },
+  );
+
   it("re-words an open removal question when reviewer access is lost, and sends nothing", async () => {
     const shell = shellOf(everywhere({ reviewer: true, mode: "supervised" }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
