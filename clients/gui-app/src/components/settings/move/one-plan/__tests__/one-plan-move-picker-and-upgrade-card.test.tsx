@@ -2195,7 +2195,7 @@ describe("<MoveDestinationPicker />", () => {
     await screen.findByTestId("member-cache-seeded");
     openFor({ hostId: TEST_HOST_ID, from: "team", to: null });
 
-    await screen.findByTestId("move-destination-picker");
+    await screen.findByTestId(`move-destination-team:${TEST_TEAM_B_ID}`);
     expect(
       screen.queryByTestId(`move-destination-team:${TEST_TEAM_A_ID}`),
     ).toBeNull();

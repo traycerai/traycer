@@ -31,6 +31,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   configurationItem,
   personalPoolSource,
@@ -346,7 +347,9 @@ function createHarness(source: ConfigurationSource): ProviderPageHarness {
   const binding = { ...runtime.binding, hostId: null };
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
+      // As the app's own client: a service in a key counts as that instance,
+      // not as its fields, which change while it reads.
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false, gcTime: 0 },
       mutations: { retry: false, gcTime: Infinity },
     },
   });
