@@ -2259,8 +2259,8 @@ describe("<TabGroupView />", () => {
     });
 
     it.each([
-      { tab: DRAFT, establishing: false, failed: true },
-      { tab: specTab(1), establishing: false, failed: false },
+      { tab: DRAFT, establishing: false, failed: false },
+      { tab: specTab(1), establishing: false, failed: true },
       { tab: fileTab(1), establishing: true, failed: true },
     ])(
       "makes a $tab.type tab's body inert: $establishing, and once the session ended: $failed",

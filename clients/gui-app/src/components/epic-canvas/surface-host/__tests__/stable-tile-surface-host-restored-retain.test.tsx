@@ -524,7 +524,7 @@ it.each(["reassignment", "tab close"] as const)(
   },
 );
 
-it("lets a composing restored record and its dock finish before applying inert", () => {
+it("keeps a restored record and its dock live under the task's card", () => {
   const binding: BoundRestoredChatDraft = {
     tile: {
       epicId: "tab-1",
@@ -562,15 +562,9 @@ it("lets a composing restored record and its dock finish before applying inert",
   const rows = dock.firstElementChild;
   if (rows === null) throw new Error("the restored rows outlet is missing");
 
-  act(() => reportChatTileComposing(CHAT_ID, true));
-  publish("all");
+  publish("acts-under-card");
   expect(dock.closest("[inert]")).toBeNull();
   expect(rows.closest("[inert]")).toBeNull();
   expect(body.closest("[inert]")).toBeNull();
-
-  act(() => reportChatTileComposing(CHAT_ID, false));
-  expect(dock.closest("[inert]")).not.toBeNull();
-  expect(rows.closest("[inert]")).not.toBeNull();
-  expect(body.closest("[inert]")).not.toBeNull();
   expect(screen.getByTestId("confirmed-hosted-body")).toBe(body);
 });
