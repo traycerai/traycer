@@ -807,10 +807,7 @@ export class SkillStoreShell {
     if (route === "repository/check") return this.onRepositoryCheck(body);
     if (route === "repository/list")
       return answered({ repositories: this.repositories });
-    if (
-      route === "repository/follow" ||
-      route === "repository/stop"
-    )
+    if (route === "repository/follow" || route === "repository/stop")
       throw new Error(`No screen sends ${route}.`);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
