@@ -17,6 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { EditorView } from "@uiw/react-codemirror";
 import {
   defaultScheduler,
   focusManager,
@@ -45,6 +46,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
+import { useSandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 
 const state = vi.hoisted(() => ({
   auth: null as object | null,
@@ -461,16 +463,122 @@ function stampedDrawing(): "card" | "tool row" | "neither" | "both" {
   return tool ? "tool row" : "neither";
 }
 
-function renderSettings(client: QueryClient) {
-  return render(
+/** Stands for the page: it holds the drafts, with or without the section. */
+function SettingsPage(props: { readonly shown: boolean }) {
+  const setup = useSandboxSetupTab(environmentId);
+  return props.shown ? (
+    <SandboxSetupSettingsSection
+      environmentId={environmentId}
+      setup={setup}
+      onNewTask={{ linux: null, windows: null }}
+      beforeFixOpen={null}
+    />
+  ) : null;
+}
+
+function settingsTree(client: QueryClient, shown: boolean, holder: string) {
+  return (
     <QueryClientProvider client={client}>
-      <SandboxSetupSettingsSection
-        environmentId={environmentId}
-        payerName="You"
-        onNewTask={{ linux: null, windows: null }}
-      />
-    </QueryClientProvider>,
+      <SettingsPage key={holder} shown={shown} />
+    </QueryClientProvider>
   );
+}
+
+function renderSettings(client: QueryClient) {
+  return render(settingsTree(client, true, "page"));
+}
+
+type PlatformLabel = "Linux" | "Windows";
+
+function selectOs(label: PlatformLabel): void {
+  fireEvent.mouseDown(screen.getByRole("tab", { name: label }), { button: 0 });
+}
+
+function imageStatus(): string {
+  return screen.getByTestId("sandbox-setup-image-status").textContent;
+}
+
+function scriptEditor(label: PlatformLabel): HTMLElement {
+  return screen.getByRole("textbox", { name: `Setup script (${label})` });
+}
+
+function editorView(editor: HTMLElement): EditorView {
+  const view = EditorView.findFromDOM(editor);
+  if (view === null) throw new Error("Expected a CodeMirror editor element");
+  return view;
+}
+
+function scriptText(editor: HTMLElement): string {
+  return editorView(editor).state.doc.toString();
+}
+
+function typeScript(editor: HTMLElement, script: string): void {
+  act(() => {
+    const view = editorView(editor);
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: script },
+    });
+  });
+}
+
+function saveButton(): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+}
+
+function openMenu(trigger: HTMLElement): HTMLElement {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  return screen.getByRole("menu");
+}
+
+function closeMenu(menu: HTMLElement): void {
+  fireEvent.keyDown(menu, { key: "Escape" });
+}
+
+function menuItems(menu: HTMLElement): string[] {
+  return within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.textContent);
+}
+
+function buildRows(): HTMLElement[] {
+  return within(screen.getByRole("region", { name: "Builds" })).getAllByRole(
+    "listitem",
+  );
+}
+
+function buildRow(text: string): HTMLElement {
+  const row = within(screen.getByRole("region", { name: "Builds" }))
+    .getByText(text)
+    .closest("li");
+  if (row === null) throw new Error("Build row is missing");
+  return row;
+}
+
+function openBuildMenu(row: HTMLElement): HTMLElement {
+  return openMenu(
+    within(row).getByRole("button", { name: /^Actions for the / }),
+  );
+}
+
+function buildMenuItems(row: HTMLElement): string[] {
+  const menu = openBuildMenu(row);
+  const items = menuItems(menu);
+  closeMenu(menu);
+  return items;
+}
+
+function openScriptMenu(label: PlatformLabel): HTMLElement {
+  return openMenu(
+    screen.getByRole("button", { name: `More for the ${label} script` }),
+  );
+}
+
+/** Opens the log of the one build listed, once its row is. */
+async function openOnlyBuildLog(): Promise<void> {
+  const menu = openMenu(
+    await screen.findByRole("button", { name: /^Actions for the / }),
+  );
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open log" }));
 }
 
 /**
@@ -787,10 +895,9 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(queryClient());
 
     expect(await screen.findByText("Replaced")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Fix with an agent" }),
-    ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+    const menu = openBuildMenu(buildRow("Replaced"));
+    expect(menuItems(menu)).toEqual(["Open log"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open log" }));
     expect(await screen.findByText("end")).toBeTruthy();
     expect(screen.getByText("Recorded failure detail")).toBeTruthy();
     const scroll = screen.getByRole("region", { name: "Open log" });
@@ -823,7 +930,7 @@ describe("sandbox setup Settings boundary", () => {
     const client = queryClient();
     renderSettings(client);
     expect(await screen.findByText("Replaced")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+    await openOnlyBuildLog();
     expect(await screen.findByText("initial tail")).toBeTruthy();
 
     const logQuery = client
@@ -962,7 +1069,7 @@ describe("sandbox setup Settings boundary", () => {
     try {
       renderSettings(queryClient());
 
-      fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+      await openOnlyBuildLog();
       const scroll = await screen.findByRole("region", { name: "Open log" });
       const bounded = (): void => {
         expect(
@@ -1039,29 +1146,29 @@ describe("sandbox setup Settings boundary", () => {
         history: state.builds.map((build, index) => ({
           ...approvedSettings.approved,
           versionId: build.versionId,
-          repositories: [{ owner: "org", repo: `history-${index}` }],
+          approver: {
+            ...approvedSettings.approved.approver,
+            displayName: `approver-${index}`,
+          },
         })),
       },
     });
     renderSettings(queryClient());
+    await screen.findByRole("region", { name: "Builds" });
     for (const [index, build] of state.builds.entries()) {
-      const text = await screen.findByText(`Added org/history-${index}`);
-      const row = text.closest("li");
-      if (row === null) throw new Error("History row is missing");
-      expect(
-        within(row).getByRole("button", { name: "Open log" }),
-      ).toBeTruthy();
-      expect(
-        within(row).queryByRole("button", { name: "Fix with an agent" }) !==
-          null,
-      ).toBe(build.failureKind === "script");
+      const row = buildRow(`Linux · by approver-${index}`);
+      const items = buildMenuItems(row);
+      expect(items).toContain("Open log");
+      expect(items.includes("Fix with an agent")).toBe(
+        build.failureKind === "script",
+      );
       expect(within(row).queryByText("Replaced") !== null).toBe(
         build.failureKind === "replaced",
       );
     }
   });
 
-  it("uses the newest build across Setup history and the stamped card", async () => {
+  it("uses the newest build across the Builds list and the stamped card", async () => {
     state.fixOpenerAvailable = true;
     const olderFailure = {
       ...proposalBuild({
@@ -1113,16 +1220,9 @@ describe("sandbox setup Settings boundary", () => {
       within(card).queryByRole("button", { name: "Fix with an agent" }),
     ).toBeNull();
 
-    const history = screen
-      .getByText("History")
-      .closest<HTMLElement>('[data-slot="card"]');
-    if (history === null) throw new Error("Expected Setup history");
-    const rows = history.querySelectorAll("li");
+    const rows = buildRows();
     if (rows.length < 2) throw new Error("Expected the earlier build row");
-    const oldRow = rows.item(1);
-    expect(
-      within(oldRow).queryByRole("button", { name: "Fix with an agent" }),
-    ).toBeNull();
+    expect(buildMenuItems(rows[1])).toEqual(["Open log"]);
     client.clear();
   });
 
@@ -1181,7 +1281,7 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(client);
     renderStampedProposal(client);
 
-    const historyEntry = await screen.findByText("Added acme/widget");
+    await screen.findByRole("region", { name: "Builds" });
     expect(
       client.getQueryData(
         sandboxSetupQueryKeys.settings(state.auth, "setup-user", {
@@ -1211,18 +1311,10 @@ describe("sandbox setup Settings boundary", () => {
     expect(
       within(proposalCard).getByRole("button", { name: "Fix with an agent" }),
     ).toBeTruthy();
-    const historyRow = historyEntry.closest("li");
-    if (historyRow === null) throw new Error("Expected the failed history row");
-    expect(
-      within(historyRow).getByRole("button", { name: "Fix with an agent" }),
-    ).toBeTruthy();
-    const repositoriesCard = screen
-      .getByText("Repositories")
-      .closest<HTMLElement>('[data-slot="card"]');
-    if (repositoriesCard === null)
-      throw new Error("Expected the setup repositories card");
-    expect(within(repositoriesCard).getByText("acme/widget")).toBeTruthy();
-    expect(within(repositoriesCard).getByText("Build failed")).toBeTruthy();
+    expect(buildMenuItems(buildRows()[0])).toContain("Fix with an agent");
+    const repositories = screen.getByRole("region", { name: "Repositories" });
+    expect(within(repositories).getByText("acme/widget")).toBeTruthy();
+    expect(within(repositories).getByText("Build failed")).toBeTruthy();
     client.clear();
   });
 
@@ -1260,123 +1352,233 @@ describe("sandbox setup Settings boundary", () => {
     ).toBeNull();
   });
 
-  it.each([200, 409])(
-    "edits the approved script through the version write (HTTP %s)",
-    async (status) => {
-      const currentScript = "echo current";
-      const editedScript = "echo new version";
-      const winningVersionId = "66666666-6666-4666-8666-666666666666";
-      const winningScript =
-        status === 200 ? editedScript : "echo approved by someone else";
-      const approved = { ...approvedSettings.approved, script: currentScript };
-      state.accountResponses.set("settings", {
-        status: 200,
-        body: { ...approvedSettings, approved },
-      });
-      const read = approvedVersionRead();
-      state.accountResponses.set("version", {
-        status: 200,
-        body: {
-          ...read,
-          version: {
-            ...read.version,
-            content: {
-              ...read.version.content,
-              script: currentScript,
-              needsSecrets: true,
-            },
-          },
-        },
-      });
-      state.accountResponses.set("edit", {
-        status,
-        body:
-          status === 200
-            ? {
-                environmentId,
-                os: "linux",
-                versionId: winningVersionId,
-                turnOnCount: 4,
-                approvalNumber: 4,
-              }
-            : { code: "setup_out_of_date" },
-      });
-      renderSettings(queryClient());
+  const currentScript = "echo current";
+  const editedScript = "echo new version";
+  const winningVersionId = "66666666-6666-4666-8666-666666666666";
+  const approvedScript = {
+    ...approvedSettings.approved,
+    script: currentScript,
+  };
 
-      const disclosure = await screen.findByRole("button", { name: "Script" });
-      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-      fireEvent.click(disclosure);
-      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-      const editor = await screen.findByRole("textbox", { name: "Script" });
-      expect(editor).toHaveProperty("value", currentScript);
-      fireEvent.change(editor, { target: { value: editedScript } });
-      const save = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Save",
-      });
-      state.accountResponses.set("settings", {
-        status: 200,
-        body: {
-          ...approvedSettings,
-          approved: {
-            ...approved,
-            versionId: winningVersionId,
-            script: winningScript,
-          },
+  function versionReadNeedingSecrets(readVersionId: string, script: string) {
+    const read = approvedVersionRead();
+    return {
+      ...read,
+      version: {
+        ...read.version,
+        versionId: readVersionId,
+        content: { ...read.version.content, script, needsSecrets: true },
+      },
+    };
+  }
+
+  /**
+   * Opens Settings on an approved script, types an edit and sets up what the
+   * server answers once it is saved: `winningScript` as the approved one.
+   */
+  async function editApprovedScript(reply: {
+    readonly status: number;
+    readonly body: unknown;
+    readonly winningScript: string;
+  }): Promise<HTMLElement> {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...approvedSettings, approved: approvedScript },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: versionReadNeedingSecrets(versionId, currentScript),
+    });
+    state.accountResponses.set("edit", reply);
+    renderSettings(queryClient());
+
+    await screen.findByRole("region", { name: "Setup" });
+    const editor = scriptEditor("Linux");
+    expect(scriptText(editor)).toBe(currentScript);
+    expect(saveButton().disabled).toBe(true);
+    typeScript(editor, editedScript);
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: {
+          ...approvedScript,
+          versionId: winningVersionId,
+          script: reply.winningScript,
         },
-      });
-      fireEvent.click(save);
-      if (status === 200)
-        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      else {
-        expect((await screen.findByRole("alert")).textContent).toBe(
-          "Could not save setup.",
-        );
-        expect(editor).toHaveProperty("value", editedScript);
-        expect(screen.getByText("The setup changed")).toBeTruthy();
-        expect(save.disabled).toBe(true);
-        fireEvent.click(save);
-        expect(
-          state.accountCalls.filter(({ operation }) => operation === "edit"),
-        ).toHaveLength(1);
-      }
-      expect(
-        await screen.findAllByText(winningScript, {
-          selector: "pre",
-          exact: true,
-        }),
-      ).not.toHaveLength(0);
-      expect(state.accountCalls).toContainEqual({
-        operation: "edit",
-        method: "POST",
-        body: {
-          environmentId,
-          os: "linux",
-          turnOnCount: 4,
-          baseVersionId: versionId,
-          script: editedScript,
-          needsSecrets: true,
-        },
-      });
-      if (status === 409) {
-        fireEvent.click(screen.getByRole("button", { name: "Close" }));
-        state.accountResponses.set("version", {
-          status: 200,
-          body: {
-            ...read,
-            version: {
-              ...read.version,
-              versionId: winningVersionId,
-              content: { ...read.version.content, script: winningScript },
-            },
-          },
-        });
-        fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-        expect(
-          await screen.findByRole("textbox", { name: "Script" }),
-        ).toHaveProperty("value", winningScript);
-      }
+      },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: versionReadNeedingSecrets(winningVersionId, reply.winningScript),
+    });
+    return editor;
+  }
+
+  const editRequests = () =>
+    state.accountCalls.filter(({ operation }) => operation === "edit");
+
+  const editRequest = {
+    operation: "edit",
+    method: "POST",
+    body: {
+      environmentId,
+      os: "linux",
+      turnOnCount: 4,
+      baseVersionId: versionId,
+      script: editedScript,
+      needsSecrets: true,
     },
-  );
+  };
+
+  it("sends one edit of the approved script for two presses of Save", async () => {
+    const editor = await editApprovedScript({
+      status: 200,
+      body: {
+        environmentId,
+        os: "linux",
+        versionId: winningVersionId,
+        turnOnCount: 4,
+        approvalNumber: 4,
+      },
+      winningScript: editedScript,
+    });
+    const save = saveButton();
+
+    act(() => {
+      fireEvent.click(save);
+      fireEvent.click(save);
+    });
+    expect(save.getAttribute("aria-busy")).toBe("true");
+    await waitFor(() => expect(save.getAttribute("aria-busy")).toBe("false"));
+
+    expect(editRequests()).toEqual([editRequest]);
+    expect(scriptText(editor)).toBe(editedScript);
+    expect(save.disabled).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses to save a stale edit until Discard and reload shows the new approved script", async () => {
+    const winningScript = "echo approved by someone else";
+    const editor = await editApprovedScript({
+      status: 409,
+      body: { code: "setup_out_of_date" },
+      winningScript,
+    });
+    const save = saveButton();
+
+    fireEvent.click(save);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not save setup.",
+    );
+    expect(scriptText(editor)).toBe(editedScript);
+    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(editRequests()).toEqual([editRequest]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard and reload" }));
+
+    await waitFor(() => expect(scriptText(editor)).toBe(winningScript));
+    expect(screen.queryByText("The setup changed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Discard and reload" }),
+    ).toBeNull();
+    typeScript(editor, "echo mine again");
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(screen.queryByText("The setup changed")).toBeNull();
+  });
+
+  it("keeps a draft across OS tabs and a hidden section, until the page that holds it goes", async () => {
+    const editable = { ...approvedSettings, approved: approvedScript };
+    state.accountResponses.set("settings", { status: 200, body: editable });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: versionReadNeedingSecrets(versionId, currentScript),
+    });
+    const client = queryClient();
+    const view = renderSettings(client);
+    await screen.findByRole("tab", { name: "Windows" });
+    typeScript(scriptEditor("Linux"), editedScript);
+
+    selectOs("Windows");
+    expect(scriptText(scriptEditor("Windows"))).toBe(currentScript);
+    selectOs("Linux");
+    expect(scriptText(scriptEditor("Linux"))).toBe(editedScript);
+
+    view.rerender(settingsTree(client, false, "page"));
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
+    view.rerender(settingsTree(client, true, "page"));
+    expect(scriptText(scriptEditor("Linux"))).toBe(editedScript);
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+
+    view.rerender(settingsTree(client, true, "another page"));
+    await screen.findByRole("region", { name: "Setup" });
+    expect(scriptText(scriptEditor("Linux"))).toBe(currentScript);
+    expect(saveButton().disabled).toBe(true);
+    client.clear();
+  });
+
+  it("shows a viewer the script read only, with only Open log on a build", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        canEdit: false,
+        approved: approvedScript,
+      },
+    });
+    state.builds = [
+      proposalBuild({
+        versionId,
+        os: "linux",
+        turnOnCount: 4,
+        state: "failed",
+        failureKind: "script",
+      }),
+      setupBuild({
+        buildId: "linux-earlier",
+        versionId: "55555555-5555-4555-8555-555555555555",
+        os: "linux",
+        buildNumber: 3,
+        approvalNumber: 2,
+      }),
+    ];
+    renderSettings(queryClient());
+    await screen.findByRole("region", { name: "Builds" });
+
+    const editor = scriptEditor("Linux");
+    expect(scriptText(editor)).toBe(currentScript);
+    expect(editor.getAttribute("contenteditable")).toBe("false");
+    expect(editorView(editor).state.readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "More for the Linux script" }),
+    ).toBeNull();
+    expect(screen.getByText(/Only editors can change it\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Members" })).toBeTruthy();
+    expect(buildRows().map(buildMenuItems)).toEqual([
+      ["Open log"],
+      ["Open log"],
+    ]);
+  });
+
+  it("tells a viewer who is given no script that only editors can see it", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...approvedSettings, canEdit: false },
+    });
+    renderSettings(queryClient());
+
+    expect(
+      await screen.findByText("Only editors can see the script."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
   describe("setup offer across turn-on generations", () => {
     beforeEach(() => {
       state.fixOpenerAvailable = true;
@@ -1487,44 +1689,9 @@ describe("sandbox setup Settings boundary", () => {
     const name = await screen.findByText("Acme/Widget");
     const row = name.closest("li");
     if (row === null) throw new Error("Repository row is missing");
-    expect(within(row).getByText("Set up")).toBeTruthy();
+    expect(within(row).getByText("Included")).toBeTruthy();
     expect(within(row).queryByText("Waiting")).toBeNull();
     expect(screen.queryAllByText(/^acme\/widget$/i)).toHaveLength(1);
-  });
-
-  it("does not list a case-only change between approvals as an added repository", async () => {
-    const previousVersionId = "55555555-5555-4555-8555-555555555558";
-    state.builds = [
-      proposalBuild({
-        versionId,
-        os: "linux",
-        turnOnCount: 4,
-        state: "built",
-        failureKind: null,
-      }),
-    ];
-    state.accountResponses.set("settings", {
-      status: 200,
-      body: {
-        ...approvedSettings,
-        history: [
-          {
-            ...approvedSettings.approved,
-            repositories: [{ owner: "org", repo: "Widget" }],
-          },
-          {
-            ...approvedSettings.approved,
-            versionId: previousVersionId,
-            approvalNumber: 2,
-            repositories: [{ owner: "org", repo: "widget" }],
-          },
-        ],
-      },
-    });
-    renderSettings(queryClient());
-
-    expect(await screen.findByText("org/Widget")).toBeTruthy();
-    expect(screen.queryByText(/^Added /)).toBeNull();
   });
 
   it("hides an uncoded old Settings route 404", async () => {
@@ -1553,7 +1720,7 @@ describe("sandbox setup Settings boundary", () => {
           }),
         ),
       ).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -1934,14 +2101,12 @@ describe("sandbox setup Settings boundary", () => {
       await refetchAndRender(client, environment);
 
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
 
       state.offline = false;
       state.accountResponses.delete("settings");
       await refetchAndRender(client, environment);
-      expect(
-        await screen.findByRole("heading", { name: "Setup" }),
-      ).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "Setup" })).toBeTruthy();
 
       failChecks();
       await refetchAndRender(client, environment);
@@ -2054,7 +2219,7 @@ describe("sandbox setup Settings boundary", () => {
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(settingsReads()).toBe(2);
     await act(() => buildsLoaded);
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.accountResponses.set("settings", {
       status: 200,
@@ -2071,7 +2236,7 @@ describe("sandbox setup Settings boundary", () => {
         }),
       ),
     ).toMatchObject({ setup: { enabled: false, turnOnCount: 4 } });
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
 
     state.accountResponses.set("settings", {
       status: 200,
@@ -2090,7 +2255,7 @@ describe("sandbox setup Settings boundary", () => {
         }),
       ),
     ).toMatchObject({ setup: { enabled: true, turnOnCount: 5 } });
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     expect(state.buildListCalls.length).toBeGreaterThan(0);
     client.clear();
   });
@@ -2292,7 +2457,7 @@ describe("sandbox setup Settings boundary", () => {
         ),
       ).toBeNull();
     expect(client.getQueryState(buildsKey)?.status).toBe("error");
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -2327,7 +2492,7 @@ describe("sandbox setup Settings boundary", () => {
 
     renderSettings(client);
 
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -2369,7 +2534,7 @@ describe("sandbox setup Settings boundary", () => {
     for (const key of settingsKeys)
       expect(client.getQueryState(key)?.status).toBe("error");
     expect(screen.queryByText("Could not load setup.")).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
   });
 
   it("stops drawing Settings that answered on, reading nothing, once setup reads are disabled, and draws them again once they return", async () => {
@@ -2378,27 +2543,19 @@ describe("sandbox setup Settings boundary", () => {
       body: approvedSettings,
     });
     const client = queryClient();
-    const tree = () => (
-      <QueryClientProvider client={client}>
-        <SandboxSetupSettingsSection
-          environmentId={environmentId}
-          payerName="You"
-          onNewTask={{ linux: null, windows: null }}
-        />
-      </QueryClientProvider>
-    );
+    const tree = () => settingsTree(client, true, "page");
     const view = render(tree());
-    expect(await screen.findByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.signedIn = false;
     view.rerender(tree());
 
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     expect(client.isFetching({ queryKey: ["sandbox-setup"] })).toBe(0);
 
     state.signedIn = true;
     view.rerender(tree());
-    expect(await screen.findByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Setup" })).toBeTruthy();
     client.clear();
   });
 
@@ -3298,7 +3455,12 @@ describe("sandbox setup Settings boundary", () => {
     renderStampedProposal(client);
     await act(() => loaded);
 
-    expect(screen.getAllByText("Image ready")).toHaveLength(3);
+    for (const os of ["Linux", "Windows"] as const) {
+      selectOs(os);
+      expect(imageStatus()).toMatch(/^Image ready · built /);
+      // The stamped card and the selected tab's status line.
+      expect(screen.getAllByText("Image ready")).toHaveLength(2);
+    }
     expect(screen.queryByText("Building")).toBeNull();
     client.clear();
   });
@@ -3382,15 +3544,7 @@ describe("sandbox setup Settings boundary", () => {
       body: contentProposal("sent"),
     });
     const client = queryClient();
-    const tree = () => (
-      <QueryClientProvider client={client}>
-        <SandboxSetupSettingsSection
-          environmentId={environmentId}
-          payerName="You"
-          onNewTask={{ linux: null, windows: null }}
-        />
-      </QueryClientProvider>
-    );
+    const tree = () => settingsTree(client, true, "page");
     const view = render(tree());
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
     const dialog = await screen.findByRole("dialog");
@@ -3433,13 +3587,18 @@ describe("sandbox setup Settings boundary", () => {
     expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(
       rows.length,
     );
-    expect(screen.getAllByRole("button", { name: "Rebuild" })).toHaveLength(
-      rows.length,
-    );
+    for (const os of ["Linux", "Windows"] as const) {
+      selectOs(os);
+      const menu = openScriptMenu(os);
+      expect(
+        within(menu).getByRole("menuitem", { name: /Rebuild image/ }),
+      ).toBeTruthy();
+      closeMenu(menu);
+    }
   });
 
   it.each(["reuses the image", "runs a build"])(
-    "keeps the image and its history row visible when a save %s",
+    "keeps the running image's build in use until a save that %s has its own",
     async (buildMode) => {
       const reuse = buildMode === "reuses the image";
       const previousVersionId = "33333333-3333-4333-8333-333333333333";
@@ -3449,10 +3608,18 @@ describe("sandbox setup Settings boundary", () => {
         ...approvedSettings.approved,
         versionId: previousVersionId,
         approvalNumber: 2,
+        approver: {
+          ...approvedSettings.approved.approver,
+          displayName: "Earlier editor",
+        },
         repositories: [previousRepository],
       };
       const nextApproval = {
         ...approvedSettings.approved,
+        approver: {
+          ...approvedSettings.approved.approver,
+          displayName: "Later editor",
+        },
         repositories: [previousRepository, addedRepository],
       };
       const now = Date.now();
@@ -3521,13 +3688,14 @@ describe("sandbox setup Settings boundary", () => {
           repositories: nextApproval.repositories,
         },
       };
-      const expectImage = (age: string, row: string) => {
-        const platform = screen.getByText(`Linux · built ${age}`);
-        expect(platform.parentElement?.textContent).toContain("Image ready");
+      const expectImage = (status: string, approver: string) => {
+        expect(imageStatus()).toBe(status);
         expect(screen.getByText("In use").closest("li")?.textContent).toContain(
-          row,
+          `Linux · by ${approver}`,
         );
       };
+      const previousReady = "Image ready · built 5m ago";
+      const started = `Building · started ${reuse ? "just now" : "4m ago"}`;
 
       notifyInline();
       state.accountResponses.set("windows-settings", {
@@ -3569,31 +3737,34 @@ describe("sandbox setup Settings boundary", () => {
         );
         const view = renderSettings(client);
         await act(() => loaded);
-        expectImage("5m ago", "Added org/previous");
+        expectImage(previousReady, "Earlier editor");
 
         if (settingsFirst) {
           await readSettings(approved);
-          expectImage("5m ago", "Added org/previous");
+          expectImage("Building", "Earlier editor");
           await readBuilds(queued);
         } else {
           await readBuilds(queued);
-          expectImage("5m ago", "Added org/previous");
+          expectImage(previousReady, "Earlier editor");
           await readSettings(approved);
         }
-        expectImage("5m ago", "Added org/previous");
+        expectImage("Building", "Earlier editor");
         await readBuilds(running);
-        expectImage("5m ago", "Added org/previous");
+        expectImage(started, "Earlier editor");
 
         if (settingsFirst) {
           await readSettings(accepted);
-          expectImage("5m ago", "Added org/previous");
+          expectImage(started, "Earlier editor");
           await readBuilds(completedBuild);
         } else {
           await readBuilds(completedBuild);
-          expectImage("5m ago", "Added org/previous");
+          expectImage(previousReady, "Earlier editor");
           await readSettings(accepted);
         }
-        expectImage(reuse ? "5m ago" : "just now", "Added org/added");
+        expectImage(
+          `Image ready · built ${reuse ? "5m ago" : "just now"}`,
+          "Later editor",
+        );
         view.unmount();
         client.clear();
       }
@@ -3660,17 +3831,21 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(queryClient());
 
     expect(await screen.findAllByText("In use")).toHaveLength(2);
-    const useButtons = await screen.findAllByRole("button", {
-      name: "Use this",
-    });
-    expect(useButtons).toHaveLength(2);
-    const linuxOld = useButtons.find((button) =>
-      button.closest("li")?.textContent.includes("Linux"),
+    const idle = buildRows().filter(
+      (row) => within(row).queryByText("In use") === null,
     );
+    expect(idle).toHaveLength(2);
+    for (const row of buildRows())
+      expect(buildMenuItems(row).includes("Use this")).toBe(idle.includes(row));
+    const linuxOld = idle.find((row) => row.textContent.includes("Linux"));
     if (linuxOld === undefined)
-      throw new Error("expected the older Linux build action");
+      throw new Error("expected the older Linux build row");
     const selected = callsReach(() => state.selectedBuilds.length > 0);
-    fireEvent.click(linuxOld);
+    fireEvent.click(
+      within(openBuildMenu(linuxOld)).getByRole("menuitem", {
+        name: "Use this",
+      }),
+    );
 
     await act(() => selected);
     expect(state.selectedBuilds).toEqual([
@@ -3771,17 +3946,14 @@ describe("sandbox setup Settings through failed checks", () => {
   }
 
   it.each(["settings", "builds"] as const)(
-    "keeps the section and an open script editor's unsaved text through one failed %s poll and its retry",
+    "keeps the section and the script's unsaved text through one failed %s poll and its retry",
     async (failing) => {
       editableSettings();
       const client = appClientOnFakeTime();
       renderSettings(client);
       await settle();
-      fireEvent.click(screen.getByRole("button", { name: "Script" }));
-      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-      await settle();
-      const editor = screen.getByRole("textbox", { name: "Script" });
-      fireEvent.change(editor, { target: { value: "npm ci && npm test" } });
+      const editor = scriptEditor("Linux");
+      typeScript(editor, "npm ci && npm test");
 
       if (failing === "settings")
         state.accountResponses.set("settings", {
@@ -3792,27 +3964,25 @@ describe("sandbox setup Settings through failed checks", () => {
       await failedPollAndRetry();
 
       const error = screen.getByText("Could not load setup.");
-      // The open dialog hides the page behind it from the accessibility tree.
       expect(error.closest("section")).toBe(
-        screen
-          .getByRole("heading", { name: "Setup", hidden: true })
-          .closest("section"),
+        screen.getByRole("region", { name: "Setup" }),
       );
-      expect(screen.getByRole("textbox", { name: "Script" })).toBe(editor);
-      expect(editor).toHaveProperty("value", "npm ci && npm test");
+      expect(scriptEditor("Linux")).toBe(editor);
+      expect(scriptText(editor)).toBe("npm ci && npm test");
 
       editableSettings();
       state.buildsReply = "ok";
       await act(() => vi.advanceTimersByTimeAsync(5_000));
       expect(screen.queryByText("Could not load setup.")).toBeNull();
-      expect(editor).toHaveProperty("value", "npm ci && npm test");
+      expect(scriptText(editor)).toBe("npm ci && npm test");
       client.clear();
     },
   );
 
   /**
    * Answers each OS's Settings read with its own entry of the returned map,
-   * changed in place; every other request goes through the shared fake cloud.
+   * changed in place, and the read of the Windows-only version; every other
+   * request goes through the shared fake cloud.
    */
   function settingsPerOs(
     initial: Readonly<Record<SandboxSetupBuild["os"], object>>,
@@ -3822,8 +3992,25 @@ describe("sandbox setup Settings through failed checks", () => {
     state.auth = makeAuth({
       ...base,
       transport: (request) => {
-        if (new URL(request.url).pathname.split("/").at(-1) !== "settings")
-          return base.transport(request);
+        const operation = new URL(request.url).pathname.split("/").at(-1);
+        if (
+          operation === "version" &&
+          JSON.stringify(request.body).includes(windowsVersionId)
+        ) {
+          const read = approvedVersionRead();
+          return Promise.resolve({
+            status: 200,
+            text: JSON.stringify({
+              ...read,
+              version: {
+                ...read.version,
+                versionId: windowsVersionId,
+                os: "windows",
+              },
+            }),
+          });
+        }
+        if (operation !== "settings") return base.transport(request);
         const answer = answers[isWindowsRequest(request) ? "windows" : "linux"];
         return Promise.resolve({ status: 200, text: JSON.stringify(answer) });
       },
@@ -3866,7 +4053,7 @@ describe("sandbox setup Settings through failed checks", () => {
       windowsScript: false,
     },
   ])(
-    "closes an open Linux script editor for good once Linux $label",
+    "drops a Linux draft for good once Linux $label",
     async ({ linux, linuxAfter, windowsScript }) => {
       editableSettings();
       const editable = {
@@ -3885,26 +4072,26 @@ describe("sandbox setup Settings through failed checks", () => {
       const client = appClientOnFakeTime();
       renderSettings(client);
       await settle();
-      fireEvent.click(screen.getByRole("button", { name: "Script" }));
-      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
-      await settle();
-      fireEvent.change(screen.getByRole("textbox", { name: "Script" }), {
-        target: { value: "npm ci && npm test" },
-      });
+      typeScript(scriptEditor("Linux"), "npm ci && npm test");
+      // The editor holds back a text from outside while it takes the person
+      // to be typing; end that before the answer arrives.
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      const shownScripts = () =>
+        screen.queryAllByRole("textbox").map(scriptText);
+      expect(shownScripts()).toEqual(["npm ci && npm test"]);
 
       answers.linux = { ...editable, ...linux };
       await readSetupAgain(client);
 
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+      expect(shownScripts()).not.toContain("npm ci && npm test");
+      expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
       answers.linux = { ...editable, ...linuxAfter };
       await readSetupAgain(client);
 
-      expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(
-        windowsScript ? 2 : 1,
-      );
-      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(scriptText(scriptEditor("Linux"))).toBe("npm ci");
+      expect(saveButton().disabled).toBe(true);
       client.clear();
     },
   );
@@ -4252,16 +4439,16 @@ describe("sandbox setup Settings through failed checks", () => {
       0, 1, 6, 7, 17, 18, 38, 39, 79, 80,
     ]);
     expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(5);
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
 
     // The service answers again before the next fetch, which is not yet due.
     state.accountResponses.delete("settings");
     await act(() => vi.advanceTimersByTimeAsync(19_000));
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     client.clear();
   });
 
@@ -4357,7 +4544,7 @@ describe("sandbox setup Settings through failed checks", () => {
           20,
         ),
       ).toEqual([0, 1, 6, 7, 17, 18]);
-      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
       expect(screen.queryByText("Could not load setup.")).toBeNull();
       client.clear();
     },
@@ -4425,7 +4612,7 @@ describe("sandbox setup Settings through failed checks", () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.accountResponses.set("settings", {
       status: 200,
@@ -4434,12 +4621,12 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(
       await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 45),
     ).toEqual([5, 6, 11, 12, 22, 23, 43, 44]);
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
 
     state.accountResponses.delete("settings");
     await act(() => vi.advanceTimersByTimeAsync(40_000));
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
@@ -4448,7 +4635,7 @@ describe("sandbox setup Settings through failed checks", () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.accountResponses.set("settings", {
       status: 403,
@@ -4456,12 +4643,12 @@ describe("sandbox setup Settings through failed checks", () => {
     });
     await failedPollAndRetry();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.accountResponses.delete("settings");
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
@@ -4470,7 +4657,7 @@ describe("sandbox setup Settings through failed checks", () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
     const builds = () => state.buildListCalls.length;
 
     state.buildsReply = "unavailable";
@@ -4478,7 +4665,7 @@ describe("sandbox setup Settings through failed checks", () => {
       5, 6, 11, 12, 22, 23, 43, 44,
     ]);
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     state.buildsReply = "ok";
     await act(() => vi.advanceTimersByTimeAsync(40_000));
@@ -4490,7 +4677,7 @@ describe("sandbox setup Settings through failed checks", () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
-    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Setup" })).toBeTruthy();
 
     // A streak of two failed fetches, at 5 and 11 (each with its retry).
     state.accountResponses.set("settings", {
@@ -4652,7 +4839,7 @@ describe("sandbox setup Settings through failed checks", () => {
     renderSettings(client);
     await settle();
     const section = screen
-      .getByRole("heading", { name: "Setup" })
+      .getByRole("region", { name: "Setup" })
       .closest("section");
 
     state.buildsReply = "hung";
@@ -4665,7 +4852,7 @@ describe("sandbox setup Settings through failed checks", () => {
       section,
     );
     expect(
-      screen.getByRole("heading", { name: "Setup" }).closest("section"),
+      screen.getByRole("region", { name: "Setup" }).closest("section"),
     ).toBe(section);
     client.clear();
   });
@@ -4679,7 +4866,7 @@ describe("sandbox setup Settings through failed checks", () => {
 
     await act(() => vi.advanceTimersByTimeAsync(61_000));
     expect(state.buildListCalls).toHaveLength(1);
-    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();
     client.clear();
   });
 
@@ -4715,30 +4902,21 @@ describe("sandbox setup Settings through failed checks", () => {
     });
     state.writeReply = "route-missing";
     renderSettings(queryClient());
-    // Both platforms offer Rebuild; the press and the check stay on Linux's.
-    const linuxRebuild = () => {
-      const buttons = screen
-        .getAllByRole<HTMLButtonElement>("button", { name: "Rebuild" })
-        .filter((button) => {
-          const header = button.parentElement?.parentElement;
-          return (
-            header !== null &&
-            header !== undefined &&
-            within(header).queryByText("Linux") !== null
-          );
-        });
-      expect(buttons).toHaveLength(1);
-      return buttons[0];
-    };
+    const rebuildItem = (os: PlatformLabel) =>
+      within(openScriptMenu(os)).getByRole("menuitem", {
+        name: /Rebuild image/,
+      });
 
-    expect(
-      await screen.findAllByRole("button", { name: "Rebuild" }),
-    ).toHaveLength(2);
-    fireEvent.click(linuxRebuild());
+    await screen.findByRole("tab", { name: "Windows" });
+    selectOs("Windows");
+    expect(rebuildItem("Windows")).toBeTruthy();
+    closeMenu(screen.getByRole("menu"));
+    selectOs("Linux");
+    fireEvent.click(rebuildItem("Linux"));
 
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
     expect(state.rebuilds).toHaveLength(1);
-    expect(linuxRebuild().disabled).toBe(false);
+    expect(rebuildItem("Linux").getAttribute("aria-disabled")).toBeNull();
   });
 
   it("keeps Use this after a use answered with a missing route", async () => {
@@ -4776,13 +4954,20 @@ describe("sandbox setup Settings through failed checks", () => {
     state.writeReply = "route-missing";
     renderSettings(queryClient());
 
-    const [use] = await screen.findAllByRole("button", { name: "Use this" });
-    fireEvent.click(use);
+    await screen.findByRole("region", { name: "Builds" });
+    const useItem = () => {
+      const old = buildRows().find(
+        (row) => within(row).queryByText("In use") === null,
+      );
+      if (old === undefined) throw new Error("expected the older build row");
+      return within(openBuildMenu(old)).getByRole("menuitem", {
+        name: "Use this",
+      });
+    };
+    fireEvent.click(useItem());
 
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
     expect(state.selectedBuilds).toHaveLength(1);
-    expect(
-      screen.getAllByRole("button", { name: "Use this" }).length,
-    ).toBeGreaterThan(0);
+    expect(useItem().getAttribute("aria-disabled")).toBeNull();
   });
 });

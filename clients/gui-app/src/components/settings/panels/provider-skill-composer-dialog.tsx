@@ -454,6 +454,7 @@ function WriteFields({
           <MarkdownEditPreview
             value={body}
             onChange={setBody}
+            language="markdown"
             readOnly={disabled}
             placeholder={undefined}
             ariaLabel="Instructions"

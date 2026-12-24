@@ -1,0 +1,181 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  editSandboxSetupScript,
+  SandboxSetupAccountError,
+  type SandboxSetupOs,
+} from "@/components/sandbox-setup/sandbox-setup-account";
+import {
+  platformSetupSettings,
+  type PlatformSetupSettings,
+} from "@/components/sandbox-setup/sandbox-setup-platforms";
+import {
+  shownSandboxSetupAnswer,
+  useSandboxSetupData,
+  useSandboxSetupIdentity,
+  type SandboxSetupData,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+
+interface ScriptDraft {
+  readonly script: string;
+  /** The approved version the edit started from, and the one it replaces. */
+  readonly baseVersionId: string;
+  readonly turnOnCount: number;
+}
+
+export interface SandboxSetupScriptEdit {
+  /** The unsaved text, or null while the box shows the approved script. */
+  readonly draft: string | null;
+  /** The setup changed after the edit began, so it can no longer be saved. */
+  readonly stale: boolean;
+  readonly saving: boolean;
+  readonly saveFailed: boolean;
+  readonly change: (script: string) => void;
+  readonly save: (needsSecrets: boolean) => void;
+  /** Drops the edit and shows the setup as it is now. */
+  readonly reload: () => void;
+}
+
+export interface SandboxSetupTab {
+  readonly platforms: readonly PlatformSetupSettings[];
+  readonly failed: boolean;
+  readonly selectedOs: SandboxSetupOs;
+  readonly selectOs: (os: SandboxSetupOs) => void;
+  readonly edits: Readonly<Record<SandboxSetupOs, SandboxSetupScriptEdit>>;
+}
+
+/**
+ * What the Setup section shows and what a person has typed into it. A caller
+ * holds it above anything that unmounts the section, so an unsaved script
+ * lasts as long as the page. The state is one environment's: a caller whose
+ * environment changes keys the component that holds it.
+ */
+export function useSandboxSetupTab(environmentId: string): SandboxSetupTab {
+  const linux = useSandboxSetupData({ environmentId, os: "linux" });
+  const windows = useSandboxSetupData({ environmentId, os: "windows" });
+  const linuxPlatform = shownPlatform(linux);
+  const windowsPlatform = shownPlatform(windows);
+  const [selectedOs, selectOs] = useState<SandboxSetupOs>("linux");
+  const linuxEdit = useScriptEdit(environmentId, "linux", linuxPlatform);
+  const windowsEdit = useScriptEdit(environmentId, "windows", windowsPlatform);
+  return {
+    platforms: [linuxPlatform, windowsPlatform].filter(
+      (platform) => platform !== null,
+    ),
+    failed: linux.kind === "error" || windows.kind === "error",
+    selectedOs,
+    selectOs,
+    edits: { linux: linuxEdit, windows: windowsEdit },
+  };
+}
+
+/** A failed check keeps the last answer on screen, with the error beside it. */
+function shownPlatform(data: SandboxSetupData): PlatformSetupSettings | null {
+  const answer = shownSandboxSetupAnswer(data);
+  return answer === null ? null : platformSetupSettings(answer);
+}
+
+function useScriptEdit(
+  environmentId: string,
+  os: SandboxSetupOs,
+  platform: PlatformSetupSettings | null,
+): SandboxSetupScriptEdit {
+  const { auth, userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState<ScriptDraft | null>(null);
+  const { holder, take } = useWriteSlot<"save">();
+  const saving = holder !== null;
+
+  const current = editableScript(platform);
+  // A draft holds only while the shown answer still lets the person edit the
+  // setup it began on. An answer of off, of no edit or of a new turn-on drops
+  // it, so a later editable answer does not bring it back.
+  if (draft !== null && current?.turnOnCount !== draft.turnOnCount)
+    setDraft(null);
+
+  const refresh = () =>
+    queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+    });
+  const edit = usePressCapturedMutation(
+    () => {
+      if (auth === null) throw new Error("Could not save setup.");
+      return auth.environmentCloud();
+    },
+    {
+      mutationKey: sandboxSetupQueryKeys.action(environmentId, "edit"),
+      mutationFn: (
+        input: ScriptDraft & { readonly needsSecrets: boolean },
+        cloud,
+      ) => editSandboxSetupScript(cloud, { environmentId, os, ...input }),
+      onSuccess: refresh,
+      onError: (error) => {
+        if (isStaleEdit(error)) return refresh();
+        return undefined;
+      },
+    },
+  );
+
+  return {
+    draft: draft?.script ?? null,
+    // A save's own answer moves the approved version before the draft goes.
+    stale:
+      draft !== null &&
+      !saving &&
+      (isStaleEdit(edit.error) ||
+        draft.baseVersionId !== current?.baseVersionId),
+    saving,
+    saveFailed: draft !== null && !saving && edit.isError,
+    change: (script) => {
+      if (current === null) return;
+      // The last draft's failure is not this one's.
+      if (draft === null) edit.reset();
+      const base = draft ?? current;
+      setDraft(
+        script === current.script &&
+          base.baseVersionId === current.baseVersionId
+          ? null
+          : { ...base, script },
+      );
+    },
+    save: (needsSecrets) => {
+      if (draft === null) return;
+      const release = take("save");
+      if (release === null) return;
+      void edit
+        .mutateAsync({ ...draft, needsSecrets })
+        .then(() => setDraft(null))
+        .catch(() => undefined)
+        .finally(release);
+    },
+    reload: () => {
+      edit.reset();
+      setDraft(null);
+      void refresh();
+    },
+  };
+}
+
+/** The approved script as an edit of it would begin, where one may begin. */
+function editableScript(
+  platform: PlatformSetupSettings | null,
+): ScriptDraft | null {
+  if (platform === null) return null;
+  const { approved, canEdit, setup } = platform.settings;
+  if (!canEdit || approved === null || approved.script === null) return null;
+  return {
+    script: approved.script,
+    baseVersionId: approved.versionId,
+    turnOnCount: setup.turnOnCount,
+  };
+}
+
+function isStaleEdit(error: unknown): boolean {
+  return (
+    error instanceof SandboxSetupAccountError &&
+    error.code === "setup_out_of_date"
+  );
+}

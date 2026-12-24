@@ -90,6 +90,7 @@ import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-contex
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
 import { SandboxSetupTaskTranscript } from "../sandbox-setup-task-transcript";
 import { SandboxSetupSettingsSection } from "../sandbox-setup-settings";
+import { useSandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import type {
   SandboxSetupProposalRead,
@@ -661,9 +662,25 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
+function SetupSettings(props: {
+  readonly environmentId: string;
+  readonly beforeFixOpen: (() => void) | null;
+}) {
+  const setup = useSandboxSetupTab(props.environmentId);
+  return (
+    <SandboxSetupSettingsSection
+      environmentId={props.environmentId}
+      setup={setup}
+      onNewTask={{ linux: null, windows: null }}
+      beforeFixOpen={props.beforeFixOpen}
+    />
+  );
+}
+
 function renderSettingsWithFailedApproval(
   failureKind: "script" | "platform" | "stopped",
   windowsFailureKind: "script" | "platform" | null,
+  beforeFixOpen: (() => void) | null,
 ) {
   const { versionId, environmentId } = sandboxSetupProposalStamp;
   const repositories = [{ owner: "acme", repo: "widget" }];
@@ -767,10 +784,9 @@ function renderSettingsWithFailedApproval(
   render(
     <TestRouterProvider>
       <QueryClientProvider client={client}>
-        <SandboxSetupSettingsSection
+        <SetupSettings
           environmentId={environmentId}
-          payerName="You"
-          onNewTask={{ linux: null, windows: null }}
+          beforeFixOpen={beforeFixOpen}
         />
       </QueryClientProvider>
     </TestRouterProvider>,
@@ -778,66 +794,72 @@ function renderSettingsWithFailedApproval(
   return { approvedFailure, environmentId };
 }
 
-async function setupSettingsCard(title: string) {
-  const card = (await screen.findByText(title)).closest<HTMLElement>(
-    '[data-slot="card"]',
-  );
-  if (card === null) throw new Error(`Missing Settings card: ${title}`);
-  return within(card);
+function openMenu(trigger: HTMLElement): HTMLElement {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  return screen.getByRole("menu");
+}
+
+function offersFix(trigger: HTMLElement): boolean {
+  const menu = openMenu(trigger);
+  const fix = within(menu).queryByRole("menuitem", {
+    name: "Fix with an agent",
+  });
+  fireEvent.keyDown(menu, { key: "Escape" });
+  return fix !== null;
+}
+
+/** One platform's build menus, newest build first. */
+function findBuildMenus(os: "Linux" | "Windows"): Promise<HTMLElement[]> {
+  return screen.findAllByRole("button", {
+    name: new RegExp(`^Actions for the ${os} build from `),
+  });
 }
 
 describe("sandbox setup build failure in Settings", () => {
-  it("shows Fix for a failed approved script while the older image runs and opens the History draft", async () => {
+  it("shows Fix for a failed approved script while the older image runs, closes Settings and opens the build draft", async () => {
     const log = "system step failed\n";
     state.logPages.set(null, { text: log, before: null, detail: null });
+    const activeDraftsAtClose: Array<string | null> = [];
     const { approvedFailure, environmentId } = renderSettingsWithFailedApproval(
       "script",
       null,
+      () => {
+        activeDraftsAtClose.push(useLandingDraftStore.getState().activeDraftId);
+      },
     );
 
-    const repositories = await setupSettingsCard("Repositories");
-    const repository = repositories.getByRole("listitem");
-    const name = within(repository).getByText("acme/widget");
-    const badge = within(repository).getByText("Build failed");
-    const fixButton = within(repository).getByRole("button", {
-      name: "Fix with an agent",
+    const repositories = await screen.findByRole("region", {
+      name: "Repositories",
     });
-    const actions = badge.parentElement;
-    if (actions === null) throw new Error("Missing repository actions group");
-    expect(Array.from(repository.children)).toEqual([name, actions]);
-    expect(Array.from(actions.children)).toEqual([badge, fixButton]);
-    expect(Array.from(actions.classList)).toEqual(
-      expect.arrayContaining([
-        "ms-auto",
-        "flex",
-        "flex-wrap",
-        "items-center",
-        "justify-end",
-        "gap-2",
-      ]),
+    const repository = within(repositories).getByRole("listitem");
+    expect(repository.textContent).toBe("acme/widgetBuild failed");
+    expect(within(repository).queryByRole("button")).toBeNull();
+
+    const builds = screen.getByRole("region", { name: "Builds" });
+    const rows = within(builds).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    const [latest, , running] = rows;
+    expect(within(latest).getByText("Failed")).toBeTruthy();
+    expect(within(running).getByText("In use")).toBeTruthy();
+    expect(screen.getByTestId("sandbox-setup-image-status").textContent).toBe(
+      "Build failed",
     );
 
-    const history = await setupSettingsCard("History");
-    const rows = history.getAllByRole("listitem");
-    expect(rows).toHaveLength(3);
-    const [latest, previousFailure, running] = rows;
-    expect(within(latest).queryByText("Build failed")).toBeNull();
+    const [latestMenu, previousMenu, runningMenu] =
+      await findBuildMenus("Linux");
+    expect(offersFix(previousMenu)).toBe(false);
+    expect(offersFix(runningMenu)).toBe(false);
+    const menu = openMenu(latestMenu);
     expect(
-      within(latest).getByRole("button", { name: "Open log" }),
+      within(menu).getByRole("menuitem", { name: "Open log" }),
     ).toBeTruthy();
-    expect(
-      within(previousFailure).queryByRole("button", {
-        name: "Fix with an agent",
-      }),
-    ).toBeNull();
-    expect(within(running).getByText("In use")).toBeTruthy();
-    expect(screen.getByText("Image ready")).toBeTruthy();
 
     const draftOpened = nextActiveDraft();
     fireEvent.click(
-      within(latest).getByRole("button", { name: "Fix with an agent" }),
+      within(menu).getByRole("menuitem", { name: "Fix with an agent" }),
     );
     await draftOpened;
+    expect(activeDraftsAtClose).toEqual([null]);
     const { activeDraftId, drafts } = useLandingDraftStore.getState();
     const draft = drafts.find(({ id }) => id === activeDraftId);
     const source = draft?.sandboxSetupFixFile;
@@ -887,11 +909,11 @@ describe("sandbox setup build failure in Settings", () => {
   });
 
   it.each([
-    { windowsFailureKind: "platform", historyFixes: 1 },
-    { windowsFailureKind: "script", historyFixes: 2 },
+    { windowsFailureKind: "platform", windowsFix: false },
+    { windowsFailureKind: "script", windowsFix: true },
   ] as const)(
-    "keeps the Linux repository Fix alongside a Windows $windowsFailureKind failure",
-    async ({ windowsFailureKind, historyFixes }) => {
+    "offers Fix on each platform's own failed script build, with a Windows $windowsFailureKind failure",
+    async ({ windowsFailureKind, windowsFix }) => {
       state.logPages.set(null, {
         text: "build failed\n",
         before: null,
@@ -900,22 +922,19 @@ describe("sandbox setup build failure in Settings", () => {
       const { approvedFailure } = renderSettingsWithFailedApproval(
         "script",
         windowsFailureKind,
+        null,
       );
 
-      await screen.findByText("Windows");
-      const history = await setupSettingsCard("History");
-      expect(
-        history.getAllByRole("button", { name: "Fix with an agent" }),
-      ).toHaveLength(historyFixes);
-      const repositories = await setupSettingsCard("Repositories");
-      const repository = repositories.getByRole("listitem");
-      expect(within(repository).getByText("Build failed")).toBeTruthy();
-      const fixButton = within(repository).getByRole("button", {
-        name: "Fix with an agent",
-      });
+      const [windowsMenu] = await findBuildMenus("Windows");
+      const [linuxMenu] = await findBuildMenus("Linux");
+      expect(offersFix(windowsMenu)).toBe(windowsFix);
 
       const draftOpened = nextActiveDraft();
-      fireEvent.click(fixButton);
+      fireEvent.click(
+        within(openMenu(linuxMenu)).getByRole("menuitem", {
+          name: "Fix with an agent",
+        }),
+      );
       await draftOpened;
       const { activeDraftId, drafts } = useLandingDraftStore.getState();
       const draft = drafts.find(({ id }) => id === activeDraftId);
@@ -927,23 +946,21 @@ describe("sandbox setup build failure in Settings", () => {
   );
 
   it.each([
-    { failureKind: "platform", status: "Build failed" },
-    { failureKind: "stopped", status: "Set up" },
+    { failureKind: "platform", repositoryState: "Build failed" },
+    { failureKind: "stopped", repositoryState: "Included" },
   ] as const)(
-    "shows $status without Fix for an approved $failureKind build while the older image runs",
-    async ({ failureKind, status }) => {
-      renderSettingsWithFailedApproval(failureKind, null);
+    "shows $repositoryState without Fix for an approved $failureKind build while the older image runs",
+    async ({ failureKind, repositoryState }) => {
+      renderSettingsWithFailedApproval(failureKind, null, null);
 
-      const repositories = await setupSettingsCard("Repositories");
-      const repository = repositories.getByRole("listitem");
-      expect(repository.textContent).toBe(`acme/widget${status}`);
-      expect(Array.from(repository.children)).toEqual([
-        within(repository).getByText("acme/widget"),
-        within(repository).getByText(status),
-      ]);
-      expect(
-        within(repository).queryByRole("button", { name: "Fix with an agent" }),
-      ).toBeNull();
+      const repositories = await screen.findByRole("region", {
+        name: "Repositories",
+      });
+      expect(within(repositories).getByRole("listitem").textContent).toBe(
+        `acme/widget${repositoryState}`,
+      );
+      const menus = await findBuildMenus("Linux");
+      expect(menus.map(offersFix)).toEqual([false, false, false]);
     },
   );
 });

@@ -2,6 +2,7 @@ import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
+import { useSandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -177,6 +178,10 @@ export function SandboxesSettingsPanel(): ReactNode {
     sandboxConfigurations,
   );
   const { tab, selectTab } = useSandboxesTab();
+  const setupEnvironmentId =
+    configuration.kind === "team"
+      ? configuration.environmentId
+      : personalEnvironmentId;
   return (
     <SettingsPanelShell
       title={SANDBOXES.page.label}
@@ -243,15 +248,12 @@ export function SandboxesSettingsPanel(): ReactNode {
           forceMount
           className="data-[state=inactive]:hidden"
         >
-          <EnvironmentSandboxSetup
-            key={`setup:${configurationKey(configuration)}`}
-            configuration={configuration}
-            environmentId={
-              configuration.kind === "team"
-                ? configuration.environmentId
-                : personalEnvironmentId
-            }
-          />
+          {setupEnvironmentId === null ? null : (
+            <EnvironmentSandboxSetup
+              key={`setup:${configurationKey(configuration)}`}
+              environmentId={setupEnvironmentId}
+            />
+          )}
         </TabsContent>
         <TabsContent
           value="defaults"
@@ -271,20 +273,19 @@ export function SandboxesSettingsPanel(): ReactNode {
 }
 
 function EnvironmentSandboxSetup(props: {
-  readonly configuration: SandboxPageConfiguration;
-  readonly environmentId: string | null;
+  readonly environmentId: string;
 }): ReactNode {
-  const { configuration, environmentId } = props;
+  const { environmentId } = props;
+  const setup = useSandboxSetupTab(environmentId);
   const { close } = useSystemTabModalActions();
   const openFor = useOpenSandboxSetupDraft(environmentId, close);
-  if (environmentId === null) return null;
 
   const linux = openFor("linux");
   const windows = openFor("windows");
   return (
     <SandboxSetupSettingsSection
       environmentId={environmentId}
-      payerName={configuration.kind === "team" ? configuration.teamName : "You"}
+      setup={setup}
       beforeFixOpen={close}
       onNewTask={{
         linux:
