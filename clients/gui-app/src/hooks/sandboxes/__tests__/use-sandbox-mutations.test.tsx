@@ -793,6 +793,82 @@ describe("useSandboxVerb", () => {
     expect(outcome).toEqual({ kind: "settled", state: null });
   });
 
+  /** Answers the next press early with `row`, and lists `listed.row`. */
+  function answerEarly(row: SandboxSummary): {
+    readonly binding: FakeSandboxBinding;
+    readonly listed: { row: SandboxSummary };
+  } {
+    const binding = state.binding;
+    if (binding === null) throw new Error("Expected a signed-in binding");
+    const listed = { row };
+    binding.auth.listSandboxes.mockImplementation(() =>
+      Promise.resolve({ kind: "ok", response: { sandboxes: [listed.row] } }),
+    );
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: row.state,
+      sandbox: row,
+    });
+    return { binding, listed };
+  }
+
+  it("follows an early-answered Resume until the list says awake, the press being over at its answer", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const summary = sandboxSummaryFixture({ state: "suspended" });
+    const { binding, listed } = answerEarly({
+      ...summary,
+      state: "resuming",
+      wakeOperationId: "b5957226-e21d-49c7-b9da-cb2162f0505b",
+      lastTransitionAt: summary.lastTransitionAt + 1,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync("resume");
+    });
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    listed.row = { ...listed.row, state: "awake" };
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(binding.directory.refresh).toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["suspend", "awake", "suspending"],
+    ["stop", "awake", "stopping"],
+  ] as const)("follows nothing after a %s", async (verb, from, to) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const summary = sandboxSummaryFixture({ state: from });
+    const { binding } = answerEarly({
+      ...summary,
+      state: to,
+      lastTransitionAt: summary.lastTransitionAt + 1,
+    });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSandboxVerb(summary), { wrapper });
+
+    await act(async () => {
+      await result.current.mutateAsync(verb);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+
+    expect(binding.auth.listSandboxes).not.toHaveBeenCalled();
+  });
+
   it("resolves moving on 202", async () => {
     state.binding?.auth.runSandboxVerb.mockResolvedValue({
       kind: "ok",

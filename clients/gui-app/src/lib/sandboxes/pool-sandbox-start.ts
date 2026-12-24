@@ -2,7 +2,7 @@ import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-contr
 import type { HostDirectoryService } from "@/lib/host";
 import {
   toastWakeFailed,
-  WAKE_TIMEOUT_MS,
+  wakeBudgetMs,
   wakeSandboxOnPickWithNotice,
 } from "@/lib/sandboxes/sandbox-wake";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -49,7 +49,7 @@ export async function finishPoolSandboxStart(
 ): Promise<void> {
   const { accepted, directory, current } = input;
   const { hostId, sandbox } = accepted;
-  const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
+  const budgetMs = wakeBudgetMs(sandbox);
   let expiresAt = Date.now() + budgetMs;
   const failure = Promise.withResolvers<() => void>();
   const startTimer = () =>

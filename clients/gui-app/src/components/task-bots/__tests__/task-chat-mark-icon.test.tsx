@@ -1013,12 +1013,23 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     resetChatLiveMovesForTests();
   });
 
-  /** The task holding `LEFT_BEHIND`, showing `tab`'s icon. */
+  /** The task holding `LEFT_BEHIND` and `artifacts`, showing `tab`'s icon. */
   function renderTab(
     tab: TaskChatTabIdentity,
     queryClient: QueryClient | null,
+    artifacts: ReadonlyArray<ArtifactProjection>,
   ): HTMLElement {
     const handle = warmTask(EPIC_ID, [LEFT_BEHIND]);
+    act(() => {
+      handle.store.setState({
+        artifacts: {
+          allIds: artifacts.map((artifact) => artifact.id),
+          byId: Object.fromEntries(
+            artifacts.map((artifact) => [artifact.id, artifact]),
+          ),
+        },
+      });
+    });
     const icon = (
       <EpicSessionContext.Provider value={handle}>
         <TaskChatTabIcon
@@ -1075,7 +1086,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       const queryClient = new QueryClient();
       const row = cloudRowOnNewHost(BOT_ID, OWNER_ID, { chatKind: "bot" });
       if (cached === "before") cacheCloudList(queryClient, row);
-      const container = renderTab(MOVED_TAB, queryClient);
+      const container = renderTab(MOVED_TAB, queryClient, []);
       if (cached === "after") {
         expect(screen.queryByTestId("existing-icon")).not.toBeNull();
         act(() => {
@@ -1090,7 +1101,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
   );
 
   it("draws the saved look as soon as a live move names the new computer, with no cloud list at all", () => {
-    const container = renderTab(MOVED_TAB, null);
+    const container = renderTab(MOVED_TAB, null, []);
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
 
     act(() => {
@@ -1147,12 +1158,30 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       renderTab(
         { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
         queryClient,
+        [],
       );
 
       expect(screen.queryByTestId(drawn)).not.toBeNull();
       expect(screen.queryByTestId("existing-icon")).toBeNull();
     },
   );
+
+  it("draws no mark from a cloud row with no kind whose parent id an artifact and a chat of the task share", () => {
+    const queryClient = new QueryClient();
+    cacheCloudList(
+      queryClient,
+      cloudRowOnNewHost("cloud-only", OWNER_ID, { parentChatId: BOT_ID }),
+    );
+
+    renderTab(
+      { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
+      queryClient,
+      [{ ...ARTIFACT, id: BOT_ID }],
+    );
+
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    expect(screen.queryByTestId("worker-node")).toBeNull();
+  });
 
   it("never lends the viewer's saved look to a collaborator's bot that shares the id", () => {
     const queryClient = new QueryClient();
@@ -1164,6 +1193,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     const container = renderTab(
       { ...MOVED_TAB, ownerUserId: "collaborator" },
       queryClient,
+      [],
     );
 
     expect(

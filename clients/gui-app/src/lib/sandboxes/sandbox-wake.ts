@@ -12,6 +12,7 @@ import {
   SANDBOX_OUT_OF_CREDITS,
   sandboxWakeRefusalMessage,
   type SandboxWakeBudget,
+  type SandboxWakeLimit,
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -162,9 +163,31 @@ async function readSandboxFacts(
   const row = result.response.sandboxes.find((s) => s.hostId === hostId);
   return {
     kind: "listed",
-    wakeBudgetMs: Math.max(WAKE_TIMEOUT_MS, row?.wakeBudgetMs ?? 0),
+    wakeBudgetMs: wakeBudgetMs(row),
     facts: row ?? null,
   };
+}
+
+/**
+ * The same read through the list's query, so every view of the sandbox gets
+ * the row too. `undefined`: the read failed.
+ */
+async function readListedRow(
+  auth: AuthService,
+  hostId: string,
+  origin: Pick<WakeOrigin, "client" | "userId" | "current">,
+): Promise<SandboxSummary | null | undefined> {
+  assertStillSignedIn(origin.current);
+  const answer = await origin.client
+    .fetchQuery({
+      ...sandboxListQueryOptions(auth, origin.userId, true),
+      staleTime: 0,
+      retry: false,
+    })
+    .catch(() => undefined);
+  assertStillSignedIn(origin.current);
+  if (answer === undefined || answer === null) return undefined;
+  return answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
 }
 
 /** A picker's own refusal: the row no longer matches the offer it showed. */
@@ -208,21 +231,10 @@ async function wakeSandboxHost(
     !origin.automaticTileOpen &&
     initial.capacityWaitSupported === true &&
     auth.supportsCapacityWait();
-  const list = supportsCapacityWait
-    ? sandboxListQueryOptions(auth, origin.userId, true)
-    : null;
   const readListRow = async (): Promise<SandboxSummary | null | undefined> => {
-    if (list === null) {
-      const read = await readSandboxFacts(auth, hostId, origin.current);
-      return read.kind === "unread" ? undefined : read.facts;
-    }
-    assertStillSignedIn(origin.current);
-    const answer = await origin.client
-      .fetchQuery({ ...list, staleTime: 0, retry: false })
-      .catch(() => undefined);
-    assertStillSignedIn(origin.current);
-    if (answer === undefined || answer === null) return undefined;
-    return answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
+    if (supportsCapacityWait) return readListedRow(auth, hostId, origin);
+    const read = await readSandboxFacts(auth, hostId, origin.current);
+    return read.kind === "unread" ? undefined : read.facts;
   };
   const controller = new AbortController();
   const unsubscribe = useAuthStore.subscribe(() => {
@@ -231,7 +243,7 @@ async function wakeSandboxHost(
   return ensureSandboxAwake({
     supportsCapacityWait,
     onCapacityWait: (sandboxId, operationId) => {
-      if (list === null || !origin.current()) return;
+      if (!origin.current()) return;
       // The initial offer check reads directly. A joined queue needs to
       // reach the UI even before the next poll.
       if (
@@ -239,7 +251,7 @@ async function wakeSandboxHost(
         initial.id === sandboxId
       ) {
         void origin.client.invalidateQueries({
-          queryKey: list.queryKey,
+          queryKey: sandboxQueryKeys.list(auth, origin.userId),
           exact: true,
         });
       }
@@ -274,18 +286,33 @@ async function wakeSandboxHost(
     },
     sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
-    limit: {
-      kind: "budget",
-      signal: controller.signal,
-      timeoutMs: first.wakeBudgetMs,
-      now: () => Date.now(),
-      startBudget,
-    },
+    limit: wakeLimit(controller.signal, first.wakeBudgetMs),
   }).finally(unsubscribe);
+}
+
+/** How long a wake of this sandbox may take before it counts as failed. */
+export function wakeBudgetMs(row: SandboxSummary | undefined): number {
+  return Math.max(WAKE_TIMEOUT_MS, row?.wakeBudgetMs ?? 0);
+}
+
+function wakeLimit(signal: AbortSignal, timeoutMs: number): SandboxWakeLimit {
+  return {
+    kind: "budget",
+    signal,
+    timeoutMs,
+    now: () => Date.now(),
+    startBudget,
+  };
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Subscribed for the mutation's life, so the cache can collect it after. */
+function mutateObserved<T>(observer: QueryMutationObserver<T>): Promise<T> {
+  const unsubscribe = observer.subscribe(() => undefined);
+  return observer.mutate().finally(unsubscribe);
 }
 
 function startBudget(ms: number): SandboxWakeBudget {
@@ -584,11 +611,73 @@ function catchUpHostLists(input: {
       if (hostListCatchUps.get(key) === owner) hostListCatchUps.delete(key);
     },
   });
-  const unsubscribe = observer.subscribe(() => undefined);
-  void observer
-    .mutate()
-    .catch(() => undefined)
-    .finally(unsubscribe);
+  void mutateObserved(observer).catch(() => undefined);
+}
+
+/** The Resume or Start press being followed, per account and host. */
+const followedPresses = new Map<
+  string,
+  { readonly operationId: string | undefined; readonly stop: () => void }
+>();
+
+/**
+ * Follows a Resume or Start button's wake until it lands. The button's
+ * request is answered as soon as the wake is recorded, and nothing else reads
+ * the lists again for up to a minute.
+ *
+ * It only reads: from `resuming` or `starting` a wake sends no request, and a
+ * sandbox back at rest ends it. It says nothing, whatever the outcome. A tab
+ * opened or a message sent meanwhile runs a wake of its own, which reports as
+ * ever. A later press, a wake of another operation, takes its place.
+ */
+export function followPressedWake(input: {
+  readonly client: QueryClient;
+  readonly binding: SandboxWakeBinding;
+  readonly row: SandboxSummary;
+}): void {
+  const { client, binding, row } = input;
+  const { auth, directory } = binding;
+  const { hostId, wakeOperationId: operationId } = row;
+  if (row.state !== "resuming" && row.state !== "starting") return;
+  const chosen = auth.chosenSignIn();
+  const { userId } = chosen;
+  const current = (): boolean => auth.signInCurrent(chosen);
+  const key = wakeKey(userId, hostId);
+  const running = followedPresses.get(key);
+  if (running !== undefined && running.operationId === operationId) return;
+  running?.stop();
+  const controller = new AbortController();
+  const press = { operationId, stop: () => controller.abort() };
+  followedPresses.set(key, press);
+  const unsubscribeAccount = useAuthStore.subscribe(() => {
+    if (!current()) controller.abort();
+  });
+  const observer = new QueryMutationObserver<SandboxWakeOutcome>(client, {
+    mutationKey: sandboxMutationKeys.wake(hostId),
+    mutationFn: () =>
+      ensureSandboxAwake({
+        initial: row,
+        supportsCapacityWait: auth.supportsCapacityWait(),
+        wake: () =>
+          Promise.reject(new Error("A followed wake sends no request.")),
+        readFacts: () =>
+          readListedRow(auth, hostId, { client, userId, current }),
+        sleep,
+        pollIntervalMs: WAKE_POLL_INTERVAL_MS,
+        limit: wakeLimit(controller.signal, wakeBudgetMs(row)),
+      }),
+    onSuccess: (outcome) => {
+      if (controller.signal.aborted || !current()) return;
+      if (outcome.kind === "awake")
+        catchUpHostLists({ client, binding, hostId, userId, current });
+      else void refreshHostLists(client, directory);
+    },
+    onSettled: () => {
+      unsubscribeAccount();
+      if (followedPresses.get(key) === press) followedPresses.delete(key);
+    },
+  });
+  void mutateObserved(observer).catch(() => undefined);
 }
 
 /** What a wake reads from the host runtime binding. */
@@ -770,16 +859,11 @@ function runSandboxWake(input: {
       report(toastWakeFailed);
     },
   });
-  // Subscribed for the mutation's life, so the cache can collect it once it
-  // settles; a rejection is already reported by `onError`.
-  const unsubscribe = observer.subscribe(() => undefined);
-  return observer
-    .mutate()
-    .then(
-      (run) => (current() ? run.outcome : null),
-      () => null,
-    )
-    .finally(unsubscribe);
+  // A rejection is already reported by `onError`.
+  return mutateObserved(observer).then(
+    (run) => (current() ? run.outcome : null),
+    () => null,
+  );
 }
 
 /**

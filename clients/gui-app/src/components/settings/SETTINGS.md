@@ -95,6 +95,8 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  So are the Skills page's Settings tab's groups, whose rows come and go with
+  the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -1233,6 +1235,14 @@ bot. The page follows the environment picked in the sidebar and reads its lists
 again every three minutes while it is on screen, when the window gets the
 focus, and when a skill is opened.
 
+Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
+those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
+or imported. While new skills go to a repository (`newSkillsIn`), a skill from
+a file becomes a pull request there and the page then shows Activity; anything
+else added leads back to the list. Why adding failed stands in the dialog, above
+its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
+to import more of it.
+
 Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
 happened in the period, a change to a skill or a pull request raised, merged or
 closed, newest first by time only. A dot marks what is new to the person and
@@ -1240,6 +1250,25 @@ moves nothing. Every row of a pull request names who proposed it, since nobody
 knows who merged or closed it. Needs approval
 (`skill-store/needs-approval.tsx`) holds no heading or count of its own: its tab
 says both.
+
+The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
+for the environment's skills. Off locks what is under it (`inert`, as a
+read-only Personal page is locked) and nothing on the other tabs, which say so
+in one line (`skills-off-note.tsx`). Under the switch:
+
+- **New skills** (`new-skills-settings.tsx`): how one made here starts, and how
+  one that a followed repository adds does. The pull request choice, Folder and
+  the second line are there only while Traycer may raise pull requests in a
+  followed repository, or new skills already go to one.
+- **Traycer's skills**: how many are on, and whether one Traycer adds later
+  arrives on.
+- **Repositories** (`skill-repositories-settings.tsx`), not drawn with none: a
+  row each for those followed and imported. How a skill is set is changed on the
+  skill, never on its repository's row.
+
+Only an admin changes any of it; anyone else sees the values, off. A change sends
+only what the person changed, and changes go one after the other: a control stays
+on while it saves, so that it keeps the keyboard.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
@@ -1612,7 +1641,13 @@ host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
-as it does for every other computer that is away.
+as it does for every other computer that is away. A status read that failed
+moves nothing either. While the list names the computer it keeps its Personal
+row wherever Personal's hosts are listed (`useListedHosts`: the Hosts page,
+its sidebar count, the Environments page), marked "Can't reach", and has no
+Local row in the Environment dropdown. The row stays through a Try again
+(`statusReadStandsFailed`). Choosing it shows its account row with Try
+again; a pending entry's request is never displaced by that choice.
 An explicit selection that leaves membership stays vanished, with its picked
 name and a Forget control; loading or failed membership selects nothing. On a
 team it is never vanished and never replaced by another member while

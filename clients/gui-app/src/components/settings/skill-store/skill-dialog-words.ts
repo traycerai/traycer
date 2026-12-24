@@ -2,6 +2,7 @@ import type {
   ListedSkillSource,
   SkillDerivation,
   SkillMode,
+  SkillOwner,
   SkillSetting,
   SkillSource,
   SkillWithCopy,
@@ -57,10 +58,7 @@ export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
 }
 
-/** Beside the name Add skill read, when the environment already has a skill of that name. */
-export const NAME_ALREADY_HERE = "Already here. Rename it in the file.";
-
-/** In the same place, for a name only Traycer's skills may have. */
+/** Beside the name Add skill read, for a name only Traycer's skills may have. */
 export const NAME_IS_TRAYCERS =
   "Names that start with traycer- are Traycer's. Rename it in the file.";
 
@@ -116,6 +114,22 @@ export function skillModeOptions(
   ];
 }
 
+const FOLLOWED_AUTO_UPDATE = option(
+  "auto_update",
+  "Agents can't change it here.",
+);
+
+const FOLLOWED_PROPOSING = option(
+  "auto_update_proposing",
+  "An agent's change becomes a pull request.",
+);
+
+/** What a skill that a followed repository adds can start on. */
+export const NEW_FOLLOWED_SKILL_OPTIONS = [
+  FOLLOWED_AUTO_UPDATE,
+  FOLLOWED_PROPOSING,
+];
+
 /**
  * The same with what waits on the skill. Self-evolving puts a change that
  * waits alone in use, and leaves a repository's update waiting. It is off
@@ -148,18 +162,23 @@ export function whileWaiting(
 
 /**
  * The same for a skill on Self-evolving, where a change is in use while it
- * waits: every other setting takes it out of use until it is accepted.
+ * waits: every other setting takes it out of use until it is accepted. A
+ * team's skill says where that is when the team itself keeps its text.
  */
 export function whileInUse(
   options: readonly SkillSettingOption<SkillMode>[],
   waiting: readonly WaitingChange[],
+  owner: SkillOwner,
 ): readonly SkillSettingOption<SkillMode>[] {
   const inUse = waiting.filter((change) => sourceUpdateName(change) === null);
   if (inUse.length === 0) return options;
+  const onlyMembers =
+    owner.kind === "team" &&
+    inUse.every(({ environment }) => environment.kind === "user");
   const then =
     inUse.length === 1
-      ? "The change in use then waits."
-      : "The changes in use then wait.";
+      ? `The change in use${onlyMembers ? " in a member's Personal" : ""} then stops until an admin accepts it.`
+      : `The changes in use${onlyMembers ? " in members' Personal" : ""} then stop until an admin accepts them.`;
   return options.map((each) =>
     each.setting === "self_evolving"
       ? each
@@ -177,15 +196,8 @@ export function followedSkillOptions(
   offersProposing: boolean,
 ): readonly SkillSettingOption<SkillSetting>[] {
   return [
-    option("auto_update", "Agents can't change it here."),
-    ...(offersProposing
-      ? [
-          option(
-            "auto_update_proposing",
-            "An agent's change becomes a pull request.",
-          ),
-        ]
-      : []),
+    FOLLOWED_AUTO_UPDATE,
+    ...(offersProposing ? [FOLLOWED_PROPOSING] : []),
     option("frozen", frozenDescription(source)),
   ];
 }
