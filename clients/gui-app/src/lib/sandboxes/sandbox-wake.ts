@@ -172,7 +172,7 @@ async function readSandboxFacts(
  * The same read through the list's query, so every view of the sandbox gets
  * the row too. `undefined`: the read failed.
  */
-async function readListedRow(
+export async function readListedRow(
   auth: AuthService,
   hostId: string,
   origin: Pick<WakeOrigin, "client" | "userId" | "current">,

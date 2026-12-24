@@ -1093,9 +1093,9 @@ Sandboxes (`sandboxes`) has three tabs. The page opens on the list, **Your
 sandboxes** or **{team}'s sandboxes**, whose badge counts every listed row. A
 link to a row, or a search result on a tab, selects its tab first
 (`panels/sandboxes-tab-state.ts`); a link to the retired Machine setup selects
-**Setup**. A notification about a setup opens **Setup**, at the newest build of
-the system that failed or at the proposal's **Review**, and one about a setup
-the person no longer has opens the list
+**Setup**. A notification about a setup with no chat to open opens **Setup**,
+at the newest build of the system that failed or at the proposal's **Review**,
+and one about a setup the person no longer has opens the list
 (`hooks/sandboxes/use-apply-requested-sandboxes-configuration.ts`). Every tab
 stays mounted, so a row's result and an unsaved edit survive a look at another
 tab; picking another configuration or leaving the page drops them. The tab, the

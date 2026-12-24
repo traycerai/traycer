@@ -1236,6 +1236,47 @@ describe("useWindowNarration door states through the real stores", () => {
     });
   });
 
+  it("covers this machine's own host while nobody is signed in on it, and no other computer the app tries meanwhile", () => {
+    const triedHostId = "host-tried-meanwhile";
+    const select = (effectiveHostId: string, selectionRevision: number) => {
+      act(() => {
+        useSelectionAuthorityStore.getState().applyKernelSnapshot({
+          attached: true,
+          targetHostId: WINDOW_NARRATION_HOST_ID,
+          effectiveHostId,
+          servingPeer: { kind: "computer", hostId: effectiveHostId },
+          noPeerPresentation: null,
+          leases: [
+            { hostId: effectiveHostId, status: "connecting", dead: null },
+          ],
+          selectionRevision,
+        });
+      });
+    };
+    const { result } = renderWindowNarrationHook(true);
+    expect(result.current.narration).toEqual({ kind: "silent" });
+    act(() => {
+      for (const hostId of [triedHostId, WINDOW_NARRATION_HOST_ID])
+        noteHostDoorState({ hostId, kind: "nobody-signed-in", detail: null });
+    });
+
+    select(triedHostId, 101);
+    expect(result.current).toEqual({
+      narration: { kind: "silent" },
+      doorCoverHostId: null,
+    });
+
+    select(WINDOW_NARRATION_HOST_ID, 102);
+    expect(result.current).toEqual({
+      narration: {
+        kind: "narrating",
+        cause: "door-state",
+        variant: { kind: "nobody-signed-in", hostId: WINDOW_NARRATION_HOST_ID },
+      },
+      doorCoverHostId: WINDOW_NARRATION_HOST_ID,
+    });
+  });
+
   it("covers a not-admitted target while no host serves", () => {
     const { result } = renderWindowNarrationHook(false);
     act(() => {

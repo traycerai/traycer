@@ -18,16 +18,17 @@ import {
  */
 export function SandboxSetupSavedLine(props: {
   readonly verdict: string;
-  /** `null` for a line that follows no image: `about` ends it instead. */
+  /** `null` for a line that follows no image. */
   readonly image: SandboxSetupImageStatus | null;
   readonly usual: SandboxSetupBuildRun | null;
   readonly here: "waiting" | "has-tools" | null;
   /** An image of this setup is what new sandboxes start with. */
   readonly inUse: boolean;
+  /** What goes on from the verdict, before the image's status. */
   readonly about: string | null;
   readonly details: ReactNode;
 }) {
-  const { image } = props;
+  const { image, about } = props;
   const narrow = useIsNarrowWindow();
   const failed = image?.kind === "failed";
   const status =
@@ -43,10 +44,13 @@ export function SandboxSetupSavedLine(props: {
     );
   const end =
     status === null || narrow ? (
-      props.about
+      about
     ) : (
-      <span className="block truncate text-end @max-md:text-start @max-md:whitespace-normal">
-        {status}
+      <span className="flex gap-2 @max-md:block">
+        {about === null ? null : <span className="shrink-0">{about} </span>}
+        <span className="min-w-0 flex-1 truncate text-end @max-md:block @max-md:text-start @max-md:whitespace-normal">
+          {status}
+        </span>
       </span>
     );
   return (

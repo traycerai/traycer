@@ -14,8 +14,10 @@ import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup"
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useSandboxSetupBuildActions } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import {
+  isSandboxSetupOn,
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
+  useSandboxSetupVersion,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
 import {
@@ -322,6 +324,24 @@ function SettingsWaiting(props: {
   );
 }
 
+/**
+ * Somebody else's setup is ended by declining it, in its review, so the sender
+ * reads why. Its row keeps Discard only for an account service that has no
+ * Decline, which its version read tells by leaving out when it was sent.
+ */
+function useRowDiscards(
+  environmentId: string,
+  entry: SettingsReviewEntry,
+): boolean {
+  const { userId } = useSandboxSetupIdentity();
+  const own = entry.author !== null && entry.author.userId === userId;
+  const read = useSandboxSetupVersion(
+    environmentId,
+    own ? null : entry.versionId,
+  ).data;
+  return own || (isSandboxSetupOn(read) && read?.version.sentAt === undefined);
+}
+
 function SettingsWaitingRow(props: {
   readonly entry: SettingsReviewEntry;
   readonly environmentId: string;
@@ -334,9 +354,15 @@ function SettingsWaitingRow(props: {
     entry.versionId,
     turnOnCount,
   );
-  const refusal = action.data?.kind === "refused" ? action.data.code : null;
-  const locked = action.isPending || action.data !== undefined;
+  const { lastSentAt } = action;
+  // A press about an earlier Send of the version says nothing of this one. An
+  // older account service does not say which Send a reviewed version is of.
+  const applies = lastSentAt === undefined || lastSentAt === entry.sentAt;
+  const outcome = applies ? action.data : undefined;
+  const refusal = outcome?.kind === "refused" ? outcome.code : null;
+  const locked = action.isPending || outcome !== undefined;
   const authorName = entry.author?.displayName ?? null;
+  const discards = useRowDiscards(environmentId, entry);
   return (
     <li
       className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5"
@@ -362,25 +388,34 @@ function SettingsWaitingRow(props: {
       >
         Review
       </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={locked}
-        aria-busy={action.pendingAction === "discard"}
-        onClick={() =>
-          action.mutate({
-            action: "discard",
-            versionId: entry.versionId,
-            turnOnCount,
-            expectedState: "sent",
-          })
-        }
-      >
-        Discard
-        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-      </Button>
-      {action.isError ? <SandboxSetupError operation="save" /> : null}
+      {discards ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            aria-busy={action.pendingAction === "discard"}
+            onClick={() =>
+              action.mutate({
+                action: "discard",
+                versionId: entry.versionId,
+                turnOnCount,
+                expectedState: "sent",
+                sentAt: entry.sentAt,
+              })
+            }
+          >
+            Discard
+            {action.pendingAction === "discard" ? (
+              <SandboxSetupWorking />
+            ) : null}
+          </Button>
+          {applies && action.isError && action.lastAction === "discard" ? (
+            <SandboxSetupError operation="save" />
+          ) : null}
+        </>
+      ) : null}
     </li>
   );
 }
