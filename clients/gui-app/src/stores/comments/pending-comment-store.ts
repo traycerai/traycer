@@ -26,11 +26,14 @@ export const PENDING_COMMENT_REFUSALS = [
 export type PendingCommentRefusal = (typeof PENDING_COMMENT_REFUSALS)[number];
 
 /**
- * Why a save ended without the comment: a refusal, or no answer in time.
- * `unsent` when no send left the app, `unconfirmed` when one may have landed.
+ * Why a save ended without the comment: a refusal, a page this app could not
+ * put the element's id in, or no answer in time. `unsent` when no send left the
+ * app, `unconfirmed` when one may have landed.
  */
 export type PendingCommentFailure =
   | PendingCommentRefusal
+  | "page-changed"
+  | "page-unreadable"
   | "unsent"
   | "unconfirmed";
 

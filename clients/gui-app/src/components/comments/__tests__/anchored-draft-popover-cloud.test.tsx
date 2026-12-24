@@ -252,7 +252,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         },
         bridge,
         frame,
-        source: null,
+        board: { adoptedText: null, source: null },
         queryClient,
         isCurrent: () => true,
       });
@@ -371,7 +371,7 @@ async function pick(marker: number, tid: string | null): Promise<void> {
       },
       bridge,
       frame: document.createElement("iframe"),
-      source: null,
+      board: { adoptedText: null, source: null },
       queryClient: new QueryClient(),
       isCurrent: () => true,
     }),

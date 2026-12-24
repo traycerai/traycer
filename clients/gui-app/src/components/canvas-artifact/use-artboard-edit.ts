@@ -1,14 +1,20 @@
+import { useState } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import type {
   ArtboardEdit,
   ArtboardElementLocator,
   EpicEditArtboardRequest,
+  EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  editInBoardOrder,
+  followInsertedIds,
+} from "@/lib/comments/board-file-order";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -54,6 +60,11 @@ export function useCanvasEditComputerNeeded(): boolean {
  * `computerNeeded` from {@link useCanvasEditComputerNeeded}. `mayBeSaved` tells
  * whether an edit that failed with `error` can be in the file all the same: it
  * left the app, and no answer came.
+ *
+ * An edit first waits, still pending, for the comments being saved into its
+ * board. It waits outside the mutation's scope, which holds the whole
+ * artifact's edits, so other boards are edited meanwhile. The mutation's own
+ * `mutate` would skip that wait, so it is not handed out.
  */
 export function useArtboardEdit(artifactId: string) {
   const client = useEpicSessionHostClient();
@@ -131,5 +142,26 @@ export function useArtboardEdit(artifactId: string) {
     error instanceof HostRpcError &&
     hostWriteFailureOutcome(error, client?.getActiveHostId() ?? null) ===
       "unknown";
-  return { ...mutation, computerNeeded, mayBeSaved };
+  const [waiting, setWaiting] = useState(0);
+  const mutateAsync = ({
+    selection,
+    edit,
+  }: CanvasEditVariables): Promise<EpicEditArtboardResponse> => {
+    setWaiting((count) => count + 1);
+    return editInBoardOrder(
+      selection,
+      () =>
+        mutation.mutateAsync({
+          selection: followInsertedIds(selection, null) ?? selection,
+          edit,
+        }),
+      (answer) => answer.ok && answer.splices.length > 0,
+    ).finally(() => setWaiting((count) => count - 1));
+  };
+  return {
+    mutateAsync,
+    isPending: waiting > 0 || mutation.isPending,
+    computerNeeded,
+    mayBeSaved,
+  };
 }

@@ -1,5 +1,6 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
 import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
   SAVE_COMMENT_FAILED,
@@ -184,6 +185,8 @@ export function AnchoredDraftPopover(
      * thread; `null` on a surface that cannot capture elements.
      */
     readonly sendToChat: AnchoredDraftSendToChatSurface | null;
+    /** Puts ids on the page's elements, where comments need them. */
+    readonly stamper?: ElementStamper;
   },
 ) {
   const { epicId, artifactId, hostClient, onCreated, onClosed } = props;
@@ -445,19 +448,39 @@ export function AnchoredDraftPopover(
       ? { ...anchor, elementId: result.tid }
       : findInserted(result.tid);
   };
+  /** Whether the comment is saved, or refused, with no more for the box to do. */
+  const saveInBackground = async (
+    target: AnchoredCommentDraft,
+    content: JsonContent,
+  ): Promise<boolean> => {
+    const { updateDraft, clearDraft } = useAnchoredDraftStore.getState();
+    // Nothing may replace the draft while the page takes its element's id.
+    updateDraft(epicId, target.draftId, { submitting: true });
+    const saved = await savePendingComment(
+      epicId,
+      target,
+      content,
+      props.stamper ?? null,
+    );
+    if (saved === null || saved === "page-changed") {
+      updateDraft(epicId, target.draftId, { submitting: false });
+      if (saved === null) return false;
+      updateDraft(epicId, target.draftId, { selectAgain: true });
+      setFailure({ draftId: target.draftId, text: SELECT_AGAIN });
+      return true;
+    }
+    clearDraft(epicId, target.draftId);
+    onCreated(saved.threadId);
+    onClosed();
+    return true;
+  };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
     const current = useAnchoredDraftStore.getState().byEpicId[epicId];
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
-    const pendingThreadId = savePendingComment(epicId, current, content);
-    if (pendingThreadId !== null) {
-      useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
-      onCreated(pendingThreadId);
-      onClosed();
-      return;
-    }
+    if (await saveInBackground(current, content)) return;
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
       hostId === null

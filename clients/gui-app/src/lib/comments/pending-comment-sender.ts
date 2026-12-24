@@ -1,3 +1,4 @@
+import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   toHostRpcError,
@@ -32,6 +33,12 @@ import {
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
+import { joinBoardOrder, type BoardFile } from "./board-file-order";
+import type {
+  ElementStamp,
+  ElementStamper,
+  StampInsertion,
+} from "./element-stamp";
 import {
   PENDING_COMMENT_REFUSALS,
   readPendingComment,
@@ -72,10 +79,27 @@ interface CommentPeer {
   readonly handle: OpenEpicStoreHandle | null;
 }
 
+/** What a comment is saved on, and what its board's file still needs. */
+interface PlacedAnchor {
+  readonly anchor: CreateCommentThreadAnchor;
+  /** The board whose file does not have the element's id yet, if any. */
+  readonly board: BoardFile | null;
+  /** The live element with that id, for the comment that writes it. */
+  readonly stamp: ElementStamp | null;
+}
+
 interface Delivery {
   readonly epicId: string;
   readonly threadId: string;
   readonly artifactId: string;
+  readonly elementId: string | null;
+  readonly board: BoardFile | null;
+  /** Dropped once the file has the id, or may never get it. */
+  stamp: ElementStamp | null;
+  insertion: StampInsertion | null;
+  /** Waits for what came before it on its board. */
+  queued: boolean;
+  leaveBoard: (changed: boolean) => void;
   /** Serves the sends after the task's last tab is closed. */
   lastClient: HostClient<HostRpcRegistry>;
   readonly pressedAt: number;
@@ -99,6 +123,8 @@ interface Delivery {
 }
 
 const deliveries = new Map<string, Delivery>();
+/** The comment that last wrote each element id no file is known to have. */
+const idWriters = new Map<string, Delivery>();
 
 function currentClient(
   epicId: string,
@@ -147,15 +173,54 @@ function livePushedThreads(
     : null;
 }
 
-/** The draft's anchor, or `null` while its element has no id to anchor to. */
-function readyAnchor({
-  anchor,
-}: AnchoredCommentDraft): CreateCommentThreadAnchor | null {
+/** Whether the task's server can save comments with no box open. */
+export function savesInBackground(epicId: string): boolean {
+  return readPeer(epicId, null) !== null;
+}
+
+function withElementId(
+  selection: CanvasSelection | null,
+  tid: string | null,
+): CanvasSelection | null {
+  return selection === null || tid === null
+    ? selection
+    : { ...selection, element: { ...selection.element, tid } };
+}
+
+/**
+ * The draft's anchor with an id for its element, which is put on the live one
+ * when its file has none. `null` for an element that cannot take an id.
+ */
+async function placeAnchor(
+  { anchor, artifactId, selection }: AnchoredCommentDraft,
+  stamper: ElementStamper | null,
+): Promise<PlacedAnchor | "page-changed" | null> {
   if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
-    return anchor;
-  return anchor.elementId === null
-    ? null
-    : { ...anchor, elementId: anchor.elementId };
+    return { anchor, board: null, stamp: null };
+  const elementId = anchor.elementId ?? crypto.randomUUID();
+  const placed = { ...anchor, elementId };
+  const board = { artifactId, boardPath: anchor.artboard };
+  if (anchor.elementId !== null) {
+    const writer = idWriters.get(elementId);
+    if (writer !== undefined && isUnsettled(writer))
+      return { anchor: placed, board, stamp: null };
+    if (
+      writer === undefined ||
+      (await stamper?.isInFile(anchor.artboard, elementId)) === true
+    ) {
+      idWriters.delete(elementId);
+      return { anchor: placed, board: null, stamp: null };
+    }
+  }
+  if (
+    stamper === null ||
+    selection === null ||
+    selection.element.generated ||
+    selection.element.marker === null
+  )
+    return anchor.elementId === null ? null : "page-changed";
+  const stamp = await stamper.stamp(selection, elementId);
+  return stamp === null ? "page-changed" : { anchor: placed, board, stamp };
 }
 
 /** The anchor as a saved thread stores it. */
@@ -190,26 +255,34 @@ function storedAnchor(
 
 /**
  * Shows a draft's comment as a thread at once and saves it from here on, with
- * no component involved. Returns the thread's id, or `null` when this draft
- * has to be saved by its own box instead: the server is older than 1.4, the
- * element has no id yet, or the box already sent it, without ids.
+ * no component involved. `"page-changed"` when the element is not where it was
+ * picked any more. `null` when this draft has to be saved by its own box: the
+ * server is older than 1.4, the element cannot take an id, or the box already
+ * sent it, without ids.
  */
-export function savePendingComment(
+export async function savePendingComment(
   epicId: string,
   draft: AnchoredCommentDraft,
   content: JsonContent,
-): string | null {
-  const anchor = readyAnchor(draft);
+  stamper: ElementStamper | null,
+): Promise<{ readonly threadId: string } | "page-changed" | null> {
+  const pressedAt = performance.now();
   const author = useAuthStore.getState().contextMetadata;
   const peer = readPeer(epicId, null);
   if (
     peer === null ||
-    anchor === null ||
     author === null ||
     draft.submission !== undefined ||
     draft.insertedId !== undefined
   )
     return null;
+  const placed = await placeAnchor(draft, stamper);
+  if (placed === null || placed === "page-changed") return placed;
+  // Nothing of an account outlives its sign-out.
+  if (useAuthStore.getState().contextMetadata?.userId !== author.userId)
+    return "page-changed";
+  const { anchor, board, stamp } = placed;
+  const elementId = "elementId" in anchor ? anchor.elementId : null;
   const { artifactId, artifactType, quotedText } = draft;
   const ids = {
     threadId: crypto.randomUUID(),
@@ -246,15 +319,28 @@ export function savePendingComment(
         ...storedAnchor(anchor),
       },
     },
-    draft: { ...draft, content, selectAgain: undefined },
+    // Edit opens the box on the same live element, which has the id by now.
+    draft: {
+      ...draft,
+      anchor,
+      selection: withElementId(draft.selection, elementId),
+      content,
+      selectAgain: undefined,
+    },
     status: { state: "saving" },
   });
   const delivery: Delivery = {
     epicId,
     threadId: ids.threadId,
     artifactId,
+    elementId,
+    board,
+    stamp,
+    insertion: null,
+    queued: false,
+    leaveBoard: () => {},
     lastClient: peer.client,
-    pressedAt: performance.now(),
+    pressedAt,
     pinDrawnAt: null,
     recorded: false,
     sending: false,
@@ -271,9 +357,10 @@ export function savePendingComment(
     stopWatching: () => {},
   };
   deliveries.set(ids.threadId, delivery);
+  if (stamp !== null && elementId !== null) idWriters.set(elementId, delivery);
   delivery.stopWatching = watch(delivery);
   start(delivery);
-  return ids.threadId;
+  return { threadId: ids.threadId };
 }
 
 /** Sends an unconfirmed comment again under the same ids. */
@@ -294,12 +381,14 @@ export function settleListedComments(
   threads: readonly CommentThreadWire[] | null,
 ): void {
   if (threads === null) return;
-  for (const { request } of pending) {
-    const { threadId } = request.ids;
+  for (const comment of pending) {
+    const { epicId, ids } = comment.request;
+    const { threadId } = ids;
     const delivery = deliveries.get(threadId);
     if (threads.some((thread) => thread.threadId === threadId))
-      settle(request.epicId, threadId);
-    else if (delivery !== undefined) void removeIfDeleted(delivery, request);
+      settle(epicId, threadId);
+    else if (delivery !== undefined)
+      void removeIfDeleted(delivery, requestOf(delivery, comment));
   }
 }
 
@@ -321,7 +410,67 @@ function start(delivery: Delivery): void {
   delivery.stillSavingTimer = window.setTimeout(() => {
     if (readStatus(delivery)?.state === "saving") showChecking(delivery);
   }, STILL_SAVING_AFTER_MS);
+  joinBoard(delivery);
+}
+
+/** Sends the comment once its board's file has settled, at once if it has. */
+function joinBoard(delivery: Delivery): void {
+  if (delivery.board === null) {
+    send(delivery);
+    return;
+  }
+  delivery.queued = true;
+  delivery.leaveBoard = joinBoardOrder(
+    delivery.board,
+    delivery.insertion === null ? "save" : "resave",
+    () => void takeTurn(delivery),
+  );
+}
+
+async function takeTurn(delivery: Delivery): Promise<void> {
+  delivery.queued = false;
+  if (delivery.stamp !== null) {
+    const insertion = await delivery.stamp.insertion();
+    if (!isUnsettled(delivery)) return;
+    if (typeof insertion === "string") {
+      fail(delivery, insertion);
+      return;
+    }
+    delivery.insertion = insertion;
+  }
   send(delivery);
+}
+
+/** The board's file has the element's id, as its live page does. */
+function settleBoard(delivery: Delivery): void {
+  const { elementId } = delivery;
+  if (elementId !== null && idWriters.get(elementId) === delivery)
+    idWriters.delete(elementId);
+  delivery.stamp = null;
+  delivery.leaveBoard(true);
+}
+
+/**
+ * The board's file may never get the id its live page has. A page that counted
+ * as having it is loaded again, and the comments waiting behind this one lose
+ * their elements with it.
+ */
+function abandonBoard(delivery: Delivery): void {
+  const { elementId, board, stamp, insertion } = delivery;
+  delivery.queued = false;
+  delivery.stamp = null;
+  if (stamp !== null) {
+    stamp.disown();
+    for (const other of deliveries.values())
+      if (
+        other.queued &&
+        other.board?.artifactId === board?.artifactId &&
+        other.board?.boardPath === board?.boardPath &&
+        (insertion !== null || other.elementId === elementId)
+      )
+        fail(other, "page-changed");
+  }
+  delivery.leaveBoard(false);
 }
 
 function readStatus(delivery: Delivery): PendingCommentStatus | null {
@@ -377,6 +526,7 @@ function watch(delivery: Delivery): () => void {
 
 function stop(delivery: Delivery): void {
   deliveries.delete(delivery.threadId);
+  abandonBoard(delivery);
   delivery.stopWatching();
   [
     delivery.resendTimer,
@@ -390,7 +540,10 @@ function stop(delivery: Delivery): void {
 /** The comment is saved and its own thread is listed, or was deleted since. */
 function settle(epicId: string, threadId: string): void {
   const delivery = deliveries.get(threadId);
-  if (delivery !== undefined) recordCreated(delivery);
+  if (delivery !== undefined) {
+    recordCreated(delivery);
+    settleBoard(delivery);
+  }
   usePendingCommentStore.getState().remove(epicId, threadId);
 }
 
@@ -418,7 +571,18 @@ function send(delivery: Delivery): void {
   window.clearTimeout(delivery.resendTimer);
   const peer = readPeer(delivery.epicId, delivery.lastClient);
   if (peer === null) waitForConnection(delivery);
-  else void sendTo(delivery, peer, entry.request);
+  else void sendTo(delivery, peer, requestOf(delivery, entry));
+}
+
+/** The comment with the change to its board, worked out at its turn. */
+function requestOf(
+  { insertion }: Delivery,
+  { request }: PendingComment,
+): PendingCommentRequest {
+  const { anchor } = request;
+  return insertion === null || anchor === undefined || !("elementId" in anchor)
+    ? request
+    : { ...request, anchor: { ...anchor, insert: insertion.insert } };
 }
 
 async function sendTo(
@@ -491,6 +655,14 @@ function onAnswer(
     return;
   }
   endSending(delivery);
+  const { stamp, insertion } = delivery;
+  // An answer from the thread's own record says nothing of the board.
+  if (
+    response.board !== undefined &&
+    response.board.sha256After !== insertion?.sha256After
+  )
+    stamp?.disown();
+  settleBoard(delivery);
   setStatus(delivery, { state: "saved" });
   recordCreated(delivery);
   delivery.refreshTimers.push(
@@ -630,6 +802,7 @@ function fail(delivery: Delivery, reason: PendingCommentFailure): void {
     state: "failed",
     reason: delivery.mayBeSaved ? "unconfirmed" : reason,
   });
+  abandonBoard(delivery);
 }
 
 /** With no server known, any open comment list may be the one to read. */

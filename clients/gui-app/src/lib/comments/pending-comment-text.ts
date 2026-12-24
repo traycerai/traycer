@@ -19,7 +19,10 @@ function failureText(reason: PendingCommentFailure): string {
     case "E_COMMENT_QUOTE_TOO_LONG":
       return "The selected text is too long. Select less text.";
     case "E_COMMENT_BOARD_STALE":
+    case "page-changed":
       return SELECT_AGAIN;
+    case "page-unreadable":
+      return "The page could not be read. Try again.";
     case "unsent":
     case "E_INVALID_ARGUMENT":
     case "E_COMMENT_BOARD_UNAVAILABLE":

@@ -69,7 +69,8 @@ afterEach(() => {
   closeCommentSession();
 });
 
-const press = (): string => pressComment({}).request.ids.threadId;
+const press = async (): Promise<string> =>
+  (await pressComment({})).request.ids.threadId;
 
 function entry(threadId: string): PendingComment {
   const pending = readPendingComment(EPIC_ID, threadId);
@@ -130,7 +131,7 @@ function expectResentUnderNewKey(): void {
 
 describe("saving a pending comment", () => {
   it("shows the comment as saving and sends its ids before any answer", async () => {
-    const threadId = press();
+    const threadId = await press();
 
     expect(status(threadId)).toEqual({ state: "saving" });
     await advance(0);
@@ -141,7 +142,7 @@ describe("saving a pending comment", () => {
   });
 
   it("says it is still saving after 30 s without sending again", async () => {
-    const threadId = press();
+    const threadId = await press();
 
     await advance(29_999);
     expect(status(threadId)).toEqual({ state: "saving" });
@@ -160,7 +161,7 @@ describe("saving a pending comment", () => {
 
   it("sends a lost save again after 2 s", async () => {
     session.answer = answerLost;
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     session.answer = answerSaved;
 
@@ -174,7 +175,7 @@ describe("saving a pending comment", () => {
   it("follows up on the schedule, then calls the save unconfirmed after 10 minutes", async () => {
     session.answer = answerLost;
     const started = Date.now();
-    const threadId = press();
+    const threadId = await press();
 
     await advance(WINDOW_MS - 1);
     expect(status(threadId)).toEqual({ state: "checking", unsent: false });
@@ -200,7 +201,7 @@ describe("saving a pending comment", () => {
     "takes the computer's %s answer as unknown and sends again",
     async (code) => {
       session.answer = answerError(code);
-      const threadId = press();
+      const threadId = await press();
       await advance(0);
       expect(status(threadId)).toEqual({ state: "checking", unsent: false });
 
@@ -213,7 +214,7 @@ describe("saving a pending comment", () => {
     "fails on %s and sends nothing more",
     async (code) => {
       session.answer = answerError(code);
-      const threadId = press();
+      const threadId = await press();
 
       await advance(WINDOW_MS);
       expect(status(threadId)).toEqual({
@@ -232,7 +233,7 @@ describe("saving a pending comment", () => {
     "cannot rule out a lost save when a later send answers %s",
     async (code) => {
       session.answer = answerLost;
-      const threadId = press();
+      const threadId = await press();
       await advance(0);
       session.answer = answerError(code);
       const unconfirmed = { state: "failed", reason: "unconfirmed" };
@@ -249,7 +250,7 @@ describe("saving a pending comment", () => {
   it("stays unconfirmed after a send that outlived the window lost its answer", async () => {
     const held = createDeferred<CreateCommentThreadResponse>();
     session.answer = () => held.promise;
-    const threadId = press();
+    const threadId = await press();
     await advance(WINDOW_MS);
     held.reject(lostAnswer());
     await advance(0);
@@ -266,7 +267,7 @@ describe("saving a pending comment", () => {
 
   it("removes a comment that was created and then deleted", async () => {
     session.answer = answerError("E_COMMENT_CREATED_THEN_DELETED");
-    const threadId = press();
+    const threadId = await press();
 
     await advance(0);
     expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
@@ -279,7 +280,7 @@ describe("saving a pending comment", () => {
         threadId: request.ids?.threadId ?? "",
         commentId,
       });
-      const threadId = press();
+      const threadId = await press();
 
       await advance(WINDOW_MS);
       expect(status(threadId)).toEqual({
@@ -292,7 +293,7 @@ describe("saving a pending comment", () => {
 
   it("retries an unconfirmed comment under the same ids with a new window", async () => {
     session.answer = answerLost;
-    const threadId = press();
+    const threadId = await press();
     await advance(WINDOW_MS);
     const before = session.sends.length;
 
@@ -320,7 +321,7 @@ describe("a comment that is saved and never listed", () => {
   /** Up to the last moment a list may still lack it for being saved so late. */
   async function saveAndWait(): Promise<string> {
     session.answer = answerSaved;
-    const threadId = press();
+    const threadId = await press();
     await advance(9_999);
     settleListedComments([entry(threadId)], []);
     await advance(0);
@@ -528,7 +529,7 @@ describe("a comment that is saved and never listed", () => {
 describe("a computer that can no longer take the ids", () => {
   it("is not sent to, and gets the comment at once when it can", async () => {
     session.answer = answerLost;
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     recordCommentVersion(3);
 
@@ -544,7 +545,7 @@ describe("a computer that can no longer take the ids", () => {
 
   it("refuses at the handshake, and gets the comment at once when it can", async () => {
     session.answer = answerLost;
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     session.handshakeMinor = 3;
 
@@ -560,7 +561,7 @@ describe("a computer that can no longer take the ids", () => {
 
   it("calls a comment that never left unsent, and sends it no more", async () => {
     session.handshakeMinor = 3;
-    const threadId = press();
+    const threadId = await press();
     await advance(WINDOW_MS - 1);
     expect(status(threadId)).toEqual({ state: "checking", unsent: true });
     await advance(1);
@@ -577,7 +578,7 @@ describe("a computer that can no longer take the ids", () => {
 
   it("does not slow the first follow-up with waits that never left", async () => {
     session.handshakeMinor = 3;
-    const threadId = press();
+    const threadId = await press();
     await advance(60_000);
     expect(session.sends).toHaveLength(0);
 
@@ -592,7 +593,7 @@ describe("a computer that can no longer take the ids", () => {
 
   it("is unsent only while no send has left or is on its way out", async () => {
     session.handshakeMinor = 3;
-    const threadId = press();
+    const threadId = await press();
     const unsent = { state: "checking", unsent: true };
     const sent = { state: "checking", unsent: false };
     await advance(30_000);
@@ -621,7 +622,7 @@ describe("a computer that can no longer take the ids", () => {
         ?.store.setState({ hostTransportStatus });
     connection("closed");
     session.handshakeMinor = 3;
-    press();
+    await press();
     await advance(0);
     session.handshakeMinor = 4;
     recordCommentVersion(4);
@@ -637,7 +638,7 @@ describe("a computer that can no longer take the ids", () => {
 describe("a pending comment with no surface mounted", () => {
   it("is still sent after its task leaves the registry", async () => {
     session.answer = answerLost;
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     getOpenEpicRegistry().release(EPIC_ID, "discard", null);
     expect(getOpenEpicRegistry().peek(EPIC_ID)).toBeNull();
@@ -649,7 +650,7 @@ describe("a pending comment with no surface mounted", () => {
   });
 
   it("is removed when the pushed list has its thread", async () => {
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
 
     pushThreads([entry(threadId).thread]);
@@ -661,7 +662,7 @@ describe("an answer that comes late", () => {
   async function pressAndHold() {
     const held = createDeferred<CreateCommentThreadResponse>();
     session.answer = () => held.promise;
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     const answer = () => held.resolve(answerSaved(session.sends[0].request));
     return { threadId, answer };
@@ -717,7 +718,7 @@ describe("reading the list again after a save", () => {
   it("reads once after a lost answer, then at 0, 1, 3 and 10 s after the save", async () => {
     const { reads } = await showPolledList();
     session.answer = answerLost;
-    press();
+    await press();
     await advance(0);
     session.answer = answerSaved;
 
@@ -728,7 +729,7 @@ describe("reading the list again after a save", () => {
   it("stops reading once the comment is listed", async () => {
     const { reads } = await showPolledList();
     session.answer = answerSaved;
-    const threadId = press();
+    const threadId = await press();
     await advance(2_000);
 
     settleListedComments([entry(threadId)], [entry(threadId).thread]);
@@ -740,7 +741,7 @@ describe("reading the list again after a save", () => {
     const { reads } = await showPolledList();
     pushThreads([]);
     session.answer = answerSaved;
-    press();
+    await press();
 
     await advance(60_000);
     expect(reads).toEqual([]);
@@ -784,9 +785,9 @@ describe("a draft the box has to save itself", () => {
   it.each(drafts)("leaves %s alone", async (_, minor, overrides) => {
     recordCommentVersion(minor);
 
-    expect(
-      savePendingComment(EPIC_ID, pendingDraft(overrides), CONTENT),
-    ).toBeNull();
+    await expect(
+      savePendingComment(EPIC_ID, pendingDraft(overrides), CONTENT, null),
+    ).resolves.toBeNull();
     await advance(0);
     expect(usePendingCommentStore.getState().byEpicId).toEqual({});
     expect(session.sends).toHaveLength(0);
@@ -803,7 +804,7 @@ describe("the times reported for a saved comment", () => {
     const held = createDeferred<CreateCommentThreadResponse>();
     session.answer = () => held.promise;
     const started = Date.now();
-    const threadId = press();
+    const threadId = await press();
     await advance(0);
     await drawPin(threadId);
     await advance(savedAfterMs - (Date.now() - started));

@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import {
   parseHtmlSource,
   type HtmlElement,
@@ -8,7 +9,10 @@ import {
   EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES,
 } from "@traycer/protocol/host/epic/artifact-objects";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import type { CanvasSelection } from "./canvas-selection-store";
 
 export interface CanvasBoardDocument {
   readonly sha256: string;
@@ -59,6 +63,50 @@ export async function readCanvasBoardDocument(
   }).decode(bytes);
   return { sha256: entry.sha256, text, parsed: parseHtmlSource(text) };
 }
+
+/**
+ * The board's text as the selection's revision has it: what a frame adopted in
+ * place, else its file. Throws when no frame has that revision.
+ */
+export async function readBoardText(
+  queryClient: QueryClient,
+  { artifactId, boardPath, servedSha256 }: CanvasSelection,
+  frames: readonly Pick<CanvasSelectionFrame, "adoptedText" | "source">[],
+): Promise<string> {
+  for (const { adoptedText, source } of frames) {
+    if (adoptedText?.sha256 === servedSha256) return adoptedText.text;
+    if (
+      source?.kind !== "artifact" ||
+      source.manifest.files[source.entryPath]?.sha256 !== servedSha256
+    )
+      continue;
+    const document = await queryClient.fetchQuery({
+      queryKey: canvasQueryKeys.source(
+        artifactId,
+        boardPath,
+        servedSha256,
+        source,
+      ),
+      staleTime: Infinity,
+      retry: false,
+      queryFn: ({ signal }) => readCanvasBoardDocument(source, signal),
+    });
+    return document.text;
+  }
+  throw new Error("The page changed. Select the text again.");
+}
+
+/** The hash a board's file has with this text. */
+export async function boardTextSha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 export function canvasSourceElement(
   document: CanvasBoardDocument,
   element: CanvasElement,

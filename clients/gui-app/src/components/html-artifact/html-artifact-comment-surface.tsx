@@ -393,6 +393,15 @@ function HtmlArtifactCommentFrame(
       ),
     [events, page],
   );
+  const [reloads, setReloads] = useState(0);
+  const { onReloadable } = events;
+  useEffect(
+    () =>
+      page === null || !commentable
+        ? undefined
+        : onReloadable?.(page, () => setReloads((count) => count + 1)),
+    [onReloadable, page, commentable],
+  );
   // An older page is filed nowhere: no view to reveal a thread in or index
   // anchors from, and no board for a selection or its pins.
   useEffect(() => {
@@ -472,6 +481,7 @@ function HtmlArtifactCommentFrame(
           ) : null
         }
         sourceEquivalent={sourceEquivalent}
+        remountKey={String(reloads)}
         toolbarControls={
           <>
             {props.toolbarControls}

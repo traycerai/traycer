@@ -16,6 +16,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type {
+  EpicEditArtboardRequest,
+  EpicEditArtboardResponse,
+} from "@traycer/protocol/host/epic/artboard-edit";
 import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -78,16 +82,19 @@ export function pendingDraft(
 }
 
 /** Presses Comment on a draft the app saves under its own ids. */
-export function pressComment(
+export async function pressComment(
   overrides: Partial<AnchoredCommentDraft>,
-): PendingComment {
-  const threadId = savePendingComment(
+): Promise<PendingComment> {
+  const saved = await savePendingComment(
     EPIC_ID,
     pendingDraft(overrides),
     CONTENT,
+    null,
   );
   const pending =
-    threadId === null ? null : readPendingComment(EPIC_ID, threadId);
+    saved === null || saved === "page-changed"
+      ? null
+      : readPendingComment(EPIC_ID, saved.threadId);
   if (pending === null) throw new Error("the comment was not taken");
   return pending;
 }
@@ -154,6 +161,12 @@ export function answerError(code: RpcErrorCode): CreateAnswer {
 export interface CommentSession {
   readonly client: HostClient<HostRpcRegistry>;
   readonly sends: SentCreate[];
+  /** The element edits the computer received. */
+  readonly edits: EpicEditArtboardRequest[];
+  /** How the computer answers an element edit from now on. */
+  editAnswer: (
+    request: EpicEditArtboardRequest,
+  ) => EpicEditArtboardResponse | Promise<EpicEditArtboardResponse>;
   /** How the computer answers from now on. */
   answer: CreateAnswer;
   /** The minor version a send's own handshake finds. */
@@ -183,6 +196,7 @@ export function openCommentSession(): CommentSession {
     );
   recordCommentVersion(4);
   const sends: SentCreate[] = [];
+  const edits: EpicEditArtboardRequest[] = [];
   let requiredMinor: number | null = null;
   let key: string | null = null;
   const mock = new MockHostMessenger<HostRpcRegistry>({
@@ -194,6 +208,10 @@ export function openCommentSession(): CommentSession {
         return session.answer(request);
       },
       "epic.listCommentThreads": () => session.list(),
+      "epic.editArtboard": (request) => {
+        edits.push(request);
+        return session.editAnswer(request);
+      },
       "epic.listCollaborators": () => ({
         collaborators: [],
         collaboratorsAvailable: true,
@@ -244,6 +262,12 @@ export function openCommentSession(): CommentSession {
   const session: CommentSession = {
     client,
     sends,
+    edits,
+    editAnswer: () => ({
+      ok: false,
+      reason: "stale",
+      detail: "The artboard changed. Select the element again and retry.",
+    }),
     answer: answerNever,
     handshakeMinor: 4,
     list: () => ({ threads: [] }),

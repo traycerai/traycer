@@ -5,6 +5,7 @@ import {
 import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -32,7 +33,12 @@ import {
   commentPinLabel,
   pendingCommentText,
 } from "@/lib/comments/pending-comment-text";
-import { usePendingCommentStatuses } from "@/stores/comments/pending-comment-store";
+import { followInsertedIds } from "@/lib/comments/board-file-order";
+import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
+import {
+  readPendingComment,
+  usePendingCommentStatuses,
+} from "@/stores/comments/pending-comment-store";
 import { cn } from "@/lib/utils";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
@@ -47,7 +53,7 @@ import {
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
-  sameCanvasElement,
+  isSelectedOnCanvas,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "./canvas-selection-store";
@@ -89,18 +95,11 @@ export function CanvasCommentAction(
             selection: props.selection,
             bridge: entry.bridge,
             frame: entry.frame,
-            source: entry.source,
+            board: entry,
             queryClient,
-            isCurrent: () => {
-              const current = useCanvasSelectionStore.getState().selection;
-              return (
-                props.registry.get(props.selection.boardPath).bridge ===
-                  entry.bridge &&
-                current?.artifactId === props.selection.artifactId &&
-                current.servedSha256 === props.selection.servedSha256 &&
-                sameCanvasElement(current.element, props.selection.element)
-              );
-            },
+            isCurrent: () =>
+              props.registry.get(props.selection.boardPath).bridge ===
+                entry.bridge && isSelectedOnCanvas(props.selection),
           })
             .then(setMessage)
             .catch(() =>
@@ -213,14 +212,15 @@ export function CanvasCommentPins(props: {
   // Depend on the board fields the reveal reads, not the registry's whole
   // entry object: geometry updates rebuild that object on every size or
   // frame change and must not re-run the reveal.
-  const { bridge, sha256, page } = entry;
+  const { bridge, page } = entry;
+  const served = entry.sha256 !== null;
+  const { registry, boardPath } = props;
   // An opened thread brings its element into view wherever its pin shows.
   // Comment mode also selects the element, which it draws as an outline;
   // outside comment mode a selection would raise the edit bar over the board,
   // so the opened pin's ring marks the spot instead.
   useEffect(() => {
-    if (!shown || targetId === undefined || bridge === null || sha256 === null)
-      return;
+    if (!shown || targetId === undefined || bridge === null || !served) return;
     if (
       commenting &&
       useCanvasSelectionStore.getState().selection?.artifactId ===
@@ -228,23 +228,24 @@ export function CanvasCommentPins(props: {
     )
       useCanvasSelectionStore.getState().clear();
     let active = true;
-    void bridge
-      .revealElement({ tid: targetId })
-      .then(() =>
-        commenting ? bridge.describeElement({ tid: targetId }) : null,
-      )
-      .then((element) => {
-        if (!active || element === null) return;
-        useCanvasSelectionStore.getState().select({
-          artifactId: props.scope.artifactId,
-          boardPath: props.boardPath,
-          page,
-          servedSha256: sha256,
-          element,
-          textRange: null,
-        });
-      })
-      .catch(() => undefined);
+    const selectRevealed = async (): Promise<void> => {
+      await bridge.revealElement({ tid: targetId });
+      if (!commenting) return;
+      // The revision the page describes the element on. An id it adopts in
+      // place changes it, and must not bring the element into view again.
+      const { sha256 } = registry.get(boardPath);
+      const element = await bridge.describeElement({ tid: targetId });
+      if (!active || element === null || sha256 === null) return;
+      useCanvasSelectionStore.getState().select({
+        artifactId: props.scope.artifactId,
+        boardPath,
+        page,
+        servedSha256: sha256,
+        element,
+        textRange: null,
+      });
+    };
+    void selectRevealed().catch(() => undefined);
     return () => {
       active = false;
     };
@@ -253,11 +254,26 @@ export function CanvasCommentPins(props: {
     commenting,
     targetId,
     bridge,
-    sha256,
+    served,
     page,
+    registry,
+    boardPath,
     props.scope.artifactId,
-    props.boardPath,
   ]);
+  const { epicId } = props.scope;
+  // A pending comment knows its element's place while the page is still the
+  // one it was picked in, as after a failed save.
+  const locateWithoutId = useCallback(
+    (threadId: string): CanvasElementLocator | null => {
+      const { sha256 } = registry.get(boardPath);
+      const picked = readPendingComment(epicId, threadId)?.draft.selection;
+      if (sha256 === null || picked === undefined || picked === null)
+        return null;
+      const marker = followInsertedIds(picked, sha256)?.element.marker ?? null;
+      return marker === null ? null : { marker };
+    },
+    [registry, boardPath, epicId],
+  );
   if (!shown) return null;
   return (
     <FrameCommentPins
@@ -269,6 +285,7 @@ export function CanvasCommentPins(props: {
       source={source}
       bridge={entry.bridge}
       frame={entry.frame}
+      locateWithoutId={locateWithoutId}
       onActivate={activate}
     />
   );

@@ -40,9 +40,9 @@ function renderThreads(threads: readonly CommentThreadWire[] | null) {
 }
 
 describe("useThreadsWithPending", () => {
-  it("adds the artifact's pending comments to its list", () => {
-    const pending = pressComment({});
-    pressComment({ artifactId: "other-artifact" });
+  it("adds the artifact's pending comments to its list", async () => {
+    const pending = await pressComment({});
+    await pressComment({ artifactId: "other-artifact" });
 
     expect(renderThreads([listed]).result.current).toEqual([
       listed,
@@ -51,8 +51,8 @@ describe("useThreadsWithPending", () => {
     expect(renderThreads(null).result.current).toEqual([pending.thread]);
   });
 
-  it("returns the list it was given when nothing is pending for it", () => {
-    pressComment({ artifactId: "other-artifact" });
+  it("returns the list it was given when nothing is pending for it", async () => {
+    await pressComment({ artifactId: "other-artifact" });
     const threads = [listed];
 
     expect(renderThreads(threads).result.current).toBe(threads);
@@ -66,8 +66,8 @@ describe("useThreadsWithPending", () => {
     { state: "failed", reason: "unconfirmed" },
   ])(
     "drops a $state comment once listed, showing its thread once throughout",
-    (status) => {
-      const pending = pressComment({});
+    async (status) => {
+      const pending = await pressComment({});
       const { threadId } = pending.request.ids;
       act(() => {
         usePendingCommentStore.getState().setStatus(EPIC_ID, threadId, status);

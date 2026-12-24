@@ -450,7 +450,10 @@ function ThreadList(
                     canModerate={props.canModerate}
                     selecting={selected.length > 0}
                     isExpanded={props.activeThreadId === thread.threadId}
-                    hasAnchor={anchorPosition !== null}
+                    hasAnchor={
+                      anchorPosition !== null ||
+                      props.pendingStatuses.has(thread.threadId)
+                    }
                     onExpandedChange={(next) =>
                       props.onExpandedChange(thread.threadId, next)
                     }

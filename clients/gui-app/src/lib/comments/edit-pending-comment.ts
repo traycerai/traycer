@@ -35,7 +35,9 @@ export function editPendingComment(epicId: string, threadId: string): void {
     commentCardId: owner.commentCardId,
     draftId: crypto.randomUUID(),
     selectAgain:
-      status.state === "failed" && status.reason === "E_COMMENT_BOARD_STALE",
+      status.state === "failed" &&
+      (status.reason === "E_COMMENT_BOARD_STALE" ||
+        status.reason === "page-changed"),
     rect:
       pin === undefined
         ? draft.rect

@@ -73,6 +73,8 @@ export interface CanvasFrameEvents {
     previousSha256: string,
     nextSha256: string,
   ) => boolean;
+  /** Hands over how to load the page again from its file, while mounted. */
+  readonly onReloadable?: (path: string, reload: () => void) => () => void;
   readonly onFrame?: (path: string, iframe: HTMLIFrameElement | null) => void;
   readonly onTextSelection?: (
     path: string,
@@ -250,6 +252,11 @@ export function CanvasBoardFrame({
     });
   }, [navigation]);
   useEffect(navigate, [navigate]);
+  const reload = useCallback((): void => {
+    adoptedDocument.current = false;
+    setRemountEpoch((epoch) => epoch + 1);
+  }, []);
+  useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
   const fittedPathRef = useRef<string | null>(null);
   const onSource = useCallback(
     (served: SandboxSource | null): void => {

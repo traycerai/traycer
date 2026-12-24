@@ -133,13 +133,13 @@ function renderInTask(children: ReactNode) {
  * answers with the pin time the event reported.
  */
 async function reportedPinTime(
-  press: () => string,
+  press: () => Promise<string>,
   draw: (threadId: string) => void | Promise<void>,
 ): Promise<unknown> {
   const track = vi.spyOn(Analytics.getInstance(), "track");
   const held = createDeferred<CreateCommentThreadResponse>();
   session.answer = () => held.promise;
-  const threadId = press();
+  const threadId = await press();
   await advance(100);
   await draw(threadId);
   held.resolve(answerSaved(session.sends[0].request));
@@ -171,7 +171,7 @@ const sidebarCard = () =>
 
 describe("the comment sidebar", () => {
   it("lists a comment that is being saved", async () => {
-    pressComment({});
+    await pressComment({});
     renderInTask(sidebar());
     await advance(0);
 
@@ -180,7 +180,7 @@ describe("the comment sidebar", () => {
 
   it("shows the card under the loading state while the list is read", async () => {
     session.list = () => new Promise(() => undefined);
-    pressComment({});
+    await pressComment({});
     renderInTask(sidebar());
     await advance(0);
 
@@ -194,7 +194,7 @@ describe("the comment sidebar", () => {
     session.list = () => {
       throw new Error("no_active_session");
     };
-    pressComment({});
+    await pressComment({});
     renderInTask(sidebar());
     await advance(60_000);
 
@@ -208,16 +208,18 @@ describe("the comment sidebar", () => {
 describe("the canvas pins", () => {
   it("draws the pin of a comment being saved, and times it", async () => {
     const properties = await reportedPinTime(
-      () =>
-        pressComment({
-          anchor: {
-            kind: "canvas-point",
-            page: "p1",
-            x: 1,
-            y: 2,
-            label: "Point",
-          },
-        }).request.ids.threadId,
+      async () =>
+        (
+          await pressComment({
+            anchor: {
+              kind: "canvas-point",
+              page: "p1",
+              x: 1,
+              y: 2,
+              label: "Point",
+            },
+          })
+        ).request.ids.threadId,
       () => {
         renderInTask(
           <CanvasCommentPointPins
@@ -259,8 +261,8 @@ describe("the canvas pins", () => {
     let thread: CommentThreadWire | null = null;
 
     const properties = await reportedPinTime(
-      () => {
-        const entry = pressComment({});
+      async () => {
+        const entry = await pressComment({});
         thread = entry.thread;
         return entry.request.ids.threadId;
       },
@@ -276,6 +278,7 @@ describe("the canvas pins", () => {
             source={'<p data-tid="el-1">one</p>'}
             bridge={bridge}
             frame={document.createElement("iframe")}
+            locateWithoutId={() => null}
             onActivate={() => undefined}
           />,
         );
@@ -323,7 +326,8 @@ const fileDraft = (elementId: string) =>
 describe("the PDF preview", () => {
   it("draws the pin of a comment being saved, and times it", async () => {
     const properties = await reportedPinTime(
-      () => pressComment(fileDraft(PDF_ELEMENT)).request.ids.threadId,
+      async () =>
+        (await pressComment(fileDraft(PDF_ELEMENT))).request.ids.threadId,
       () => {
         renderInTask(<Pdf ready />);
         fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
@@ -380,16 +384,18 @@ function renderDeck() {
 const openDeckComments = () =>
   fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
 
-const pressOnSlide = () =>
-  pressComment({
-    artifactType: "file",
-    anchor: {
-      kind: "element",
-      artboard: "Slide 1",
-      elementId: deckElement,
-      label: "Title",
-    },
-  }).request.ids.threadId;
+const pressOnSlide = async () =>
+  (
+    await pressComment({
+      artifactType: "file",
+      anchor: {
+        kind: "element",
+        artboard: "Slide 1",
+        elementId: deckElement,
+        label: "Title",
+      },
+    })
+  ).request.ids.threadId;
 
 const slidePinName = () =>
   document.querySelector(".pptx-pin")?.getAttribute("aria-label");
@@ -425,7 +431,7 @@ describe("the PowerPoint preview", () => {
         },
       ],
     });
-    pressOnSlide();
+    await pressOnSlide();
     renderDeck();
     await advance(0);
     openDeckComments();
@@ -438,10 +444,10 @@ describe("the PowerPoint preview", () => {
 
   it("keeps a failed comment's words on a shared pin", async () => {
     session.answer = answerError("FORBIDDEN");
-    pressOnSlide();
+    await pressOnSlide();
     await advance(0);
     session.answer = () => new Promise(() => undefined);
-    pressOnSlide();
+    await pressOnSlide();
     renderDeck();
     await advance(0);
     openDeckComments();
@@ -453,8 +459,8 @@ describe("the PowerPoint preview", () => {
 });
 
 describe("the hover preview", () => {
-  it("previews a comment being saved", () => {
-    const threadId = pressComment({}).request.ids.threadId;
+  it("previews a comment being saved", async () => {
+    const threadId = (await pressComment({})).request.ids.threadId;
     const element = document.createElement("div");
     document.body.appendChild(element);
     const editor = new Editor({

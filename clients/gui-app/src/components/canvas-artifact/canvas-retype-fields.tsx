@@ -176,7 +176,11 @@ export function CanvasRetypeFields({
           onSaved={(sha256After) => {
             // An edit that changed nothing brings no version to wait for.
             if (sha256After === registry.get(boardPath).sha256) close(field);
-            else keep(field, { saved: true });
+            else
+              keep(field, {
+                saved: true,
+                sentOn: registry.get(boardPath).sha256,
+              });
           }}
         />
       ))}

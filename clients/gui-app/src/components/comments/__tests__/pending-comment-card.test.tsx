@@ -122,7 +122,7 @@ async function renderRefused(
   onActivateAnchor: () => void,
 ): Promise<PendingComment> {
   session.answer = answerError(code);
-  const entry = pressComment({});
+  const entry = await pressComment({});
   renderCard(entry, onActivateAnchor);
   await advance(0);
   return entry;
@@ -161,8 +161,9 @@ describe("the comment box", () => {
     onClosed.mockReset();
   });
 
-  it("closes and frees the draft before any answer", () => {
+  it("closes and frees the draft before any answer", async () => {
     submitBox();
+    await advance(0);
 
     const [entry] = Object.values(
       usePendingCommentStore.getState().byEpicId[EPIC_ID] ?? {},
@@ -195,7 +196,7 @@ describe("the card of a pending comment", () => {
 
   it("says it is saving, then still saving with a Discard, and no reply, resolve or delete", async () => {
     session.handshakeMinor = 3;
-    const entry = pressComment({});
+    const entry = await pressComment({});
     renderCard(entry, () => undefined);
 
     expect(screen.getByRole("status").textContent).toBe("Saving");
@@ -219,7 +220,7 @@ describe("the card of a pending comment", () => {
   });
 
   it("offers no Edit on Still saving once a send has left", async () => {
-    renderCard(pressComment({}), () => undefined);
+    renderCard(await pressComment({}), () => undefined);
     await advance(30_000);
 
     expect(screen.getByRole("status").textContent).toBe("Still saving");
@@ -232,7 +233,7 @@ describe("the card of a pending comment", () => {
       threadId: request.ids?.threadId ?? "",
       commentId: "another-comment",
     });
-    const entry = pressComment({});
+    const entry = await pressComment({});
     renderCard(entry, () => undefined);
     await advance(0);
 
@@ -249,7 +250,7 @@ describe("the card of a pending comment", () => {
 
   it("calls a refusal after a lost answer unconfirmed, with Retry and no Edit", async () => {
     session.answer = answerLost;
-    renderCard(pressComment({}), () => undefined);
+    renderCard(await pressComment({}), () => undefined);
     await advance(0);
     session.answer = answerError("FORBIDDEN");
     await advance(2_000);
@@ -264,7 +265,7 @@ describe("the card of a pending comment", () => {
 
   it("offers Edit and Discard for a comment that never left", async () => {
     session.handshakeMinor = 3;
-    renderCard(pressComment({}), () => undefined);
+    renderCard(await pressComment({}), () => undefined);
     await advance(10 * 60_000);
 
     expect(screen.getByRole("alert").textContent).toBe(NEUTRAL);
@@ -334,7 +335,7 @@ describe("the card of a pending comment", () => {
   it("reopens a comment that has not left, and then sends nothing", async () => {
     mountSurface();
     session.handshakeMinor = 3;
-    renderCard(pressComment({}), () => undefined);
+    renderCard(await pressComment({}), () => undefined);
     await advance(30_000);
 
     press("Edit");

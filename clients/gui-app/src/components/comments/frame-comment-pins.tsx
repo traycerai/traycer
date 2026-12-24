@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElementLocator,
+} from "@/lib/sandbox/canvas-bridge";
 import { frameCommentStatus } from "@/lib/comments/frame-comment-positions";
 import {
   useCommentThreadsStore,
@@ -31,9 +34,12 @@ function usePinFlash(epicId: string) {
   return flash;
 }
 
+type LocateWithoutId = (threadId: string) => CanvasElementLocator | null;
+
 async function commentThreadBox(
   bridge: SandboxBridgeHost,
   thread: CommentThreadWire,
+  locateWithoutId: LocateWithoutId,
 ): Promise<CanvasBox | null> {
   const tid = thread.data.elementId;
   if (tid === undefined) return null;
@@ -50,18 +56,22 @@ async function commentThreadBox(
     });
     if (box !== null) return box;
   }
-  return bridge.elementBox({ tid });
+  const box = await bridge.elementBox({ tid });
+  if (box !== null) return box;
+  const locator = locateWithoutId(thread.threadId);
+  return locator === null ? null : bridge.elementBox(locator);
 }
 async function readPinBoxes(
   bridge: SandboxBridgeHost,
   threads: readonly CommentThreadWire[],
+  locateWithoutId: LocateWithoutId,
   active: () => boolean,
 ): Promise<readonly { threadId: string; box: CanvasBox }[]> {
   const boxes: { threadId: string; box: CanvasBox }[] = [];
   // The bridge caps ALL canvas requests at 32; reserve room for selection/editing.
   for (const thread of threads) {
     if (!active()) break;
-    const box = await commentThreadBox(bridge, thread);
+    const box = await commentThreadBox(bridge, thread, locateWithoutId);
     if (box !== null) boxes.push({ threadId: thread.threadId, box });
   }
   return boxes;
@@ -145,9 +155,12 @@ export function FrameCommentPins(props: {
   readonly source: string | null;
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
+  /** Where a comment's element is in a page that does not have its id. */
+  readonly locateWithoutId: LocateWithoutId;
   readonly onActivate: (threadId: string) => void;
 }) {
   const { epicId, threads, source, bridge, frame, onActivate } = props;
+  const { locateWithoutId } = props;
   const layer = useRef<HTMLDivElement | null>(null);
   const [pins, setPins] = useState<
     readonly { threadId: string; box: CanvasBox }[]
@@ -155,20 +168,21 @@ export function FrameCommentPins(props: {
   const flash = usePinFlash(epicId);
   const pendingStatuses = usePendingCommentStatuses(epicId, props.artifactId);
   const activeThreadId = useActiveThreadId(epicId);
-  // A resolved thread selected in the sidebar still needs its pin.
+  // A resolved thread selected in the sidebar still needs its pin. A pending
+  // comment's element has its id in the live page before the text does.
   const present = useMemo(
     () =>
-      source === null
-        ? []
-        : threads.filter(
-            (thread) =>
-              (!thread.resolved || thread.threadId === activeThreadId) &&
-              frameCommentStatus(source, thread) === "present",
-          ),
-    [threads, source, activeThreadId],
+      threads.filter(
+        (thread) =>
+          (!thread.resolved || thread.threadId === activeThreadId) &&
+          (pendingStatuses.has(thread.threadId) ||
+            (source !== null &&
+              frameCommentStatus(source, thread) === "present")),
+      ),
+    [threads, source, activeThreadId, pendingStatuses],
   );
   useEffect(() => {
-    if (bridge === null || frame === null || source === null) return;
+    if (bridge === null || frame === null || present.length === 0) return;
     let active = true;
     let pending = false;
     // A move while a measurement is out is measured once that one lands, so
@@ -180,7 +194,7 @@ export function FrameCommentPins(props: {
         return;
       }
       pending = true;
-      void readPinBoxes(bridge, present, () => active)
+      void readPinBoxes(bridge, present, locateWithoutId, () => active)
         .then((measured) => {
           const container = layer.current;
           if (!active || container === null) return;
@@ -222,14 +236,14 @@ export function FrameCommentPins(props: {
       window.removeEventListener("scroll", update, true);
       stopPageLayout();
     };
-  }, [present, source, bridge, frame]);
+  }, [present, bridge, frame, locateWithoutId]);
   return (
     <div
       ref={layer}
       className="pointer-events-none absolute inset-0 z-30"
       data-slot="frame-comment-pins"
     >
-      {bridge === null || frame === null || source === null
+      {bridge === null || frame === null
         ? null
         : stackPinsOnOneSpot(
             pins.flatMap((pin) => {
