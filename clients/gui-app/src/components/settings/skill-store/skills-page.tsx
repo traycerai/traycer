@@ -362,7 +362,7 @@ function OpenedOverTabs(props: {
 }): ReactNode {
   const { environment, read } = props;
   const { environmentId } = environment;
-  const { shown, steps, askCount, openManually, onDecided, close } =
+  const { shown, steps, askCount, openManually, onDecided, close, clear } =
     props.selection;
   return (
     <>
@@ -416,6 +416,7 @@ function OpenedOverTabs(props: {
             onStep={openManually}
             onDecided={() => onDecided(shown)}
             onClose={close}
+            onLeave={clear}
           />
           <ReviewBack onClose={close} />
         </>
@@ -540,6 +541,7 @@ function usePageSelection(input: {
   );
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
+  const onceClosed = openOnceClosed(open, skills);
   const queue = useReviewQueue({
     rows: waiting,
     listStatus,
@@ -552,13 +554,13 @@ function usePageSelection(input: {
         listState?.dataUpdateCount ?? 0,
         confirmed,
       ),
+    onceClosed,
     writing,
   });
   const { shown } = queue;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
-  if (queue.afterDecision !== undefined)
-    setOpen(queue.afterDecision ?? openOnceClosed(open, skills));
+  if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
   else if (goneFromLists(open, list, shown, deletedRead)) {
     setOpen(writing || list === null ? null : { kind: "gone" });
     // One of Traycer's skills leaves the list only for Deleted.
@@ -576,7 +578,7 @@ function usePageSelection(input: {
     steps: queue.steps,
     onDecided: queue.onDecided,
     openManually: show,
-    close: () => setOpen(openOnceClosed(open, skills)),
+    close: () => setOpen(onceClosed),
     clear: () => show(null),
     askCount,
   };
@@ -587,13 +589,15 @@ function usePageSelection(input: {
  * listed, and where it goes once its own decision lands. By then the
  * decision's write has read the list again. Only when that read answered does
  * the change after it take its place; otherwise, or with none left, the review
- * closes (`openOnceClosed`).
+ * closes.
  */
 function useReviewQueue(input: {
   readonly rows: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;
   readonly open: OpenOverList | null;
   readonly shown: ShownOverList | null;
+  /** What closing the review leaves open. */
+  readonly onceClosed: OpenOverList | null;
   readonly writing: boolean;
 }): {
   /**
@@ -628,7 +632,8 @@ function useReviewQueue(input: {
     afterDecision:
       decided === null
         ? undefined
-        : reviewAfterDecision(decided, input.listStatus, rows),
+        : (reviewAfterDecision(decided, input.listStatus, rows) ??
+          input.onceClosed),
     onDecided: setDecided,
   };
 }
