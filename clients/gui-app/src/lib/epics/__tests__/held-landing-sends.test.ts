@@ -311,6 +311,8 @@ function doc(text: string): JsonContent {
 /** One renderer: its own module graph, reaching main through its preload. */
 interface SendWindow {
   readonly port: typeof import("@/lib/persist/landing-sends-port");
+  /** The drafts this window asked main about, in order. */
+  readonly askedAbout: string[];
   /** Re-read main's landing sends into this window's store. */
   readonly refreshSends: () => void;
   readonly drafts: typeof import("@/stores/home/landing-draft-store");
@@ -367,7 +369,15 @@ async function openWindow(
   const preload = main.openWindow(window.id);
   const port = await import("@/lib/persist/landing-sends-port");
   // The desktop entry installs the channel before the app's stores load.
-  port.installDesktopLandingSends(preload.landingSends);
+  const askedAbout: string[] = [];
+  port.installDesktopLandingSends({
+    ...preload.landingSends,
+    call: (request) => {
+      if (request.kind === "check-draft") askedAbout.push(request.draftId);
+      if (request.kind === "check-drafts") askedAbout.push(...request.draftIds);
+      return preload.landingSends.call(request);
+    },
+  });
   if (window.legacySends !== undefined) {
     const sends = await import("@/lib/persist/undelivered-sends-port");
     sends.installDesktopUndeliveredSends(
@@ -437,6 +447,7 @@ async function openWindow(
   };
   return {
     port,
+    askedAbout,
     refreshSends: () => {
       const answer = preload.landingSends.call({ kind: "list" });
       if (answer.kind !== "listed") return;
@@ -732,6 +743,93 @@ afterEach(async () => {
 });
 
 describe("desktop landing receipts and imported handoffs", () => {
+  it("drops every sent draft by the list a delivery brings, without asking main about any draft", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open-1", "open-2", "sent-elsewhere", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    const { useLandingDraftStore } = window.drafts;
+    const omitted = (id: string) =>
+      [id, { id, adoptionHostId: HOST, closed: false }] as const;
+    useLandingDraftStore.setState({
+      omittedDrafts: new Map([omitted("omitted"), omitted("omitted-sent")]),
+    });
+    // Sent before this window follows the deliveries: one sweep finds all three.
+    for (const draftId of ["sent-elsewhere", "omitted-sent", DRAFT])
+      window.port.recordDesktopDraftDelivery({
+        draftId,
+        target: { hostId: HOST, accountId: ALICE },
+      });
+    expect(shownDrafts(window)).toContain(DRAFT);
+    window.askedAbout.length = 0;
+
+    window.drive();
+
+    expect(window.askedAbout).toEqual([]);
+    expect(shownDrafts(window)).toEqual(["open-1", "open-2"]);
+    expect([...useLandingDraftStore.getState().omittedDrafts.keys()]).toEqual([
+      "omitted",
+    ]);
+  });
+
+  it("still hands main a receipt only this window holds, and drops its draft", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open", "sent-long-ago", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    window.drive();
+    localStorage.setItem(
+      landingDraftRetirementKey("sent-long-ago"),
+      JSON.stringify({
+        hostId: HOST,
+        pendingDelete: false,
+        ownerResolved: true,
+        retract: false,
+      }),
+    );
+
+    window.port.recordDesktopDraftDelivery({
+      draftId: DRAFT,
+      target: { hostId: HOST, accountId: ALICE },
+    });
+
+    expect(shownDrafts(window)).toEqual(["open"]);
+    expect(main.view().retiredDraftIds).toContain("sent-long-ago");
+  });
+
+  it("drops nothing by a list that is not complete", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    await writeDraft(window, DRAFT, "still mine");
+    window.drive();
+    const { view } = window.port.useLandingSendStamps.getState();
+    if (view === null) throw new Error("expected main's list");
+
+    window.port.useLandingSendStamps.setState({
+      view: {
+        ...view,
+        coverage: "fresh-only",
+        retiredDraftIds: [DRAFT],
+        deliveryRevision: view.deliveryRevision + 1,
+      },
+      ledgerRead: "held",
+    });
+
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+  });
+
   it("persists a window draft without advancing the send clock", async () => {
     const main = await startMain(null);
     const window = await openWindow(main, {
@@ -1886,7 +1984,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     );
     if (!retired) throw new Error(`delivery was not recorded for ${DRAFT}`);
     await landed(destination.drafts.flushLandingDraftProjection());
-    destination.drafts.dropRetiredLandingDrafts();
+    destination.drafts.dropRetiredLandingDrafts(null);
     const owner = "successor-owner";
     await applyIncoming(destination, {
       ...adoptedOffer(DRAFT, owner),
