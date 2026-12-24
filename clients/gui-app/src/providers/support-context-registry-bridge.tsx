@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { AppRouter } from "@/router";
 import {
@@ -7,7 +7,11 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import {
+  useCachedProvidersListSource,
+  type CachedProvidersListRead,
+  type CachedProvidersListSource,
+} from "@/hooks/providers/use-cached-providers-list";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   knownField,
@@ -15,12 +19,12 @@ import {
   staleField,
   unavailableField,
   type CapturedField,
+  type SupportContextSnapshot,
 } from "@/lib/support-context-registry";
 import {
-  useActiveEpicArtifactRef,
-  useActiveEpicId,
-  useActiveTabId,
-  useActiveTileRef,
+  makeSelectActiveEpicArtifactRef,
+  makeSelectActiveTileRef,
+  useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
   isBlankTileRef,
@@ -58,27 +62,12 @@ function resolveProviderId(harnessId: string): ProviderId | null {
 }
 
 /**
- * Reads the current route template directly off the router INSTANCE
- * (`router.state`/`router.subscribe`) rather than via `useRouterState`, which
- * requires a `<RouterProvider>` ancestor context. This bridge is mounted
- * above `RouterProvider` in the tree (`TraycerAuthenticatedRuntime`, a sibling
- * of the deeply-nested `TraycerAppRuntimeSurface` that renders
- * `<RouterProvider>`), so no such context exists there - `useRouterState`
- * throws `Cannot read properties of null (reading 'isServer')` in that
- * position. Taking the live router as a prop and reading it imperatively
- * (the same pattern `HistoryPruneProvider` already uses) works regardless of
- * where in the tree this is mounted.
+ * Reads the route template off the router INSTANCE rather than through
+ * `useRouterState`: this bridge is mounted above `<RouterProvider>`, where that
+ * hook has no context and throws.
  */
-function useRouteTemplate(router: AppRouter): string | null {
-  const subscribe = useCallback(
-    (callback: () => void) => router.subscribe("onResolved", () => callback()),
-    [router],
-  );
-  const getSnapshot = useCallback(() => {
-    const lastMatch = router.state.matches.at(-1);
-    return lastMatch === undefined ? null : lastMatch.routeId;
-  }, [router]);
-  return useSyncExternalStore(subscribe, getSnapshot, () => null);
+function readRouteTemplate(router: AppRouter): string | null {
+  return router.state.matches.at(-1)?.routeId ?? null;
 }
 
 interface ActiveHarnessContext {
@@ -95,18 +84,6 @@ const EMPTY_ACTIVE_HARNESS_CONTEXT: ActiveHarnessContext = {
   profileId: null,
 };
 
-function harnessContextsEqual(
-  left: ActiveHarnessContext,
-  right: ActiveHarnessContext,
-): boolean {
-  return (
-    left.chatId === right.chatId &&
-    left.harnessId === right.harnessId &&
-    left.model === right.model &&
-    left.profileId === right.profileId
-  );
-}
-
 /**
  * Resolves harness/model/profile for the active tile via the module-scoped
  * open-epic session registry (`getOpenEpicRegistry`) rather than
@@ -115,9 +92,10 @@ function harnessContextsEqual(
  */
 function resolveActiveHarnessContext(
   handle: OpenEpicStoreHandle | null,
-  artifactRef: EpicCanvasTileRef,
+  artifactRef: EpicCanvasTileRef | null,
 ): ActiveHarnessContext {
-  if (handle === null) return EMPTY_ACTIVE_HARNESS_CONTEXT;
+  if (handle === null || artifactRef === null)
+    return EMPTY_ACTIVE_HARNESS_CONTEXT;
   const state: OpenEpicState = handle.store.getState();
   if (artifactRef.type === "chat") {
     if (!Object.hasOwn(state.chats.byId, artifactRef.id)) {
@@ -137,6 +115,181 @@ function resolveActiveHarnessContext(
   return EMPTY_ACTIVE_HARNESS_CONTEXT;
 }
 
+type ProviderFacts = Pick<
+  SupportContextSnapshot,
+  "providerSelectionClass" | "providerVersion"
+>;
+
+function providerFacts(
+  harnessId: string | null,
+  { list, readFailed }: CachedProvidersListRead,
+): ProviderFacts {
+  const providerId = harnessId === null ? null : resolveProviderId(harnessId);
+  const provider = list?.providers.find(
+    (candidate) => candidate.providerId === providerId,
+  );
+  if (provider === undefined) {
+    return {
+      providerSelectionClass: unavailableField(),
+      providerVersion: unavailableField(),
+    };
+  }
+  const candidate = provider.candidates.find(
+    (entry) => entry.kind === provider.selected.kind,
+  );
+  // A host that stopped answering leaves the last successful response in
+  // the query cache but flags it as failed on the latest attempt - report
+  // that as `stale` (last-known) rather than silently reusing it as fresh.
+  const makeField = readFailed ? staleField : knownField;
+  return {
+    providerSelectionClass: makeField(provider.selected.kind),
+    providerVersion:
+      candidate === undefined
+        ? unavailableField()
+        : makeField(candidate.version),
+  };
+}
+
+/**
+ * The tile's own binding, the value `<TabHostProvider>` hands to
+ * `useTabHostId()` inside it. This bridge is mounted above every tab, where
+ * that hook has no provider (it throws), so the ref the provider is fed from
+ * is read instead. Every tile kind carries one, except the ones that hold
+ * only an inert placeholder because they have no host binding (the blank
+ * tab, the communication graph and a conversation between two chats).
+ */
+function boundHostId(ref: EpicCanvasTileRef | null): string | null {
+  return ref === null ||
+    isBlankTileRef(ref) ||
+    isCommGraphTileRef(ref) ||
+    isAgentConversationTileRef(ref)
+    ? null
+    : ref.hostId;
+}
+
+/** Every fact this bridge writes: all but `agentId`, which nothing observes. */
+type SessionFacts = Omit<SupportContextSnapshot, "agentId">;
+
+interface SessionFactSources {
+  readonly router: AppRouter;
+  readonly hostId: string | null;
+  readonly providers: CachedProvidersListSource;
+}
+
+function readActiveTab(): {
+  readonly tabId: string | null;
+  readonly epicId: string | null;
+} {
+  const { activeTabId, tabsById } = useEpicCanvasStore.getState();
+  return {
+    tabId: activeTabId,
+    epicId:
+      activeTabId === null ? null : (tabsById[activeTabId]?.epicId ?? null),
+  };
+}
+
+/** One reading of the stores, so the facts always describe one moment. */
+function readSessionFacts(sources: SessionFactSources): SessionFacts {
+  const canvas = useEpicCanvasStore.getState();
+  const { tabId, epicId } = readActiveTab();
+  const artifactRef = makeSelectActiveEpicArtifactRef(tabId ?? undefined)(
+    canvas,
+  );
+  // The active tile as the pane holds it. `artifactRef` above keeps only
+  // record-backed tiles, so a terminal, browser, diff or PR tile is `null`
+  // there while it is still bound to a host.
+  const tileRef = makeSelectActiveTileRef(tabId ?? undefined)(canvas);
+  const harness = resolveActiveHarnessContext(
+    epicId === null ? null : getOpenEpicRegistry().peek(epicId),
+    artifactRef,
+  );
+  return {
+    routeTemplate: toKnown(readRouteTemplate(sources.router)),
+    hostId: toKnown(sources.hostId),
+    tabHostId: toKnown(boundHostId(tileRef)),
+    epicId: toKnown(epicId),
+    tabId: toKnown(tabId),
+    artifactId: toKnown(artifactRef?.id ?? null),
+    chatId: toKnown(harness.chatId),
+    harnessId: toKnown(harness.harnessId),
+    model: toKnown(harness.model),
+    profileId:
+      harness.harnessId === null
+        ? unavailableField()
+        : knownField(harness.profileId),
+    ...providerFacts(harness.harnessId, sources.providers.read()),
+  };
+}
+
+function sameField<T>(
+  left: CapturedField<T>,
+  right: CapturedField<T>,
+): boolean {
+  if (left.status === "unavailable" || right.status === "unavailable")
+    return left.status === right.status;
+  return left.status === right.status && left.value === right.value;
+}
+
+function sameFacts(left: SessionFacts, right: SessionFacts): boolean {
+  return (
+    sameField(left.routeTemplate, right.routeTemplate) &&
+    sameField(left.hostId, right.hostId) &&
+    sameField(left.tabHostId, right.tabHostId) &&
+    sameField(left.epicId, right.epicId) &&
+    sameField(left.tabId, right.tabId) &&
+    sameField(left.artifactId, right.artifactId) &&
+    sameField(left.chatId, right.chatId) &&
+    sameField(left.harnessId, right.harnessId) &&
+    sameField(left.model, right.model) &&
+    sameField(left.profileId, right.profileId) &&
+    sameField(left.providerSelectionClass, right.providerSelectionClass) &&
+    sameField(left.providerVersion, right.providerVersion)
+  );
+}
+
+/** Keeps the registry at what the stores say, until the returned function is called. */
+function followSessionFacts(sources: SessionFactSources): () => void {
+  const registry = getOpenEpicRegistry();
+  let written: SessionFacts | null = null;
+  let handle: OpenEpicStoreHandle | null = null;
+  let unsubscribeHandle = (): void => undefined;
+
+  const write = (): void => {
+    const next = readSessionFacts(sources);
+    if (written !== null && sameFacts(written, next)) return;
+    written = next;
+    setSupportContextSnapshot(next);
+  };
+  const follow = (): void => {
+    const { epicId } = readActiveTab();
+    const current = epicId === null ? null : registry.peek(epicId);
+    if (current !== handle) {
+      unsubscribeHandle();
+      handle = current;
+      unsubscribeHandle =
+        current === null ? () => undefined : current.store.subscribe(write);
+    }
+    write();
+  };
+
+  follow();
+  const unsubscribes = [
+    useEpicCanvasStore.subscribe(follow),
+    registry.subscribe(follow),
+    sources.router.subscribe("onResolved", write),
+    sources.providers.subscribe(write),
+  ];
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    unsubscribeHandle();
+  };
+}
+
+export interface SupportContextRegistryBridgeProps {
+  /** The live app router - read imperatively, never via `useRouterState`. */
+  readonly router: AppRouter;
+}
+
 /**
  * Writes last-known session state into the module-level support-context
  * registry. Mounted once inside `TraycerAuthenticatedRuntime`,
@@ -145,155 +298,20 @@ function resolveActiveHarnessContext(
  * that unmounts this bridge must not take the last-observed state with it;
  * that is exactly what the module-scoped registry store guarantees and a
  * React context would not.
+ *
+ * Nothing shows these facts, so changing them draws nothing. They are written
+ * together, in the store change that moved them: a crash while the arriving
+ * task is still being drawn already names that task and its own chat.
  */
-export interface SupportContextRegistryBridgeProps {
-  /** The live app router - read imperatively, never via `useRouterState`. */
-  readonly router: AppRouter;
-}
-
 export function SupportContextRegistryBridge(
   props: SupportContextRegistryBridgeProps,
 ): null {
+  const { router } = props;
   const hostId = useAddressableHostId();
-  const epicId = useActiveEpicId();
-  const tabId = useActiveTabId();
-  const artifactRef = useActiveEpicArtifactRef(tabId ?? undefined);
-  // The active tile as the pane holds it. `artifactRef` above keeps only
-  // record-backed tiles, so a terminal, browser, diff or PR tile is `null`
-  // there while it is still bound to a host.
-  const activeTileRef = useActiveTileRef(tabId ?? undefined);
-  const routeTemplate = useRouteTemplate(props.router);
-  const providersListQuery = useProvidersList({
-    enabled: true,
-    subscribed: false,
-  });
-  const [subscribedHarnessContext, setSubscribedHarnessContext] = useState(
-    EMPTY_ACTIVE_HARNESS_CONTEXT,
+  const providers = useCachedProvidersListSource(hostId);
+  useEffect(
+    () => followSessionFacts({ router, hostId, providers }),
+    [router, hostId, providers],
   );
-  // Derived at render time rather than reset via effect: with no active
-  // epic/artifact there is nothing to subscribe to, so this branch needs no
-  // effect at all - only the subscribed branch below is a genuine
-  // external-system subscription.
-  const activeHarnessContext =
-    epicId === null || artifactRef === null
-      ? EMPTY_ACTIVE_HARNESS_CONTEXT
-      : subscribedHarnessContext;
-
-  const artifactId = artifactRef === null ? null : artifactRef.id;
-  // The tile's own binding, the value `<TabHostProvider>` hands to
-  // `useTabHostId()` inside it. This bridge is mounted above every tab, where
-  // that hook has no provider (it throws), so the ref the provider is fed from
-  // is read instead. Every tile kind carries one, except the ones that hold
-  // only an inert placeholder because they have no host binding (the blank
-  // tab, the communication graph and a conversation between two chats).
-  const tabHostId =
-    activeTileRef === null ||
-    isBlankTileRef(activeTileRef) ||
-    isCommGraphTileRef(activeTileRef) ||
-    isAgentConversationTileRef(activeTileRef)
-      ? null
-      : activeTileRef.hostId;
-
-  useEffect(() => {
-    setSupportContextSnapshot({
-      routeTemplate: toKnown(routeTemplate),
-      hostId: toKnown(hostId),
-      tabHostId: toKnown(tabHostId),
-      epicId: toKnown(epicId),
-      tabId: toKnown(tabId),
-      artifactId: toKnown(artifactId),
-    });
-  }, [routeTemplate, hostId, tabHostId, epicId, tabId, artifactId]);
-
-  useEffect(() => {
-    if (epicId === null || artifactRef === null) return undefined;
-    const registry = getOpenEpicRegistry();
-    let subscribedHandle: OpenEpicStoreHandle | null = null;
-    let unsubscribeStore: (() => void) | null = null;
-
-    const apply = (handle: OpenEpicStoreHandle | null) => {
-      const next = resolveActiveHarnessContext(handle, artifactRef);
-      setSubscribedHarnessContext((current) =>
-        harnessContextsEqual(current, next) ? current : next,
-      );
-    };
-
-    const attachCurrentHandle = () => {
-      const nextHandle = registry.peek(epicId);
-      if (nextHandle === subscribedHandle) {
-        apply(nextHandle);
-        return;
-      }
-      if (unsubscribeStore !== null) unsubscribeStore();
-      subscribedHandle = nextHandle;
-      apply(nextHandle);
-      unsubscribeStore =
-        nextHandle === null
-          ? null
-          : nextHandle.store.subscribe(() => apply(nextHandle));
-    };
-
-    attachCurrentHandle();
-    const unsubscribeRegistry = registry.subscribe(attachCurrentHandle);
-    return () => {
-      unsubscribeRegistry();
-      if (unsubscribeStore !== null) unsubscribeStore();
-    };
-  }, [epicId, artifactRef]);
-
-  useEffect(() => {
-    setSupportContextSnapshot({
-      chatId: toKnown(activeHarnessContext.chatId),
-      harnessId: toKnown(activeHarnessContext.harnessId),
-      model: toKnown(activeHarnessContext.model),
-      profileId:
-        activeHarnessContext.harnessId === null
-          ? unavailableField()
-          : knownField(activeHarnessContext.profileId),
-    });
-  }, [activeHarnessContext]);
-
-  useEffect(() => {
-    const providerId =
-      activeHarnessContext.harnessId === null
-        ? null
-        : resolveProviderId(activeHarnessContext.harnessId);
-    if (providerId === null) {
-      setSupportContextSnapshot({
-        providerSelectionClass: unavailableField(),
-        providerVersion: unavailableField(),
-      });
-      return;
-    }
-    const provider = providersListQuery.data?.providers.find(
-      (candidate) => candidate.providerId === providerId,
-    );
-    if (provider === undefined) {
-      setSupportContextSnapshot({
-        providerSelectionClass: unavailableField(),
-        providerVersion: unavailableField(),
-      });
-      return;
-    }
-    const candidate = provider.candidates.find(
-      (entry) => entry.kind === provider.selected.kind,
-    );
-    // A host that stopped answering leaves the last successful response in
-    // the query cache but flags it `isError` on the latest attempt - report
-    // that as `stale` (last-known) rather than silently reusing it as fresh.
-    const makeField = providersListQuery.isError ? staleField : knownField;
-    setSupportContextSnapshot({
-      providerSelectionClass: makeField(provider.selected.kind),
-      providerVersion:
-        candidate === undefined
-          ? unavailableField()
-          : makeField(candidate.version),
-    });
-  }, [
-    activeHarnessContext.harnessId,
-    providersListQuery.data,
-    providersListQuery.isError,
-  ]);
-
   return null;
 }

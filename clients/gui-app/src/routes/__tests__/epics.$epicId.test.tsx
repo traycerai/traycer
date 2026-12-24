@@ -21,6 +21,18 @@ vi.mock("@/components/epic-canvas/epic-route-session-body", () => ({
   ),
 }));
 
+const shellDraws = vi.hoisted(() => vi.fn<(active: boolean) => void>());
+vi.mock("@/components/epic-canvas/epic-shell", async () => {
+  const { useEpicSurfaceActive } =
+    await import("@/components/epic-tabs/epic-surface-route-context");
+  return {
+    EpicShell: () => {
+      shellDraws(useEpicSurfaceActive());
+      return null;
+    },
+  };
+});
+
 vi.mock("@/providers/epic-session-provider", () => ({
   EpicSessionProvider: (props: {
     readonly children: ReactNode;
@@ -92,6 +104,13 @@ function mountPhaseMigrationGate() {
 }
 
 describe("/epics/$epicId phase migration gate", () => {
+  it("draws its shell as the active one: no surface around it says so", async () => {
+    mountPhaseMigrationGate();
+
+    await waitFor(() => expect(shellDraws).toHaveBeenCalledWith(true));
+    expect(shellDraws).not.toHaveBeenCalledWith(false);
+  });
+
   it("creates the persisted migration ref with the original task ID", async () => {
     mountPhaseMigrationGate();
 
