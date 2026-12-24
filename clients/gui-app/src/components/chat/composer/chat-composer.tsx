@@ -925,8 +925,10 @@ function ChatComposerImpl(props: ChatComposerProps) {
     pickerStore.getState().close();
   }, [focused, pickerStore]);
   useEffect(() => {
-    if (focused && takeComposerFocusHandover(taskId))
-      editorRef.current?.focus();
+    const editor = editorRef.current;
+    // An editor torn down before this ran is rebuilt, and that one asks.
+    if (editor === null || !editor.isReady()) return;
+    if (takeComposerFocusHandover(taskId) && focused) editor.focus();
   }, [editorReadyTick, focused, taskId]);
   const textOnlyBox = useTextOnlyBox(pickerStore, editorRef, focused, guideRef);
 

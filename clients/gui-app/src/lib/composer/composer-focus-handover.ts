@@ -5,16 +5,29 @@
  */
 let handedOverChatId: string | null = null;
 
-/** Called before the old box goes; nothing when focus is elsewhere. */
+/**
+ * Called before the old box goes; nothing when focus is elsewhere, on one of
+ * the box's buttons too.
+ */
 export function handOverComposerFocus(chatId: string): void {
-  const box = document.activeElement?.closest("[data-restored-chat-composer]");
+  const box = document.activeElement
+    ?.closest("[data-composer-editor]")
+    ?.closest("[data-restored-chat-composer]");
   if (box?.getAttribute("data-restored-chat-composer") === chatId)
     handedOverChatId = chatId;
 }
 
-/** Whether the chat's new box is to take focus. True once per hand-over. */
+/**
+ * Whether focus was handed to the chat's new box, which asks once it can take
+ * it. True once per hand-over.
+ */
 export function takeComposerFocusHandover(chatId: string): boolean {
   if (handedOverChatId !== chatId) return false;
   handedOverChatId = null;
   return true;
+}
+
+/** Forgets the outgoing account's hand-over. */
+export function clearComposerFocusHandover(): void {
+  handedOverChatId = null;
 }

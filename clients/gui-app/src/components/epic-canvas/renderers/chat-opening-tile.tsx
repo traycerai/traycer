@@ -274,14 +274,15 @@ function useNextMessageDraft(chatId: string): RestoredChatDraft {
 }
 
 /**
- * Whether the first message is still to be delivered. Once the person stopped
- * it, or it is on its way back, no delivery is left to wait for.
+ * Whether the first message is still to be delivered. Once it was, or the
+ * person stopped it, or it is on its way back, no delivery is left to wait for.
  */
 function useStillGoesOut(sendId: string): boolean {
   return usePendingSandboxSendStore((state) => {
     if (!Object.hasOwn(state.sends, sendId)) return false;
     const send = state.sends[sendId];
     return (
+      send.delivery === null &&
       send.stopRequested !== true &&
       send.ended !== true &&
       send.returnRequested === undefined

@@ -81,9 +81,12 @@ export function followOpeningSends(): () => void {
 function settleOpeningSends(): void {
   const openings = Object.entries(useOpeningSendStore.getState().byChatId);
   for (const [chatId, { sendId }] of openings) {
-    const send = readPendingSandboxSend(sendId);
-    if (send !== null && send.delivery === null) continue;
+    const seen = readPendingSandboxSend(sendId);
+    if (seen !== null && seen.delivery === null) continue;
     afterOpeningComposed(chatId, () => {
+      // It can move on while a word is composed; one delivered and forgotten
+      // since was still delivered.
+      const send = readPendingSandboxSend(sendId) ?? seen;
       if (send === null) endOpeningSend(chatId);
       else if (send.delivery !== null)
         deliverOpeningSend({

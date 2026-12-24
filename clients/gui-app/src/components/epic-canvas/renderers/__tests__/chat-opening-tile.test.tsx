@@ -7,9 +7,13 @@
 import {
   RUNNER_HOST,
   SANDBOX_HOST,
+  SANDBOX_ID,
   SEEDED,
+  NEW_TARGET,
   SEND_ID,
   SURFACE,
+  answerSandboxRows,
+  installLocksAndHydrateComposer,
   mocks,
   seed,
 } from "@/components/sandboxes/__tests__/pending-sandbox-send-fixture";
@@ -21,14 +25,29 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactNode } from "react";
 import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import {
   editorOf,
   typeInto,
 } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  handOverComposerFocus,
+  takeComposerFocusHandover,
+} from "@/lib/composer/composer-focus-handover";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
@@ -45,7 +64,10 @@ import {
 } from "@/components/chat/composer/restored-chat-composer";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { setMobileApp } from "@/lib/mobile-app";
-import { deliverOpeningSend } from "@/lib/sandboxes/opening-send-delivery";
+import {
+  deliverOpeningSend,
+  followOpeningSends,
+} from "@/lib/sandboxes/opening-send-delivery";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
@@ -278,6 +300,131 @@ describe("the tile of a chat that is opening", () => {
   });
 });
 
+describe("a delivery that waits for the word being composed", () => {
+  it("says nothing of the start, and no longer why Send is off", async () => {
+    const stopFollowing = followOpeningSends();
+    onTestFinished(() => {
+      stopFollowing();
+      reportChatTileComposing(NODE.instanceId, false);
+    });
+    render(tile(NODE, null));
+    const box = await editor();
+    typeInto(box, "and the tests");
+    expect(await screen.findByTestId("sandbox-setup-line")).toBeTruthy();
+    reportChatTileComposing(NODE.instanceId, true);
+
+    act(() => {
+      usePendingSandboxSendStore.setState((state) => ({
+        sends: {
+          [SEND_ID]: {
+            ...state.sends[SEND_ID],
+            delivery: {
+              chatId: CHAT_ID,
+              hostId: SANDBOX_HOST,
+              sandboxId: SANDBOX_ID,
+              readySeconds: 4,
+            },
+          },
+        },
+      }));
+    });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(screen.getByTestId("chat-opening-tile")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByText(SEND_OFF)).toBeNull();
+  });
+});
+
+describe("a message on its way back", () => {
+  it("says so, even while its start has not begun", async () => {
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    usePendingSandboxSendStore.setState((state) => ({
+      sends: {
+        [SEND_ID]: {
+          ...state.sends[SEND_ID],
+          returnRequested: { saveInDrafts: false },
+        },
+      },
+    }));
+
+    render(tile(NODE, null));
+
+    expect(screen.getByText("Returning your message…")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    await editor();
+  });
+});
+
+describe("the status of a message the person stopped", () => {
+  const STOPPING = "Stopping api-refactor · pending";
+  const COST_LINE = "Billed by the hour while awake · uses your credits";
+  // Stop is offered only to the window that holds the send.
+  let restoreLocks: () => void = () => undefined;
+  beforeEach(async () => {
+    restoreLocks = await installLocksAndHydrateComposer();
+  });
+  afterEach(() => {
+    restoreLocks();
+  });
+
+  function stopped(rowState: "awake" | "stopping"): void {
+    seed(SEEDED);
+    usePendingSandboxSendStore.setState((state) => ({
+      sends: {
+        [SEND_ID]: { ...state.sends[SEND_ID], stopRequested: true },
+      },
+    }));
+    answerSandboxRows(
+      [
+        sandboxSummaryFixture({
+          id: SANDBOX_ID,
+          hostId: SANDBOX_HOST,
+          state: rowState,
+        }),
+      ],
+      Date.now(),
+    );
+  }
+
+  it.each([
+    ["while the Stop is in flight", "awake" as const, true],
+    ["while the answered Stop's sandbox is still stopping", "stopping", false],
+  ] as const)("is only the line %s", async (_name, rowState, asking) => {
+    stopped(rowState);
+    mocks.verbState = { isPending: asking, error: null };
+
+    render(tile(NODE, null));
+
+    const line = await screen.findByTestId("sandbox-setup-line");
+    expect(line.textContent).toContain(STOPPING);
+    // The card is what says the cost, and holds Stop and Retry.
+    expect(within(line).queryByText(COST_LINE)).toBeNull();
+  });
+
+  it.each([
+    [
+      "the Stop failed",
+      "stopping" as const,
+      new Error("The sandbox would not stop."),
+    ],
+    ["a reload left no Stop in flight and it is awake", "awake", null],
+  ] as const)("offers Retry when %s", async (_name, rowState, error) => {
+    stopped(rowState);
+    mocks.verbState = { isPending: false, error };
+
+    render(tile(NODE, null));
+
+    const line = await screen.findByTestId("sandbox-setup-line");
+    const retry = await within(line).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(retry.disabled).toBe(false);
+    expect(within(line).getByText(COST_LINE)).toBeTruthy();
+  });
+});
+
 describe("the computer named under the box, once the person pressed Stop", () => {
   it.each([
     ["says it is stopping", false, "Stopping"],
@@ -345,10 +492,7 @@ const CHAT_BOX: OpeningComposerPreLive = {
   stopDisabled: true,
 };
 
-function chatBox() {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+function chatBox(client: QueryClient, isActive: boolean) {
   return (
     <RunnerHostContext.Provider value={RUNNER_HOST}>
       <QueryClientProvider client={client}>
@@ -362,7 +506,7 @@ function chatBox() {
                 tileInstanceId: "chat-tile",
               }}
               hostId={SANDBOX_HOST}
-              preLive={CHAT_BOX}
+              preLive={{ ...CHAT_BOX, isActive }}
               topJoin={null}
               routeMatches
               presented
@@ -379,8 +523,12 @@ function chatBox() {
 }
 
 describe("focus at delivery, on a phone", () => {
+  let client = new QueryClient();
   beforeEach(() => {
     setMobileApp(true);
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
   });
 
   afterEach(() => {
@@ -403,10 +551,82 @@ describe("focus at delivery, on a phone", () => {
       });
     });
     opening.unmount();
-    render(chatBox());
+    render(chatBox(client, true));
     const next = await editor();
     await act(() => vi.advanceTimersByTimeAsync(1_000));
 
     expect(document.activeElement === next).toBe(focused);
+  });
+
+  /** The opening's box holds focus at delivery, and then goes. */
+  async function deliverFromFocusedBox(): Promise<void> {
+    const opening = render(tile(NODE, null));
+    const box = await editor();
+    act(() => box.focus());
+    act(() => {
+      deliverOpeningSend({
+        chatId: CHAT_ID,
+        hostId: SANDBOX_HOST,
+        userId: "user-1",
+      });
+    });
+    opening.unmount();
+  }
+
+  it("reaches the editor built in place of one torn down before it could ask", async () => {
+    await deliverFromFocusedBox();
+    let stalled = false;
+    // Renders after the box, past the millisecond its first editor waits for
+    // the box's effects.
+    function Stall(): null {
+      if (!stalled) {
+        stalled = true;
+        vi.advanceTimersByTime(5);
+      }
+      return null;
+    }
+
+    render(
+      <>
+        {chatBox(client, true)}
+        <Stall />
+      </>,
+    );
+    const next = await editor();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+    expect(document.activeElement).toBe(next);
+  });
+
+  it("is dropped by a new box whose tile is not the focused one", async () => {
+    await deliverFromFocusedBox();
+
+    const chat = render(chatBox(client, false));
+    const next = await editor();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(document.activeElement).not.toBe(next);
+
+    chat.rerender(chatBox(client, true));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(document.activeElement).not.toBe(next);
+  });
+});
+
+describe("what in the opening's box hands its focus on", () => {
+  it.each([
+    ["the editor", true],
+    ["the Send button", false],
+  ])("focus on %s", async (name, handsOver) => {
+    render(tile(NODE, null));
+    const box = await editor();
+    const target = handsOver
+      ? box
+      : screen.getByRole("button", { name: "Send" });
+    act(() => target.focus());
+    expect(document.activeElement, name).toBe(target);
+
+    handOverComposerFocus(CHAT_ID);
+
+    expect(takeComposerFocusHandover(CHAT_ID)).toBe(handsOver);
   });
 });

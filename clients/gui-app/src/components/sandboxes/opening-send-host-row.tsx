@@ -5,11 +5,9 @@ import {
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { stagedSandboxFallbackName } from "@/components/composer/use-staged-sandbox-send";
 import { ComposerRowLead } from "@/components/home/composer/composer-workspace-mode-row";
 import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { cn } from "@/lib/utils";
 import {
   useStagedSandbox,
   type StagedSandbox,
@@ -45,10 +43,7 @@ export function OpeningSendHostRow(props: {
   return (
     <ComposerRowLead eye={null}>
       <div
-        className={cn(
-          "w-fit min-w-0 flex-[0_1_auto] max-w-[min(50cqw,50vw)] overflow-hidden",
-          STARTING_CONTROLS_CLASS,
-        )}
+        className="w-fit max-w-[min(50cqw,50vw)] min-w-0 flex-[0_1_auto] overflow-hidden"
         data-testid="opening-send-host"
       >
         <div className="flex h-auto w-fit max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-transparent px-1.5 py-1 text-ui text-muted-foreground">

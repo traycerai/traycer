@@ -4,8 +4,19 @@
  * the task's tab still open, does not bring it back; the first message's
  * durable record is the sender's and survives.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
+import {
+  handOverComposerFocus,
+  takeComposerFocusHandover,
+} from "@/lib/composer/composer-focus-handover";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -162,5 +173,29 @@ describe("a just-sent task's opening preview across an account switch", () => {
     });
 
     expect(useOpeningSendStore.getState().byChatId).toEqual({});
+  });
+
+  it("forgets at sign-out the focus a chat's next box was to take", () => {
+    const box = document.createElement("div");
+    box.setAttribute("data-restored-chat-composer", CHAT_ID);
+    const field = document.createElement("div");
+    field.setAttribute("data-composer-editor", "");
+    field.tabIndex = 0;
+    box.append(field);
+    document.body.append(box);
+    onTestFinished(() => box.remove());
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    field.focus();
+    handOverComposerFocus(CHAT_ID);
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+
+    expect(takeComposerFocusHandover(CHAT_ID)).toBe(false);
   });
 });

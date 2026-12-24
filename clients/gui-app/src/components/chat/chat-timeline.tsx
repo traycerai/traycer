@@ -1104,19 +1104,35 @@ export function SeededChatTimeline(props: {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   // At the end, where a fresh chat's list starts, through every size the list,
-  // its rows and the inset under them settle at.
+  // its rows and the inset under them settle at, until the person scrolls up
+  // and for as long as they stay there.
+  const followsEndRef = useRef(true);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     const content = contentRef.current;
     if (scroller === null || content === null) return;
+    let end = 0;
     const toEnd = (): void => {
+      if (!followsEndRef.current) return;
       scroller.scrollTop = scroller.scrollHeight;
+      end = scroller.scrollTop;
+    };
+    // A size that changed since leaves the list short of its end without a
+    // scroll: only a position above the last one is the person's.
+    const onScroll = (): void => {
+      const { scrollTop, clientHeight, scrollHeight } = scroller;
+      if (scrollHeight - clientHeight - scrollTop <= 1) {
+        followsEndRef.current = true;
+        end = scrollTop;
+      } else if (scrollTop < end - 1) followsEndRef.current = false;
     };
     toEnd();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
     const observer = new ResizeObserver(toEnd);
     observer.observe(scroller);
     observer.observe(content);
     return () => {
+      scroller.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
   }, [rows, contentInsetEndAdjustment]);

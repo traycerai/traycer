@@ -4334,7 +4334,7 @@ function PendingDispatchItem(props: {
   readonly userId: string | null;
   readonly dispatch: PendingSandboxSendDispatch;
   readonly tabId: string;
-  readonly startUnknown: ReactNode;
+  readonly place: PendingSendPlace;
 }): ReactNode {
   const row = usePendingSandboxRowFacts(
     props.dispatch.delivery.sandboxId,
@@ -4376,7 +4376,7 @@ function PendingDispatchItem(props: {
       <PendingStagedSendItem
         send={send}
         tabId={props.tabId}
-        startUnknown={props.startUnknown}
+        place={props.place}
       />
     );
   return (
@@ -5109,10 +5109,18 @@ function PendingSendItem(props: {
       className="flex w-full flex-col gap-2"
       data-testid="pending-sandbox-send"
     >
-      <PendingSendState send={send} tabId={props.tabId} startUnknown={null} />
+      <PendingSendState send={send} tabId={props.tabId} place="strip" />
       <PendingSendMessage send={send} />
     </div>
   );
+}
+
+/** Where a held send's state is drawn: above its task's canvas, or in its chat. */
+type PendingSendPlace = "strip" | "chat";
+
+/** Before the sandbox's start is known, the strip says nothing. */
+function startUnknownLine(place: PendingSendPlace): ReactNode {
+  return place === "chat" ? <SandboxStartUnknownLine /> : null;
 }
 
 /**
@@ -5129,16 +5137,15 @@ export function PendingSendStatus(props: {
   );
   const unconfirmed = useUnconfirmedMarkedSend(send);
   const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
-  if (send === null) return null;
-  const notBegun = stage?.phase === "staged" && stage.failure === null;
+  // Delivered, it has nothing left to say: the chat's own tile is about to
+  // take this one's place.
+  if (send === null || send.delivery !== null) return null;
+  const notBegun =
+    send.returnRequested === undefined &&
+    stage?.phase === "staged" &&
+    stage.failure === null;
   if (unconfirmed || notBegun) return <SandboxStartUnknownLine />;
-  return (
-    <PendingSendState
-      send={send}
-      tabId={props.tabId}
-      startUnknown={<SandboxStartUnknownLine />}
-    />
-  );
+  return <PendingSendState send={send} tabId={props.tabId} place="chat" />;
 }
 
 /**
@@ -5164,28 +5171,21 @@ function useUnconfirmedMarkedSend(send: PendingSandboxSend | null): boolean {
 function PendingSendState(props: {
   readonly send: PendingSandboxSend;
   readonly tabId: string;
-  /** What to draw before the sandbox's start is known. */
-  readonly startUnknown: ReactNode;
+  readonly place: PendingSendPlace;
 }): ReactNode {
-  const { send, tabId, startUnknown } = props;
+  const { send, tabId, place } = props;
   if (send.returnRequested !== undefined)
     return <PendingMessageReturnItem send={send} />;
   const dispatch = send.dispatch ?? null;
   if (dispatch === null)
-    return (
-      <PendingStagedSendItem
-        send={send}
-        tabId={tabId}
-        startUnknown={startUnknown}
-      />
-    );
+    return <PendingStagedSendItem send={send} tabId={tabId} place={place} />;
   return (
     <PendingDispatchItem
       id={send.id}
       userId={send.userId}
       dispatch={dispatch}
       tabId={tabId}
-      startUnknown={startUnknown}
+      place={place}
     />
   );
 }
@@ -5495,6 +5495,19 @@ function isStopFailure(failure: StagedSandboxFailure | null): boolean {
   return failure?.kind === "settings" && failure.code === STOP_FAILED_CODE;
 }
 
+/**
+ * How far a Stop is. Its answer can come while the sandbox is still stopping,
+ * which the list says from then on; without either, nobody answered it.
+ */
+function stopProgress(stop: {
+  readonly asking: boolean;
+  readonly failed: boolean;
+  readonly rowState: HostSandboxState | null;
+}): { readonly pending: boolean; readonly failed: boolean } {
+  const { asking, failed, rowState } = stop;
+  return { pending: asking || (rowState === "stopping" && !failed), failed };
+}
+
 function PendingStopLine(props: {
   readonly name: string;
   readonly sandboxId: string;
@@ -5503,6 +5516,7 @@ function PendingStopLine(props: {
   readonly pending: boolean;
   readonly failed: boolean;
   readonly canWithdraw: boolean;
+  readonly place: PendingSendPlace;
   readonly stop: () => void;
 }): ReactNode {
   const operation = useSandboxOperation(props.sandboxId);
@@ -5544,28 +5558,31 @@ function PendingStopLine(props: {
         </div>
         <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       </div>
-      {/* muted-fill-ok: the line renders on the chat canvas, not a raised surface */}
-      <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-        <p className="m-0">{props.costLine}</p>
-        {failure !== null ? (
-          <SandboxOperationFailure
-            sandboxId={props.sandboxId}
-            name={props.name}
-            configuration={props.configuration}
-            operation={failure}
-            busy={props.pending}
-            onRetry={props.canWithdraw ? props.stop : null}
-          />
-        ) : (
-          <PendingStopFallback
-            sandboxId={props.sandboxId}
-            pending={props.pending}
-            failed={props.failed}
-            canWithdraw={props.canWithdraw}
-            stop={props.stop}
-          />
-        )}
-      </div>
+      {/* The chat's card is only for what there is to press. */}
+      {props.place === "chat" && props.pending ? null : (
+        // muted-fill-ok: the line renders on the chat canvas, not a raised surface
+        <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+          <p className="m-0">{props.costLine}</p>
+          {failure !== null ? (
+            <SandboxOperationFailure
+              sandboxId={props.sandboxId}
+              name={props.name}
+              configuration={props.configuration}
+              operation={failure}
+              busy={props.pending}
+              onRetry={props.canWithdraw ? props.stop : null}
+            />
+          ) : (
+            <PendingStopFallback
+              sandboxId={props.sandboxId}
+              pending={props.pending}
+              failed={props.failed}
+              canWithdraw={props.canWithdraw}
+              stop={props.stop}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -5713,10 +5730,9 @@ function pendingSandboxModelRecovery(input: {
 function PendingStagedSendItem(props: {
   readonly send: PendingSandboxSend;
   readonly tabId: string;
-  /** What to draw before the sandbox's start is known. */
-  readonly startUnknown: ReactNode;
+  readonly place: PendingSendPlace;
 }): ReactNode {
-  const { send } = props;
+  const { send, place } = props;
   const withdrawal = usePendingSendWithdrawal(send.id);
   const canWithdraw = withdrawal.legacy;
   const marked = Object.hasOwn(send, "landingSource");
@@ -5819,7 +5835,7 @@ function PendingStagedSendItem(props: {
     run,
   );
   useOpenTerminalWhenUp(send, stage, props.tabId, newHost.onOpenTerminal);
-  if (stage === null || facts === null) return props.startUnknown;
+  if (stage === null || facts === null) return startUnknownLine(place);
   const rowState =
     sandboxList.data?.sandboxes.find((row) => row.id === stage.createdSandboxId)
       ?.state ?? null;
@@ -5903,9 +5919,13 @@ function PendingStagedSendItem(props: {
         sandboxId={sandboxId}
         configuration={stage.target.configuration}
         costLine={facts.costLine}
-        pending={verb.isPending || activeVerbs > 0}
-        failed={verb.error !== null || isStopFailure(stage.failure)}
+        {...stopProgress({
+          asking: verb.isPending || activeVerbs > 0,
+          failed: verb.error !== null || isStopFailure(stage.failure),
+          rowState,
+        })}
         canWithdraw={giveBacks.canWithdraw}
+        place={place}
         stop={stop}
       />
     );

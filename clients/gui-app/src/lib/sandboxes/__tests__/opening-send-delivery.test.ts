@@ -230,6 +230,34 @@ describe("a delivered opening", () => {
   });
 });
 
+describe("a send that moves on while a word is composed", () => {
+  beforeEach(() => {
+    seedPane([OPENING_TILE], INSTANCE_ID);
+    reportChatTileComposing(INSTANCE_ID, true);
+  });
+
+  it("is still delivered when it was delivered and then left the store", () => {
+    deliver();
+    usePendingSandboxSendStore.setState({ sends: {} });
+    reportChatTileComposing(INSTANCE_ID, false);
+
+    expect(chatTiles()).toHaveLength(1);
+    expect(chatDraft().content).toEqual(typed("and then the tests"));
+    expect(readOpeningSend(CHAT_ID)).toBeNull();
+  });
+
+  it("keeps its opening when it had gone and is held again", () => {
+    usePendingSandboxSendStore.setState({ sends: {} });
+    usePendingSandboxSendStore.setState({
+      sends: { [SEND_ID]: pendingSend({}) },
+    });
+    reportChatTileComposing(INSTANCE_ID, false);
+
+    expect(Object.keys(canvasNow().tilesByInstanceId)).toEqual([INSTANCE_ID]);
+    expect(readOpeningSend(CHAT_ID)).not.toBeNull();
+  });
+});
+
 describe("an opening whose send ends with no chat", () => {
   it("closes the tile and drops the record, and it cannot be reopened", () => {
     seedPane([SPEC_A, OPENING_TILE], INSTANCE_ID);
