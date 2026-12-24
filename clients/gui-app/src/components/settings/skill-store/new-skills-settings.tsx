@@ -262,6 +262,12 @@ function pathInRepository(followedFolder: string, folder: string): string {
   return [followedFolder, folder].filter((part) => part !== "").join("/");
 }
 
+/** The folder being typed, and the one its field opened with. */
+interface FolderDraft {
+  readonly openedWith: string;
+  readonly typed: string;
+}
+
 /**
  * Where in the repository new skills go. It is always in the folder followed,
  * since one made elsewhere would never arrive here. So the row shows the whole
@@ -276,7 +282,7 @@ function NewSkillsFolder(props: {
 }): ReactNode {
   const { sourceId, subpath: followedFolder, follow } = props.repository;
   const folder = props.chosenFolder ?? follow?.newSkillsFolder ?? "";
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<FolderDraft | null>(null);
   const field = useRef<HTMLInputElement>(null);
   // The field had the keyboard when it closed, so "Change" takes it back.
   const [closedWithFocus, setClosedWithFocus] = useState(false);
@@ -296,10 +302,15 @@ function NewSkillsFolder(props: {
     setDraft(null);
     setClosedWithFocus(document.activeElement === field.current);
   };
+  // A folder on its way can't be called back, and a refusal is said here.
+  const cancel = (): void => {
+    if (!change.isPending) close();
+  };
   const save = (): void => {
     if (draft === null || change.isPending || refused !== null) return;
-    const next = draft.trim().replace(/^\/+|\/+$/g, "");
-    if (next === folder) {
+    const next = draft.typed.trim().replace(/^\/+|\/+$/g, "");
+    // Left as it was, it must not undo what somebody else chose meanwhile.
+    if (next === draft.openedWith || next === folder) {
       close();
       return;
     }
@@ -345,7 +356,7 @@ function NewSkillsFolder(props: {
                   disabled={!props.reviewer}
                   onClick={() => {
                     setClosedWithFocus(false);
-                    setDraft(folder);
+                    setDraft({ openedWith: folder, typed: folder });
                   }}
                 >
                   Change
@@ -356,15 +367,15 @@ function NewSkillsFolder(props: {
             <FolderField
               ref={field}
               followedFolder={followedFolder}
-              value={draft}
+              value={draft.typed}
               saving={change.isPending}
               errorId={refused === null ? null : errorId}
               onType={(typed) => {
                 change.reset();
-                setDraft(typed);
+                setDraft({ ...draft, typed });
               }}
               onSave={save}
-              onCancel={close}
+              onCancel={cancel}
             />
           )}
         </span>
@@ -425,7 +436,10 @@ function FolderField({
         readOnly={props.saving}
         value={props.value}
         onChange={(event) => props.onType(event.target.value)}
-        onBlur={props.onSave}
+        onBlur={(event) => {
+          // Still the active element, it lost the keyboard to another window.
+          if (document.activeElement !== event.currentTarget) props.onSave();
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             // Closing hands the focus to "Change", which this same key would press.

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   useMutation,
   useQueryClient,
@@ -59,6 +60,14 @@ function useSkillSettingWrite<Change>(
   const queryClient = useQueryClient();
   const listKey = skillStoreQueryKeys.list(userId, environmentId);
   const mutationKey = skillStoreMutationKeys.settings(userId, environmentId);
+  // A change outlasts its control when the person leaves the tab.
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   return useMutation({
     mutationKey,
     // One after the other, in the order they were pressed. So no control is
@@ -81,8 +90,9 @@ function useSkillSettingWrite<Change>(
       // The account changed before an answer: nothing here is this person's
       // failure, and the change is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      // The field that holds the folder says it.
-      if (error instanceof NewSkillsFolderRefusedError) return;
+      // The field that holds the folder says it, while there is one.
+      if (error instanceof NewSkillsFolderRefusedError && isMountedRef.current)
+        return;
       toastFromAuthError(error, write.failure(change));
     },
     // Also after a failure: one that got no answer may still have been made.
@@ -118,7 +128,7 @@ export interface NewSkillsPick {
   readonly value: string;
 }
 
-/** Changes how new skills start and where they are made. A folder refused is left to the caller to say. */
+/** Changes how new skills start and where they are made. A folder refused is left to the caller to say while it is mounted. */
 export function useNewSkillsChange(environmentId: string) {
   return useSkillSettingWrite<NewSkillsPick>(environmentId, {
     send: async (caller, { change }) => {
