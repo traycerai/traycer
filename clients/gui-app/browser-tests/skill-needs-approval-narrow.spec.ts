@@ -35,7 +35,9 @@ for (const width of NARROW_WIDTHS) {
   test(`keeps Needs approval rows within ${String(width)}px with whole kind labels and clipped long bot names`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-needs-approval-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 
@@ -162,7 +164,9 @@ for (const width of [440, 640, 760, 900] as const) {
   test(`keeps a short repository name whole on both single-change Update and 2 changes rows at ${String(width)}px`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-needs-approval-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 
@@ -184,7 +188,9 @@ for (const width of [640, 760, 900] as const) {
   test(`gives every Needs approval description readable width without overflow at ${String(width)}px`, async ({
     page,
   }) => {
-    await page.goto(`${fixture("skill-needs-approval-narrow")}?width=${String(width)}`);
+    await page.goto(
+      `${fixture("skill-needs-approval-narrow")}?width=${String(width)}`,
+    );
     const section = page.getByRole("region", { name: "Needs approval" });
     await expect(section).toBeVisible();
 
