@@ -266,6 +266,7 @@ export class BrowserDebugSession {
         withinSessionId: string | undefined,
       ) =>
         this.outOfProcessFrameSession(frameId, parentFrameId, withinSessionId),
+      embedZoom: () => this.embedZoom(),
     };
     this.pointerFrames = new BrowserPointerFrames(framePort);
     this.personFrames = new BrowserPointerFrames(framePort);
@@ -773,6 +774,16 @@ export class BrowserDebugSession {
   }
 
   /**
+   * The size of an embedded page's pixel in those of the tab's own page: the
+   * phone's layout leaves the tab's own page unzoomed, and no other.
+   */
+  private embedZoom(): number {
+    return this.viewportDensityOverride === null
+      ? 1
+      : this.webContents.getZoomFactor();
+  }
+
+  /**
    * What scroll travel is multiplied by where the window reports no scale of
    * its own: Chromium divides it by the box's.
    */
@@ -1106,7 +1117,6 @@ export class BrowserDebugSession {
                 plan.numbers,
                 command.timestamp,
                 this.viewportDensityOverride?.scale ?? 1,
-                this.webContents.getZoomFactor(),
               )
               .map((step) =>
                 this.webContents.debugger.sendCommand(
@@ -1367,9 +1377,11 @@ export class BrowserDebugSession {
       });
       // Not known to be in one, it can only be in one that starts where the tab
       // does. Any other has moved to the point since.
+      const zoom = this.embedZoom();
+      const inTab = { x: press.input.x * zoom, y: press.input.y * zoom };
       if (
         press.inputSession === null ||
-        (!pressed.isInFrame && !isNear(press.input, pressedAt))
+        (!pressed.isInFrame && !isNear(inTab, pressedAt))
       )
         return "outer";
       if (!isDue()) return "late";

@@ -348,7 +348,6 @@ export class DesktopTouchFrames {
     numbers: DesktopTouchPlan["numbers"],
     seconds: number | null,
     density: number,
-    zoom: number,
   ): readonly DesktopTouchStep[] {
     const told = this.embedScroll.tell(
       type,
@@ -358,7 +357,6 @@ export class DesktopTouchFrames {
       })),
       seconds,
       density,
-      zoom,
     );
     return this.fingers
       .take(type, told.points)
@@ -772,8 +770,10 @@ export class DesktopTouchFrames {
     const scaleY =
       Math.hypot(border[6] - border[0], border[7] - border[1]) / height;
     if (scaleX <= 0 || scaleY <= 0) return null;
-    const acrossLen = Math.hypot(across.x, across.y);
-    const downLen = Math.hypot(down.x, down.y);
+    // A page embedded in another embedded one has pixels of the same size.
+    const zoom = sessionId === undefined ? this.port.embedZoom() : 1;
+    const acrossLen = Math.hypot(across.x, across.y) / zoom;
+    const downLen = Math.hypot(down.x, down.y) / zoom;
     const project = (
       viewPoint: TouchCoord,
       inside: boolean,

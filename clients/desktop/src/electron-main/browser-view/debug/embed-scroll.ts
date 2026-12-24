@@ -7,7 +7,7 @@ const EMBED_SCROLL_WORLD = "traycerEmbedScroll";
 const EMBED_SCROLL_BINDING = "traycerEmbedScrollReport";
 
 /** Chromium lets a page glide on after a lift unless the finger rested this long. */
-const REST_SECONDS = 0.08;
+const REST_MS = 80;
 
 /**
  * Runs in every frame of an embedded page, for the one around the finger's can
@@ -115,8 +115,7 @@ interface ToldStep {
 export class EmbedScroll {
   private readonly send: SendCdp;
   /**
-   * The times are divided by this power of the density over the page's zoom,
-   * by which an embedded page's glide grows. On Windows and Linux
+   * The power of the density the times are divided by. On Windows and Linux
    * Chromium's glide grows with the square of the speed, which makes it a half.
    * A Mac has another curve, and a quarter fits it from a slow flick to a fast one.
    */
@@ -191,16 +190,12 @@ export class EmbedScroll {
       this.told = "scrolling";
   }
 
-  /**
-   * `points` carry Chromium's numbers and are places in the page. The zoom is
-   * the desktop's own, of its window and the tab.
-   */
+  /** `points` carry Chromium's numbers and are places in the page. */
   tell(
     type: DesktopTouchEventType,
     points: readonly DesktopTouchPoint[],
     seconds: number | null,
     density: number,
-    zoom: number,
   ): ToldStep {
     if (this.sessionId === undefined) return { points, seconds };
     const isScrolling = this.told === "scrolling";
@@ -221,12 +216,10 @@ export class EmbedScroll {
     this.origins = origins;
     if (seconds === null) return { points: told, seconds };
     const gap = this.clock === null ? 0 : seconds - this.clock.at;
-    // Never more than the real gap, or a finger's rest would look shorter.
-    const squeeze = Math.max(1, density / zoom) ** this.timePower;
     const toldSeconds =
-      this.clock === null || !isScrolling || gap >= REST_SECONDS
+      this.clock === null || !isScrolling || Math.round(gap * 1000) >= REST_MS
         ? seconds
-        : this.clock.told + gap / squeeze;
+        : this.clock.told + gap / density ** this.timePower;
     this.clock = { at: seconds, told: toldSeconds };
     return { points: told, seconds: toldSeconds };
   }
