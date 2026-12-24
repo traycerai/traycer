@@ -34,6 +34,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { mentionProviderRegistry } from "@/lib/composer/mentions";
 import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-paths";
+import { chordFromEventCtrlAware } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -342,18 +343,6 @@ function isEscapeTargetShell(shell: HTMLElement | null): boolean {
   return visibleExpanded.at(-1) === shell;
 }
 
-function isDesktopExpandShortcut(event: globalThis.KeyboardEvent): boolean {
-  const modPressed = isMac()
-    ? event.metaKey && !event.ctrlKey
-    : event.ctrlKey && !event.metaKey;
-  return (
-    modPressed &&
-    event.shiftKey &&
-    !event.altKey &&
-    event.key.toLowerCase() === "e"
-  );
-}
-
 function shouldCollapseOnShellEscapeCapture(
   event: globalThis.KeyboardEvent,
   shell: HTMLDivElement | null,
@@ -426,7 +415,7 @@ function useDesktopComposerExpansionKeys(params: {
         onExpandedChange(false);
         return;
       }
-      if (!isDesktopExpandShortcut(event)) return;
+      if (chordFromEventCtrlAware(event) !== "mod+shift+e") return;
       const shell = sheetRef.current;
       const active = document.activeElement;
       if (shell === null || active === null || !shell.contains(active)) return;

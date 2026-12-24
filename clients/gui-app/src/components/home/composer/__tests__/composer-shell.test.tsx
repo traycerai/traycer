@@ -850,6 +850,7 @@ describe("ComposerShell desktop expansion and scroll fades", () => {
     const mod = isMac();
     fireEvent.keyDown(window, {
       key: "e",
+      code: "KeyE",
       metaKey: mod,
       ctrlKey: !mod,
       shiftKey: true,
@@ -875,8 +876,11 @@ describe("ComposerShell desktop expansion and scroll fades", () => {
     const overflowingEditor = screen.getByTestId("composer-editor");
     overflowingEditor.focus();
 
+    // Matches the physical KeyE position even when the active layout emits a
+    // non-Latin character.
     fireEvent.keyDown(window, {
-      key: "E",
+      key: "у",
+      code: "KeyE",
       metaKey: mod,
       ctrlKey: !mod,
       shiftKey: true,

@@ -8,6 +8,7 @@ import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/share
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { ActivityTab } from "@/components/settings/skill-store/activity-tab";
 import { useHostBinding } from "@/lib/host";
+import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -21,8 +22,8 @@ import { createPageQueryClient } from "./page-query-client";
 /**
  * THE ACTIVITY TABLE AT A WIDE AND A NARROW WIDTH, in real Chrome.
  *
- * The real `ActivityTab` over two changes and a pull request, one of them by a
- * bot with a very long name. Whether the columns sit under their heads, or a
+ * The real `ActivityTab` over two changes and two pull requests, some by a bot
+ * with a very long name. Whether the columns sit under their heads, or a
  * row stacks and nothing runs over, is grid layout, which jsdom does not do.
  * `?width=<px>` is the tab's width.
  *
@@ -103,6 +104,21 @@ const ACTIVITY = {
       number: 1234,
       url: "https://github.com/acme/skills/pull/1234",
       by: BOT,
+    },
+    {
+      at: NOW - 90 * MINUTE,
+      kind: "raised",
+      skillId: null,
+      name: "triage-steps",
+      repository: "acme/skills",
+      number: 7,
+      url: "https://github.com/acme/skills/pull/7",
+      by: {
+        person: null,
+        bot: { chatId: null, name: "Scribe", appearance: null },
+        source: null,
+        agent: null,
+      },
     },
   ],
 };
@@ -185,6 +201,10 @@ function SignedInActivity(): ReactNode {
     </div>
   );
 }
+
+// The app's own text size, which its rem breakpoints follow: at the browser's
+// default the table would stack at widths where the app shows its heads.
+document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
 const queryClient = createPageQueryClient();
 const messengerFactory = createFixtureMessengerFactory({

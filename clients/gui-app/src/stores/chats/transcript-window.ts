@@ -8197,6 +8197,163 @@ export function currentRangePart(
     : rangeResponsePart(window, response, best);
 }
 
+/** What a complete index proves of an answer nothing tracked row by row. */
+export interface ProvenRange {
+  /** The longest run of rows to seat, at their ordinals in the index. */
+  readonly part: OpenChatRangeResponse | null;
+  /** Served rows the window already seats. */
+  readonly seated: number;
+  /** Served rows of the turn being written, which no index can prove. */
+  readonly writing: number;
+}
+
+/**
+ * The part of an answer the window's complete index describes as current.
+ *
+ * A rebuilt index moves rows and forgets what was in flight, so neither the
+ * answer's ordinals nor its request say which of its rows still hold. Each row
+ * is looked up by id instead, and holds when its body is the one the index
+ * describes, whenever the host sliced it.
+ *
+ * It fills gaps only. A record a seated span already draws from is used in
+ * place of the served one, because the digest does not cover every field of a
+ * record and the served copy can be the older of the two. The rows left out
+ * stay gaps and are asked for again, setup cards among them.
+ */
+export function provenRangePart(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  writingTurnId: string | null,
+): ProvenRange {
+  const answer = withSeatedMessages(window, response);
+  const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  const isProven = rowProof(window, answer, ordinals);
+  let seated = 0;
+  let writing = 0;
+  let best = { from: 0, to: 0 };
+  let from = 0;
+  let next: number | undefined;
+  for (const [offset, rowId] of answer.rowIds.entries()) {
+    const ordinal = ordinals.get(rowId);
+    const drawn = ordinal !== undefined && isOrdinalSeated(window, ordinal);
+    const written =
+      writingTurnId !== null && assistantRowTurnKey(rowId) === writingTurnId;
+    if (drawn) seated += 1;
+    else if (written) writing += 1;
+    if (
+      ordinal === undefined ||
+      drawn ||
+      !isProven(rowId, ordinal, writingTurnId)
+    ) {
+      from = offset + 1;
+      next = undefined;
+      continue;
+    }
+    if (ordinal !== next) from = offset;
+    next = ordinal + 1;
+    if (offset + 1 - from > best.to - best.from)
+      best = { from, to: offset + 1 };
+  }
+  const start = ordinals.get(answer.rowIds[best.from]);
+  if (best.to === best.from || start === undefined)
+    return { part: null, seated, writing };
+  const { truncatedAtOrdinal: _truncated, ...rest } = answer;
+  const rowIds = answer.rowIds.slice(best.from, best.to);
+  return {
+    part: rangeResponsePart(
+      window,
+      {
+        ...rest,
+        epoch: window.epoch,
+        fromOrdinal: start,
+        rowIds,
+        reachedStart: false,
+        reachedEnd: false,
+      },
+      { from: 0, to: rowIds.length },
+    ),
+    seated,
+    writing,
+  };
+}
+
+function withSeatedMessages(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+): OpenChatRangeResponse {
+  const drawn = new Set(window.spans.flatMap((span) => span.messageIds));
+  return {
+    ...response,
+    messages: response.messages.map((message) =>
+      drawn.has(message.messageId)
+        ? (heldMessageCopy(window, message.messageId) ?? message)
+        : message,
+    ),
+  };
+}
+
+/** Whether the index describes a served row's body, for one answer. */
+function rowProof(
+  window: TranscriptWindow,
+  answer: OpenChatRangeResponse,
+  ordinals: ReadonlyMap<string, number>,
+): (rowId: string, ordinal: number, writingTurnId: string | null) => boolean {
+  const incomplete = new Set(answer.incompleteRowIds);
+  const projected = projectRangeRecordRows(answer.messages, answer.events);
+  const byRowId = new Map(projected.map((row) => [row.rowId, row]));
+  const provenTurns = new Map<string, boolean>();
+  let digests: ReadonlyMap<string, string> | null = null;
+  const matches = (rowId: string): boolean => {
+    digests ??= transcriptRowBodyDigests(
+      projected
+        .filter(
+          ({ source }) =>
+            source.kind !== "assistant-slice" && source.kind !== "steer",
+        )
+        .map((row) => ({
+          ...row,
+          context: answer.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
+        })),
+      answer,
+    );
+    const digest = digests.get(rowId);
+    const ordinal = ordinals.get(rowId);
+    return (
+      digest !== undefined &&
+      ordinal !== undefined &&
+      window.skeleton[ordinal]?.bodyDigest === digest
+    );
+  };
+  return (rowId, ordinal, writingTurnId) => {
+    const source = byRowId.get(rowId)?.source;
+    if (source === undefined || incomplete.has(rowId)) return false;
+    if (source.kind === "stopped-turn") {
+      // The digest covers the event alone, and the row draws the message too.
+      return matches(rowId) && matches(source.triggeringMessageId);
+    }
+    if (source.kind !== "assistant-slice" && source.kind !== "steer")
+      return matches(rowId);
+    const { turnKey } = source;
+    if (turnKey === writingTurnId) return false;
+    let proven = provenTurns.get(turnKey);
+    if (proven === undefined) {
+      proven = servedTurnMatchesIndex(window, answer, {
+        turnRows: projected.filter(
+          (row) =>
+            (row.source.kind === "assistant-slice" ||
+              row.source.kind === "steer") &&
+            row.source.turnKey === turnKey,
+        ),
+        rowId,
+        ordinal,
+        servedRowsOnly: false,
+      });
+      provenTurns.set(turnKey, proven);
+    }
+    return proven;
+  };
+}
+
 function rangeResponsePart(
   window: TranscriptWindow,
   response: OpenChatRangeResponse,
