@@ -13,6 +13,7 @@ import {
   type ChatRowManage,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
+import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { rowControlSize } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { SidebarRowMenuHost } from "@/components/epic-canvas/sidebar/sidebar-row-menu-host";
 import {
@@ -257,7 +258,8 @@ export function ManagedThreadRow(props: {
  * The thread's menu entries, resolved where a menu renders them. The archive
  * entry reads the thread's own status, so it is soft-disabled with its reason
  * while the thread works, as on every chat row; a host without the method
- * offers no archive entry at all.
+ * offers no archive entry at all. A thread is moved by dragging its row, so
+ * "Move thread…" is listed only where rows cannot be dragged.
  */
 function ThreadRowMenuContent(props: {
   readonly onPlacement: (action: "move" | "promote") => void;
@@ -269,6 +271,7 @@ function ThreadRowMenuContent(props: {
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
   const supported = useThreadPlacementSupported(manage.ownerHostId);
+  const dragDisabled = useDragSourceDisabled();
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];
     return (
@@ -300,6 +303,20 @@ function ThreadRowMenuContent(props: {
         expanded: false,
       }).entry
     : null;
+  const moveEntry: SidebarRowMenuEntry = {
+    kind: "item",
+    id: "move",
+    label: "Move thread…",
+    icon: <FolderInput className="size-3.5" />,
+    disabled: !canMutate || manage.writeRoutes.rename !== "registry-rpc",
+    disabledTooltip: null,
+    variant: "default",
+    testIds: {
+      dropdown: `thread-move-${chatId}`,
+      context: `thread-context-move-${chatId}`,
+    },
+    onSelect: () => props.onPlacement("move"),
+  };
   return props.render(
     chatRowManageEntries(
       {
@@ -321,21 +338,7 @@ function ThreadRowMenuContent(props: {
         beforeDelete:
           movable && supported
             ? [
-                {
-                  kind: "item",
-                  id: "move",
-                  label: "Move thread…",
-                  icon: <FolderInput className="size-3.5" />,
-                  disabled:
-                    !canMutate || manage.writeRoutes.rename !== "registry-rpc",
-                  disabledTooltip: null,
-                  variant: "default",
-                  testIds: {
-                    dropdown: `thread-move-${chatId}`,
-                    context: `thread-context-move-${chatId}`,
-                  },
-                  onSelect: () => props.onPlacement("move"),
-                },
+                ...(dragDisabled ? [moveEntry] : []),
                 {
                   kind: "item",
                   id: "promote",

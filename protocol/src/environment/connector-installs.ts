@@ -691,6 +691,28 @@ export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
 
+export type ConnectorServiceConnection =
+  | "connected"
+  | "partly_connected"
+  | "not_connected";
+
+/**
+ * How much of a service is connected. A null part is not offered. A part that
+ * waits for approval is held without being connected, so a service with one
+ * is partly connected.
+ */
+export function connectorServiceConnection(
+  connector: EnvironmentConnectorSummary,
+): ConnectorServiceConnection {
+  const parts = [connector.tools, connector.events].flatMap((part) =>
+    part === null ? [] : [part.status],
+  );
+  if (parts.every((status) => status === "connected")) return "connected";
+  return parts.some((status) => status !== "disconnected")
+    ? "partly_connected"
+    : "not_connected";
+}
+
 export const environmentConnectorsResponseSchema = lazySchema(() =>
   z.strictObject({
     connectors: z.array(environmentConnectorSummarySchema),

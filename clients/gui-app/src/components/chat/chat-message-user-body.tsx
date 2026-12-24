@@ -1547,6 +1547,7 @@ function userMessageCourierLineActions(
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
+        from: "person",
       }}
       rowId={null}
       quoted={{ kind: "message", messageId: props.messageId }}

@@ -246,7 +246,7 @@ async function bootApp(): Promise<App> {
       startThread.createBotThread(
         TASK_ID,
         BOT_ID,
-        { messageId, at: 1_000, text },
+        { messageId, at: 1_000, text, from: "bot" },
         null,
       );
     },
@@ -254,15 +254,15 @@ async function bootApp(): Promise<App> {
       startThread.createBotThreadWithDraft(
         TASK_ID,
         BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000 },
-        start,
+        anchor === null ? null : { ...anchor, at: 1_000, from: "bot" },
+        { ...start, startMessage: null },
       );
     },
     startForkedThread: (anchor, fork) => {
       startThread.createBotThread(
         TASK_ID,
         BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000 },
+        anchor === null ? null : { ...anchor, at: 1_000, from: "bot" },
         fork,
       );
     },
