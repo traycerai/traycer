@@ -242,6 +242,37 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
   });
 
+  it("counts changes, not skills, when it declined only some of them", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
+      competingImportedSkill({ reviewer: true }),
+    ]);
+    const settle = shell.onWrite;
+    shell.onWrite = (operation) =>
+      operation.skillId === "triage"
+        ? { status: 409, body: { outcome: "stale" } }
+        : settle(operation);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+
+    await tickSkill(user, strip, "triage");
+    await tickSkill(user, strip, "review-rules");
+    await user.click(within(strip).getByRole("button", { name: "Decline" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "Decline selected changes?",
+    });
+    await user.click(
+      within(confirm).getByRole("button", { name: "Decline all 3" }),
+    );
+
+    expect(
+      await findNotice(
+        "Declined 2 of 3. The rest changed or couldn't be saved.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("reports changed while looking when every selected change is stale, and clears selection", async () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),

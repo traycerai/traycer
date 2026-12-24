@@ -516,6 +516,7 @@ export type SkillBulkSettleInput =
 
 export interface SkillBulkSettleResult {
   readonly choice: "accept" | "decline";
+  /** The changes to settle. A skill can hold several. */
   readonly total: number;
   readonly settled: readonly {
     readonly skill: ListedSkill;
@@ -621,7 +622,7 @@ export function useSkillBulkSettle(
           }
           return {
             choice: input.choice,
-            total: items.length,
+            total: items.flatMap(({ skill }) => skill.waiting).length,
             settled,
             stale,
             failed,
@@ -632,16 +633,14 @@ export function useSkillBulkSettle(
     onSuccess: (result) => {
       const { choice, total, settled, stale, failed, firstError } = result;
       if (total === 0) return;
-      if (settled.length === total) {
-        if (total === 1) {
-          toast.success(settledNotice(settled[0].skill, settled[0].settlement));
-        } else {
-          toast.success(
-            choice === "accept"
-              ? `Accepted ${String(settled.length)} changes.`
-              : `Declined ${String(settled.length)} changes.`,
-          );
-        }
+      const verb = choice === "accept" ? "Accepted" : "Declined";
+      const changes = settled.flatMap(({ versions }) => versions).length;
+      if (changes === total) {
+        toast.success(
+          settled.length === 1
+            ? settledNotice(settled[0].skill, settled[0].settlement)
+            : `${verb} ${String(changes)} changes.`,
+        );
         return;
       }
       if (settled.length === 0 && stale > 0 && failed === 0) {
@@ -657,9 +656,8 @@ export function useSkillBulkSettle(
         else toast.error(fallback);
         return;
       }
-      const verb = choice === "accept" ? "Accepted" : "Declined";
       toast.info(
-        `${verb} ${String(settled.length)} of ${String(total)}. The rest changed or couldn't be saved.`,
+        `${verb} ${String(changes)} of ${String(total)}. The rest changed or couldn't be saved.`,
       );
     },
     onError: (error, input) => {
