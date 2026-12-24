@@ -578,6 +578,7 @@ describe("BrowserViewEntryFactory", () => {
     });
     const factory = new BrowserViewEntryFactory({
       entries,
+      throttling: new BrowserViewGuestThrottling(),
       annotations,
       find: new BrowserViewFind({ entries, send }),
       popups: new BrowserViewPopups({

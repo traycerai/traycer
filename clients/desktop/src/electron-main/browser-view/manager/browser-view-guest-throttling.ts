@@ -49,8 +49,10 @@ export class BrowserViewGuestThrottling {
   /**
    * A page or an iframe has arrived in the guest, an error page included. Its
    * host took the throttling setting as it was made, and no later call reached
-   * it: under a hold that has ended since it would never rest, and in a hidden
-   * window under a hold it does not draw. So the setting is said again.
+   * it, so the setting is said again. Otherwise one whose hold ended while it
+   * was on its way would never rest, and a page that arrives in a hidden window
+   * under a hold would not draw. An iframe that arrives there still does not:
+   * `false` shows iframes only when the page itself was hidden.
    */
   pageArrived(entry: BrowserViewEntry): void {
     entry.webContents.setBackgroundThrottling(!this.isHeld(entry));
