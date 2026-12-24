@@ -23,6 +23,7 @@ import {
 import {
   INDEX_EXPORT_METHOD,
   readIndexedArtifactExport,
+  readSingleIndexedArtifactExport,
   supportsCurrentExportBody,
 } from "@/lib/artifacts/index-artifact-export";
 import {
@@ -40,6 +41,9 @@ import {
   handleHostClients,
   handleStreamClients,
 } from "@/lib/registries/epic-session-registry";
+import { displayTitle } from "@/lib/display-title";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -57,12 +61,21 @@ import { useEpicSessionHostClient } from "./use-epic-session-host-client";
 const BODY_METHOD = "artifact.subscribe";
 type ExportClient = IHostStreamClient<HostStreamRpcRegistry>;
 
-interface IndexExportInput {
-  readonly request: EpicIndexExportSelectionOpenRequestV10;
+interface ExportOutput {
   readonly format: ArtifactExportFormat;
   readonly archive: boolean;
   readonly archiveTitle: string | null;
+}
+
+interface IndexExportInput extends ExportOutput {
+  readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly minimumPlanned: 1 | 2;
+}
+
+interface SingleExportInput extends ExportOutput {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly title: string;
 }
 
 interface ExportAuthority {
@@ -129,23 +142,36 @@ function captureAuthority(
   return { stream, authorityEpoch, viewerIsCurrent, isCurrent, watch };
 }
 
-/** Read capabilities only where an export action is mounted. */
-export function useIndexArtifactExportAvailable(
+function planSupported(stream: ExportClient): boolean {
+  return (
+    stream.getMethodSupport(INDEX_EXPORT_METHOD) === "supported" &&
+    supportsCurrentExportBody(stream.getMethodSchemaVersion(BODY_METHOD))
+  );
+}
+
+/** Read capabilities from the serving stream where an export action is mounted. */
+export function useIndexArtifactExportAvailability(
   session: ArtifactIndexSession,
-): boolean {
+): {
+  readonly body: boolean;
+  readonly plan: boolean;
+} {
   const stream = handleStreamClients.get(useOpenEpicHandle()) ?? null;
   const support = useStreamMethodSupportFor(stream, INDEX_EXPORT_METHOD);
   const version = useStreamMethodSchemaVersionFor(stream, BODY_METHOD);
   const confirmation = useEpicIndexConfirmation(session);
-  return (
-    support === "supported" &&
-    supportsCurrentExportBody(version) &&
-    confirmation !== null
-  );
+  const body = confirmation !== null && supportsCurrentExportBody(version);
+  return { body, plan: body && support === "supported" };
+}
+
+export function useIndexArtifactExportAvailable(
+  session: ArtifactIndexSession,
+): boolean {
+  return useIndexArtifactExportAvailability(session).plan;
 }
 
 interface IndexExportMutation {
-  readonly input: IndexExportInput;
+  readonly input: IndexExportInput | SingleExportInput;
   readonly authority: ExportAuthority;
   readonly confirm: (() => Promise<boolean>) | undefined;
 }
@@ -158,15 +184,28 @@ async function exportWithAuthority(
   const stop = authority.watch(abort);
   try {
     if (confirm !== undefined && !(await confirm())) return null;
-    const { artifacts, planned, read, skipped } =
-      await readIndexedArtifactExport({
-        client: authority.stream,
-        authorityEpoch: authority.authorityEpoch,
-        request: input.request,
-        signal: abort.signal,
-      });
     abort.signal.throwIfAborted();
-    if (input.minimumPlanned === 2 && planned < 2) {
+    const options = {
+      client: authority.stream,
+      authorityEpoch: authority.authorityEpoch,
+      signal: abort.signal,
+    };
+    if ("request" in input && !planSupported(authority.stream)) return null;
+    const { artifacts, planned, read, skipped } =
+      "request" in input
+        ? await readIndexedArtifactExport({
+            ...options,
+            request: input.request,
+          })
+        : await readSingleIndexedArtifactExport({
+            ...options,
+            epicId: input.epicId,
+            artifactId: input.artifactId,
+            title: input.title,
+          });
+    abort.signal.throwIfAborted();
+    if (!authority.isCurrent()) throw new Error("The export was interrupted.");
+    if ("request" in input && input.minimumPlanned === 2 && planned < 2) {
       throw new Error("Select at least two Markdown artifacts to export.");
     }
     const first = artifacts.at(0);
@@ -224,6 +263,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
         format: input.format,
         artifact_count: written,
         include_nested:
+          "request" in input &&
           input.request.selection.kind === "selection" &&
           input.request.selection.includeNested,
       });
@@ -258,24 +298,100 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
       toast.error("The export is unavailable.");
       return;
     }
-    const stream = authority.stream;
+    if (!planSupported(authority.stream)) return;
+    run(
+      { input: { ...input, request: request.data }, authority, confirm },
+      null,
+    );
+  }
+
+  function startSingle(artifactId: string, format: ArtifactExportFormat): void {
+    if (running.current) return;
+    const authority = captureAuthority(handle, session, requester);
+    if (authority === null || !authority.isCurrent()) return;
     if (
-      stream.getMethodSupport(INDEX_EXPORT_METHOD) !== "supported" ||
-      !supportsCurrentExportBody(stream.getMethodSchemaVersion(BODY_METHOD))
+      !supportsCurrentExportBody(
+        authority.stream.getMethodSchemaVersion(BODY_METHOD),
+      )
     )
       return;
+    const pinned = captureSingleExport(authority, session, artifactId);
+    if (pinned === null) return;
+    run(
+      {
+        input: {
+          epicId: session.epicId,
+          artifactId,
+          title: pinned.title,
+          format,
+          archive: false,
+          archiveTitle: null,
+        },
+        authority: pinned.authority,
+        confirm: undefined,
+      },
+      pinned.release,
+    );
+  }
+
+  function run(
+    request: IndexExportMutation,
+    release: (() => void) | null,
+  ): void {
     running.current = true;
     void mutation
-      .mutateAsync({
-        input: { ...input, request: request.data },
-        authority,
-        confirm,
-      })
+      .mutateAsync(request)
       .catch(() => undefined)
       .finally(() => {
+        release?.();
         running.current = false;
       });
   }
 
-  return { start, isPending: mutation.isPending };
+  return { start, startSingle, isPending: mutation.isPending };
+}
+
+function captureSingleExport(
+  authority: ExportAuthority,
+  session: ArtifactIndexSession,
+  artifactId: string,
+): {
+  readonly title: string;
+  readonly authority: ExportAuthority;
+  readonly release: () => void;
+} | null {
+  const read = () => readArtifactPin(session, artifactId, "row");
+  const pinned = read();
+  if (pinned.state !== "live" || !session.pinAnswerConfirmed(artifactId))
+    return null;
+  const { artifact } = pinned.row;
+  if (!isMarkdownArtifactKind(artifact.kind)) return null;
+  const release = session.acquirePin(artifactId, "row");
+  const isCurrent = (): boolean => {
+    const current = read();
+    return (
+      authority.isCurrent() &&
+      session.pinAnswerConfirmed(artifactId) &&
+      current.state === "live" &&
+      current.row.artifact.kind === artifact.kind &&
+      current.row.artifact.createdAt === artifact.createdAt
+    );
+  };
+  const watch = (abort: AbortController): (() => void) => {
+    const stopAuthority = authority.watch(abort);
+    const checkPin = () => {
+      if (!isCurrent()) abort.abort(new Error("The export was interrupted."));
+    };
+    const stopPin = session.store.subscribe(checkPin);
+    checkPin();
+    return () => {
+      stopPin();
+      stopAuthority();
+    };
+  };
+  return {
+    title: displayTitle(artifact.title, artifact.kind),
+    authority: { ...authority, isCurrent, watch },
+    release,
+  };
 }

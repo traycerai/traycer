@@ -12,13 +12,15 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
+import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
 } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowMenuInput {
@@ -50,12 +52,14 @@ function RowMenuEntries(
   props: RowMenuItemsProps & {
     readonly nested: boolean | null;
     readonly exportAvailable: boolean;
+    readonly nestedExportAvailable: boolean;
   },
 ) {
   const entries = useArtifactRowMenuEntries(
     props.input,
     props.nested,
     props.exportAvailable,
+    props.nestedExportAvailable,
   );
   return props.surface === "context" ? (
     <SidebarContextMenuItems entries={entries} />
@@ -68,6 +72,7 @@ function useArtifactRowMenuEntries(
   input: ArtifactRowMenuInput,
   nested: boolean | null,
   exportAvailable: boolean,
+  nestedExportAvailable: boolean,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const {
     nodeId,
@@ -153,7 +158,8 @@ function useArtifactRowMenuEntries(
                     ? "Export with nested artifacts as Markdown ZIP"
                     : "Export with nested artifacts as PDF ZIP",
                 icon: exportIcon,
-                disabled: exportDisabled || nested === null,
+                disabled:
+                  exportPending || !nestedExportAvailable || nested === null,
                 disabledTooltip: null,
                 variant: "default",
                 testIds: {
@@ -207,7 +213,14 @@ function TreeArtifactRowMenuItems(props: RowMenuItemsProps) {
   const nested = useEpicStore(
     (state) => markdown && hasNestedMarkdownArtifacts(state, nodeId),
   );
-  return <RowMenuEntries {...props} nested={nested} exportAvailable />;
+  return (
+    <RowMenuEntries
+      {...props}
+      nested={nested}
+      exportAvailable
+      nestedExportAvailable
+    />
+  );
 }
 
 /**
@@ -218,9 +231,19 @@ function LaneArtifactRowMenuItems(
   props: RowMenuItemsProps & { readonly session: ArtifactIndexSession },
 ) {
   const { session, ...items } = props;
-  const exportAvailable = useIndexArtifactExportAvailable(session);
+  const availability = useIndexArtifactExportAvailability(session);
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
+  const pin = useArtifactPinOn(
+    session,
+    open && markdown && availability.body ? nodeId : null,
+    "row",
+  );
+  const exportAvailable =
+    availability.body &&
+    pin?.state === "live" &&
+    session.pinAnswerConfirmed(nodeId) &&
+    isMarkdownArtifactKind(pin.row.artifact.kind);
   const descendants = useEpicIndexSubtreeDescendants({
     session,
     client: useEpicSessionHostClient(),
@@ -237,6 +260,7 @@ function LaneArtifactRowMenuItems(
       {...items}
       nested={nested}
       exportAvailable={exportAvailable}
+      nestedExportAvailable={availability.plan}
     />
   );
 }

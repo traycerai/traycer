@@ -200,6 +200,18 @@ async function confirmedSession(): Promise<ArtifactIndexSession> {
   return held.result.current;
 }
 
+const pinReleases: Array<() => void> = [];
+
+/** Holds `artifactId`'s row pin, as a mounted row menu does, once its answer is live. */
+async function holdConfirmedPin(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): Promise<void> {
+  pinReleases.push(session.acquirePin(artifactId, "row"));
+  const outcome = await session.awaitPinAnswer(artifactId, "row", null);
+  expect(outcome.state).toBe("live");
+}
+
 async function savedFiles(): Promise<Record<string, string>> {
   await waitFor(() => expect(saves.blobs).toHaveLength(1));
   const bytes = unzipSync(new Uint8Array(await saves.blobs[0].arrayBuffer()));
@@ -224,6 +236,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const release of pinReleases.splice(0)) release();
   cleanup();
   handle?.dispose();
   handle = null;
@@ -236,12 +249,9 @@ describe("ArtifactRowExport on the index lane", () => {
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
   });
 
-  it("exports one row as its own explicit pick, with no nested rows", async () => {
-    stream.servePlan([
-      entry("a-1", null),
-      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
-    ]);
-    await confirmedSession();
+  it("exports one row from its pinned title and one body read, opening no plan", async () => {
+    const session = await confirmedSession();
+    await holdConfirmedPin(session, "a-1");
     render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
     pressable().mutate({
@@ -255,19 +265,12 @@ describe("ArtifactRowExport on the index lane", () => {
     await waitFor(() => expect(saves.blobs).toHaveLength(1));
     expect(saves.names).toEqual(["Spec a-1.md"]);
     expect(await saves.blobs[0].text()).toBe("Body of a-1");
-    expect(stream.plans[0].request).toEqual({
-      epicId: EPIC_ID,
-      selection: {
-        kind: "selection",
-        selection: { positions: [], include: ["a-1"], exclude: [] },
-        includeNested: false,
-      },
-    });
+    expect(stream.plans).toHaveLength(0);
     expect(stream.bodies.map((body) => body.request)).toEqual([
       {
         epicId: EPIC_ID,
         artifactId: "a-1",
-        authorityEpoch: PLAN_EPOCH,
+        authorityEpoch: session.store.getState().authorityEpoch,
         identityGuard: null,
       },
     ]);
@@ -303,14 +306,11 @@ describe("ArtifactRowExport on the index lane", () => {
   });
 
   it("saves nothing when the one row's body cannot be read", async () => {
-    stream.servePlan([
-      entry("a-1", null),
-      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
-    ]);
     stream.serveBodies((body) =>
       body.emitUnavailable("artifactNotFound", true),
     );
-    await confirmedSession();
+    const session = await confirmedSession();
+    await holdConfirmedPin(session, "a-1");
     render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
     pressable().mutate({

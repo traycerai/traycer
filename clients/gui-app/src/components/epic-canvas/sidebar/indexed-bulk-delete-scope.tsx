@@ -64,22 +64,43 @@ export function IndexedBulkDeleteScope(props: {
   const [confirmation, setConfirmation] = useState<{
     readonly selection: IndexedDeleteSelection;
     readonly opener: HTMLElement;
+    readonly session: SidebarIndexTree["session"];
+    readonly tabId: string;
+    readonly revision: number;
   } | null>(null);
   if (index === null || selection === null) return props.children;
   const requestDelete = (opener: HTMLElement): void => {
     if (selection.selectedCount === 0) return;
-    setConfirmation((previous) => previous ?? { selection, opener });
+    const revision = selection.readSelectionRevision();
+    setConfirmation((previous) => {
+      if (previous?.session === index.session && previous.tabId === props.tabId)
+        return previous;
+      return {
+        selection,
+        opener,
+        revision,
+        session: index.session,
+        tabId: props.tabId,
+      };
+    });
   };
   return (
     <IndexedBulkDeleteRequestContext.Provider value={requestDelete}>
       {props.children}
-      {confirmation === null ? null : (
+      {confirmation === null ||
+      confirmation.session !== index.session ||
+      confirmation.tabId !== props.tabId ? null : (
         <IndexedBulkDeleteDialog
           session={index.session}
           tabId={props.tabId}
           snapshot={confirmation.selection}
           returnFocusTo={confirmation.opener}
           readHeldTitle={(target) => readHeldTitle(index, target)}
+          selectionIsCurrent={() =>
+            confirmation.session === index.session &&
+            confirmation.tabId === props.tabId &&
+            confirmation.revision === selection.readSelectionRevision()
+          }
           onClose={() => setConfirmation(null)}
           onDeletedSelection={selection.cancelSelection}
         />

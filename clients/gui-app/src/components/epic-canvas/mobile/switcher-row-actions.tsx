@@ -47,7 +47,7 @@ import {
   ArtifactRowExport,
   type ArtifactRowExportAction,
 } from "@/components/epic-canvas/artifact-row-export";
-import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
+import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
@@ -137,7 +137,7 @@ interface RowMenuInput {
 
 function rowMenuEntries(
   input: RowMenuInput,
-  exportAvailable: boolean,
+  exportAvailable: { readonly single: boolean; readonly nested: boolean },
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
@@ -155,7 +155,10 @@ function rowMenuEntries(
     id: includeNested ? `export-nested-${format}` : `export-${format}`,
     label: includeNested ? EXPORT_NESTED_LABELS[format] : EXPORT_LABELS[format],
     icon: <FileDown className="size-3.5" />,
-    disabled: input.exportPending || !exportAvailable || !known,
+    disabled:
+      input.exportPending ||
+      !(includeNested ? exportAvailable.nested : exportAvailable.single) ||
+      !known,
     disabledTooltip: null,
     variant: "default",
     testIds: includeNested
@@ -258,7 +261,10 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
   );
   return (
     <SidebarDropdownMenuItems
-      entries={rowMenuEntries({ ...input, exportable, exportNested }, true)}
+      entries={rowMenuEntries(
+        { ...input, exportable, exportNested },
+        { single: true, nested: true },
+      )}
     />
   );
 }
@@ -275,7 +281,7 @@ function LaneArtifactMenuItems(
   },
 ) {
   const { input, open } = props;
-  const exportAvailable = useIndexArtifactExportAvailable(props.session);
+  const availability = useIndexArtifactExportAvailability(props.session);
   const pin = useArtifactPin(open ? input.nodeId : null, "row");
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
@@ -292,7 +298,11 @@ function LaneArtifactMenuItems(
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
         { ...input, exportable, exportNested },
-        exportAvailable,
+        {
+          single:
+            availability.body && props.session.pinAnswerConfirmed(input.nodeId),
+          nested: availability.plan,
+        },
       )}
     />
   );

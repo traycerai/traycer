@@ -37,6 +37,10 @@ import { getEpicSessionController } from "@/lib/registries/epic-session-controll
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
   endFrame,
   entryFrame,
   PLAN_EPOCH,
@@ -245,14 +249,19 @@ const EXPORT_IDS = [
   `switcher-export-nested-pdf-${ROW}`,
 ];
 
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+
 beforeEach(() => {
   mutations.deletes.length = 0;
   mutations.exports.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
   exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
 afterEach(() => {
+  resetNegotiatedManifests();
   cleanup();
   handle?.dispose();
   handle = null;
