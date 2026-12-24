@@ -171,16 +171,18 @@ function namedValues<Name extends string>(
   );
 }
 
-/** A Traycer shell keeps its own place, so `--cursor` is for any other. */
+/** `--cursor` as typed, else the Traycer shell this runs in, which keeps its own place. */
 function cursorKey(name: string | null): NotificationCursorKey | null {
-  if (name !== null && name.trim().length === 0)
+  if (name === null) {
+    const shellId = readShellId();
+    return shellId === null ? null : { kind: "shell", value: shellId };
+  }
+  if (name.trim().length === 0)
     throw failure(
       CLI_ERROR_CODES.INVALID_ARGUMENT,
       "notifications follow: --cursor needs a name.",
     );
-  const shellId = readShellId();
-  if (shellId !== null) return { kind: "shell", value: shellId };
-  return name === null ? null : { kind: "name", value: name };
+  return { kind: "name", value: name };
 }
 
 /** The feed is the person's: an agent's session must not reach for their sign-in. */

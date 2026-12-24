@@ -178,7 +178,7 @@ function send(feed: FakeFeed, ids: string): void {
 function printedIds(): string {
   const lines = stdout.split("\n").filter((line) => line.length > 0);
   return lines
-    .map((line) => (JSON.parse(line) as { entryId: string }).entryId)
+    .map((line) => (JSON.parse(line) as { chatId: string }).chatId)
     .join("");
 }
 
@@ -303,25 +303,25 @@ describe("notifications follow", () => {
 
   it.each([
     {
-      by: "its shell id, whatever --cursor says",
-      shell: "shell-1",
-      names: ["one", "two"],
+      by: "its shell id",
+      shells: ["shell-1", "shell-1"],
+      names: [null, null],
       ids: "de",
     },
     {
-      by: "--cursor outside a shell",
-      shell: "",
+      by: "--cursor, in a shell or out of one",
+      shells: ["shell-1", ""],
       names: ["desk", "desk"],
       ids: "de",
     },
     {
       by: "nothing, so it starts from now",
-      shell: "",
+      shells: ["", ""],
       names: [null, null],
       ids: "e",
     },
-  ])("resumes a later run by $by", async ({ shell, names, ids }) => {
-    vi.stubEnv("TRAYCER_SHELL_ID", shell);
+  ])("resumes a later run by $by", async ({ shells, names, ids }) => {
+    vi.stubEnv("TRAYCER_SHELL_ID", shells[0]);
     const earlier = follow({ ...OPTS, cursor: names[0] ?? null });
     const first = await nextFeed();
     send(first, "b");
@@ -330,6 +330,7 @@ describe("notifications follow", () => {
     await earlier.stop();
     stdout = "";
 
+    vi.stubEnv("TRAYCER_SHELL_ID", shells[1]);
     const later = follow({ ...OPTS, cursor: names[1] ?? null });
     const feed = await nextFeed();
     send(feed, "bcd");

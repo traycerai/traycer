@@ -32,14 +32,10 @@ describe("notificationLines", () => {
         event: "agent.stopped",
         task: "Checkout flow",
         chat: "Fix tests",
-        title: "Checkout flow",
         body: "Fix checkout • Done",
         taskId: "task-1",
-        chatId: "chat-1",
-        hostId: "host-origin",
-        entryId: "entry-1",
+        chatId: "entry-1",
         at: "2026-12-24T09:00:00.000Z",
-        unread: true,
       }),
     );
   });
@@ -81,7 +77,7 @@ describe("notificationLines", () => {
   ])("keeps only what passes: %s", (_name, filter, kept) => {
     const lines = notificationLines(rows, { ...EVERYTHING, ...filter });
 
-    expect(printed(lines).map((line) => line.entryId)).toEqual(kept.split(" "));
+    expect(printed(lines).map((line) => line.chatId)).toEqual(kept.split(" "));
   });
 
   it("writes the oldest row first", () => {
@@ -91,6 +87,6 @@ describe("notificationLines", () => {
 
     const lines = printed(notificationLines(unordered, EVERYTHING));
 
-    expect(lines.map((line) => line.entryId)).toEqual(["at-1", "at-2", "at-3"]);
+    expect(lines.map((line) => line.chatId)).toEqual(["at-1", "at-2", "at-3"]);
   });
 });

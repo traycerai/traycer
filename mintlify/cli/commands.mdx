@@ -418,12 +418,12 @@ When the host or the network fails, run the command again: publishing the same k
 | `--category <list>` | Only these categories: `task`, `collaboration`. Separate several with commas. |
 | `--unread` | Leave out notifications you have already read. |
 | `--include-own-task` | In a shell Traycer started, also print notifications from that shell's own Task. They are left out by default. |
-| `--cursor <name>` | Continue where the last run with this name stopped. A shell Traycer started continues by itself. |
+| `--cursor <name>` | Continue where the last run with this name stopped. Without it, a shell Traycer started continues from its own last run. |
 
-The first run starts from now: it prints nothing you already have. A later run that continues prints what arrived in between and is still in your notifications. After a crash it can print a notification twice; `entryId` tells you.
+The first run starts from now: it prints nothing you already have. A later run that continues prints what arrived in between and is still in your notifications. After a crash it can print a notification twice.
 
 ```json
-{"kind":"failure","category":"task","event":"agent.stopped","task":"Checkout flow","chat":"Fix flaky checkout tests","title":"Checkout flow","body":"Fix flaky checkout tests • Failed","taskId":"4b1c7e52-…","chatId":"9e02c4aa-…","hostId":"c7d5f0a8-…","entryId":"a31f0c44-…","at":"2026-12-24T09:12:00.000Z","unread":true}
+{"kind":"failure","category":"task","event":"agent.stopped","task":"Checkout flow","chat":"Fix flaky checkout tests","body":"Fix flaky checkout tests • Failed","taskId":"4b1c7e52-…","chatId":"9e02c4aa-…","at":"2026-12-24T09:12:00.000Z"}
 ```
 
 `task`, `chat`, `taskId`, and `chatId` are `null` when a notification has none. Long text is cut short.

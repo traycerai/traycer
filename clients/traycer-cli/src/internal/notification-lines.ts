@@ -49,23 +49,17 @@ function categoryOf(
   return NOTIFICATION_CATEGORY_BY_HOST_KIND[kind] ?? "task";
 }
 
-function lineOf(row: HostNotificationsCloudFeedRowV113) {
-  const { entry, presentation } = row;
-  const text = formatHostNotificationPresentation(entry);
+function lineOf({ entry, presentation }: HostNotificationsCloudFeedRowV113) {
   return {
     kind: entry.severity,
     category: categoryOf(entry.kind),
     event: entry.kind,
     task: short(presentation.epicTitle, NAME_MAX),
     chat: short(presentation.chatTitle, NAME_MAX),
-    title: short(text.title, NAME_MAX),
-    body: short(text.body, BODY_MAX),
+    body: short(formatHostNotificationPresentation(entry).body, BODY_MAX),
     taskId: entry.epicId,
     chatId: entry.chatId,
-    hostId: row.originHostId,
-    entryId: row.entryId,
     at: new Date(entry.updatedAt).toISOString(),
-    unread: entry.readAt === null,
   };
 }
 

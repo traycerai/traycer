@@ -3836,7 +3836,7 @@ function registerNotificationsCommands(program: Command): void {
       )
       .option(
         "--cursor <name>",
-        "Continue where the last run with this name stopped. A shell Traycer started continues by itself.",
+        "Continue where the last run with this name stopped. Without it, a shell Traycer started continues from its own last run.",
       ),
     (opts) =>
       buildNotificationsFollowCommand({

@@ -3,7 +3,10 @@ import {
   type HostNotificationsCloudFeedRowV113,
 } from "@traycer/protocol/host/notifications/contracts";
 
-/** An unread, finished chat's row in task `task-1`, with `entry` over it. */
+/**
+ * An unread, finished chat's row in task `task-1`, with `entry` over it. Its
+ * chat id is `entryId`, so a printed line names its row.
+ */
 export function notificationRow(
   entryId: string,
   entry: Readonly<Record<string, unknown>>,
@@ -18,7 +21,7 @@ export function notificationRow(
       updatedAt: 1_000,
       readAt: null,
       epicId: "task-1",
-      chatId: "chat-1",
+      chatId: entryId,
       kind: "agent.stopped",
       sourceRef: null,
       severity: "done",
@@ -26,7 +29,7 @@ export function notificationRow(
       payload: {
         kind: "chat",
         epicId: "task-1",
-        chatId: "chat-1",
+        chatId: entryId,
         agentName: "Fix checkout",
         taskTitle: "Checkout flow",
         outcome: "completed",
