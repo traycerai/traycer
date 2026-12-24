@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -23,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput } from "@/components/ui/command";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useOwnEscapeKey } from "@/hooks/ui/use-own-escape-key";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
@@ -440,25 +440,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     }
   });
 
-  useEffect(() => {
-    // Radix dismisses on document capture, before the list's React key handler.
-    // An overlay portalled out of this list keeps its own Escape.
-    const node = root.current;
-    const view = node?.ownerDocument.defaultView;
-    if (!node || !view) return;
-    const protectEscape = (event: globalThis.KeyboardEvent): void => {
-      if (
-        event.key !== "Escape" ||
-        !(event.target instanceof Node) ||
-        !node.contains(event.target)
-      )
-        return;
-      if (event.isComposing) event.stopPropagation();
-      else event.preventDefault();
-    };
-    view.addEventListener("keydown", protectEscape, true);
-    return () => view.removeEventListener("keydown", protectEscape, true);
-  }, []);
+  useOwnEscapeKey(root);
 
   function changeSearch(value: string): void {
     info.dismiss();

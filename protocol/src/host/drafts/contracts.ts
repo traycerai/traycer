@@ -24,6 +24,8 @@ import {
   draftsDeleteCheckedResponseSchema,
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
+  draftsFindFilesRequestSchema,
+  draftsFindFilesResponseSchema,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListRequestSchemaV22,
@@ -422,6 +424,17 @@ export const draftsReadBlobUpgradeV10ToV11 = defineUpgradePath<
   to: draftsReadBlobV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * Which attached files of a message this host lacks. A host that predates it
+ * cannot be asked: its client uploads every file it holds and sends.
+ */
+export const draftsFindFilesV10 = defineRpcContract({
+  method: "drafts.findFiles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsFindFilesRequestSchema,
+  responseSchema: draftsFindFilesResponseSchema,
 });
 
 /**

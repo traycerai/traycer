@@ -17,6 +17,7 @@ import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending
 import {
   useActiveThreadId,
   useCommentThreadsStore,
+  useFlashThread,
 } from "@/stores/comments/comment-threads-store";
 import {
   filterThreadsByStatus,
@@ -102,6 +103,9 @@ export function CommentSidebar(props: CommentSidebarProps) {
   } = props;
 
   const [filter, setFilter] = useState<CommentThreadStatusFilter>("open");
+  // Every way of opening a comment, a pin or a toast say, files a new flash.
+  const opened = useFlashThread(epicId);
+  const [seenOpened, setSeenOpened] = useState(opened);
   const activeThreadId = useActiveThreadId(epicId);
   const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
@@ -132,6 +136,19 @@ export function CommentSidebar(props: CommentSidebarProps) {
     [laneDroppedAt, laneThreads, query.data],
   );
   const threads = useThreadsWithPending(epicId, artifactId, resolved);
+
+  // An unresolved comment that is opened behind the Resolved filter gets its
+  // card on screen, once: a filter picked after that stays.
+  if (opened !== seenOpened) {
+    const thread = threads?.find(
+      ({ threadId }) => threadId === opened?.threadId,
+    );
+    if (opened === null || thread !== undefined) {
+      setSeenOpened(opened);
+      if (filter === "resolved" && thread?.resolved === false)
+        setFilter("open");
+    }
+  }
 
   const pinNumbers = useMemo((): ReadonlyMap<string, number> | null => {
     if (
@@ -199,7 +216,10 @@ export function CommentSidebar(props: CommentSidebarProps) {
     >
       <Tabs
         value={filter}
-        onValueChange={(v) => setFilter(v as CommentThreadStatusFilter)}
+        onValueChange={(v) => {
+          setSeenOpened(opened);
+          setFilter(v as CommentThreadStatusFilter);
+        }}
         className="px-3 pt-2"
       >
         <TabsList className="w-full">

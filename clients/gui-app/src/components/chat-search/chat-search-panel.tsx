@@ -335,7 +335,11 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
         ) : null}
         {!unsupported && status.kind === "loading" ? (
           <p className="px-3 py-6 text-center">
-            <ChatSearchWaitNote key={requestKey} failing={status.failing} />
+            <ChatSearchWaitNote
+              key={requestKey}
+              failing={status.failing}
+              brief={null}
+            />
           </p>
         ) : null}
         {showError && status.kind === "error" ? (
