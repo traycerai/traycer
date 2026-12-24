@@ -8512,6 +8512,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     instanceId,
     messages: renderedMessages,
     messagesRef: renderedMessagesRef,
+    transcriptRef: messagesRef,
     backgroundToolBlockIds,
     backgroundToolBlockIdsRef,
     splitLongTurns,

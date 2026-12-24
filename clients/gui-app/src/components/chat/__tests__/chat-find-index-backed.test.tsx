@@ -497,6 +497,7 @@ function renderFind(input: {
       instanceId: TILE_INSTANCE_ID,
       messages: transcript.messages,
       messagesRef,
+      transcriptRef: messagesRef,
       backgroundToolBlockIds: EMPTY_PROMOTED,
       backgroundToolBlockIdsRef,
       getFindCoverageMessage,

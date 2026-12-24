@@ -92,11 +92,14 @@ describe("useChatFindController - chain-open on reveal", () => {
   interface ControllerScope {
     readonly openSubagentId: string | null;
     readonly getSubagentViewRoot: () => HTMLElement | null;
+    /** What the list draws; `null` is the whole transcript. */
+    readonly drawn: ReadonlyArray<ChatMessageModel> | null;
   }
 
   const TRANSCRIPT_SCOPE: ControllerScope = {
     openSubagentId: null,
     getSubagentViewRoot: () => null,
+    drawn: null,
   };
 
   function renderController(
@@ -160,6 +163,9 @@ describe("useChatFindController - chain-open on reveal", () => {
         const currentMessages = props.messages;
         const messagesRef = useRef(currentMessages);
         messagesRef.current = currentMessages;
+        const drawn = props.scope.drawn ?? currentMessages;
+        const drawnRef = useRef(drawn);
+        drawnRef.current = drawn;
         const rowIndexByKeyRef = useRef(
           new Map(
             currentMessages.map(
@@ -179,7 +185,8 @@ describe("useChatFindController - chain-open on reveal", () => {
           isBotConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages: currentMessages,
-          messagesRef,
+          messagesRef: drawnRef,
+          transcriptRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           // This suite drives the legacy line, where the transcript is fully
@@ -417,6 +424,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const { getAdapter } = renderController(transcriptWithCard(), {
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
+        drawn: null,
       });
       const adapter = getAdapter();
 
@@ -435,6 +443,27 @@ describe("useChatFindController - chain-open on reveal", () => {
       expect(cancelManualNavigation).not.toHaveBeenCalled();
     });
 
+    it("searches the open card in a list that draws no cards", () => {
+      const root = viewRoot();
+      const transcript = transcriptWithCard();
+      const { getAdapter } = renderController(transcript, {
+        openSubagentId: CARD_ID,
+        getSubagentViewRoot: () => root,
+        drawn: transcript.slice(0, 1),
+      });
+
+      act(() => {
+        void getAdapter().search({
+          requestId: 1,
+          query: "needle",
+          matchCase: false,
+        });
+      });
+
+      expect(getAdapter().getSnapshot().total).toBe(1);
+      expect(getAdapter().getSnapshot().activeUnitId).toBe("segment:card-text");
+    });
+
     it("re-runs an active query when the open card changes", () => {
       const root = viewRoot();
       // One stable getter across scopes, as ChatMessages passes: a new
@@ -442,7 +471,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const getSubagentViewRoot = (): HTMLElement => root;
       const { getAdapter, rerenderScope } = renderController(
         transcriptWithCard(),
-        { openSubagentId: null, getSubagentViewRoot },
+        { openSubagentId: null, getSubagentViewRoot, drawn: null },
       );
       const adapter = getAdapter();
 
@@ -456,11 +485,21 @@ describe("useChatFindController - chain-open on reveal", () => {
       expect(adapter.getSnapshot().total).toBe(2);
 
       act(() =>
-        rerenderScope({ openSubagentId: CARD_ID, getSubagentViewRoot }),
+        rerenderScope({
+          openSubagentId: CARD_ID,
+          getSubagentViewRoot,
+          drawn: null,
+        }),
       );
       expect(getAdapter().getSnapshot().total).toBe(1);
 
-      act(() => rerenderScope({ openSubagentId: null, getSubagentViewRoot }));
+      act(() =>
+        rerenderScope({
+          openSubagentId: null,
+          getSubagentViewRoot,
+          drawn: null,
+        }),
+      );
       expect(getAdapter().getSnapshot().total).toBe(2);
     });
   });
@@ -586,6 +625,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           instanceId: TILE_INSTANCE_ID,
           messages,
           messagesRef,
+          transcriptRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           getFindCoverageMessage: NO_COVERAGE_MESSAGE,
