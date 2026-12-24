@@ -38,6 +38,7 @@ import { teamConfigSource } from "@/components/settings/panels/__tests__/team-co
 const state = vi.hoisted(() => ({
   reachability: { status: "reachable", hostLabel: "Host A" },
   supported: true as boolean | null,
+  setPolicyVersion: null as { major: number; minor: number } | null,
 }));
 
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
@@ -50,7 +51,8 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => state.supported,
   useHostSupportsMethod: () => state.supported === true,
-  useHostMethodSchemaVersion: () => null,
+  useHostMethodSchemaVersion: (_hostId: string | null, method: string) =>
+    method === "worktree.setAutoCleanupPolicy" ? state.setPolicyVersion : null,
 }));
 
 import { WorktreeAutoCleanupChip } from "@/components/settings/panels/worktree-auto-cleanup-chip";
@@ -97,6 +99,7 @@ function policyFixture(
   return {
     enabled: false,
     inactivityDays: 30,
+    scope: "proven",
     revision: 0,
     updatedAt: null,
     updatedByUserId: null,
@@ -113,6 +116,7 @@ interface PolicyHandlers {
   readonly set: (request: {
     readonly enabled: boolean;
     readonly inactivityDays: number;
+    readonly scope: WorktreeAutoCleanupPolicyState["scope"];
     readonly expectedRevision: number;
   }) => WorktreeAutoCleanupPolicyState;
 }
@@ -183,6 +187,7 @@ function noop(): void {
 beforeEach(() => {
   state.reachability = { status: "reachable", hostLabel: "Host A" };
   state.supported = true;
+  state.setPolicyVersion = null;
   useWorktreeCleanupViewStore.setState({
     view: "settings",
     focusedRunId: null,
@@ -350,6 +355,66 @@ describe("WorktreeAutoCleanupChip", () => {
     });
   });
 
+  it("widens the scope one switch at a time and narrows it back to proven", async () => {
+    state.setPolicyVersion = { major: 1, minor: 1 };
+    const scopes: string[] = [];
+    let policy = policyFixture({ enabled: true });
+    renderChip(
+      clientWithPolicy({
+        get: () => policy,
+        set: (request) => {
+          scopes.push(request.scope);
+          policy = policyFixture({
+            ...request,
+            revision: request.expectedRevision + 1,
+          });
+          return policy;
+        },
+      }),
+      noop,
+    );
+    const unprovenName = "Include worktrees not proven landed";
+    const everythingName = "Even if work is lost";
+    async function flip(name: string, checked: boolean): Promise<void> {
+      fireEvent.click(screen.getByRole("switch", { name }));
+      await waitFor(() => {
+        const control = screen.getByRole("switch", { name });
+        expect(control.getAttribute("aria-checked")).toBe(String(checked));
+        expect(control.hasAttribute("disabled")).toBe(false);
+      });
+    }
+
+    await openPopover();
+    await loadedCleanupToggle();
+    expect(screen.queryByRole("switch", { name: everythingName })).toBeNull();
+
+    await flip(unprovenName, true);
+    await flip(everythingName, true);
+    await flip(unprovenName, false);
+
+    expect(scopes).toEqual(["unproven", "everything", "proven"]);
+    expect(screen.queryByRole("switch", { name: everythingName })).toBeNull();
+  });
+
+  it.each([{ major: 1, minor: 0 }, null])(
+    "offers no scope switch when the negotiated write version is %o",
+    async (version) => {
+      state.setPolicyVersion = version;
+      renderChip(
+        clientWithPolicy({
+          get: () => policyFixture({ enabled: true }),
+          set: (r) => policyFixture(r),
+        }),
+        noop,
+      );
+
+      await openPopover();
+      await loadedCleanupToggle();
+
+      expect(screen.getAllByRole("switch")).toHaveLength(1);
+    },
+  );
+
   it("sends the current revision with a preset threshold change", async () => {
     const requests: Array<{
       readonly inactivityDays: number;
@@ -377,7 +442,12 @@ describe("WorktreeAutoCleanupChip", () => {
 
     await waitFor(() => {
       expect(requests).toEqual([
-        { enabled: true, inactivityDays: 7, expectedRevision: 3 },
+        {
+          enabled: true,
+          inactivityDays: 7,
+          scope: "proven",
+          expectedRevision: 3,
+        },
       ]);
     });
     // The response is the fresh state, so the control re-presents it without a

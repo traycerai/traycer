@@ -96,7 +96,26 @@ export type WorktreeAutoCleanupPolicyBounds = z.infer<
 >;
 
 /**
- * The one user-controlled setting, per HOST IDENTITY (not per signed-in user).
+ * What an inactive worktree must also be before cleanup may remove it.
+ *
+ *  - `proven` - its work is proven landed, unchanged or fully pushed.
+ *  - `unproven` - additionally, any worktree whose commits outlive it: they
+ *    stay on its branch in the repository, or on a submodule's remote.
+ *  - `everything` - additionally, worktrees holding work that is lost with
+ *    them: uncommitted changes, a detached HEAD, or commits that exist only in
+ *    one of their submodules.
+ *
+ * No value admits a worktree in use, one Git cannot read, or an orphan.
+ */
+export const worktreeAutoCleanupScopeSchema = lazySchema(() =>
+  z.enum(["proven", "unproven", "everything"]),
+);
+export type WorktreeAutoCleanupScope = z.infer<
+  typeof worktreeAutoCleanupScopeSchema
+>;
+
+/**
+ * The user-controlled setting, per HOST IDENTITY (not per signed-in user).
  *
  * `updatedAt`/`updatedByUserId` are `null` on a host where the policy has never
  * been set - the default-disabled state is not an edit, and inventing an author
@@ -144,11 +163,18 @@ export type WorktreeAutoCleanupSchedulerState = z.infer<
  * of it, and the bounds the control must respect. One shape for read and write
  * so a successful update never needs a second round trip to re-render.
  */
-export const worktreeAutoCleanupPolicyStateSchema = lazySchema(() =>
+export const worktreeAutoCleanupPolicyStateSchemaV10 = lazySchema(() =>
   z.object({
     ...worktreeAutoCleanupPolicySchema.shape,
     ...worktreeAutoCleanupSchedulerStateSchema.shape,
     bounds: worktreeAutoCleanupPolicyBoundsSchema,
+  }),
+);
+
+/** v1.1 adds `scope`. A v1.0 host only ever removes `proven` worktrees. */
+export const worktreeAutoCleanupPolicyStateSchema = lazySchema(() =>
+  worktreeAutoCleanupPolicyStateSchemaV10.extend({
+    scope: worktreeAutoCleanupScopeSchema,
   }),
 );
 export type WorktreeAutoCleanupPolicyState = z.infer<
@@ -186,11 +212,21 @@ export type WorktreeGetAutoCleanupPolicyResponse =
  * `inactivityDays` travels even when `enabled` is false so disabling preserves
  * the user's threshold for the next enable.
  */
-export const worktreeSetAutoCleanupPolicyRequestSchema = lazySchema(() =>
+export const worktreeSetAutoCleanupPolicyRequestSchemaV10 = lazySchema(() =>
   z.object({
     enabled: z.boolean(),
     inactivityDays: z.number().int().positive(),
     expectedRevision: z.number().int().nonnegative(),
+  }),
+);
+
+/**
+ * v1.1 adds `scope`. A v1.0 client's write means `proven`: its screen promises
+ * that only proven-safe worktrees are removed, so what it saves must too.
+ */
+export const worktreeSetAutoCleanupPolicyRequestSchema = lazySchema(() =>
+  worktreeSetAutoCleanupPolicyRequestSchemaV10.extend({
+    scope: worktreeAutoCleanupScopeSchema,
   }),
 );
 export type WorktreeSetAutoCleanupPolicyRequest = z.infer<
@@ -255,17 +291,20 @@ export type WorktreeAutoCleanupRunSummary = z.infer<
 >;
 
 /**
- * The tier a target held when it was selected. Only the three GREEN tiers of
- * the shared ladder can ever appear: automatic cleanup never removes a
- * `review`, `orphaned`, or `in-use` worktree, so a wider enum here would
- * advertise a capability that does not exist.
+ * The tier a target held when it was selected: a GREEN tier of the shared
+ * ladder, or (v1.1) `review` under a scope wider than `proven`. Automatic
+ * cleanup never removes an `orphaned` or `in-use` worktree, so a wider enum
+ * here would advertise a capability that does not exist.
  *
  * Values match `WorktreeTier` in `@traycer/protocol/worktree/classify-worktree`
  * verbatim - the labels the user was shown and the label recorded against a
  * deletion must be the same words.
  */
-export const worktreeAutoCleanupEligibleTierSchema = lazySchema(() =>
+export const worktreeAutoCleanupEligibleTierSchemaV10 = lazySchema(() =>
   z.enum(["merged", "at-base-commit", "unreferenced"]),
+);
+export const worktreeAutoCleanupEligibleTierSchema = lazySchema(() =>
+  z.enum(["merged", "at-base-commit", "unreferenced", "review"]),
 );
 export type WorktreeAutoCleanupEligibleTier = z.infer<
   typeof worktreeAutoCleanupEligibleTierSchema
@@ -300,7 +339,7 @@ export type WorktreeAutoCleanupTargetOutcome = z.infer<
  * ordinary Settings row shows only the derived value; this detail view is where
  * the inputs earn their place.
  */
-export const worktreeAutoCleanupTargetSchema = lazySchema(() =>
+export const worktreeAutoCleanupTargetSchemaV10 = lazySchema(() =>
   z.object({
     targetId: idSchema,
     runId: idSchema,
@@ -311,11 +350,10 @@ export const worktreeAutoCleanupTargetSchema = lazySchema(() =>
     // listing renders, so a history row and a settings row name one repository
     // the same way.
     repoLabel: z.string(),
-    // Branch checked out at selection, `null` for a detached target. Automatic
-    // cleanup does not select detached worktrees, so `null` here means the label
-    // was unavailable, not that a detached worktree was deleted.
+    // Branch checked out at selection, `null` for a detached target, which only
+    // the `everything` scope selects.
     branchLabel: z.string().nullable(),
-    tierAtSelection: worktreeAutoCleanupEligibleTierSchema,
+    tierAtSelection: worktreeAutoCleanupEligibleTierSchemaV10,
     // The authoritative last-activity timestamp the cutoff was applied to:
     // `max(createdAtInput, reflogAtInput, durableActivityInput)`.
     activityAt: z.number(),
@@ -338,6 +376,11 @@ export const worktreeAutoCleanupTargetSchema = lazySchema(() =>
     // the unconfirmed attempt as a sub-line instead of showing two deletions.
     supersedesTargetId: idSchema.nullable(),
     settledAt: z.number().nullable(),
+  }),
+);
+export const worktreeAutoCleanupTargetSchema = lazySchema(() =>
+  worktreeAutoCleanupTargetSchemaV10.extend({
+    tierAtSelection: worktreeAutoCleanupEligibleTierSchema,
   }),
 );
 export type WorktreeAutoCleanupTarget = z.infer<
@@ -402,29 +445,67 @@ export type WorktreeGetAutoCleanupRunRequest = z.infer<
  * fingerprinted exactly), while an object root can gain optional fields on a
  * minor.
  */
+export const worktreeGetAutoCleanupRunResponseSchemaV10 = lazySchema(() =>
+  z
+    .object({
+      run: worktreeAutoCleanupRunSummarySchema.nullable(),
+      targets: z.array(worktreeAutoCleanupTargetSchemaV10),
+    })
+    .superRefine(refuseTargetsWithoutRun),
+);
 export const worktreeGetAutoCleanupRunResponseSchema = lazySchema(() =>
   z
     .object({
       run: worktreeAutoCleanupRunSummarySchema.nullable(),
       targets: z.array(worktreeAutoCleanupTargetSchema),
     })
-    // The `targets: []` above is a validated invariant, not prose. Targets
-    // without their run are unrenderable: every count, threshold, and cutoff a
-    // client would explain them with lives on the run summary. Refusing the
-    // combination here means a retention GC that dropped a run mid-read fails
-    // loudly at the contract instead of reaching the GUI as history with no
-    // context.
-    .superRefine((response, ctx) => {
-      if (response.run === null && response.targets.length > 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["targets"],
-          message:
-            "An absent run carries no targets - `targets` must be empty when `run` is null.",
-        });
-      }
-    }),
+    .superRefine(refuseTargetsWithoutRun),
 );
 export type WorktreeGetAutoCleanupRunResponse = z.infer<
   typeof worktreeGetAutoCleanupRunResponseSchema
 >;
+
+export type WorktreeGetAutoCleanupRunResponseV10 = z.infer<
+  typeof worktreeGetAutoCleanupRunResponseSchemaV10
+>;
+
+/**
+ * The `targets: []` above is a validated invariant, not prose. Targets without
+ * their run are unrenderable: every count, threshold, and cutoff a client would
+ * explain them with lives on the run summary. Refusing the combination here
+ * means a retention GC that dropped a run mid-read fails loudly at the contract
+ * instead of reaching the GUI as history with no context.
+ */
+function refuseTargetsWithoutRun(
+  response: { readonly run: unknown; readonly targets: readonly unknown[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (response.run === null && response.targets.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["targets"],
+      message:
+        "An absent run carries no targets - `targets` must be empty when `run` is null.",
+    });
+  }
+}
+
+/**
+ * What a v1.0 caller, whose tier enum has no `review`, is served. The row stays
+ * listed under the tier that claims least; its `displayMessage` still says the
+ * worktree was not proven landed.
+ */
+export function projectAutoCleanupRunResponseToV10(
+  response: WorktreeGetAutoCleanupRunResponse,
+): WorktreeGetAutoCleanupRunResponseV10 {
+  return {
+    ...response,
+    targets: response.targets.map((target) => ({
+      ...target,
+      tierAtSelection:
+        target.tierAtSelection === "review"
+          ? "unreferenced"
+          : target.tierAtSelection,
+    })),
+  };
+}

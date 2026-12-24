@@ -5891,7 +5891,8 @@ aria-live="polite"` carrying the equivalent text for
       bare `Agent worktrees` until the read lands.
   - **Automatic cleanup** (`worktree-auto-cleanup-chip.tsx`) — ONE chip in the
     inventory toolbar's leading slot, opening a popover that holds the opt-in
-    letting this host delete proven-safe, long-idle worktrees unattended.
+    letting this host delete long-idle worktrees unattended, proven-safe ones
+    only unless the scope is widened.
     **Default off**, per HOST identity (not per signed-in user), and backed
     entirely by the host: `worktree.getAutoCleanupPolicy` /
     `setAutoCleanupPolicy` through `useHostQuery` / `useHostMutation`. Nothing
@@ -5940,7 +5941,8 @@ aria-live="polite"` carrying the equivalent text for
       into the read query's slot and no second round trip is needed.
     - **The popover** (Radix `Popover`, `align="start"`, `w-[min(88vw,20rem)]`)
       is: the title + the switch on one row (plus the pending-write spinner);
-      then, enabled only, the safety sentence, the threshold, and a footer
+      then, enabled only, the scope sentence, the threshold, the scope
+      switches, and a footer
       carrying the schedule and a **History** link. Switched off it collapses
       to one muted line, "Nothing is deleted automatically." — a policy that
       deletes nothing has nothing to configure, so the threshold and the
@@ -5954,7 +5956,14 @@ aria-live="polite"` carrying the equivalent text for
       own `bounds` (`autoCleanupDaysError`), never a constant here — a host
       that moves its bounds needs no client release, and the control can never
       offer a value the host is about to refuse. The presets wrap to two rows
-      inside the popover; that is the intended shape, not an overflow.
+      inside the popover; that is the intended shape, not an overflow. The
+      field is `InactiveDaysField`, shared with the inventory's last
+      active filter.
+    - **Scope** — two switches over one `scope` value: "Include worktrees not
+      proven landed" (`unproven`) and, only once that is on, "Even if work is
+      lost" (`everything`). Turning the first off returns to `proven`. A host
+      below `setAutoCleanupPolicy@1.1` would drop the value from a write, so
+      it is not offered them.
     - **Arriving from a Sweep.** The per-Task **Sweep worktrees** dialog
       (`components/epics/sweep-worktrees-dialog.tsx`) shows one muted line in
       its Choose state — "Proven-safe worktrees can be removed automatically."

@@ -14,6 +14,7 @@ function resetStore(): void {
     searchText: "",
     sortMode: DEFAULT_WORKTREE_SORT_MODE,
     tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
+    inactiveDays: null,
   });
 }
 
@@ -21,12 +22,13 @@ describe("useWorktreesSettingsViewStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
-  it("persists search, selected tiers, and sort order", async () => {
+  it("persists search, selected tiers, sort order, and inactivity", async () => {
     const store = useWorktreesSettingsViewStore.getState();
     store.setSearchText("payments");
     store.toggleTierFilter("merged");
     store.toggleTierFilter("at-base-commit");
     store.setSortMode("oldest");
+    store.setInactiveDays(14);
 
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -37,6 +39,7 @@ describe("useWorktreesSettingsViewStore", () => {
         searchText: "payments",
         sortMode: "oldest",
         tierFilters: ["merged", "at-base-commit"],
+        inactiveDays: 14,
       },
       version: CURRENT_PERSIST_VERSION,
     });
@@ -50,6 +53,7 @@ describe("useWorktreesSettingsViewStore", () => {
           searchText: "review",
           sortMode: "oldest",
           tierFilters: ["review", "merged"],
+          inactiveDays: 30,
         },
         version: CURRENT_PERSIST_VERSION,
       }),
@@ -61,6 +65,7 @@ describe("useWorktreesSettingsViewStore", () => {
       searchText: "review",
       sortMode: "oldest",
       tierFilters: ["merged", "review"],
+      inactiveDays: 30,
     });
   });
 
@@ -85,4 +90,22 @@ describe("useWorktreesSettingsViewStore", () => {
       tierFilters: ["merged"],
     });
   });
+
+  it.each([0, 366, 7.5, "7"])(
+    "drops the persisted inactivity threshold %j",
+    async (inactiveDays) => {
+      useWorktreesSettingsViewStore.setState({ inactiveDays: 30 });
+      window.localStorage.setItem(
+        PERSIST_KEY,
+        JSON.stringify({
+          state: { inactiveDays },
+          version: CURRENT_PERSIST_VERSION,
+        }),
+      );
+
+      await useWorktreesSettingsViewStore.persist.rehydrate();
+
+      expect(useWorktreesSettingsViewStore.getState().inactiveDays).toBeNull();
+    },
+  );
 });

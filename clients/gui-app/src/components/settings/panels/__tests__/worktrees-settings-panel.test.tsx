@@ -439,6 +439,7 @@ beforeEach(() => {
     searchText: "",
     sortMode: DEFAULT_WORKTREE_SORT_MODE,
     tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
+    inactiveDays: null,
   });
   useWorktreesSettingsSelectionStore.setState({
     selectedPathsByHost: new Map(),
@@ -1359,7 +1360,7 @@ describe("WorktreesList delete flow", () => {
         "@xs/worktrees-toolbar:col-span-2",
       );
       expect(search.parentElement?.className).toContain(
-        "@lg/worktrees-toolbar:col-span-3",
+        "@lg/worktrees-toolbar:col-span-4",
       );
 
       const filter = screen.getByTestId("worktrees-filter-trigger");
@@ -3275,6 +3276,46 @@ describe("WorktreesList confirm-time re-check", () => {
     fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
     fireEvent.click(screen.getByTestId("confirm-action"));
     expect(streamMock.paths).toEqual(["/wt/merged"]);
+  });
+
+  it("inactivity filter shows only old enough rows, and select-all deletes just those", () => {
+    const daysAgo = (days: number): number =>
+      Date.now() - days * 24 * 60 * 60 * 1_000;
+    render(
+      renderWith(new QueryClient(), [
+        { ...merged("/wt/old", "feat-old"), lastActivityAt: daysAgo(40) },
+        { ...merged("/wt/recent", "feat-recent"), lastActivityAt: daysAgo(2) },
+        merged("/wt/unknown", "feat-unknown"),
+      ]),
+    );
+    const visible = (): string[] =>
+      ["feat-old", "feat-recent", "feat-unknown"].filter(
+        (branch) =>
+          screen.queryByRole("button", {
+            name: `Delete worktree ${branch}`,
+          }) !== null,
+      );
+    const chooseThirtyDays = (): void => {
+      fireEvent.click(
+        within(screen.getByTestId("worktrees-inactive-popover")).getByRole(
+          "button",
+          { name: "30 days" },
+        ),
+      );
+    };
+
+    fireEvent.click(screen.getByTestId("worktrees-inactive-trigger"));
+    chooseThirtyDays();
+    expect(visible()).toEqual(["feat-old"]);
+
+    fireEvent.click(screen.getByTestId("worktrees-inactive-clear"));
+    expect(visible()).toEqual(["feat-old", "feat-recent", "feat-unknown"]);
+
+    chooseThirtyDays();
+    fireEvent.click(screen.getByTestId("worktrees-select-all"));
+    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(streamMock.paths).toEqual(["/wt/old"]);
   });
 
   function atBase(path: string, branch: string): WorktreeHostEntryV16 {
