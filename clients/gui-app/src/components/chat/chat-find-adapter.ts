@@ -331,6 +331,9 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   // The message an index-stop navigation jumped to, and the targets tried for
   // it, until a landing hands it to the client scan.
   private pendingIndexJump: PendingIndexJump | null = null;
+  // Where the reader stood when the search began, until its older hits were
+  // followed or the reader stepped: see `followOlderHits`.
+  private followOlderFrom: number | null = null;
   // A step back past the oldest entry, while the page that continues it is on
   // its way.
   private awaitingOlderPage: AwaitingOlderPage | null = null;
@@ -412,6 +415,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.unreadable = 0;
       this.coverage = null;
       this.activeStopIndex = null;
+      this.followOlderFrom = null;
     } else {
       // A settled query is what the index is asked about - the bar debounces
       // typing before it calls here, so this is that debounce too.
@@ -423,12 +427,13 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       this.placement = this.getPlacement();
       this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
       this.applyScan(search);
-      // The first LOADED match, as before the index existed: a search never
-      // jumps to an older hit by itself.
+      // The first LOADED match, as before the index existed: a search that
+      // has one never leaves it for an older hit by itself.
       const firstClient = this.stops.findIndex(
         (stop) => stop.kind === "client",
       );
       this.activeStopIndex = firstClient === -1 ? null : firstClient;
+      this.followOlderFrom = this.getReaderNavigationGeneration();
     }
     this.publishMatchState({
       requestId: input.requestId,
@@ -456,6 +461,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
    */
   private step(pressed: 1 | -1): void {
     if (this.snapshot.query.length === 0) return;
+    this.followOlderFrom = null;
     const direction = this.stops.length === 0 ? -1 : pressed;
     const cancelling = this.pendingRead !== null;
     if (this.pendingRead !== null) {
@@ -748,13 +754,37 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     if (this.snapshot.query.length === 0) return;
     // Against the rows, caveat and placement the loaded scan read: they
     // describe one transcript, and the next row change re-reads all three.
-    const navigate = this.rescanStops();
+    const navigate = this.rescanStops() || this.followOlderHits();
     this.publishMatchState({
       requestId: this.snapshot.requestId,
       query: this.snapshot.query,
       matchCase: this.snapshot.matchCase,
       navigate,
     });
+  }
+
+  /**
+   * A search with no loaded match goes to the newest older hit by itself,
+   * once: the text the reader asked for is only further up. Not once they
+   * have moved or stepped, and never away from a loaded match. Returns
+   * whether that is a navigation.
+   */
+  private followOlderHits(): boolean {
+    const from = this.followOlderFrom;
+    if (from === null) return false;
+    if (this.stops.length > 0) {
+      this.followOlderFrom = null;
+      return false;
+    }
+    const newest = this.candidates.at(-1);
+    if (newest === undefined) return false;
+    this.followOlderFrom = null;
+    if (this.getReaderNavigationGeneration() !== from) return false;
+    return this.enterEntry(
+      { kind: "candidate", key: newest.sortKey, hit: newest },
+      -1,
+      from,
+    );
   }
 
   notifyTranscriptLanding(

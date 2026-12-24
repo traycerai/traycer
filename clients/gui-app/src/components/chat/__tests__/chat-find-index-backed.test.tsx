@@ -1213,10 +1213,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       expect(abortedFindQueries(host.messenger)).toEqual(["needle"]);
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     // "needle haystack" matches nothing loaded ("u-new" only has "a recent
-    // needle"), and the one hit is an uncounted candidate: no counted stop
+    // needle"), and the one hit is still being read: no counted stop
     // at all yet.
     expect(adapter.getSnapshot()).toMatchObject({ total: 0, current: 0 });
 
@@ -1418,12 +1418,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     // Reads the nearest unhydrated slice first, by its row id - same target a
     // jump used to use, now as a `requestIndexRead`.
     expect(requestIndexRead).toHaveBeenLastCalledWith({
@@ -1468,14 +1465,11 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
 
     // The nearest unhydrated slice first, by its row id - read, not jumped to.
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -1539,12 +1533,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -1640,12 +1631,9 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-first",
       target: "a-first",
@@ -1810,15 +1798,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(
-        CAVEAT_MAY_MATCH_AT_LEAST(100),
-      );
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     expect(adapter.getSnapshot().total).toBe(0);
 
-    act(() => {
-      void adapter.previous();
-    });
     for (let index = 99; index >= 0; index -= 1) {
       const messageId = `u-${index}`;
       expect(requestIndexRead).toHaveBeenLastCalledWith({
@@ -2307,13 +2290,10 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
 
     // The nearest named slice first, then the next.
-    act(() => {
-      void adapter.next();
-    });
     expect(requestIndexRead).toHaveBeenLastCalledWith({
       messageId: "a-T",
       target: "assistant:T:part:1",
@@ -2432,10 +2412,7 @@ describe("chat find over a windowed transcript: older rows from the index", () =
       void adapter.search({ requestId: 1, query: "needle", matchCase: false });
     });
     await waitFor(() => {
-      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_MAY_MATCH_ONE);
-    });
-    act(() => {
-      void adapter.next();
+      expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
     });
     act(() => {
       find.setTranscript(

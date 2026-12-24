@@ -1455,44 +1455,75 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
   });
 
-  it.each(["next", "previous"] as const)(
-    "with no loaded match, %s starts at the newest older hit and walks back",
-    async (key) => {
-      const host = hostFixture(
-        fakeFind([
-          { messageId: "u-near", createdAt: 20, text: "near needle" },
-          { messageId: "u-far", createdAt: 10, text: "far needle" },
-        ]),
-      );
-      const find = renderFind({
-        initial: transcriptOf(
-          [
-            userSpec("u-far", 10, "far needle", false),
-            userSpec("u-near", 20, "near needle", false),
-            userSpec("u-new", 100, "nothing here", true),
-          ],
-          null,
-        ),
-        client: host.client,
-        queryClient: host.queryClient,
-        scroller,
-        requestIndexJump,
-        requestIndexRead,
-        support: null,
+  function twoOlderHits() {
+    const host = hostFixture(
+      fakeFind([
+        { messageId: "u-near", createdAt: 20, text: "near needle" },
+        { messageId: "u-far", createdAt: 10, text: "far needle" },
+      ]),
+    );
+    return renderFind({
+      initial: transcriptOf(
+        [
+          userSpec("u-far", 10, "far needle", false),
+          userSpec("u-near", 20, "near needle", false),
+          userSpec("u-new", 100, "nothing here", true),
+        ],
+        null,
+      ),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+      support: null,
+    });
+  }
+
+  it("with no loaded match, a search reads the newest older hit by itself and walks back", async () => {
+    const find = twoOlderHits();
+    const adapter = find.getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(requestIndexRead).toHaveBeenLastCalledWith({
+        messageId: "u-near",
+        target: "u-near",
       });
+    });
+    expect(adapter.getSnapshot().coverageMessage).toBe(CAVEAT_CHECKING);
+
+    act(() => {
+      find.getController().onIndexReadFailed("u-near");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "u-far",
+      target: "u-far",
+    });
+  });
+
+  it.each(["next", "previous"] as const)(
+    "once the reader moved, a search follows no older hit, and %s starts at the newest",
+    async (key) => {
+      const find = twoOlderHits();
       const adapter = find.getAdapter();
+
       act(() => {
         void adapter.search({
           requestId: 1,
           query: "needle",
           matchCase: false,
         });
+        find.navigateAway();
       });
       await waitFor(() => {
         expect(adapter.getSnapshot().coverageMessage).toBe(
           CAVEAT_MAY_MATCH_MANY(2),
         );
       });
+      expect(requestIndexRead).not.toHaveBeenCalled();
 
       act(() => {
         void adapter[key]();
@@ -1506,14 +1537,6 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
         void adapter[key]();
       });
       expect(requestIndexRead).toHaveBeenCalledTimes(1);
-
-      act(() => {
-        find.getController().onIndexReadFailed("u-near");
-      });
-      expect(requestIndexRead).toHaveBeenLastCalledWith({
-        messageId: "u-far",
-        target: "u-far",
-      });
     },
   );
 
