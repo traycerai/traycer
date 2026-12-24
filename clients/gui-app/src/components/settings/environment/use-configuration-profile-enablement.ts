@@ -67,13 +67,21 @@ export function useConfigurationProfileEnablement(
     useCloudProviderKeyScope();
   const itemsKey = configurationProviderItemsKey(environmentId, viewerId);
   const items = useQueryAnswers(itemsKey);
+  const drawn = (key: string | null): ConfigurationItem | undefined =>
+    profiles.find((row) => row.item.key === key)?.item;
+  const listed = (key: string): ConfigurationItem | undefined =>
+    queries
+      .getQueryData<readonly ConfigurationItem[]>(itemsKey)
+      ?.find((item) => item.kind === "managed_profile" && item.key === key);
   const switches = useRowSwitches<SavedRevision, QueryAnswers>(
     `${viewerId}:${identityGeneration}`,
-    (asked) => answeredSince(items, asked),
+    // The page above draws `profiles` in its own render, which can come after
+    // the one that counts the list's answer.
+    (asked, key) => answeredSince(items, asked) && drawn(key) === listed(key),
   );
   const setEnabled = (profileKey: string | null, enabled: boolean): void => {
     if (!canEdit || source.kind !== "pool") return;
-    const pressed = profiles.find((row) => row.item.key === profileKey)?.item;
+    const pressed = drawn(profileKey);
     if (pressed === undefined) return;
     const { key } = pressed;
     const cloud = cloudSource === null ? null : cloudSource();
@@ -83,11 +91,10 @@ export function useConfigurationProfileEnablement(
       if (cloud !== null && !cloud.onOriginSignIn()) return null;
       origin.current = cloud;
       // As the list reads now: a press that waited for it goes over its answer.
+      // One after an edit the list doesn't have yet goes over the edit.
+      const now = listed(key);
       const item =
-        queries
-          .getQueryData<readonly ConfigurationItem[]>(itemsKey)
-          ?.find((one) => one.kind === pressed.kind && one.key === key) ??
-        pressed;
+        now === undefined || now.revision < pressed.revision ? pressed : now;
       const result = await put.mutateAsync({
         environmentId,
         kind: "managed_profile",

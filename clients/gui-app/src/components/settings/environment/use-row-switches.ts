@@ -91,8 +91,8 @@ async function follow<Left, Mark>(
 export function useRowSwitches<Left, Mark>(
   /** The sign-in whose list is drawn. */
   signIn: string,
-  /** Whether the list now drawn is as new as `mark`. */
-  readSince: (mark: Mark) => boolean,
+  /** Whether the list now drawn is as new as `mark` for this row. */
+  readSince: (mark: Mark, rowKey: string) => boolean,
 ): RowSwitches<Left, Mark> {
   /** The runs at work, which a press finds before its render does. */
   const [working] = useState(() => new Map<string, Run<Left, Mark>>());
@@ -101,9 +101,9 @@ export function useRowSwitches<Left, Mark>(
   );
   const held = new Map(
     [...rows].filter(
-      ([, row]) =>
+      ([rowKey, row]) =>
         row.run.signIn === signIn &&
-        (row.mark === null || !readSince(row.mark)),
+        (row.mark === null || !readSince(row.mark, rowKey)),
     ),
   );
   if (held.size < rows.size) setRows(held);

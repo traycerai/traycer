@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -45,7 +45,8 @@ it("does not take a read that had just answered for one asked after the question
     return result.current.answers.ask(() => Promise.resolve());
   });
 
-  await act(() => queries.getQueryCache().find({ queryKey })?.promise);
-  expect(result.current.list.data).toBe("old");
+  await waitFor(() => {
+    expect(result.current.list.data).toBe("old");
+  });
   expect(answeredSince(result.current.answers, asked)).toBe(false);
 });

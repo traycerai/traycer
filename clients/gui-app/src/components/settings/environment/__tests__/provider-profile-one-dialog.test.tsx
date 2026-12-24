@@ -1,5 +1,5 @@
 import "./team-provider-profiles-test-support";
-import { QueryObserver } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -10,10 +10,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   admitCurrentUserToTeamWindow,
   configurationItem,
+  deferTeamProfileRecordAnswer,
   mountPersonalProvidersThroughBoundary,
   mountTeamPageThroughBoundary,
   registerBorrowableRemoteSession,
@@ -57,6 +59,78 @@ function workProfile(revision: number, enabled: boolean) {
     enabled,
     accountIdentity: "Work label",
   });
+}
+
+function account(key: string, name: string, revision: number) {
+  return teamProfile({
+    key,
+    name,
+    revision,
+    enabled: true,
+    accountIdentity: null,
+  });
+}
+
+/** The Personal page on a service that saves, and holds the list read after it. */
+function mountWithHeldReread(
+  listed: readonly EnvironmentConfigurationItem[],
+  saved: readonly EnvironmentConfigurationItem[],
+) {
+  const reread = Promise.withResolvers<void>();
+  const service = { items: listed };
+  const save = () => {
+    service.items = saved;
+    return { outcome: "saved" as const, revision: 5 };
+  };
+  const harness = mountPersonalPage({
+    ...handlers(() => [...listed]),
+    "environment.configuration.items": async () => {
+      const { items } = service;
+      if (items !== listed) await reread.promise;
+      return { items: [...items] };
+    },
+    "environment.configuration.items.put": save,
+    "environment.configuration.items.delete": save,
+  });
+  return { harness, service, answerReread: () => reread.resolve() };
+}
+
+async function saveNameAs(name: string): Promise<void> {
+  const editor = await openProfileEditor();
+  const field = within(editor).getByLabelText("Profile name");
+  await userEvent.clear(field);
+  await userEvent.type(field, name);
+  await userEvent.click(
+    within(editor).getByRole("button", { name: "Save changes" }),
+  );
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+}
+
+/**
+ * What the page draws from now on, one entry per change: "dialog" while one is
+ * open, else the accounts in the picker.
+ */
+function drawnFromNow(): string[] {
+  const drawn: string[] = [];
+  const page = new MutationObserver(() => {
+    const now =
+      screen.queryByRole("dialog") !== null
+        ? "dialog"
+        : screen
+            .queryAllByRole("button", { name: /^Claude Code profile:/ })
+            .map((trigger) => trigger.getAttribute("aria-label"))
+            .join();
+    if (drawn.at(-1) !== now) drawn.push(now);
+  });
+  page.observe(document.body, {
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
+  onTestFinished(() => page.disconnect());
+  return drawn;
 }
 
 describe("a Personal profile's one dialog", () => {
@@ -230,6 +304,197 @@ describe("a Personal profile's one dialog", () => {
     });
     expect(agents.getAttribute("aria-checked")).toBe("true");
     expect(slowRead.getCurrentResult().isFetching).toBe(true);
+  });
+
+  it("moves a pressed switch once, whichever draws first, the list or the row", async () => {
+    let current = workProfile(4, true);
+    const rereadAnswer = Promise.withResolvers<void>();
+    const harness = mountPersonalPage({
+      ...handlers(() => [current]),
+      "environment.configuration.items": async () => {
+        const items = [current];
+        if (current.revision > 4) await rereadAnswer.promise;
+        return { items };
+      },
+      "environment.configuration.items.put": () => {
+        current = workProfile(5, false);
+        return { outcome: "saved", revision: 5 };
+      },
+    });
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const editor = await openProfileEditor();
+    const agents = within(editor).getByRole("switch", {
+      name: "Allow agents to use Work",
+    });
+    await userEvent.type(
+      within(editor).getByLabelText("Profile name"),
+      " desk",
+    );
+    const replaced: (string | null)[] = [];
+    const drawn = new MutationObserver((changes) => {
+      replaced.push(...changes.map((change) => change.oldValue));
+    });
+    drawn.observe(agents, {
+      attributeFilter: ["aria-checked"],
+      attributeOldValue: true,
+    });
+    onTestFinished(() => drawn.disconnect());
+    const reads = harness.paramsOf("environment.configuration.items").length;
+
+    await userEvent.click(agents);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items").length,
+      ).toBeGreaterThan(reads);
+    });
+    rereadAnswer.resolve();
+    // Freed by the render that hands the switch back to the list.
+    await waitFor(() => {
+      expect(
+        within(editor).getByRole("button", { name: "Save changes" }),
+      ).toHaveProperty("disabled", false);
+    });
+    expect(agents.getAttribute("aria-checked")).toBe("false");
+    expect(replaced).toEqual(["true"]);
+  });
+
+  it("shows a saved name as the dialog closes, until the list shows a later one", async () => {
+    const { harness, service, answerReread } = mountWithHeldReread(
+      [account("claude:prof-1", "Work", 4)],
+      [account("claude:prof-1", "Desk", 5)],
+    );
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const drawn = drawnFromNow();
+
+    await saveNameAs("Desk");
+    expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+    service.items = [account("claude:prof-1", "Lab", 6)];
+    answerReread();
+    await harness.queryClient.invalidateQueries();
+    await screen.findByRole("button", {
+      name: profileTriggerName("Lab", false),
+    });
+
+    expect(drawn).toEqual([
+      "dialog",
+      profileTriggerName("Desk", false),
+      profileTriggerName("Lab", false),
+    ]);
+  });
+
+  it("switches a profile over a name saved a moment before, with the list still to answer", async () => {
+    const { harness } = mountWithHeldReread(
+      [account("claude:prof-1", "Work", 4)],
+      [account("claude:prof-1", "Desk", 5)],
+    );
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    await saveNameAs("Desk");
+
+    const editor = await openProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("switch", { name: "Allow agents to use Desk" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([
+        { revision: 4, value: { name: "Desk", enabled: true } },
+        { revision: 5, value: { name: "Desk", enabled: false } },
+      ]);
+    });
+  });
+
+  it.each([
+    {
+      refresh: "replaces the read",
+      again: (queries: QueryClient) => queries.invalidateQueries(),
+    },
+    {
+      refresh: "cancels the read first",
+      again: (queries: QueryClient) =>
+        queries.cancelQueries().then(() => queries.invalidateQueries()),
+    },
+  ])(
+    "keeps a removal open until the list is without the profile, when a refresh $refresh",
+    async ({ again }) => {
+      const home = account("claude:prof-2", "Home", 1);
+      const { harness, answerReread } = mountWithHeldReread(
+        [account("claude:prof-1", "Work", 4), home],
+        [home],
+      );
+      await screen.findByRole("button", {
+        name: profileTriggerName("Work", false),
+      });
+      const drawn = drawnFromNow();
+
+      const editor = await openProfileEditor();
+      await userEvent.click(
+        within(editor).getByRole("button", { name: "Remove profile" }),
+      );
+      const confirm = await screen.findByRole("dialog", {
+        name: "Remove Work?",
+      });
+      await userEvent.click(
+        within(confirm).getByRole("button", { name: "Remove" }),
+      );
+      await waitFor(() => {
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      const listReads = () =>
+        harness.paramsOf("environment.configuration.items").length;
+      const readsBefore = listReads();
+      void again(harness.queryClient);
+      await waitFor(() => {
+        expect(listReads()).toBeGreaterThan(readsBefore);
+      });
+      answerReread();
+      await screen.findByRole("button", {
+        name: profileTriggerName("Home", false),
+      });
+
+      expect(drawn).toEqual(["dialog", profileTriggerName("Home", false)]);
+    },
+  );
+
+  it("leaves the next profile's editor open when a removal's last read answers", async () => {
+    const home = account("claude:prof-2", "Home", 1);
+    const { harness, answerReread } = mountWithHeldReread(
+      [account("claude:prof-1", "Work", 4), home],
+      [home],
+    );
+    answerReread();
+    await screen.findByRole("button", {
+      name: profileTriggerName("Work", false),
+    });
+    const editor = await openProfileEditor();
+    await userEvent.click(
+      within(editor).getByRole("button", { name: "Remove profile" }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "Remove Work?" });
+    const records = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = records;
+    await userEvent.click(
+      within(confirm).getByRole("button", { name: "Remove" }),
+    );
+    await screen.findByRole("button", {
+      name: profileTriggerName("Home", false),
+    });
+    const next = await openProfileEditor();
+    expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+
+    records.resolve(teamProfileRecordHttpBoundary.list);
+    await waitFor(() => {
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.getByRole("dialog", { name: "Edit profile" })).toBe(next);
   });
 
   it("shows the switch's result in the list when the sign-in closed before the write answered", async () => {
