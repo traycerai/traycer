@@ -59,6 +59,25 @@ const DELTA_V11 = {
   hasBinaryPayload: false,
 };
 
+/** A comment thread on a drawn item, and the spot an older minor keeps. */
+const SPOT_DATA = {
+  createdByUserId: "user-1",
+  anchorKind: "canvas-point",
+  page: "page-1",
+  x: 10,
+  y: -4,
+  label: "rectangle",
+};
+const THREAD_ON_ITEM = {
+  threadId: "thread-1",
+  resolved: false,
+  createdAt: 1,
+  comments: [],
+  data: { ...SPOT_DATA, noteId: "note-7" },
+  artifactId: "canvas-1",
+  revision: 1,
+};
+
 function open(): {
   readonly emit: (frame: StreamFrameEnvelope) => void;
   readonly snapshots: EpicStateSnapshotFrame[];
@@ -270,6 +289,60 @@ describe("the epic state stream client across host minors", () => {
     );
     expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
       anchoredThread.data,
+    );
+  });
+
+  it("keeps the drawn item a @1.8 host sends on a comment thread", () => {
+    const client = open();
+    client.setVersion({ major: 1, minor: 8 });
+
+    client.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_ITEM] });
+    client.emit({ ...DELTA_V11, commentThreadUpserts: [THREAD_ON_ITEM] });
+
+    expect(client.snapshots[0]?.commentThreads[0]?.data).toEqual(
+      THREAD_ON_ITEM.data,
+    );
+    expect(client.deltas[0]?.commentThreadUpserts[0]?.data).toEqual(
+      THREAD_ON_ITEM.data,
+    );
+  });
+
+  // A task-bound stream picks its parser by the minor, so each needs its own.
+  it("keeps the drawn item on a task-bound @1.8 stream, and the spot alone at @1.7", () => {
+    const transport = new FakeStreamClient(true);
+    const snapshots: EpicStateSnapshotFrame[] = [];
+    const deltas: EpicStateDeltaFrame[] = [];
+    new EpicStateStreamClient({
+      wsStreamClient: transport,
+      epicId: "epic-1",
+      resumeProvider: () => null,
+      taskSelection: { pair: "state1", authorityEpoch: "epoch-1" },
+      callbacks: {
+        onSnapshot: (frame) => snapshots.push(frame),
+        onResumed: () => {},
+        onDelta: (frame) => deltas.push(frame),
+        onTrustChanged: () => {},
+        onConnectionStatus: () => {},
+      },
+    });
+    const session = transport.sessions[0];
+    if (session === undefined) throw new Error("nothing subscribed");
+
+    for (const minor of [8, 7]) {
+      session.negotiatedSchemaVersion = { major: 1, minor };
+      session.emit({ ...SNAPSHOT_V11, commentThreads: [THREAD_ON_ITEM] }, null);
+      session.emit(
+        { ...DELTA_V11, commentThreadUpserts: [THREAD_ON_ITEM] },
+        null,
+      );
+    }
+
+    const onItemThenSpot = [THREAD_ON_ITEM.data, SPOT_DATA];
+    expect(snapshots.map((frame) => frame.commentThreads[0]?.data)).toEqual(
+      onItemThenSpot,
+    );
+    expect(deltas.map((frame) => frame.commentThreadUpserts[0]?.data)).toEqual(
+      onItemThenSpot,
     );
   });
 

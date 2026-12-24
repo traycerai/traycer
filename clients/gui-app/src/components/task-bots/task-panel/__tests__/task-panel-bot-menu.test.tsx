@@ -474,10 +474,10 @@ describe("a bot row's Skills entry", () => {
     return shell;
   }
 
-  /** The bot whose skills the Skills page was asked to open, or null. */
+  /** The bot whose skills the Skills page was asked to open, with its computer, or null. */
   function askedFor(): unknown {
     const opens = useSettingsOpenIntentStore.getState().intent?.page?.opens;
-    return typeof opens === "object" ? opens.skillsOf : null;
+    return typeof opens === "object" ? opens : null;
   }
 
   async function pressSkills(botId: string): Promise<void> {
@@ -506,7 +506,10 @@ describe("a bot row's Skills entry", () => {
         expect.objectContaining({ section: "skills" }),
       );
     });
-    expect(askedFor()).toMatchObject({ kind: "bot", chatId: "a" });
+    expect(askedFor()).toMatchObject({
+      skillsOf: { kind: "bot", chatId: "a" },
+      hostId: HOST,
+    });
     expect(screen.queryByRole("menu")).toBeNull();
 
     openContext("b");
@@ -515,7 +518,9 @@ describe("a bot row's Skills entry", () => {
       .click(screen.getByTestId("task-panel-bot-context-skills-b"));
 
     await waitFor(() => {
-      expect(askedFor()).toMatchObject({ kind: "bot", chatId: "b" });
+      expect(askedFor()).toMatchObject({
+        skillsOf: { kind: "bot", chatId: "b" },
+      });
     });
   });
 
@@ -536,7 +541,9 @@ describe("a bot row's Skills entry", () => {
     answerLast();
 
     await waitFor(() => {
-      expect(askedFor()).toMatchObject({ kind: "bot", chatId: "b" });
+      expect(askedFor()).toMatchObject({
+        skillsOf: { kind: "bot", chatId: "b" },
+      });
     });
     expect(settings.openSettings).toHaveBeenCalledOnce();
   });

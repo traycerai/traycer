@@ -1187,8 +1187,9 @@ Pressing a row folds it out in place, one row at a time
 name is the button for the keyboard and assistive technology. A row that needs
 the person says why in one sentence (`lib/sandboxes/sandbox-row-need.ts`), for a
 failed action the reason the server gave where the app has words for it, over the
-first item of its **⋯** menu, where that item is the fix. Any other row lists the sessions on it that have a
-name, three at first, with **Show all {n}**. **More in Hosts** is on the right of
+first item of its **⋯** menu, where that item is the fix. Any other row lists the
+sessions on it, three at first, with **Show all {n}**: the named ones, then each
+one without a name by its kind. **More in Hosts** is on the right of
 every fold-out: it opens the sandbox's page, **Hosts › Overview**, for its
 status, settings diagnostics, history and export, or says why there is none, and
 **Sandboxes** there leads back to the same open row. That page opens at its top,
@@ -1364,10 +1365,13 @@ its button. A bot's **Browse** in its settings and **Skills** in its row's menu
 (`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
 of the list: the same table with only what reaches the bot, "Inherited from"
 for "Who gets it", and the way back to the whole list above it, which is then
-as the person left it (`useSkillTables`). Add skill pressed there starts on the
-bot and comes back to its table. The page follows the environment picked in the
-sidebar and reads its lists again every three minutes while it is on screen,
-when the window gets the focus, and when a skill is opened.
+as the person left it (`useSkillTables`). The page is that of the environment
+the bot runs in. Where that is Personal though its task is a team's, a line
+above the table says that the bot runs on the person's own computer or sandbox
+(`RunsOnLine`). Add skill pressed there starts on the bot and comes back to its
+table. The page follows the environment picked in the sidebar and reads its
+lists again every three minutes while it is on screen, when the window gets the
+focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in

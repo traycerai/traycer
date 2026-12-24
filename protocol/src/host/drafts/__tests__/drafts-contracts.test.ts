@@ -59,6 +59,7 @@ const UNARY_METHODS = [
   "drafts.retract",
   "drafts.putBlob",
   "drafts.readBlob",
+  "drafts.findFiles",
 ] as const;
 
 const STREAM_METHOD = "drafts.subscribe";
@@ -248,6 +249,29 @@ describe("drafts unary contracts", () => {
     }
   });
 
+  it("asks about 1 to 20 named files, with or without a task and chat", () => {
+    const { requestSchema } =
+      hostRpcRegistry["drafts.findFiles"][1].versions[0].contract;
+    const file = { sha256: "ab".repeat(32), fileName: "notes.csv" };
+    for (const request of [
+      { epicId: null, chatId: null, files: [file] },
+      { epicId: "epic-1", chatId: "chat-1", files: Array(20).fill(file) },
+    ]) {
+      expect(requestSchema.parse(request)).toEqual(request);
+    }
+    for (const files of [
+      [],
+      Array(21).fill(file),
+      [{ ...file, sha256: "AB".repeat(32) }],
+      [{ ...file, sha256: "ab".repeat(31) }],
+      [{ ...file, fileName: "" }],
+    ]) {
+      expect(
+        requestSchema.safeParse({ epicId: null, chatId: null, files }).success,
+      ).toBe(false);
+    }
+  });
+
   it("keeps every additive method optional and unsupported on older hosts", () => {
     const split = splitConnectionManifest(
       hostRpcRegistry,
@@ -273,6 +297,7 @@ describe("drafts unary contracts", () => {
       "drafts.retract": { major: 1, minor: 0 },
       "drafts.putBlob": { major: 1, minor: 2 },
       "drafts.readBlob": { major: 1, minor: 1 },
+      "drafts.findFiles": { major: 1, minor: 0 },
     };
     for (const method of UNARY_METHODS) {
       expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
