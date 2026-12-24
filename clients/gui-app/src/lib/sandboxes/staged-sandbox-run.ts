@@ -66,8 +66,10 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
   authQueryKeys,
+  hostQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
@@ -1627,6 +1629,12 @@ async function settleSettings(
       if (!ready) return "waiting";
     }
     report(surfaceKey, "delivering", deps.now());
+    // A held message delivers on its own read of these settings, which would
+    // otherwise repeat only at its next poll.
+    void rereadMountedQueries(
+      deps.queryClient,
+      hostQueryKeys.methodScope(started.hostId, "environment.status"),
+    );
     handOff(
       surfaceKey,
       started.hostId,
