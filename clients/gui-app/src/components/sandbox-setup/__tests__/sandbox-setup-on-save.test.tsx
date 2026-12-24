@@ -1081,7 +1081,16 @@ describe("a saved setup", () => {
     "keeps the failed image of a replaced setup the viewer $reads read, with its log",
     async ({ hidesContent }) => {
       state.hidesContent = hidesContent;
-      state.builds = [failed];
+      // An editor, with a newer setup saved and an earlier one that built.
+      state.approved = {
+        versionId: replaced.replacedBy.versionId,
+        repositories,
+        approvalNumber: 3,
+        approvedAt: new Date(MINUTE).toISOString(),
+        approver: editor,
+        script: null,
+      };
+      state.builds = [failed, built("earlier", 6, 12, { approvalNumber: 1 })];
       renderProposal({}, replaced);
 
       const shut = await screen.findByRole("button", { name: /^Setup v3/ });
@@ -1094,7 +1103,12 @@ describe("a saved setup", () => {
         (await within(card()).findByRole("button", { name: /^Image/ }))
           .textContent,
       ).toBe("ImageFailed");
-      expect(button("Fix with an agent")).toBeNull();
+      for (const name of [
+        "Rebuild",
+        "Ask the bot to fix",
+        "Go back to the previous setup",
+      ])
+        expect(button(name)).toBeNull();
       expect(
         screen.queryByText(
           /nothing uses it|still in use|New sandboxes|running sandboxes/i,

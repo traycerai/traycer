@@ -114,6 +114,10 @@ const baseStatus = {
   discarder: null,
 };
 
+/** Two Sends of one version, a day apart. */
+const FIRST_SEND = "2026-12-01T00:00:00.000Z";
+const LATER_SEND = "2026-12-02T00:00:00.000Z";
+
 const threeHoursAgo = () =>
   new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
 const sent = () => ({ state: "sent", sentAt: threeHoursAgo() });
@@ -311,7 +315,9 @@ describe("the sender's card", () => {
           name: `Note to ${toSavers} (optional)`,
         }),
       ).toBeTruthy();
-      expect(document.activeElement).toBe(screen.getByRole("textbox"));
+      const note = screen.getByRole("textbox");
+      expect(document.activeElement).toBe(note);
+      expect(note.getAttribute("aria-required")).toBe("false");
       expect(posted("send")).toEqual([]);
       type(typed);
       serveVersion(sent());
@@ -412,6 +418,47 @@ describe("a sent proposal nobody can save any more, in the chat", () => {
   });
 });
 
+describe("an ask the chat confirms first", () => {
+  it.each([
+    { answer: "taken" as const, held: true },
+    { answer: "elsewhere" as const, held: false },
+  ])(
+    "holds the button only once the message is $answer",
+    async ({ answer, held }) => {
+      serve("settings", 200, settingsFor(false, savers));
+      serveVersion({ current: false });
+      let settle: () => void = () => undefined;
+      const confirmed = new Promise<typeof answer>((resolve) => {
+        settle = () => resolve(answer);
+      });
+      const send = vi.fn(() => confirmed);
+      renderWithClient(
+        <SandboxSetupProposalCard
+          environmentId={environmentId}
+          versionId={versionId}
+          repositories={repositories}
+          source={{
+            kind: "transcript",
+            askFor: () => ({ chatHostId: "chat-host", send }),
+          }}
+        />,
+      );
+      const ask = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Ask the bot to update",
+      });
+      fireEvent.click(ask);
+      expect(send).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        settle();
+        await confirmed;
+      });
+
+      expect(ask.disabled).toBe(held);
+    },
+  );
+});
+
 describe("the sent line", () => {
   beforeEach(() => {
     serve("settings", 200, settingsFor(false, savers));
@@ -508,6 +555,39 @@ describe("the sent line", () => {
           ...shown,
         }),
       );
+    },
+  );
+
+  it.each([
+    {
+      then: "it is sent again",
+      next: { state: "sent", sentAt: LATER_SEND },
+      shown: { takeBack: true, changed: false },
+    },
+    {
+      then: "the setup changes",
+      next: { state: "sent", sentAt: FIRST_SEND, current: false },
+      shown: { takeBack: false, changed: true },
+    },
+  ])(
+    "drops a failed Take back's message once $then",
+    async ({ next, shown }) => {
+      serveVersion({ state: "sent", sentAt: FIRST_SEND });
+      serve("take-back", 500, {});
+      const client = renderSender();
+      await pressButton("Take back");
+      await screen.findByRole("alert");
+
+      serveVersion(next);
+      await act(() => client.invalidateQueries());
+
+      await waitFor(() =>
+        expect({
+          takeBack: button("Take back") !== null,
+          changed: screen.queryByText("Setup changed") !== null,
+        }).toEqual(shown),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
     },
   );
 
@@ -869,6 +949,9 @@ describe("the receiver's card", () => {
       name: "Decline",
     });
     expect(submit.disabled).toBe(true);
+    expect(screen.getByRole("textbox").getAttribute("aria-required")).toBe(
+      "true",
+    );
     type("   ");
     expect(submit.disabled).toBe(true);
     type("  Too large  ");
@@ -923,10 +1006,10 @@ function SettingsPage() {
 }
 
 describe("a proposal waiting in Settings", () => {
-  function serveWaiting(author: typeof viewer): void {
+  function serveWaiting(author: typeof viewer, sentAt: string): void {
     serve("settings", 200, {
       ...settingsFor(true, undefined),
-      waiting: [{ versionId, author, repositories, sentAt: threeHoursAgo() }],
+      waiting: [{ versionId, author, repositories, sentAt }],
     });
     serve("windows-settings", 200, settingsFor(true, undefined));
     serve("discard", 500, {});
@@ -945,8 +1028,8 @@ describe("a proposal waiting in Settings", () => {
   }
 
   it("offers only Review on somebody else's, also after their Decline failed", async () => {
-    serveWaiting(alex);
-    serveVersion({ ...sent(), sender: alex });
+    serveWaiting(alex, FIRST_SEND);
+    serveVersion({ state: "sent", sentAt: FIRST_SEND, sender: alex });
     const client = renderWithClient(<SettingsPage />);
     await screen.findByRole("button", { name: "Review" });
     // Without its answer the row has no Discard either.
@@ -966,8 +1049,8 @@ describe("a proposal waiting in Settings", () => {
   });
 
   it("discards the viewer's own from its row, which reads no version", async () => {
-    serveWaiting(viewer);
-    renderWithClient(<SettingsPage />);
+    serveWaiting(viewer, FIRST_SEND);
+    const client = renderWithClient(<SettingsPage />);
     expect(await screen.findByRole("button", { name: "Review" })).toBeTruthy();
 
     await pressButton("Discard");
@@ -979,11 +1062,15 @@ describe("a proposal waiting in Settings", () => {
       { ...press, expectedState: "sent" },
     ]);
     expect(posted("version")).toEqual([]);
+
+    serveWaiting(viewer, LATER_SEND);
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
   it("says no save failed on the viewer's own row after their Decline failed", async () => {
-    serveWaiting(viewer);
-    serveVersion(sent());
+    serveWaiting(viewer, FIRST_SEND);
+    serveVersion({ state: "sent", sentAt: FIRST_SEND });
     renderWithClient(<SettingsPage />);
 
     await failDeclineInReview();
@@ -992,8 +1079,51 @@ describe("a proposal waiting in Settings", () => {
     expect(screen.queryByText("Could not save setup.")).toBeNull();
   });
 
+  /** Saves from the row's Review, which is refused, and closes the dialog. */
+  async function refuseSaveInReview(): Promise<void> {
+    serve("approve", 409, { statusCode: 409, code: "setup_waiting" });
+    await pressButton("Review");
+    await pressButton("Save");
+    await screen.findByRole("alert");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  it("keeps a refused Save on the row where the service names no Send", async () => {
+    serveWaiting(alex, FIRST_SEND);
+    serveVersion({ state: "sent", sender: alex });
+    renderWithClient(<SettingsPage />);
+
+    await refuseSaveInReview();
+
+    expect(screen.getByText("Waiting for an editor")).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Review" })
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("forgets a refused Save on the row once the version is sent again", async () => {
+    serveWaiting(alex, FIRST_SEND);
+    serveVersion({ state: "sent", sentAt: FIRST_SEND, sender: alex });
+    const client = renderWithClient(<SettingsPage />);
+    await refuseSaveInReview();
+    const review = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Review",
+    });
+    expect(screen.getByText("Waiting for an editor")).toBeTruthy();
+    expect(review.disabled).toBe(true);
+
+    serveWaiting(alex, LATER_SEND);
+    serveVersion({ state: "sent", sentAt: LATER_SEND, sender: alex });
+    await act(() => client.invalidateQueries());
+
+    await waitFor(() => expect(review.disabled).toBe(false));
+    expect(screen.queryByText("Waiting for an editor")).toBeNull();
+  });
+
   it("keeps Discard on somebody else's where the service has no Decline", async () => {
-    serveWaiting(alex);
+    serveWaiting(alex, FIRST_SEND);
     serveVersion({ state: "sent", sender: alex });
     renderWithClient(<SettingsPage />);
 

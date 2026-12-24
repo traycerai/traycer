@@ -39,6 +39,7 @@ export function SandboxSetupMessageForm(props: {
       <Textarea
         ref={focus}
         id={id}
+        aria-required={!props.optional}
         aria-describedby={hint === null ? undefined : `${id}-hint`}
         maxLength={SANDBOX_SETUP_MESSAGE_MAX_LENGTH}
         value={text}

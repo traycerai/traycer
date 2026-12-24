@@ -254,8 +254,13 @@ function SettingsWaitingRow(props: {
     entry.versionId,
     turnOnCount,
   );
-  const refusal = action.data?.kind === "refused" ? action.data.code : null;
-  const locked = action.isPending || action.data !== undefined;
+  const { lastSentAt } = action;
+  // A press about an earlier Send of the version says nothing of this one. An
+  // older account service does not say which Send a reviewed version is of.
+  const applies = lastSentAt === undefined || lastSentAt === entry.sentAt;
+  const outcome = applies ? action.data : undefined;
+  const refusal = outcome?.kind === "refused" ? outcome.code : null;
+  const locked = action.isPending || outcome !== undefined;
   const authorName = entry.author?.displayName ?? null;
   const discards = useRowDiscards(environmentId, entry);
   return (
@@ -294,6 +299,7 @@ function SettingsWaitingRow(props: {
                 versionId: entry.versionId,
                 turnOnCount,
                 expectedState: "sent",
+                sentAt: entry.sentAt,
               })
             }
           >
@@ -302,7 +308,7 @@ function SettingsWaitingRow(props: {
               <SandboxSetupWorking />
             ) : null}
           </Button>
-          {action.isError && action.lastAction === "discard" ? (
+          {applies && action.isError && action.lastAction === "discard" ? (
             <SandboxSetupError operation="save" />
           ) : null}
         </>

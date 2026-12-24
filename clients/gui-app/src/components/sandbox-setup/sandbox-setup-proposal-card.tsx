@@ -613,7 +613,11 @@ function useAskSetupBot(
     ask:
       ask === undefined
         ? undefined
-        : (prompt) => setAsked(ask.send(prompt, null) === "taken"),
+        : (prompt) => {
+            const answer = ask.send(prompt, null);
+            if (typeof answer === "string") setAsked(answer === "taken");
+            else void answer.then((given) => setAsked(given === "taken"));
+          },
     asked,
   };
 }

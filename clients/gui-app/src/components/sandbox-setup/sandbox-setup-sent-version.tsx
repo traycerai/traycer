@@ -81,13 +81,20 @@ export function SandboxSetupSentVersion(props: {
             working={action.pendingAction === "take-back"}
             disabled={action.isPending}
             onPress={() =>
-              action.mutate({ action: "take-back", versionId, turnOnCount })
+              action.mutate({
+                action: "take-back",
+                versionId,
+                turnOnCount,
+                sentAt: version.sentAt,
+              })
             }
           />
         ) : null
       }
+      // One about an earlier Send of the version says nothing of this one.
       notice={
-        action.lastAction === "take-back"
+        action.lastAction === "take-back" &&
+        action.lastSentAt === version.sentAt
           ? sandboxSetupActionFailure(action, "takeBack")
           : null
       }
