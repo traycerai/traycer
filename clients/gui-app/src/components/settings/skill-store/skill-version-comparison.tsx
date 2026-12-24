@@ -125,8 +125,10 @@ function ReadComparison(props: {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {chosen === undefined && props.action === null ? null : (
-        <div className="flex shrink-0 items-start gap-3">
-          <div className="min-w-0 flex-1">
+        // On a phone the files take the whole width where they need it, and the
+        // action goes under them.
+        <div className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 sm:flex-nowrap">
+          <div className="max-w-full min-w-0 grow sm:flex-1">
             {chosen === undefined ? null : (
               <SkillFileSwitcher
                 files={offered}

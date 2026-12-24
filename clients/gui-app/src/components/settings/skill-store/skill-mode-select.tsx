@@ -155,7 +155,8 @@ export function SkillModeSelect<Setting extends SkillSetting>({
               {onReview === null ? null : (
                 <SelectItem
                   value={REVIEW}
-                  className="w-auto shrink-0 px-1.5 text-ui-xs font-medium underline underline-offset-4"
+                  // At the bottom, on the sentence's line, also where touch makes it taller.
+                  className="w-auto shrink-0 items-end px-1.5 text-ui-xs font-medium underline underline-offset-4"
                 >
                   <span className="py-1">Review</span>
                 </SelectItem>
