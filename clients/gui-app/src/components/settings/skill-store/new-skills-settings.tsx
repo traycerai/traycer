@@ -109,7 +109,7 @@ export function NewSkillsSettings(props: {
               madeInTraycer("self_evolving", "Used at once"),
               madeInTraycer("supervised", "Wait for approval"),
               ...offered.map((repository) =>
-                raisedIn(repository, list.newSkillsMode),
+                raisedIn(repository, offered, list.newSkillsMode),
               ),
             ]}
           />
@@ -160,14 +160,19 @@ function madeInTraycer(mode: NewSkillsMode, label: string): NewSkillsOption {
   };
 }
 
+/** The Folder line says where in the repository, so its folder is named only where two of one repository are offered. */
 function raisedIn(
   repository: SkillRepository,
+  offered: readonly SkillRepository[],
   mode: NewSkillsMode,
 ): NewSkillsOption {
   const { sourceId } = repository;
+  const name = repositoryName(repository);
+  const offeredTwice =
+    offered.filter((other) => repositoryName(other) === name).length > 1;
   return {
     value: sourceId,
-    label: `Pull request in ${repositoryNameWithFolder(repository)}`,
+    label: `Pull request in ${offeredTwice ? repositoryNameWithFolder(repository) : name}`,
     change: {
       mode,
       createdIn: { sourceId, folder: null },
