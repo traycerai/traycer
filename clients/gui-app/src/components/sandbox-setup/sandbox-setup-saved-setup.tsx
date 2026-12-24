@@ -34,12 +34,19 @@ import {
 import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import { SandboxSetupSavedFooter } from "./sandbox-setup-saved-footer";
 import { SandboxSetupSavedLine } from "./sandbox-setup-saved-line";
-import { sandboxSetupSwitchWords } from "./sandbox-setup-tool-changes";
+import {
+  sandboxSetupRunningWords,
+  sandboxSetupSwitchWords,
+} from "./sandbox-setup-tool-changes";
 import {
   SandboxSetupVersionBadge,
   SandboxSetupVersionCard,
   type SandboxSetupVersionPill,
 } from "./sandbox-setup-version-card";
+import {
+  useSandboxSetupRunningChanges,
+  type SandboxSetupRunningChangesInput,
+} from "./use-sandbox-setup-save-facts";
 import {
   useSandboxSetupToolsHere,
   type SandboxSetupToolsHere,
@@ -191,7 +198,7 @@ function SavedSetupCard(
             <SandboxSetupImageRow
               image={image}
               usual={usual}
-              effect={current ? imageEffect(image, standing, evidence) : null}
+              effect={current ? imageEffect(image, standing, props) : null}
               controls={
                 build === undefined ? null : (
                   <SandboxSetupBuildControls
@@ -213,7 +220,6 @@ function SavedSetupCard(
             <SandboxSetupSavedFooter
               environmentId={environmentId}
               actions={actions}
-              version={evidence}
               inUseId={props.settings.running?.versionId ?? null}
               usual={usual}
               fix={fix}
@@ -263,14 +269,20 @@ function failureEffect(standing: SavedStanding, short: boolean): string {
 function imageEffect(
   image: SandboxSetupImageStatus,
   { inUse, toolsHere }: SavedStanding,
-  evidence: SandboxSetupVersion | null,
+  { environmentId, evidence, settings }: SavedSandboxSetupProps,
 ): ReactNode {
   switch (image.kind) {
     case "queued":
     case "building":
-      return inUse
-        ? "New sandboxes start with the new image once it is ready."
-        : "Nothing has changed on any sandbox yet. New sandboxes start with this setup, and running ones switch tools, once the image is ready.";
+      return inUse ? (
+        "New sandboxes start with the new image once it is ready."
+      ) : (
+        <NothingChangedYet
+          environmentId={environmentId}
+          setup={evidence}
+          inUseId={settings.running?.versionId ?? null}
+        />
+      );
     case "ready":
       return (
         <>
@@ -296,6 +308,17 @@ function imageEffect(
     case "replaced":
       return null;
   }
+}
+
+function NothingChangedYet(props: SandboxSetupRunningChangesInput) {
+  const running = sandboxSetupRunningWords(
+    useSandboxSetupRunningChanges(props),
+  );
+  return `Nothing has changed on any sandbox yet. New sandboxes start with this setup${
+    running === null
+      ? " once the image is ready. Running ones keep the tools they have."
+      : `, and running ones ${running}, once the image is ready.`
+  }`;
 }
 
 function SwitchedHere(props: {

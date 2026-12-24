@@ -2618,6 +2618,7 @@ describe("a saved setup's line in the chat", () => {
         reusable: true,
         inUse: null,
         here: false,
+        node: "26.14.0",
         words: `${FREE} Running sandboxes switch back straight away.`,
       },
       {
@@ -2625,6 +2626,7 @@ describe("a saved setup's line in the chat", () => {
         reusable: false,
         inUse: null,
         here: false,
+        node: "26.14.0",
         words: `${REBUILT} ${LATER}`,
       },
       {
@@ -2632,6 +2634,7 @@ describe("a saved setup's line in the chat", () => {
         reusable: undefined,
         inUse: null,
         here: false,
+        node: "26.14.0",
         words: `${REBUILT} ${LATER}`,
       },
       {
@@ -2639,18 +2642,28 @@ describe("a saved setup's line in the chat", () => {
         reusable: true,
         inUse: otherVersionId,
         here: false,
+        node: "26.14.0",
         words: `${FREE} Running sandboxes keep the tools they have.`,
       },
       {
         when: "this chat's sandbox is running",
         reusable: true,
-        inUse: null,
+        inUse: sandboxSetupProposalStamp.versionId,
         here: true,
+        node: "26.14.0",
         words: `${FREE} Running sandboxes switch back straight away, this one to node 26.14.0.`,
+      },
+      {
+        when: "it installs what is in use",
+        reusable: true,
+        inUse: sandboxSetupProposalStamp.versionId,
+        here: false,
+        node: "22",
+        words: `${FREE} Running sandboxes keep the tools they have.`,
       },
     ])(
       "says what going back does and costs when $when",
-      async ({ reusable, inUse, here, words }) => {
+      async ({ reusable, inUse, here, node, words }) => {
         save(editor, [failed, { ...previous, imageReusable: reusable }]);
         if (inUse !== null) state.running = running(inUse);
         const { version } = outOfDateProposalRead();
@@ -2664,9 +2677,7 @@ describe("a saved setup's line in the chat", () => {
               ...version.content,
               card: {
                 ...version.content.card,
-                installed: [
-                  { tool: "node", version: "26.14.0", unpinned: false },
-                ],
+                installed: [{ tool: "node", version: node, unpinned: false }],
               },
             },
           },

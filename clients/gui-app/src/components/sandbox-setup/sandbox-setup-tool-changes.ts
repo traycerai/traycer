@@ -72,6 +72,21 @@ export function sandboxSetupRunningChanges(
   };
 }
 
+/** What running sandboxes do, or `null` when they keep the tools they have. */
+export function sandboxSetupRunningWords(
+  changes: SandboxSetupRunningChanges,
+): string | null {
+  switch (changes.kind) {
+    case "replaces":
+      return "switch tools";
+    case "adds":
+      return changes.count === 0 ? null : "get more tools";
+    // Says no more than is known: they may have these very tools.
+    case "unknown":
+      return "use this setup's tools";
+  }
+}
+
 export function sandboxSetupHasPackages(card: SandboxSetupToolsCard): boolean {
   return (card.systemPackages ?? []).length > 0;
 }

@@ -13,21 +13,19 @@ import { useSandboxSetupVersion } from "@/hooks/sandbox-setup/use-sandbox-setup-
 import { useSetupSandboxHere } from "@/hooks/sandbox-setup/use-sandbox-setup-sandboxes";
 import { cn } from "@/lib/utils";
 import { listWords } from "@/lib/task-move/task-move-overview";
-import type { SandboxSetupVersion } from "./sandbox-setup-account";
 import { SandboxSetupFooterButton } from "./sandbox-setup-card-footer";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import {
   sandboxSetupUsualWords,
   type SandboxSetupBuildRun,
 } from "./sandbox-setup-image-status";
-import { sandboxSetupRunningChanges } from "./sandbox-setup-tool-changes";
+import { sandboxSetupRunningWords } from "./sandbox-setup-tool-changes";
+import { useSandboxSetupRunningChanges } from "./use-sandbox-setup-save-facts";
 import type { SavedSetupActions } from "./use-saved-setup-actions";
 
 interface SavedFooterProps {
   readonly environmentId: string;
   readonly actions: SavedSetupActions;
-  /** The saved setup, which going back leaves. */
-  readonly version: SandboxSetupVersion | null;
   /** The version running sandboxes have now, if any. */
   readonly inUseId: string | null;
   readonly usual: SandboxSetupBuildRun | null;
@@ -185,29 +183,24 @@ function GoBackConfirm(
 
 /** What going back to `to` does to the sandboxes running now. */
 function useRunningEffect(
-  props: Pick<SavedFooterProps, "environmentId" | "version" | "inUseId">,
+  props: Pick<SavedFooterProps, "environmentId" | "inUseId">,
   to: SandboxSetupBuild,
   when: string,
 ): string {
-  const { environmentId, version } = props;
+  const { environmentId, inUseId } = props;
   const onSandbox = useSetupSandboxHere({ environmentId, os: to.os }) !== null;
   const previous = useSandboxSetupVersion(environmentId, to.versionId).data
     ?.version;
-  if (props.inUseId === to.versionId)
+  const changes = useSandboxSetupRunningChanges({
+    environmentId,
+    setup: previous !== undefined && "content" in previous ? previous : null,
+    inUseId,
+  });
+  if (inUseId === to.versionId || sandboxSetupRunningWords(changes) === null)
     return "Running sandboxes keep the tools they have.";
-  let here = "";
-  if (
-    onSandbox &&
-    version !== null &&
-    previous !== undefined &&
-    "content" in previous
-  ) {
-    const changes = sandboxSetupRunningChanges(
-      previous.content.card,
-      version.content.card,
-    );
-    if (changes.kind === "replaces")
-      here = `, this one to ${listWords(changes.tools.map(({ tool, to: next }) => `${tool} ${next}`))}`;
-  }
+  const here =
+    onSandbox && changes.kind === "replaces"
+      ? `, this one to ${listWords(changes.tools.map(({ tool, to: next }) => `${tool} ${next}`))}`
+      : "";
   return `Running sandboxes switch back ${when}${here}.`;
 }
