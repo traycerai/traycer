@@ -259,7 +259,7 @@ describe("the Needs approval strip", () => {
     expect(await within(review).findByText("first line")).toBeTruthy();
   });
 
-  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, and a repository's update as Update · <repository>", async () => {
+  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, a removed one's as a restore, and a repository's update as Update · <repository>", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("style-guide", {
@@ -301,7 +301,7 @@ describe("the Needs approval strip", () => {
       /^New skill.*brand-new.*Scribe · 10m$/,
     );
     expect(said(needsApprovalRowOf(strip, "restoring-one"))).toMatch(
-      /^Change.*restoring-one.*Scribe · 15m$/,
+      /^Restore.*restoring-one.*Scribe · 15m$/,
     );
     expect(said(needsApprovalRowOf(strip, "imported-one"))).toMatch(
       /^Update · acme\/skills.*imported-one.*acme\/skills · 2h$/,

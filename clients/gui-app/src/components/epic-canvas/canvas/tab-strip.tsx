@@ -54,6 +54,7 @@ import {
   ChatProgressIcon,
   type ChatProgressRollup,
 } from "@/components/chat/chat-progress-icon";
+import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
 import { useResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-mark";
 import type { TaskChatMarkKind } from "@/components/task-bots/task-chat-mark";
@@ -570,7 +571,8 @@ function stateSlotTitleClass(stateSlot: boolean, taskPane: boolean): string {
  * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
  * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
  * mascot, a thread the thread mark, an agent the worker mark, and one the task
- * does not place (its row may still be loading) the chat glyph, each at rest
+ * does not place the chat glyph (while its row is still loading, the mark the
+ * tab last wore), each at rest
  * (its state is {@link TabItemStateDot}, after the title); anything else the
  * tab kind's icon.
  */
@@ -602,6 +604,7 @@ export function TabItemIcon(props: {
     <TaskChatTabIcon
       epicId={props.epicId}
       tab={chat}
+      tile={props.tab}
       thread={
         props.tab.type === "chat" ? (
           <ChatTabRestingIcon
@@ -1709,6 +1712,7 @@ function renderFixedTabIcon(
         <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
       );
     case "chat-draft":
+      return <ChatDraftMark draftId={tab.id} />;
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":
@@ -1927,6 +1931,7 @@ export function TileStatusIcon(props: {
         chat === null ? undefined : (
           <TaskChatMark
             chat={chat}
+            tile={props.tab}
             className="size-3.5"
             fallback={<StaticEpicNodeIcon type="chat" className="size-3.5" />}
           />

@@ -667,7 +667,10 @@ function WalkFixture(): ReactElement {
     return (
       <SampleTask top={null} composer={OPEN_COMPOSER}>
         <Dialog open>
-          <TaskMoveDialogContent closeDisabled={false}>
+          <TaskMoveDialogContent
+            closeDisabled={false}
+            onCloseAutoFocus={undefined}
+          >
             <TaskMoveOverviewView
               taskTitle="Checkout Flow Redesign"
               mode={{
@@ -843,7 +846,10 @@ function RequestFixture(): ReactElement {
   return (
     <SampleTask top={null} composer={OPEN_COMPOSER}>
       <Dialog open>
-        <TaskMoveDialogContent closeDisabled={false}>
+        <TaskMoveDialogContent
+          closeDisabled={false}
+          onCloseAutoFocus={undefined}
+        >
           {dialogContent}
         </TaskMoveDialogContent>
       </Dialog>
@@ -870,7 +876,10 @@ function OverviewFixture(): ReactElement {
   return (
     <TooltipProvider>
       <Dialog open>
-        <TaskMoveDialogContent closeDisabled={false}>
+        <TaskMoveDialogContent
+          closeDisabled={false}
+          onCloseAutoFocus={undefined}
+        >
           {screen === "details" ? (
             <TaskMoveSetupDetailsView
               breadcrumbLabel={`Move to ${inputs.teamName}`}

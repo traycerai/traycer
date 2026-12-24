@@ -149,6 +149,35 @@ export function AppliesToPopover({
   );
 }
 
+/** "Applies to" of a skill not added yet, in Add skill, beside its name `labelledBy`. */
+export function NewSkillAppliesTo(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly labelledBy: string;
+  readonly appliesTo: AppliesTo;
+  readonly disabled: boolean;
+  readonly onApply: (appliesTo: AppliesTo) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <AppliesToPopover
+      environment={props.environment}
+      appliesTo={props.appliesTo}
+      appliesNow={null}
+      place={{ labelledBy: props.labelledBy }}
+      trigger={null}
+      open={open}
+      onOpenChange={setOpen}
+      disabled={props.disabled}
+      unavailable={null}
+      pending={false}
+      onApply={(appliesTo) => {
+        setOpen(false);
+        props.onApply(appliesTo);
+      }}
+    />
+  );
+}
+
 /**
  * Mounted only while the popover is open, so each opening starts from where
  * the skill applies, with nothing searched, and reads nothing while closed.

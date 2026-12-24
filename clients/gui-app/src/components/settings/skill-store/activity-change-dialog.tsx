@@ -10,34 +10,28 @@ import {
 } from "@/components/ui/dialog";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { changeWords, type ChangeView } from "@/lib/skill-store/skill-activity";
-import type {
-  ActivityChange,
-  ActivitySkill,
-} from "@/lib/skill-store/skill-store-answers";
-import { authorName } from "@/lib/skill-store/skill-store-words";
-import {
-  HISTORY_DIFF_HEADINGS,
-  READ_CHANGE_FAILED,
-} from "./skill-dialog-words";
+import type { ChangeView } from "@/lib/skill-store/skill-activity";
+import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
+import { READ_CHANGE_FAILED, type DiffHeadings } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
 import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
-/** One change that took effect, and the skill it changed. */
-export interface SkillChange {
-  readonly skill: ActivitySkill;
-  readonly change: ActivityChange;
-}
+type ViewedSkill = Pick<ActivitySkill, "skillId" | "name" | "owner">;
 
-/** The change View was pressed on, and what it shows of it. */
-export interface ViewedChange extends SkillChange {
+/** The row View was pressed on, and what it shows of it. */
+export interface ViewedChange {
+  readonly skill: ViewedSkill;
+  /** What happened and who did it, said beside the skill's name. */
+  readonly said: string;
+  readonly at: number;
   readonly view: ChangeView;
+  readonly headings: DiffHeadings;
 }
 
 /**
- * One change: the skill just before it beside the skill as it left it, or only
+ * One row: the skill just before it beside the skill as it left it, or only
  * the skill before one that left nothing of it here. Nothing waits, so there is
  * nothing to decide; Open skill opens it while the Skills tab lists it.
  */
@@ -49,8 +43,8 @@ export function ActivityChangeDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { opens } = props;
-  const { skill, change, view } = props.viewed;
-  const age = useCompactRelativeTime(change.at);
+  const { skill, view, headings } = props.viewed;
+  const age = useCompactRelativeTime(props.viewed.at);
   return (
     <Dialog
       open
@@ -71,7 +65,7 @@ export function ActivityChangeDialog(props: {
               {skill.name}
             </DialogTitle>
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {changeWords(change)} · {authorName(change.by)} · {age}
+              {props.viewed.said} · {age}
             </span>
           </div>
           <DialogClose asChild>
@@ -91,6 +85,7 @@ export function ActivityChangeDialog(props: {
               environmentId={props.environmentId}
               skill={skill}
               version={view.before}
+              heading={headings.before}
             />
           ) : (
             <ChangeComparison
@@ -98,6 +93,7 @@ export function ActivityChangeDialog(props: {
               skill={skill}
               before={view.before}
               after={view.after}
+              headings={headings}
             />
           )}
         </div>
@@ -126,9 +122,10 @@ export function ActivityChangeDialog(props: {
 /** The skill just before the change beside the version the change made. */
 function ChangeComparison(props: {
   readonly environmentId: string;
-  readonly skill: ActivitySkill;
+  readonly skill: ViewedSkill;
   readonly before: string | null;
   readonly after: string;
+  readonly headings: DiffHeadings;
 }): ReactNode {
   const compared = useComparedChange({
     environmentId: props.environmentId,
@@ -142,7 +139,7 @@ function ChangeComparison(props: {
       environmentId={props.environmentId}
       skill={props.skill}
       compared={compared}
-      headings={HISTORY_DIFF_HEADINGS}
+      headings={props.headings}
       movedAs="chips"
       readFailed={READ_CHANGE_FAILED}
       action={null}
@@ -155,8 +152,9 @@ function ChangeComparison(props: {
 /** A skill removed or moved away: where it applied, and its text as it was. */
 function WasHere(props: {
   readonly environmentId: string;
-  readonly skill: ActivitySkill;
+  readonly skill: ViewedSkill;
   readonly version: string;
+  readonly heading: string;
 }): ReactNode {
   const version = useSkillVersionQuery(
     props.environmentId,
@@ -173,7 +171,7 @@ function WasHere(props: {
         />
       )}
       <p className="shrink-0 text-ui-xs font-medium text-muted-foreground">
-        {HISTORY_DIFF_HEADINGS.before}
+        {props.heading}
       </p>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border/60">
         <SkillFilesTab

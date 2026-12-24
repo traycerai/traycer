@@ -13,6 +13,9 @@ import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { RELEASE_BOT, TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
+  ACME_PLACE,
+  botRow,
+  environmentRow,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   PERSONAL_PLACE,
@@ -28,15 +31,16 @@ import {
   labeledModeSelectOf,
   listedSkill,
   minutesAgo,
+  modeTooltipTriggerOf,
   modeValue,
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
+  tooltipOf,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
-
-const encoder = new TextEncoder();
+import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -49,14 +53,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(() => {
   unmountSkillsPage();
 });
-
-function skillMarkdown(name: string, description: string): string {
-  return `---\nname: ${name}\ndescription: ${description}\n---\nSteps.\n`;
-}
-
-function makeFile(name: string, bytes: Uint8Array): File {
-  return new File([new Uint8Array(bytes)], name);
-}
 
 function giveFolderPicker(dialog: HTMLElement, files: readonly File[]): void {
   const folderInput = dialog.querySelector("input[webkitdirectory]");
@@ -121,6 +117,55 @@ describe("Add skill dialog", () => {
     expect(
       within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
     ).toBeTruthy();
+  });
+
+  it("starts Applies to on the whole environment and sends create with what is chosen", async () => {
+    const shell = new SkillStoreShell();
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+    });
+    shell.onWrite = () => answered({ outcome: "live", skillId: "skill-bot-1" });
+    mountSkillsPageInApp(shell, "admin");
+    const user = userEvent.setup();
+
+    const dialog = await openAddSkillDialog(user);
+    const md = skillMarkdown("release-check", "Verify release artifacts.");
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
+
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "Applies to All of Acme",
+      }),
+    );
+    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: "Release bot" }),
+    );
+    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    expect(
+      await within(dialog).findByRole("button", {
+        name: "Applies to Only Release bot",
+      }),
+    ).toBeTruthy();
+
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+    expect(await findNotice("Added")).toBeTruthy();
+    expect(shell.writes()).toEqual([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+        ],
+        files: [{ path: "SKILL.md", content: btoa(md) }],
+        reason: "Added",
+        mode: "self_evolving",
+      },
+    ]);
   });
 
   it("blocks adding a name the environment already uses", async () => {
@@ -360,13 +405,15 @@ describe("Add skill dialog", () => {
     ]);
     await within(dialog).findByText("deploy-notes");
     await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
         "Supervised",
       );
     });
-    expect(
-      labeledModeSelectOf(dialog, "Changes").hasAttribute("disabled"),
-    ).toBe(true);
+    const setting = labeledModeSelectOf(dialog, "Skill setting");
+    expect(setting.hasAttribute("disabled")).toBe(true);
+    const tip = modeTooltipTriggerOf(setting);
+    if (tip === null) throw new Error("expected the member's tooltip");
+    expect(await tooltipOf(tip)).toBe("Only admins change this.");
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -393,12 +440,13 @@ describe("Add skill dialog", () => {
     ]);
     await within(dialog).findByText("deploy-notes");
     await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Changes"))).toBe(
+      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
         "Supervised",
       );
     });
+    expect(within(dialog).queryByText("Changes")).toBeNull();
 
-    await user.click(labeledModeSelectOf(dialog, "Changes"));
+    await user.click(labeledModeSelectOf(dialog, "Skill setting"));
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
@@ -407,7 +455,7 @@ describe("Add skill dialog", () => {
       expect.stringMatching(/^Frozen/),
     ]);
     await user.keyboard("{Escape}");
-    await chooseMode(user, dialog, "Changes", "Frozen");
+    await chooseMode(user, dialog, "Skill setting", "Frozen");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     expect(await findNotice("Added")).toBeTruthy();

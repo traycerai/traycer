@@ -66,8 +66,10 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
   authQueryKeys,
+  hostQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
@@ -129,6 +131,15 @@ const STAGED_CREATE_FALLBACK_MS = {
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
+/**
+ * An awake sandbox usually reports its setup within a few seconds, so the wait
+ * looks again sooner at first. Each round can read the list and ask the host,
+ * so the rounds are capped too: under 20 of each in the window, however fast
+ * the answers come.
+ */
+const AWAKE_POLL_INTERVAL_MS = 250;
+const AWAKE_POLL_WINDOW_MS = 10_000;
+const AWAKE_POLL_ROUNDS = 16;
 /** An optional quote must not hold up the create if its shared read stalls. */
 const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
 
@@ -1442,6 +1453,60 @@ function keepCancelledCreate(
   });
 }
 
+/** The short pause running for each query client, whose runs read one list. */
+const awakePauses = new WeakMap<QueryClient, Promise<void>>();
+
+/**
+ * Runs in the short pause share it: they look again together, and the list
+ * query joins reads made together into one request.
+ */
+function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
+  const running = awakePauses.get(deps.queryClient);
+  if (running !== undefined) return running;
+  const pause = deps.sleep(AWAKE_POLL_INTERVAL_MS).finally(() => {
+    awakePauses.delete(deps.queryClient);
+  });
+  awakePauses.set(deps.queryClient, pause);
+  return pause;
+}
+
+/** `applying` starts at the first list read that shows the sandbox awake. */
+function wokeRecently(surfaceKey: string, now: number): boolean {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage?.step !== "applying" || stage.stepAt === null) return false;
+  const age = now - stage.stepAt;
+  return age >= 0 && age < AWAKE_POLL_WINDOW_MS;
+}
+
+/** The pause after each of one wait's rounds: short at first once awake. */
+function roundPause(
+  surfaceKey: string,
+  deps: StagedSandboxRunDeps,
+): () => Promise<void> {
+  let awakeRounds = 0;
+  return () => {
+    if (
+      awakeRounds >= AWAKE_POLL_ROUNDS ||
+      !wokeRecently(surfaceKey, deps.now())
+    )
+      return deps.sleep(POLL_INTERVAL_MS);
+    awakeRounds += 1;
+    return awakePause(deps);
+  };
+}
+
+/** Refreshes the directory at the ordinary pace, however often it is asked. */
+function pacedDirectoryRefresh(deps: StagedSandboxRunDeps): () => void {
+  let refreshedAt: number | null = null;
+  return () => {
+    const now = deps.now();
+    if (refreshedAt !== null && Math.abs(now - refreshedAt) < POLL_INTERVAL_MS)
+      return;
+    refreshedAt = now;
+    void deps.directory.refresh();
+  };
+}
+
 /**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
@@ -1459,6 +1524,8 @@ async function settle(
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake = typeof savedWake === "string" && renew !== null;
   let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
+  const refreshDirectory = pacedDirectoryRefresh(deps);
+  const pause = roundPause(surfaceKey, deps);
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const row = await readRow(deps, started, surfaceKey);
@@ -1466,8 +1533,9 @@ async function settle(
     if (renew?.(row)) {
       deadline = deps.now() + budgetMs;
     }
-    if ((await settleRow(input, row, savedWake)) === "finished") return;
-    await deps.sleep(POLL_INTERVAL_MS);
+    const settled = await settleRow(input, row, savedWake, refreshDirectory);
+    if (settled === "finished") return;
+    await pause();
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1516,6 +1584,7 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
+  refreshDirectory: () => void,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
@@ -1552,7 +1621,7 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  void deps.directory.refresh();
+  refreshDirectory();
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
@@ -1627,12 +1696,7 @@ async function settleSettings(
       if (!ready) return "waiting";
     }
     report(surfaceKey, "delivering", deps.now());
-    handOff(
-      surfaceKey,
-      started.hostId,
-      deps.windowSurfaceKey(),
-      input.lifetime,
-    );
+    handOff(surfaceKey, started.hostId, deps, input.lifetime);
     return "finished";
   }
   return "waiting";
@@ -1779,7 +1843,7 @@ export function settleVerdict(
 function handOff(
   surfaceKey: string,
   hostId: string,
-  windowSurfaceKey: string,
+  deps: Pick<StagedSandboxRunDeps, "queryClient" | "windowSurfaceKey">,
   lifetime: AccountWriteLifetime,
 ): void {
   const pending = readStagedSandbox(surfaceKey);
@@ -1796,7 +1860,10 @@ function handOff(
       return;
     }
   }
-  const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  const pinKey = stagedSandboxPinSurfaceKey(
+    surfaceKey,
+    deps.windowSurfaceKey(),
+  );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
   applyAccountWrite(lifetime, () => {
@@ -1819,6 +1886,13 @@ function handOff(
     phase: "handoff",
     handedOffSandboxId: stage.createdSandboxId,
   });
+  if (!stage.sendTaken) return;
+  // A held message delivers on its own read of the settings, which would
+  // otherwise repeat only at its next poll.
+  void rereadMountedQueries(
+    deps.queryClient,
+    hostQueryKeys.methodScope(hostId, "environment.status"),
+  );
 }
 
 /**

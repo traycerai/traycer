@@ -3,6 +3,8 @@ import {
   FACTORY_METRICS_QUERIES_MAX,
   FACTORY_TRAFFIC_ORIGINS,
   FACTORY_WORK_LABEL_FILTER_MAX,
+  factoryMetricDomain,
+  factoryMetricSides,
   type FactoryMessageOrigin,
   type FactoryMetric,
   type FactoryMetricQuery,
@@ -15,6 +17,18 @@ import {
   type HostFactoryMetricsResponse,
 } from "@traycer/protocol/host/factory-dashboard";
 import type { DashboardWidgetConfig } from "@/lib/factory-dashboard/factory-dashboard-layout";
+import {
+  denominatorNoun,
+  describeSide,
+  formatCount,
+  formatMetricCount,
+  formatMetricFigure,
+  isRatioQuery,
+  metricValue,
+  NO_FIGURE,
+  noDenominatorCopy,
+  type FactoryMetricPair,
+} from "@/lib/factory-dashboard/factory-metric-value";
 import { ownValue } from "@/lib/own-value";
 
 export type FactoryMetricsOkResult = Extract<
@@ -47,20 +61,6 @@ const WORK_KIND_LABELS: Readonly<Record<FactoryWorkItemKind, string>> = {
   other: "Other",
 };
 
-const COUNT_FORMAT = new Intl.NumberFormat("en-US");
-const PERCENT_FORMAT = new Intl.NumberFormat("en-US", {
-  style: "percent",
-  maximumFractionDigits: 1,
-});
-
-export function formatCount(value: number): string {
-  return COUNT_FORMAT.format(value);
-}
-
-export function formatPercent(fraction: number): string {
-  return PERCENT_FORMAT.format(fraction);
-}
-
 /** A row's group key as a person reads it: an origin or a work kind. */
 export function groupLabel(groupBy: "origin" | "kind", group: string): string {
   if (groupBy === "kind") return ownValue(WORK_KIND_LABELS, group) ?? group;
@@ -72,10 +72,6 @@ export function originInTraffic(
   traffic: FactoryTraffic,
 ): boolean {
   return FACTORY_TRAFFIC_ORIGINS[traffic].some((entry) => entry === origin);
-}
-
-export function isRatioMetric(metric: FactoryMetric): boolean {
-  return metric === "work.defectRate";
 }
 
 function isMessagesMetric(metric: FactoryMetric): boolean {
@@ -92,6 +88,20 @@ export function offersTrafficSwitch(widget: FactoryWorkWidget): boolean {
   return (
     isMessagesMetric(widget.query.metric) && widget.query.groupBy === "origin"
   );
+}
+
+/**
+ * What the person's label filter does to a widget. Only work carries labels.
+ * A turn belongs to no work item, so a figure with a usage side has no
+ * filtered answer and is not shown. Messages stay whole, and so does a pair
+ * with a messages side: narrowing the work alone would divide two scopes.
+ */
+export function labelFilterEffect(
+  query: FactoryMetricPair,
+): "narrows" | "ignored" | "hides" {
+  const domains = factoryMetricSides(query).map(factoryMetricDomain);
+  if (domains.includes("usage")) return "hides";
+  return domains.includes("messages") ? "ignored" : "narrows";
 }
 
 /** Labels compared the way the ledger's column does: case-insensitively. */
@@ -172,13 +182,15 @@ export function workLabelTitle(label: FactoryWorkLabel): string {
  * open). An origin breakdown asks for all traffic and filters by origin on
  * the client: see {@link offersTrafficSwitch}. A widget whose own labels and
  * the person's label filter exceed the host's cap is refused here rather than
- * sent with labels dropped, which would widen the count without saying so.
+ * sent with labels dropped, which would widen the count without saying so. A
+ * widget a label filter hides sends nothing: see {@link labelFilterEffect}.
  */
 export interface FactoryMetricsPlan {
   readonly batches: readonly (readonly FactoryMetricQuery[])[];
   readonly primaryQueryIds: ReadonlyMap<string, string>;
   readonly companionQueryIds: ReadonlyMap<string, string>;
   readonly tooManyLabels: ReadonlySet<string>;
+  readonly hiddenByLabels: ReadonlySet<string>;
 }
 
 const COMPANION_METRIC: Readonly<
@@ -196,6 +208,7 @@ export function planFactoryMetrics(
   const primaryQueryIds = new Map<string, string>();
   const companionQueryIds = new Map<string, string>();
   const tooManyLabels = new Set<string>();
+  const hiddenByLabels = new Set<string>();
   const add = (query: Omit<FactoryMetricQuery, "queryId">): string => {
     const queryId = `q${String(queries.length)}`;
     queries.push({ ...query, queryId });
@@ -204,7 +217,12 @@ export function planFactoryMetrics(
   for (const widget of widgets) {
     if (widget.source !== "work" || widget.layout.hidden) continue;
     const { query } = widget;
-    if (isMessagesMetric(query.metric)) {
+    const effect = labelFilterEffect(query);
+    if (effect === "hides" && labelFilter.length > 0) {
+      hiddenByLabels.add(widget.widgetId);
+      continue;
+    }
+    if (effect !== "narrows") {
       primaryQueryIds.set(
         widget.widgetId,
         add(
@@ -223,11 +241,16 @@ export function planFactoryMetrics(
     const filters = { ...query.filters, labels };
     primaryQueryIds.set(widget.widgetId, add({ ...query, filters }));
     const companion = ownValue(COMPANION_METRIC, query.metric);
-    if (widget.visualization === "stat" && companion !== undefined) {
+    if (
+      widget.visualization === "stat" &&
+      query.per === null &&
+      companion !== undefined
+    ) {
       companionQueryIds.set(
         widget.widgetId,
         add({
           metric: companion,
+          per: null,
           bucket: "total",
           groupBy: null,
           filters: { ...filters, traffic: "all" },
@@ -239,7 +262,13 @@ export function planFactoryMetrics(
   for (let at = 0; at < queries.length; at += FACTORY_METRICS_QUERIES_MAX) {
     batches.push(queries.slice(at, at + FACTORY_METRICS_QUERIES_MAX));
   }
-  return { batches, primaryQueryIds, companionQueryIds, tooManyLabels };
+  return {
+    batches,
+    primaryQueryIds,
+    companionQueryIds,
+    tooManyLabels,
+    hiddenByLabels,
+  };
 }
 
 /**
@@ -348,6 +377,50 @@ function breakdownDetail(
     .join(" · ");
 }
 
+/** A ratio's figure over the two counts it is made of. */
+function ratioStatFigure(
+  query: FactoryMetricPair,
+  total: Omit<FactoryGroupTotal, "group">,
+  companion: FactoryMetricsOkResult | null,
+  traffic: FactoryTraffic,
+): FactoryStatFigure {
+  const value = metricValue(query, total);
+  if (value === null || total.denominator === null)
+    return { value: NO_FIGURE, detail: noDenominatorCopy(query, traffic) };
+  const figure = formatMetricFigure(query, value);
+  if (query.per !== null) {
+    return {
+      value: figure,
+      detail: `${describeSide(query.metric, total.count, traffic)} ÷ ${describeSide(query.per, total.denominator, traffic)}`,
+    };
+  }
+  const open =
+    companion === null ? "" : ` · ${formatCount(companion.total.count)} open`;
+  return {
+    value: figure,
+    detail: `${formatCount(total.count)} of ${formatCount(total.denominator)} items delivered in period${open}`,
+  };
+}
+
+function countStatDetail(
+  metric: FactoryMetric,
+  breakdown: string | null,
+  companion: FactoryMetricsOkResult | null,
+): string | null {
+  switch (metric) {
+    case "work.iterations":
+      return companion === null
+        ? breakdown
+        : `Across ${formatCount(companion.total.count)} work ${companion.total.count === 1 ? "item" : "items"}`;
+    case "work.firstDeliveries":
+      return breakdown ?? "Distinct work items";
+    case "work.openDefects":
+      return breakdown ?? "Confirmed and not yet resolved";
+    default:
+      return breakdown;
+  }
+}
+
 /** The headline and the line under it for a stat widget. */
 export function factoryStatFigure(input: {
   readonly widget: FactoryWorkWidget;
@@ -356,48 +429,19 @@ export function factoryStatFigure(input: {
   readonly traffic: FactoryTraffic;
 }): FactoryStatFigure {
   const { widget, result, companion, traffic } = input;
-  const { metric, groupBy } = widget.query;
+  const { query } = widget;
+  const { metric, groupBy } = query;
   const total = totalInTraffic(result, widget, traffic);
+  if (isRatioQuery(query))
+    return ratioStatFigure(query, total, companion, traffic);
   const breakdown =
     groupBy === null
       ? null
       : breakdownDetail(groupTotals(result, groupBy, traffic), groupBy);
-  switch (metric) {
-    case "work.defectRate": {
-      const denominator = total.denominator ?? 0;
-      if (denominator === 0)
-        return { value: "—", detail: "No deliveries in this period" };
-      const open =
-        companion === null
-          ? ""
-          : ` · ${formatCount(companion.total.count)} open`;
-      return {
-        value: formatPercent(total.count / denominator),
-        detail: `${formatCount(total.count)} of ${formatCount(denominator)} items delivered in period${open}`,
-      };
-    }
-    case "work.iterations":
-      return {
-        value: formatCount(total.count),
-        detail:
-          companion === null
-            ? breakdown
-            : `Across ${formatCount(companion.total.count)} work ${companion.total.count === 1 ? "item" : "items"}`,
-      };
-    case "work.firstDeliveries":
-      return {
-        value: formatCount(total.count),
-        detail: breakdown ?? "Distinct work items",
-      };
-    case "work.openDefects":
-      return {
-        value: formatCount(total.count),
-        detail: breakdown ?? "Confirmed and not yet resolved",
-      };
-    case "work.iteratedItems":
-    case "messages.received":
-      return { value: formatCount(total.count), detail: breakdown };
-  }
+  return {
+    value: formatMetricCount(metric, total.count),
+    detail: countStatDetail(metric, breakdown, companion),
+  };
 }
 
 export const METRIC_TITLES: Readonly<Record<FactoryMetric, string>> = {
@@ -407,6 +451,9 @@ export const METRIC_TITLES: Readonly<Record<FactoryMetric, string>> = {
   "work.iteratedItems": "Revised items",
   "work.defectRate": "Defect rate",
   "work.openDefects": "Open defects",
+  "usage.cost": "Model cost",
+  "usage.tokens": "Tokens",
+  "usage.turns": "Turns",
 };
 
 /**
@@ -431,6 +478,21 @@ const TRAFFIC_MESSAGE_TITLES: Readonly<Record<FactoryTraffic, string>> = {
   internal: "Internal messages",
 };
 
+function metricTitle(metric: FactoryMetric, traffic: FactoryTraffic): string {
+  return isMessagesMetric(metric)
+    ? TRAFFIC_MESSAGE_TITLES[traffic]
+    : METRIC_TITLES[metric];
+}
+
+/** `Tokens per delivery`: one metric over another, named for both. */
+export function ratioTitle(
+  metric: FactoryMetric,
+  per: FactoryMetric,
+  traffic: FactoryTraffic,
+): string {
+  return `${metricTitle(metric, traffic)} per ${denominatorNoun(per, traffic)}`;
+}
+
 /** A widget's own title, else one named for what it counts. */
 export function factoryWidgetTitle(
   widget: DashboardWidgetConfig,
@@ -439,12 +501,10 @@ export function factoryWidgetTitle(
   if (widget.title !== null) return widget.title;
   if (widget.source === "items") return "Recent work";
   if (widget.source === "custom") return widget.query.name;
-  const { metric } = widget.query;
-  const base = isMessagesMetric(metric)
-    ? TRAFFIC_MESSAGE_TITLES[traffic]
-    : METRIC_TITLES[metric];
+  const { metric, per } = widget.query;
+  if (per !== null) return ratioTitle(metric, per, traffic);
   const cohort = COHORT_TITLE_SUFFIXES[metric] ?? "";
-  return `${base}${groupTitleSuffix(widget)}${cohort}`;
+  return `${metricTitle(metric, traffic)}${groupTitleSuffix(widget)}${cohort}`;
 }
 
 const UNAVAILABLE_COPY: Readonly<

@@ -19,6 +19,7 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { TILE_KIND_PUBLISHED_CHAT } from "../tile-kinds";
 import type { PublishedChatTileRef } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
 export const PUBLISHED_CHAT_TILE_FALLBACK_NAME = "Untitled agent";
@@ -92,6 +93,7 @@ function parsePublishedChatTileRef(
     // host name - the read still resolves - so it degrades instead of dropping
     // the tab a user had open.
     ownerHostId: readNonEmptyString(value.ownerHostId) ?? "",
+    ...parseChatMarkField(value.chatMark),
   };
 }
 
@@ -108,6 +110,7 @@ function serializePublishedChatTileRef(
     chatId: ref.chatId,
     ownerUserId: ref.ownerUserId,
     ownerHostId: ref.ownerHostId,
+    ...serializeChatMarkField(ref),
   };
 }
 
