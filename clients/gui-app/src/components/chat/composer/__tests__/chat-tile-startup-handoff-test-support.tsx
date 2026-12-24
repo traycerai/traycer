@@ -410,6 +410,7 @@ export const RESTORED_BINDING: BoundRestoredChatDraft = {
   canRetain: () => true,
   mayConfirm: () => true,
   mayEdit: () => true,
+  mayKeep: () => true,
 };
 
 let keys: StartupKeys;
