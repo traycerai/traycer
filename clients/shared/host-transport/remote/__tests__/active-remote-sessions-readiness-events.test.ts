@@ -808,6 +808,23 @@ describe("readyRemoteSessionHostIds", () => {
     },
   );
 
+  it("lists the new host when one stops being ready and another becomes ready between two reads", () => {
+    const [first, second] = [freshIdentity(), freshIdentity()].map(
+      (identity) => {
+        const session = fakeSession();
+        acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
+        return { hostId: identity.hostId, session };
+      },
+    );
+    first.session.ready = true;
+    expect([...readyRemoteSessionHostIds()]).toEqual([first.hostId]);
+
+    first.session.ready = false;
+    second.session.ready = true;
+
+    expect([...readyRemoteSessionHostIds()]).toEqual([second.hostId]);
+  });
+
   it("asks each open session once in one read, however many hosts there are", () => {
     const sessions = Array.from({ length: 5 }, () => {
       const identity = freshIdentity();
