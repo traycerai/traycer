@@ -7,5 +7,6 @@ export * from "./widgets";
 export * from "./work-items";
 export * from "./dashboard-tabs";
 export * from "./default-tabs";
+export * from "./layout-copy";
 export * from "./widgets-v2";
 export * from "./work-agents";

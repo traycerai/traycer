@@ -30,6 +30,12 @@ import {
   hostFactoryDashboardWriteResponseSchema,
 } from "@traycer/protocol/host/factory-dashboard/dashboard-tabs";
 import {
+  hostFactoryDashboardCopyLayoutRequestSchema,
+  hostFactoryDashboardCopyLayoutResponseSchema,
+  hostFactoryDashboardLayoutDefaultRequestSchema,
+  hostFactoryDashboardLayoutDefaultResponseSchema,
+} from "@traycer/protocol/host/factory-dashboard/layout-copy";
+import {
   hostWorkAgentsRequestSchema,
   hostWorkAgentsResponseSchema,
 } from "@traycer/protocol/host/factory-dashboard/work-agents";
@@ -259,6 +265,22 @@ export const hostFactoryDashboardRequestV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFactoryDashboardRequestRequestSchema,
   responseSchema: hostFactoryDashboardRequestResponseSchema,
+});
+
+/** This task's layout onto another task, as one set of changes there. */
+export const hostFactoryDashboardCopyLayoutV10 = defineRpcContract({
+  method: "host.factory.dashboard.copyLayout",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFactoryDashboardCopyLayoutRequestSchema,
+  responseSchema: hostFactoryDashboardCopyLayoutResponseSchema,
+});
+
+/** The layout the person's new tasks start with: read, save or clear it. */
+export const hostFactoryDashboardLayoutDefaultV10 = defineRpcContract({
+  method: "host.factory.dashboard.layoutDefault",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFactoryDashboardLayoutDefaultRequestSchema,
+  responseSchema: hostFactoryDashboardLayoutDefaultResponseSchema,
 });
 
 /** The task's bots and threads with their work and usage. */
