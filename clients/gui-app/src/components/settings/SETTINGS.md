@@ -1131,66 +1131,74 @@ suspended and stopped sandboxes shown, on every page.
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row
-the person is acting on (a dialog open, or an action not settled) keeps its
-place, and stays even when that action ends its match with the filter; the
+its host read, its unfinished action, its failure and its open dialog. A row the
+person is acting on (its menu or a dialog open, or an action not settled) keeps
+its place, and stays even when that action ends its match with the filter; the
 others sort and filter around it (`lib/sandboxes/sandbox-row-placement.ts`). It
 takes its sorted place once the action settles, and the person's own change of
 filter lets go of it at once. A new segment, filter or search opens page 1;
 picking the current one again changes nothing. A page that empties gives way to
 the last one for good, under every filter, so a row that joins later does not
-move the person on. Changing page with the pager brings the top of the list
-into view. A link to a row clears the segment, the filter and the search, then
-opens the row's page. An Automations row that has not started yet is first on
-page 1.
+move the person on. Changing page with the pager brings the top of the list into
+view. A link to a row clears the segment, the filter and the search, then opens
+the row's page. An Automations row that has not started yet is first on page 1.
 
-Each row gives the full name its own wrapping line, then starter and keeper. The
-next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour
-while awake** when a price is known, and **created by {agent}** or
-**created by {agent} for {task}** on an agent sandbox. A personal Automations
-row ends with its rate and **uses your credits** when it has a price, **no
-charge** when the server gives it none, and no cost before its first shell
-starts it. A resting clock appends
-**storage uses your credits** on Personal, or **storage uses {team}'s
-credits** on a team: the team's credits pay for a team sandbox whoever wakes
-it. A frozen team row says **{team}'s credits ran out.**, and its primary is
-**Add credits** for the team's Admin and **Resume** for everyone else.
-**Give it another {period}** is offered on a resting row inside its warning
-lead and precedes the primary action. **Details** stays inline. Setup failures
-show **Retry applying** (or **Repair setup** on an older host), applicable
-**Open terminal** and **Stop** controls, **Choose another host**, and
-**Details** once; remaining secondary actions stay in **More**. Rows show
-starter and keeper, agent/task purpose, session counts and names, and setup
-evidence with support references. **Details** retains lifecycle status, settings
-diagnostics, history and export. Keep states who pays while it is awake (you,
-or the team) once. A team
-pod's row reads **{name} (Pod {n})**, numbered from the environment's pod list;
-when that label is another row's too, or the pod list does not name the pod,
-the end of its sandbox ID tells colliding labels apart across the whole list.
-Search matches the label shown, and the row, **More**, Stop and Destroy use it,
-the typed confirmation included. A member the team read confirms gets **Stop**
-on an awake pod, **Start** on a released one and **Destroy** where the host
-card offers it, after **Rename** in **More**; the server still checks each. A
-pod's Stop asks first, in Settings and on its host card: running shells stop,
+Every row is one line on the list's shared subgrid (`panels/sandbox-row-layout.tsx`):
+a state dot, the name over what the sandbox is for, what it is doing over what
+happens next (a capped share of the row), its cost (sized to its content across
+the rows with a cap), and **⋯**. What it is for is the task's title, else
+**Created by {agent}**; a team's row leads with who started it. An awake row
+says how many sessions run and when it suspends, a sleeping one how it rests and
+when it is removed, and a row that needs the person names the problem, with a
+failure's support reference below it (`sandboxRowStatus` in
+`lib/sandboxes/sandbox-row-lines.ts`). The cost is the hourly price while awake
+and today's cost otherwise. Below the list width where a 20-character name,
+idle rule and cost range fit on one line, what it is for has a line of its own
+under the name, and the two status lines become one under that.
+
+A row has no other button: its actions are in the **⋯** menu
+(`panels/sandbox-row-menu.tsx`), the state's main one first and **Destroy**
+last. **Give it another {period}** leads on a resting row inside its warning
+lead, **Retry applying** (or **Repair setup** on an older host) after a failed
+setup, with **Choose another host** after **Stop**, and **Add credits** on a
+frozen row for whoever can add them, **Resume** for everyone else. A row waiting
+for a machine offers only **Cancel**. While an action is in flight the row names
+it and **⋯** opens nothing. One that failed reads **Couldn't {verb}**, and
+**Retry {verb}** leads the menu, while the sandbox rests in the state it was
+pressed from; while the sandbox is moving the row shows the movement instead,
+and once it comes to rest in any other state the failure is dropped. A dialog
+opened from a row's menu returns focus to that row's **⋯** when it closes
+without the row leaving.
+**Details** opens the sandbox's page, **Hosts › Overview**, for its status,
+settings diagnostics, history and export. Keep states who pays while it is awake
+(you, or the team) once.
+
+A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
+list; when that label is another row's too, or the pod list does not name the
+pod, the end of its sandbox ID tells colliding labels apart across the whole
+list. Search matches the label shown, and the row, its menu, Stop and Destroy
+use it, the typed confirmation included. A member the team read confirms gets
+**Stop** on an awake pod, **Start** on a released one and **Destroy** where the
+host card offers it, after **Rename** in the menu; the server still checks each.
+A pod's Stop asks first, in Settings and on its host card: running shells stop,
 files are kept, and the next shell starts it again. Its Destroy says running
-shells end while its row or its host reports it awake, starting or resuming,
-or while its host has no answer; it says nothing is running only when both
-report it at rest. A pod's failed Stop or
-Destroy shows only where that action is offered now, and its **Retry** asks
-for the confirmation again. The host card's confirmations close once it no
-longer offers them. A size option carries its hourly rate
-(`from` unless the catalogue prices that shape exactly), and the sheet states
-the suspended and stopped rates beside the selection. The defaults size
-control is the operating system, the resources and that rate. Each of its
+shells end while its row or its host reports it awake, starting or resuming, or
+while its host has no answer; it says nothing is running only when both report
+it at rest. A pod's failed Stop or Destroy shows only where that action is
+offered now, and its **Retry** asks for the confirmation again. The host card's
+confirmations close once it no longer offers them. A size option carries its
+hourly rate (`from` unless the catalogue prices that shape exactly), and the
+sheet states the suspended and stopped rates beside the selection. The defaults
+size control is the operating system, the resources and that rate. Each of its
 options has what the size grows to under it. **never** is a unit of **Destroy
 when asleep for**, here and in a row's **Idle settings…**; an empty number is
-refused. The out-of-credits chat
-footer keeps the lifecycle state beside **Out of credits**, then the list's
-whose-credits sentence and a dated **Will be removed on** line above **Resume** or **Add
-credits**. Blocking lifecycle overlays on other tiles hide the underlying body
-without unmounting it, so its status and buttons do not show through and
-terminal history returns on wake. Their frozen state also keeps the lifecycle
-word beside **Out of credits** and gives a future removal date.
+refused. The out-of-credits chat footer keeps the lifecycle state beside **Out
+of credits**, then the list's whose-credits sentence and a dated **Will be
+removed on** line above **Resume** or **Add credits**. Blocking lifecycle
+overlays on other tiles hide the underlying body without unmounting it, so its
+status and buttons do not show through and terminal history returns on wake.
+Their frozen state also keeps the lifecycle word beside **Out of credits** and
+gives a future removal date.
 
 The composer's expanded sandbox settings failure shows each applicable remedy
 inline: Retry applying, Repair setup, Open terminal, Stop, the host choice,
@@ -1250,7 +1258,8 @@ off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
 viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
 Microsoft Teams, beside Connect until the row is connected. After that press
 the page rereads the services on each return to the app until Teams is
-connected.
+connected. It does the same while a GitHub account is suspended, but a Connect
+view doesn't.
 Disconnect ends the sign-in; for a pasted credential, or a server that needs
 none, it asks first and then removes the server, or disconnects the whole
 service where its events are connected. A connector added by hand shows

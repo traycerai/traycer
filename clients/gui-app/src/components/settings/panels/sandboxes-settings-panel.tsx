@@ -1,32 +1,17 @@
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
-import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
 import {
   useSandboxSetupTab,
   type SandboxSetupTab,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
-import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
-import {
-  HOST_FROZEN_WORD,
-  hostSandboxStateWord,
-  sandboxRowStateWord,
-} from "@traycer/protocol/host/host-status";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { activateTabIntent } from "@/lib/tab-navigation";
-import {
-  Bot,
-  Clock,
-  ListFilter,
-  Search,
-  Server,
-  Workflow,
-  X,
-} from "lucide-react";
+import { ListFilter, Search, X } from "lucide-react";
 import type {
   SandboxAutomationResponse,
   SandboxCatalogue,
@@ -38,11 +23,20 @@ import type {
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { SandboxDestroyAllIdleDialog } from "@/components/hosts/sandbox-confirm-dialogs";
-import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import {
+  SandboxRowActions,
+  type SandboxRowUse,
+} from "@/components/settings/panels/sandbox-row-actions";
+import {
+  SandboxRowItem,
+  SandboxRowLayout,
+  SandboxRowList,
+} from "@/components/settings/panels/sandbox-row-layout";
+import { SandboxRowMenu } from "@/components/settings/panels/sandbox-row-menu";
+import { useSandboxRowMenu } from "@/components/settings/panels/use-sandbox-row-menu";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -78,7 +72,6 @@ import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-que
 import { useTeamBillingAdminOf } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxConfigurationOf,
-  sandboxWakeStringOf,
   useSandboxConfigurations,
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
@@ -108,56 +101,44 @@ import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings
 import {
   sandboxSettingsFailed,
   sandboxSettingsEvidence,
-  sandboxSettingsStepsLine,
 } from "@traycer/protocol/host/sandbox-settings";
 import { useSandboxRowUnreachable } from "@/hooks/sandboxes/use-sandbox-row-unreachable";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useSampledNow } from "@/lib/relative-time";
 import {
-  AUTOMATIONS_RELEASED_LINE,
   SANDBOX_KIND_FILTER_LABEL,
   SANDBOX_ROW_FILTER_NONE,
   SANDBOX_STARTER_FILTER_LABEL,
-  automationsShapeLine,
+  UNSTARTED_AUTOMATIONS,
+  automationsRowPurpose,
   configurationForPick,
   configurationKeyOf,
   rowInConfiguration,
-  sandboxClockLine,
-  type SandboxClockInput,
   sandboxDestroyAllIdleOffered,
   sandboxDestroyAllIdleTarget,
   sandboxesAwakePrice,
   sandboxFilterCount,
-  sandboxFrozenCause,
-  sandboxFrozenClock,
   sandboxFrozenOffersAddCredits,
-  sandboxKeptByLabel,
-  sandboxStartedByLabel,
-  sandboxSessionPills,
-  sandboxSessionsLine,
-  type SandboxSessionReport,
   sandboxPodLabels,
   sandboxPublicState,
   sandboxRowAwake,
-  sandboxRowKind,
+  sandboxRowCost,
   sandboxRowMatches,
   sandboxRowName,
+  sandboxRowPurpose,
+  sandboxRowStatus,
+  type SandboxPublicState,
   type SandboxRowPod,
-  sandboxRowShapeAndCostLine,
   sandboxTeamUsageUrl,
   sortSandboxRows,
   unstartedAutomationsMatches,
   type SandboxKindFilter,
   type SandboxPageConfiguration,
-  type SandboxPublicState,
   type SandboxRowFilter,
   type SandboxSegment,
   type SandboxStarterFilter,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxWithdrawalLine } from "@/components/hosts/sandbox-card-model";
 import {
-  ONLY_TEAM_ADMINS_CAN_ADD_CREDITS,
-  ONLY_TEAM_ADMINS_LINE,
   SANDBOX_LIST_FAILED,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -634,7 +615,7 @@ function usePublishedRowIds(store: SandboxRowFactsStore): {
       ),
       heldIds: idsWhere(
         published,
-        (facts) => facts.dialogOpen || facts.inFlight,
+        (facts) => facts.dialogOpen || facts.menuOpen || facts.inFlight,
       ),
     }),
     [published],
@@ -811,7 +792,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                 No sandboxes match.
               </p>
             ) : null}
-            <ul className="divide-y divide-border/60">
+            <SandboxRowList>
               {unstartedShown && listPage.onPage(0) ? (
                 <UnstartedAutomationsRow
                   configuration={configuration}
@@ -840,14 +821,13 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                     configuration={configuration}
                     credits={account.credits}
                     teamBillingAdmin={account.teamBillingAdmin}
-                    wake={account.wake}
                     cost={costBySandboxId.get(row.id) ?? null}
                     viewerUserId={viewerUserId}
                     now={now}
                   />
                 );
               })}
-            </ul>
+            </SandboxRowList>
           </div>
           <Pagination
             page={listPage.page}
@@ -1189,102 +1169,43 @@ function SandboxFilterMenu(props: {
 
 // ── A row ───────────────────────────────────────────────────────────────────
 
-const STATE_BADGE: Record<
-  SandboxPublicState,
-  "success" | "info" | "warning" | "destructive" | "muted"
-> = {
-  creating: "info",
-  awake: "success",
-  suspended: "muted",
-  stopped: "muted",
-  destroying: "info",
-  frozen: "warning",
-  failed: "destructive",
-};
-
-function KindTile(props: { readonly summary: SandboxSummary }): ReactNode {
-  switch (sandboxRowKind(props.summary)) {
-    case "agent":
-      return <Bot className="size-4" aria-hidden />;
-    case "automation":
-      return <Workflow className="size-4" aria-hidden />;
-    case "sandbox":
-      return <Server className="size-4" aria-hidden />;
-  }
-}
-
 /**
- * The configuration's Automations host before its first shell creates it:
- * a released row whose `Open terminal` creates and starts it. Rename and
- * Details come with the row once it exists.
+ * The configuration's Automations host before its first shell creates it: its
+ * `Open terminal` creates and starts it. Rename and Details come with the row
+ * once it exists.
  */
 function UnstartedAutomationsRow(props: {
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentId: string | null;
 }): ReactNode {
+  const menu = useSandboxRowMenu();
   const open = useOpenAutomationTerminal({
     existing: null,
     teamEnvironmentId: props.teamEnvironmentId,
   });
   return (
-    <li
+    <SandboxRowItem
       data-state="released"
       data-testid="sandboxes-row-automations-unstarted"
-      className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div className="flex min-w-0 flex-1 gap-3">
-        <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-foreground/8 text-muted-foreground">
-          <Workflow className="size-4" aria-hidden />
-        </div>
-        <div className="min-w-0 space-y-1">
-          <div className="space-y-1">
-            <div
-              className="text-ui-sm font-medium text-foreground wrap-anywhere"
-              data-testid="sandboxes-row-name"
-            >
-              Automations
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="muted" data-testid="sandboxes-row-state">
-                {hostSandboxStateWord("released")}
-              </Badge>
-              <Badge variant="muted" wrap>
-                Automations
-              </Badge>
-            </div>
-          </div>
-          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
-            {automationsShapeLine(props.configuration, null)}
-          </p>
-          <p
-            className="flex items-start gap-1.5 text-ui-xs text-muted-foreground wrap-anywhere"
-            data-testid="sandboxes-row-clock"
-          >
-            <Clock className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>{AUTOMATIONS_RELEASED_LINE}</span>
-          </p>
-        </div>
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={open.starting}
-          data-testid="sandbox-row-open-terminal"
-          onClick={open.run}
-        >
-          {open.starting ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Open terminal
-        </Button>
-      </div>
-    </li>
+      <SandboxRowLayout
+        name="Automations"
+        purpose={automationsRowPurpose(props.configuration)}
+        status={UNSTARTED_AUTOMATIONS.status}
+        cost={UNSTARTED_AUTOMATIONS.cost}
+        menu={
+          <SandboxRowMenu
+            name="Automations"
+            labelled={false}
+            busy={open.starting}
+            open={menu.open}
+            onOpenChange={menu.setOpen}
+            triggerRef={menu.triggerRef}
+            groups={UNSTARTED_AUTOMATIONS.menu(open.run)}
+          />
+        }
+      />
+    </SandboxRowItem>
   );
 }
 
@@ -1292,8 +1213,8 @@ const PERSONAL_CREDITS: SandboxPageConfiguration = { kind: "personal" };
 
 /**
  * What each row needs from account-wide reads, read once for the list rather
- * than once per row: whose credits pay for it, whether the viewer is that
- * team's billing Admin, and how its shape wakes.
+ * than once per row: whose credits pay for it, and whether the viewer is that
+ * team's billing Admin.
  */
 function useListRowFacts(
   configuration: SandboxPageConfiguration,
@@ -1301,7 +1222,6 @@ function useListRowFacts(
 ): (summary: SandboxSummary) => {
   readonly credits: SandboxPageConfiguration | null;
   readonly teamBillingAdmin: boolean;
-  readonly wake: string | null;
 } {
   const isTeamBillingAdmin = useTeamBillingAdminOf(
     useMemo(
@@ -1312,14 +1232,12 @@ function useListRowFacts(
       [configurations.configurations],
     ),
   );
-  const catalogue = useSandboxCatalogue(true).data ?? null;
   return (summary) => {
     const credits = rowCredits(summary, configuration, configurations);
     return {
       credits,
       teamBillingAdmin:
         credits?.kind === "team" && isTeamBillingAdmin(credits.teamId),
-      wake: sandboxWakeStringOf(catalogue, summary),
     };
   };
 }
@@ -1337,35 +1255,6 @@ function rowCredits(
   if (configuration.kind === "team") return configuration;
   const credits = sandboxConfigurationOf(summary, configurations);
   return credits?.kind === "personal" ? PERSONAL_CREDITS : credits;
-}
-
-/** Add credits: Personal always, a team's only to its Admin; neither while ownership is unknown. */
-function frozenRowFacts(
-  summary: SandboxSummary,
-  credits: SandboxPageConfiguration | null,
-  teamBillingAdmin: boolean,
-): { readonly cause: string | null; readonly offersAddCredits: boolean } {
-  if (credits === null) return { cause: null, offersAddCredits: false };
-  const offersAddCredits = sandboxFrozenOffersAddCredits(
-    credits,
-    teamBillingAdmin,
-  );
-  if (!summary.frozen) return { cause: null, offersAddCredits };
-  const cause = sandboxFrozenCause(credits);
-  return {
-    cause:
-      offersAddCredits || !ONLY_TEAM_ADMINS_LINE.shown
-        ? cause
-        : `${cause} ${ONLY_TEAM_ADMINS_CAN_ADD_CREDITS}`,
-    offersAddCredits,
-  };
-}
-
-function rowClock(input: SandboxClockInput): string | null {
-  const { summary } = input;
-  if (summary.frozen) return sandboxFrozenClock(summary.frozenAt);
-  if (sandboxCapacityWait(summary) !== null) return null;
-  return sandboxClockLine(input);
 }
 
 interface SandboxListRowProps {
@@ -1389,22 +1278,33 @@ interface SandboxListRowProps {
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
   readonly teamBillingAdmin: boolean;
-  readonly wake: string | null;
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
   /** The list's minute clock: every row shows the same sample. */
   readonly now: number;
 }
 
+/** The row's setup, and what of its settings reached it where some did not. */
 function useSandboxRowSetup(props: SandboxListRowProps) {
   const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
   // Keep polling an awake host even when its setup evidence is withheld.
   const settings = useSandboxSettingsStatus(props.summary);
-  const settingsItems = setup ? (settings.data?.items ?? []) : [];
+  const items = setup ? (settings.data?.items ?? []) : [];
+  const settingsFailed = sandboxSettingsFailed(items);
+  const evidence = sandboxSettingsEvidence(items, summary.guestConfigured);
+  const applied = evidence.applied.length;
   return {
     summary,
-    settingsItems,
-    settingsFailed: sandboxSettingsFailed(settingsItems),
+    settingsFailed,
+    setupFailed:
+      settingsFailed || summary.guestConfigured === false
+        ? {
+            applied,
+            // A host that reports no settings gives no count to state.
+            total:
+              items.length === 0 ? 0 : applied + evidence.notApplied.length,
+          }
+        : null,
   };
 }
 
@@ -1413,17 +1313,14 @@ const SandboxListRow = memo(function SandboxListRow(
   props: SandboxListRowProps,
 ): ReactNode {
   const { configuration, viewerUserId, credits, now } = props;
-  const { summary, settingsItems, settingsFailed } = useSandboxRowSetup(props);
+  const { summary, settingsFailed, setupFailed } = useSandboxRowSetup(props);
   const pod: SandboxRowPod | null =
     props.podName === null
       ? null
       : { name: props.podName, lifecycle: props.podLifecycle };
-  const publicState = sandboxPublicState(summary);
-  const state = summary.state;
-  const awake = sandboxRowAwake(summary);
   const sessions = useSandboxRowSessionReport(summary);
   usePublishSandboxRowReads(props.facts, summary.id, {
-    awake,
+    awake: sandboxRowAwake(summary),
     nothingRunning:
       sessions.report.kind === "live" && sessions.report.count === 0,
   });
@@ -1432,100 +1329,33 @@ const SandboxListRow = memo(function SandboxListRow(
     sessions.failed && sessions.report.kind !== "live",
     props.refetchList,
   );
-  const frozen = frozenRowFacts(summary, credits, props.teamBillingAdmin);
-  const drawRow = (actions: ReactNode): ReactNode => {
+  const drawRow = ({ outcome, menu }: SandboxRowUse): ReactNode => {
     if (!props.shown) return null;
-    const resumePending =
-      sessions.resumePending && !settingsFailed && !unreachable;
-    const reachability = {
-      unreachable,
-      lastContactAt: summary.lastActivityAt,
-    };
-    const setupFailed =
-      awake && (settingsFailed || summary.guestConfigured === false);
-    const frozenCause = frozen.cause;
-    const clock = rowClock({
-      // A setting the host reports failed is a setup failure too, so its
-      // clock reads the same as a guest that was never configured.
-      summary: settingsFailed
-        ? { ...summary, guestConfigured: false }
-        : summary,
-      configuration,
-      credits,
-      cost: props.cost,
-      wakeString: props.wake,
-      viewerUserId,
-      reachability,
-      resumePending,
-      now,
-    });
-
     return (
-      <li
+      <SandboxRowItem
         data-sandbox-row={summary.id}
         data-settings-anchor={sandboxSettingsRowAnchor(summary.id)}
-        data-state={publicState}
+        data-state={sandboxPublicState(summary)}
         data-testid="sandboxes-row"
-        className="flex flex-col gap-4 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
       >
-        <div className="flex min-w-0 flex-1 gap-3 sm:shrink-0 sm:basis-80">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-foreground/8 text-muted-foreground">
-            <KindTile summary={summary} />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <div
-              className="text-ui-sm font-medium text-foreground wrap-anywhere"
-              data-testid="sandboxes-row-name"
-            >
-              {sandboxRowName(summary, pod)}
-            </div>
-            <SandboxRowIdentityBadges
-              summary={summary}
-              publicState={publicState}
-              viewerUserId={viewerUserId}
-            />
-            <p className="text-ui-sm text-muted-foreground wrap-anywhere">
-              {sandboxRowShapeAndCostLine(summary, credits)}
-            </p>
-            {clock === null ? null : (
-              <p
-                className="flex items-start gap-1.5 text-ui-xs text-muted-foreground wrap-anywhere"
-                data-testid="sandboxes-row-clock"
-              >
-                <Clock className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                <span className="min-w-0">{clock}</span>
-              </p>
-            )}
-            <SandboxRowSetupEvidence
-              visible={setupFailed}
-              credits={credits}
-              steps={sandboxSettingsStepsLine(
-                sandboxSettingsEvidence(settingsItems, summary.guestConfigured),
-              )}
-            />
-            {awake && !unreachable && !resumePending ? (
-              <SandboxRowSessions report={sessions.report} now={now} />
-            ) : null}
-            <SandboxSessionNotice
-              summary={summary}
-              state={state}
-              filesOutcomeStated={false}
-              now={now}
-              testId="sandboxes-row-session-notice"
-            />
-            <SandboxRowWithdrawal summary={summary} />
-            {frozenCause === null ? null : (
-              <p
-                className="text-ui-xs text-muted-foreground wrap-anywhere"
-                data-testid="sandboxes-row-payer-consequence"
-              >
-                {frozenCause}
-              </p>
-            )}
-          </div>
-        </div>
-        {actions}
-      </li>
+        <SandboxRowLayout
+          name={sandboxRowName(summary, pod)}
+          purpose={sandboxRowPurpose(summary, configuration, viewerUserId)}
+          status={sandboxRowStatus({
+            summary,
+            outcome,
+            sessions: sessions.report,
+            unreachable,
+            resumePending: sessions.resumePending,
+            setupFailed,
+            credits,
+            viewerUserId,
+            now,
+          })}
+          cost={sandboxRowCost(summary, credits, props.cost)}
+          menu={menu}
+        />
+      </SandboxRowItem>
     );
   };
   return (
@@ -1535,7 +1365,11 @@ const SandboxListRow = memo(function SandboxListRow(
       configuration={configuration}
       credits={credits}
       unreachable={unreachable}
-      frozenOffersAddCredits={frozen.offersAddCredits}
+      // Never while whose credits it uses is unknown.
+      frozenOffersAddCredits={
+        credits !== null &&
+        sandboxFrozenOffersAddCredits(credits, props.teamBillingAdmin)
+      }
       settingsFailed={settingsFailed}
       listFailed={props.listFailed}
       facts={props.facts}
@@ -1545,118 +1379,3 @@ const SandboxListRow = memo(function SandboxListRow(
     </SandboxRowActions>
   );
 });
-
-function SandboxRowIdentityBadges(props: {
-  readonly summary: SandboxSummary;
-  readonly publicState: SandboxPublicState;
-  readonly viewerUserId: string | null;
-}): ReactNode {
-  const startedBy = sandboxStartedByLabel(props.summary, props.viewerUserId);
-  const keptBy = sandboxKeptByLabel(props.summary, props.viewerUserId);
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Badge
-        variant={
-          props.summary.updating ? "info" : STATE_BADGE[props.publicState]
-        }
-        data-testid="sandboxes-row-state"
-      >
-        {sandboxRowStateWord(props.summary)}
-      </Badge>
-      {props.summary.frozen ? (
-        <Badge variant="warning">{HOST_FROZEN_WORD}</Badge>
-      ) : null}
-      {startedBy === null ? null : (
-        <Badge variant="muted" wrap>
-          <span className="wrap-anywhere">{startedBy}</span>
-        </Badge>
-      )}
-      {keptBy === null ? null : (
-        <Badge variant="muted" wrap>
-          <span className="wrap-anywhere">{keptBy}</span>
-        </Badge>
-      )}
-    </div>
-  );
-}
-
-function SandboxRowSetupEvidence(props: {
-  readonly visible: boolean;
-  readonly credits: SandboxPageConfiguration | null;
-  readonly steps: string;
-}): ReactNode {
-  if (!props.visible) return null;
-  return (
-    <div className="text-ui-xs text-muted-foreground wrap-anywhere">
-      {props.credits?.kind === "personal" ? (
-        <p>You pay while it is awake.</p>
-      ) : null}
-      <p>{props.steps}</p>
-    </div>
-  );
-}
-
-/**
- * When this sandbox stops running, on a row whose kind the control plane is
- * withdrawing. It sits under the clock line because it replaces what that
- * line would say: an unfrozen withdrawn row carries no resting deadline while
- * this date stands. A frozen one that carries its own day-30 deadline states
- * it through the clock line, so both lines show — and this one drops its date
- * then, rather than contradict the day the clock line names.
- */
-function SandboxRowWithdrawal(props: {
-  readonly summary: SandboxSummary;
-}): ReactNode {
-  const line = sandboxWithdrawalLine(
-    props.summary.withdrawalEndsAt,
-    props.summary.destroyAt,
-  );
-  if (line === null) return null;
-  return (
-    <p
-      className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs leading-snug wrap-anywhere text-warning-foreground"
-      data-testid="sandboxes-row-withdrawal"
-    >
-      {line}
-    </p>
-  );
-}
-
-function SandboxRowSessions(props: {
-  readonly report: SandboxSessionReport;
-  readonly now: number;
-}): ReactNode {
-  return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-xs text-muted-foreground"
-      data-testid="sandboxes-row-sessions"
-    >
-      {props.report.kind === "live" && props.report.busy ? (
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-success"
-        />
-      ) : null}
-      <span className="min-w-0 wrap-anywhere">
-        {sandboxSessionsLine(props.report, props.now)}
-      </span>
-      {sandboxSessionPills(props.report).map((pill) => (
-        <Badge
-          key={pill.key}
-          size="xs"
-          variant="muted"
-          wrap
-          data-testid="sandboxes-row-session-pill"
-        >
-          {pill.working ? (
-            <span
-              aria-hidden
-              className="size-1.5 shrink-0 rounded-full bg-success"
-            />
-          ) : null}
-          <span className="min-w-0 wrap-anywhere">{pill.label}</span>
-        </Badge>
-      ))}
-    </div>
-  );
-}

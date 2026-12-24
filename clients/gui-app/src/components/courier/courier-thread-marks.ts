@@ -502,7 +502,8 @@ function isGroupChat(
 
 /**
  * Runs and day separators over the rows as the list draws them, in render
- * order. A system row or a placeholder closes a run. A day separator compares
+ * order. A system row or a placeholder closes a run, and a system row is a run
+ * of its own, so the row after it stands apart. A day separator compares
  * a message's day with the previous hydrated message's, so a placeholder does
  * not open a day. A long turn drawn as several items is one message: its
  * separator goes on its first item and its run's end on its last. A greeting
@@ -582,6 +583,7 @@ export function courierThreadMarks(
     if (message.role !== "user") {
       closeRun(walk.run, marks);
       walk.run = null;
+      marks.runEnd.add(row.key);
       continue;
     }
     if (isSeen(walk.unseen, at)) marks.unreadMore = false;

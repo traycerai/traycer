@@ -37,7 +37,6 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import { sandboxFailedRowLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   RETURN_TO_SANDBOXES,
   clearSandboxPageRequest,
@@ -516,9 +515,10 @@ describe("a sandbox's page, asked for by its id", () => {
       failure: "a create that failed before its machine signed in",
       sandbox: row({
         state: "failed",
-        failureCode: "provider-capacity",
+        failureCode: "boot-timeout",
         guestConfigured: false,
       }),
+      line: "Failed to start · The sandbox took too long to start. · SBX-0414",
     },
     {
       failure: "a failed sandbox whose host record was removed",
@@ -528,15 +528,16 @@ describe("a sandbox's page, asked for by its id", () => {
         guestConfigured: true,
         lastActivityAt: 1_791_000_020_000,
       }),
+      line: "Failed to start",
     },
-  ])("heads $failure with its own failure line", async ({ sandbox }) => {
+  ])("heads $failure with its own failure line", async ({ sandbox, line }) => {
     const harness = mountAccount();
     account.sandboxes = [sandbox];
     renderAlone(harness);
 
     act(() => requestSandboxPage(SANDBOX_ID, null));
 
-    const shown = await findDialog(sandboxFailedRowLine(sandbox));
+    const shown = await findDialog(line);
     expectReferenceCloseOnly(shown);
     // The title says it all: no sentence under it.
     expect(shown.getAttribute("aria-describedby")).toBeNull();

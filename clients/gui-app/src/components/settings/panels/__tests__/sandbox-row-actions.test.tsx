@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -34,6 +35,11 @@ import {
 } from "@/stores/sandboxes/sandbox-page-request-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import {
+  chooseInRowMenu,
+  menuLines,
+  openRowMenu,
+} from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
 import {
   SandboxCreateError,
   type SandboxCreateSubmit,
@@ -72,12 +78,12 @@ import {
 
 const SURFACE = composerSurfaceKey("window-test");
 
-const mutation = () => ({ mutate: vi.fn(), isPending: false });
 const createMutateAsync = vi.hoisted(() =>
   vi.fn<(variables: SandboxCreateSubmit) => Promise<SandboxCreateAccepted>>(),
 );
 const destroyMutate = vi.hoisted(() => vi.fn());
 const verbMutate = vi.hoisted(() => vi.fn());
+const patchMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
 const automation = vi.hoisted(() => ({
@@ -139,6 +145,21 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
   useComposerSurfaceHostKey: () => SURFACE,
 }));
+// The dialogs' read of the account and its teams; no row here has one.
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >()),
+    useSandboxConfigurations: () => ({
+      configurations: [{ kind: "personal" }],
+      teamEnvironmentIds: new Set<string>(),
+      complete: true,
+      personalEnvironmentId: null,
+    }),
+  }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
   useSandboxVerb: () => ({ mutate: verbMutate, isPending: false }),
 }));
@@ -151,9 +172,22 @@ vi.mock(
     useSandboxDestroy: () => ({ mutate: destroyMutate, isPending: false }),
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
-  useSandboxPatch: () => mutation(),
-}));
+// A patch that is sent and not yet answered.
+vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", async () => {
+  const { useState } = await import("react");
+  return {
+    useSandboxPatch: () => {
+      const [isPending, setPending] = useState(false);
+      return {
+        mutate: (variables: unknown) => {
+          patchMutate(variables);
+          setPending(true);
+        },
+        isPending,
+      };
+    },
+  };
+});
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-create-mutation",
   async (importOriginal) => ({
@@ -220,10 +254,20 @@ vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
 vi.mock(
   "@/components/hosts/sandbox-confirm-dialogs",
   async (importOriginal) => {
-    const { SandboxStopDialog } =
+    const { SandboxRenameDialog, SandboxStopDialog, SandboxSuspendDialog } =
       await importOriginal<
         typeof import("@/components/hosts/sandbox-confirm-dialogs")
       >();
+    const { useState } = await import("react");
+    // Real from its first opening, so no row here reads for a dialog it never
+    // opens.
+    function onceOpened(Dialog: typeof SandboxRenameDialog) {
+      return function Opened(props: Parameters<typeof Dialog>[0]) {
+        const [opened, setOpened] = useState(false);
+        if (props.open && !opened) setOpened(true);
+        return opened ? <Dialog {...props} /> : null;
+      };
+    }
     return {
       SandboxStopDialog: (props: Parameters<typeof SandboxStopDialog>[0]) =>
         props.sandbox.kind === "automation" ? (
@@ -243,8 +287,9 @@ vi.mock(
         ) : null,
       SandboxIdleSettingsDialog: () => null,
       SandboxKeepDialog: () => null,
-      SandboxRenameDialog: () => null,
-      SandboxSuspendDialog: () => null,
+      SandboxRenameDialog: onceOpened(SandboxRenameDialog),
+      SandboxSuspendDialog: onceOpened(SandboxSuspendDialog),
+      SandboxSuspendAnywayDialog: () => null,
     };
   },
 );
@@ -319,6 +364,7 @@ beforeEach(() => {
   createMutateAsync.mockImplementation(() => new Promise(() => undefined));
   destroyMutate.mockClear();
   verbMutate.mockClear();
+  patchMutate.mockClear();
   settings.retry.mockReset();
   settings.legacy.mockReset();
   settings.retrySupported.value = false;
@@ -378,44 +424,297 @@ function renderRow(element: ReactElement): void {
   renderRowIn(new QueryClient(), element);
 }
 
+/** The row's two status lines, the second `null` where there is none. */
+function statusLines(): readonly [string | null, string | null] {
+  return [
+    screen.getByTestId("sandboxes-row-state").textContent,
+    screen.queryByTestId("sandboxes-row-next")?.textContent ?? null,
+  ];
+}
+
+function menuButton(name: string): HTMLElement {
+  return screen.getByRole("button", { name: `Actions for ${name}` });
+}
+
+async function rowMenu(name: string): Promise<readonly string[]> {
+  return menuLines(await openRowMenu(name));
+}
+
 describe("<SandboxRowActions />", () => {
-  it("names inline Destroy actions across both row components", () => {
-    const alpha = sandboxSummaryFixture({
-      id: "sbx-alpha",
-      hostId: "host-alpha",
-      displayName: "Alpha worker",
-      state: "failed",
-    });
-    const beta = sandboxSummaryFixture({
-      id: "sbx-beta",
-      hostId: "host-beta",
-      displayName: "Beta worker",
-      state: "suspending",
-    });
-    const props = {
-      pod: null,
-      configuration: { kind: "personal" } as const,
-      credits: { kind: "personal" } as const,
+  const SETTINGS_ROW = {
+    pod: null,
+    configuration: { kind: "personal" },
+    credits: { kind: "personal" },
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: false,
+  } as const;
+  const DESTROY_ONLY = ["Details", "—", "Destroy"];
+
+  it.each<{
+    readonly row: string;
+    readonly summary: Partial<SandboxSummary>;
+    readonly unreachable: boolean;
+    readonly menu: readonly string[];
+  }>([
+    {
+      row: "creating",
+      summary: { state: "creating" },
       unreachable: false,
-      frozenOffersAddCredits: false,
-      now: Date.now(),
-      settingsFailed: false,
-    };
+      menu: DESTROY_ONLY,
+    },
+    {
+      row: "suspending",
+      summary: { state: "suspending" },
+      unreachable: false,
+      menu: DESTROY_ONLY,
+    },
+    {
+      row: "stopping",
+      summary: { state: "stopping" },
+      unreachable: false,
+      menu: DESTROY_ONLY,
+    },
+    {
+      row: "failed",
+      summary: { state: "failed" },
+      unreachable: false,
+      menu: ["Retry", "—", "Details", "—", "Destroy"],
+    },
+    {
+      row: "a failed agent's",
+      summary: { state: "failed", burst: true },
+      unreachable: false,
+      menu: DESTROY_ONLY,
+    },
+    {
+      row: "awake",
+      summary: { state: "awake", burst: false, guestConfigured: true },
+      unreachable: false,
+      menu: [
+        "Suspend",
+        "Open terminal",
+        "New task here",
+        "—",
+        "Rename",
+        "Idle settings…",
+        "Stop",
+        "Details",
+        "—",
+        "Destroy",
+      ],
+    },
+    {
+      row: "unreachable",
+      summary: { state: "awake", burst: false, guestConfigured: true },
+      unreachable: true,
+      menu: ["Stop", "—", "Rename", "Details", "—", "Destroy"],
+    },
+    {
+      row: "suspended",
+      summary: { state: "suspended", burst: false, frozen: false },
+      unreachable: false,
+      menu: [
+        "Resume",
+        "Open terminal",
+        "New task here",
+        "—",
+        "Rename",
+        "Idle settings…",
+        "Details",
+        "—",
+        "Destroy",
+      ],
+    },
+    {
+      row: "stopped",
+      summary: { state: "stopped", burst: false, frozen: false },
+      unreachable: false,
+      menu: [
+        "Start",
+        "—",
+        "Rename",
+        "Idle settings…",
+        "Details",
+        "—",
+        "Destroy",
+      ],
+    },
+    {
+      row: "frozen",
+      summary: { state: "suspended", burst: false, frozen: true },
+      unreachable: false,
+      menu: ["Resume", "—", "Rename", "Details", "—", "Destroy"],
+    },
+  ])(
+    "offers one button on a $row sandbox, its whole menu behind it",
+    async ({ summary, unreachable, menu }) => {
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture(summary)}
+          unreachable={unreachable}
+          now={Date.now()}
+        />,
+      );
+
+      expect(screen.getAllByRole("button")).toEqual([menuButton("build-box")]);
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(await rowMenu("build-box")).toEqual(menu);
+    },
+  );
+
+  it.each(["resuming", "starting", "destroying"] as const)(
+    "offers nothing to press on a %s sandbox",
+    (state) => {
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({ state })}
+          now={Date.now()}
+        />,
+      );
+
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("link")).toBeNull();
+    },
+  );
+
+  it("offers Details and Destroy on a failed sandbox that is out of credits", async () => {
     renderRow(
-      <>
-        <DrawnSandboxRowActions summary={alpha} {...props} />
-        <DrawnSandboxRowActions summary={beta} {...props} />
-      </>,
+      <DrawnSandboxRowActions
+        {...SETTINGS_ROW}
+        summary={sandboxSummaryFixture({ state: "failed", frozen: true })}
+        now={Date.now()}
+      />,
     );
 
-    const alphaDestroy = screen.getByRole("button", {
-      name: "Destroy Alpha worker",
+    const menu = await openRowMenu("build-box");
+    expect(menuLines(menu)).toEqual(DESTROY_ONLY);
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "Destroy" }),
+    );
+
+    expect(
+      screen.getByRole("alertdialog", {
+        name: "Destroy sandbox confirmation",
+      }),
+    ).toBeTruthy();
+  });
+
+  it.each(["Suspend", "Rename"])(
+    "puts focus back on the row's menu button when %s is closed with Escape",
+    async (item) => {
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({ state: "awake" })}
+          now={Date.now()}
+        />,
+      );
+      await chooseInRowMenu("build-box", item);
+      const dialog = screen.getByRole("dialog");
+
+      await userEvent.keyboard("{Escape}");
+
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(menuButton("build-box")),
+      );
+    },
+  );
+
+  it("leaves focus where it was put while a row's dialog was closing", async () => {
+    renderRow(
+      <>
+        <input aria-label="Elsewhere" />
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={sandboxSummaryFixture({ state: "awake" })}
+          now={Date.now()}
+        />
+      </>,
+    );
+    const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+    await chooseInRowMenu("build-box", "Rename");
+    const dialog = screen.getByRole("dialog");
+    const closed = new Promise<void>((resolve) => {
+      dialog.addEventListener(
+        "focusScope.autoFocusOnUnmount",
+        () => setTimeout(resolve),
+        { once: true },
+      );
     });
-    const betaDestroy = screen.getByRole("button", {
-      name: "Destroy Beta worker",
+
+    // Placed before the dialog gets to return focus, which it does a tick later.
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    act(() => elsewhere.focus());
+    await act(() => closed);
+
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("keeps the row's own lines, its menu held, while Give it another period is sent", async () => {
+    const now = Date.now();
+    const summary = sandboxSummaryFixture({
+      state: "stopped",
+      burst: false,
+      frozen: false,
+      destroyAfterRestingMinutes: 60,
+      destroyAt: now + 1_000,
     });
-    expect(alphaDestroy.textContent).toBe("Destroy");
-    expect(betaDestroy.textContent).toBe("Destroy");
+    renderRow(
+      <DrawnSandboxRowActions {...SETTINGS_ROW} summary={summary} now={now} />,
+    );
+    const before = statusLines();
+
+    const menu = await openRowMenu("build-box");
+    expect(menuLines(menu).slice(0, 3)).toEqual([
+      "Give it another 1 hour",
+      "—",
+      "Start",
+    ]);
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "Give it another 1 hour" }),
+    );
+
+    expect(patchMutate).toHaveBeenCalledExactlyOnceWith({
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: 60,
+    });
+    expect(menuButton("build-box").getAttribute("aria-disabled")).toBe("true");
+    expect(statusLines()).toEqual(before);
+  });
+
+  it("puts Retry destroy first on a failed create whose Destroy failed, and sends it again", async () => {
+    const client = new QueryClient();
+    await leaveFailedSandboxOperation(client, "sbx-failed", "destroy", "u1");
+    renderRowIn(
+      client,
+      <DrawnSandboxRowActions
+        {...SETTINGS_ROW}
+        summary={sandboxSummaryFixture({ id: "sbx-failed", state: "failed" })}
+        now={Date.now()}
+      />,
+    );
+
+    expect(screen.getByTestId("sandboxes-row-state").textContent).toBe(
+      "Couldn't destroy",
+    );
+    expect(screen.getByRole("alert")).toBeTruthy();
+    const menu = await openRowMenu("build-box");
+    expect(menuLines(menu)).toEqual([
+      "Retry destroy",
+      "—",
+      "Retry",
+      "—",
+      "Details",
+    ]);
+    await userEvent.click(
+      within(menu).getByRole("menuitem", { name: "Retry destroy" }),
+    );
+    expect(destroyMutate).toHaveBeenCalledTimes(1);
   });
 
   it("drops the landing composer's staged New sandbox when a row opens its own sandbox there", async () => {
@@ -453,12 +752,7 @@ describe("<SandboxRowActions />", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open a tab" }),
-    );
+    await chooseInRowMenu("build-box", "New task here");
 
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
@@ -537,12 +831,7 @@ describe("<SandboxRowActions />", () => {
         />,
       );
 
-      await userEvent.click(
-        screen.getByRole("button", { name: /^More actions for/ }),
-      );
-      await userEvent.click(
-        await screen.findByRole("menuitem", { name: "Open a tab" }),
-      );
+      await chooseInRowMenu("build-box", "New task here");
 
       useStagedSandboxStore.setState({ pick });
       await retirement.promise;
@@ -590,12 +879,7 @@ describe("<SandboxRowActions />", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open a tab" }),
-    );
+    await chooseInRowMenu("build-box", "New task here");
 
     expect(readStagedSandbox(SURFACE)?.target).toEqual({
       kind: "existing",
@@ -611,7 +895,7 @@ describe("<SandboxRowActions />", () => {
   });
 
   it.each([
-    { item: "Open a tab", request: null },
+    { item: "New task here", request: null },
     { item: "Open terminal", request: "host-build" },
   ])(
     "asks the landing panel for a terminal on an awake sandbox from $item: $request",
@@ -637,12 +921,7 @@ describe("<SandboxRowActions />", () => {
         />,
       );
 
-      await userEvent.click(
-        screen.getByRole("button", { name: /^More actions for/ }),
-      );
-      await userEvent.click(
-        await screen.findByRole("menuitem", { name: item }),
-      );
+      await chooseInRowMenu("build-box", item);
 
       expect(
         useLandingPanelStore.getState().terminalRequest?.hostId ?? null,
@@ -671,12 +950,7 @@ describe("<SandboxRowActions />", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open terminal" }),
-    );
+    await chooseInRowMenu("build-box", "Open terminal");
 
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       target: { kind: "existing", hostId: "host-build", verb: "resume" },
@@ -724,12 +998,7 @@ describe("<SandboxRowActions />", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open terminal" }),
-    );
+    await chooseInRowMenu("build-box", "Open terminal");
 
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       phase: "creating",
@@ -762,9 +1031,14 @@ describe("<SandboxRowActions />", () => {
         />,
       );
 
-      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await chooseInRowMenu("build-box", "Retry");
 
       expect(createMutateAsync).toHaveBeenCalledTimes(1);
+      expect(statusLines()[0]).toBe("Retrying…");
+      expect(screen.getByRole("status")).toBeTruthy();
+      expect(menuButton("build-box").getAttribute("aria-disabled")).toBe(
+        "true",
+      );
       expect(
         createMutateAsync.mock.calls[0]?.[0].request.destroyAfterRestingMinutes,
       ).toBe(sent);
@@ -815,7 +1089,13 @@ describe("<SandboxRowActions />", () => {
       };
     }> => {
       const expectedCallCount = createMutateAsync.mock.calls.length + 1;
-      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      // The menu opens again once the row has taken the last answer.
+      await waitFor(() =>
+        expect(menuButton("build-box").getAttribute("aria-disabled")).toBe(
+          "false",
+        ),
+      );
+      await chooseInRowMenu("build-box", "Retry");
       await waitFor(() =>
         expect(createMutateAsync).toHaveBeenCalledTimes(expectedCallCount),
       );
@@ -1001,7 +1281,7 @@ describe("<SandboxRowActions />", () => {
         automationsRow("awake", null),
         { kind: "personal" },
       );
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       await waitFor(() =>
         expect(useLandingPanelStore.getState().tabs).toHaveLength(1),
@@ -1047,7 +1327,7 @@ describe("<SandboxRowActions />", () => {
         automationsRow("awake", null),
         { kind: "personal" },
       );
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       await screen.findByText("Couldn't open a terminal on Automations.");
       expect(automation.close).toHaveBeenCalledTimes(1);
@@ -1072,24 +1352,20 @@ describe("<SandboxRowActions />", () => {
         environmentId: TEAM.environmentId,
       },
     ] as const)(
-      "keeps Open terminal and Rename inline without a lifecycle menu while $state",
-      ({ state, configuration, environmentId }) => {
+      "offers Open terminal and Rename, with no lifecycle action, while $state",
+      async ({ state, configuration, environmentId }) => {
         renderAutomations(
           new QueryClient(),
           automationsRow(state, environmentId),
           configuration,
         );
 
-        expect(
-          screen.getByTestId("sandbox-row-open-terminal").textContent,
-        ).toBe("Open terminal");
-        const rename = screen.getByRole("button", {
-          name: "Rename Automations",
-        });
-        expect(rename.textContent).toBe("Rename");
-        expect(
-          screen.queryByRole("button", { name: /^More actions for/ }),
-        ).toBeNull();
+        expect(await rowMenu("Automations")).toEqual([
+          "Open terminal",
+          "—",
+          "Rename",
+          "Details",
+        ]);
       },
     );
 
@@ -1103,7 +1379,7 @@ describe("<SandboxRowActions />", () => {
         kind: "personal",
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       await waitFor(() => {
         expect(automation.openSandboxAutomation).toHaveBeenCalledWith(null);
@@ -1130,7 +1406,7 @@ describe("<SandboxRowActions />", () => {
         expect(client.isFetching()).toBe(0);
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       await waitFor(() => {
         expect(automation.openSandboxAutomation).toHaveBeenCalledWith({
@@ -1146,7 +1422,7 @@ describe("<SandboxRowActions />", () => {
         kind: "personal",
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       expect(automation.openSandboxAutomation).not.toHaveBeenCalled();
       await waitFor(expectTerminalOnAutomationsHost);
@@ -1159,7 +1435,7 @@ describe("<SandboxRowActions />", () => {
         kind: "personal",
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
 
       await screen.findByText("Couldn't open a terminal on Automations.");
       expect(automation.toastFromAuthError).not.toHaveBeenCalled();
@@ -1167,20 +1443,17 @@ describe("<SandboxRowActions />", () => {
       expect(screen.getByTestId("automation-terminal-pane")).toBeTruthy();
     });
 
-    it("offers a failed row Retry, inline Details and Rename", () => {
+    it("offers a failed row Retry, Rename and Details", async () => {
       renderAutomations(new QueryClient(), automationsRow("failed", null), {
         kind: "personal",
       });
 
-      expect(screen.getByTestId("sandbox-row-retry").textContent).toBe("Retry");
-      expect(screen.queryByTestId("sandbox-row-open-terminal")).toBeNull();
-      const rename = screen.getByRole("button", {
-        name: "Rename Automations",
-      });
-      expect(rename.textContent).toBe("Rename");
-      expect(
-        screen.queryByRole("button", { name: /^More actions for/ }),
-      ).toBeNull();
+      expect(await rowMenu("Automations")).toEqual([
+        "Retry",
+        "—",
+        "Rename",
+        "Details",
+      ]);
     });
 
     it("retries a failed row by starting Automations again, and opens no terminal", async () => {
@@ -1193,7 +1466,7 @@ describe("<SandboxRowActions />", () => {
         kind: "personal",
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+      await chooseInRowMenu("Automations", "Retry");
 
       await waitFor(() => {
         expect(automation.openSandboxAutomation).toHaveBeenCalledWith(null);
@@ -1262,12 +1535,14 @@ describe("<SandboxRowActions />", () => {
           );
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        await chooseInRowMenu("Automations", "Retry");
+        await userEvent.click(menuButton("Automations"));
+        expect(screen.queryByRole("menu")).toBeNull();
         expect(automation.openSandboxAutomation).not.toHaveBeenCalled();
-        expect(
-          screen.getByTestId<HTMLButtonElement>("sandbox-row-retry").disabled,
-        ).toBe(true);
+        expect(statusLines()[0]).toBe("Retrying…");
+        expect(menuButton("Automations").getAttribute("aria-disabled")).toBe(
+          "true",
+        );
 
         answer(answerWith([podAt(2)]));
         await waitFor(() => {
@@ -1296,18 +1571,19 @@ describe("<SandboxRowActions />", () => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        await chooseInRowMenu("Automations", "Retry");
         answer({ kind: "network-error", detail: "offline" });
-        const alert = await screen.findByRole("alert");
-        expect(alert.textContent).toContain(
+        await screen.findByRole("alert");
+        expect(statusLines()).toEqual([
+          "Failed to start",
           "Couldn't look up this host. Try again.",
-        );
+        ]);
         expect(automation.openSandboxAutomation).not.toHaveBeenCalled();
 
         automation.getSandboxAutomation.mockImplementation(() =>
           Promise.resolve(answerWith([podAt(1), podAt(2)])),
         );
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        await chooseInRowMenu("Automations", "Retry");
 
         await waitFor(() => {
           expect(automation.openSandboxAutomation).toHaveBeenCalledTimes(1);
@@ -1338,7 +1614,7 @@ describe("<SandboxRowActions />", () => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
 
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        await chooseInRowMenu("Automations", "Retry");
         answer(
           answerWith([{ ...podAt(1), sandbox: { ...row, id: "sbx-other" } }]),
         );
@@ -1362,7 +1638,7 @@ describe("<SandboxRowActions />", () => {
         await waitFor(() => {
           expect(automation.getSandboxAutomation).toHaveBeenCalledTimes(1);
         });
-        await userEvent.click(screen.getByTestId("sandbox-row-retry"));
+        await chooseInRowMenu("Automations", "Retry");
 
         act(() => {
           useAuthStore.setState({
@@ -1381,8 +1657,8 @@ describe("<SandboxRowActions />", () => {
         expect(automation.openSandboxAutomation).not.toHaveBeenCalled();
         expect(screen.queryByRole("alert")).toBeNull();
         expect(
-          screen.getByTestId<HTMLButtonElement>("sandbox-row-retry").disabled,
-        ).toBe(false);
+          menuButton("Automations").getAttribute("aria-disabled"),
+        ).not.toBe("true");
         expectNothingFiledOrClosed();
       });
     });
@@ -1402,7 +1678,7 @@ describe("<SandboxRowActions />", () => {
         kind: "personal",
       });
 
-      await userEvent.click(screen.getByTestId("sandbox-row-open-terminal"));
+      await chooseInRowMenu("Automations", "Open terminal");
       await waitFor(() => {
         expect(automation.openSandboxAutomation).toHaveBeenCalledTimes(1);
       });
@@ -1448,12 +1724,7 @@ describe("<SandboxRowActions />", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Open terminal" }),
-    );
+    await chooseInRowMenu("build-box", "Open terminal");
 
     expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
       "host-build",
@@ -1462,10 +1733,18 @@ describe("<SandboxRowActions />", () => {
 });
 
 describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
-  // Either retry label, for the cases where no retry may show at all.
-  const SETUP_RETRY = /^(Retry applying|Repair setup)$/;
-
   const REPAIR_METHOD = "host.sandbox.repairGuestConfiguration";
+  /** The awake menu under the retry its host knows. */
+  const UNREPAIRED = [
+    "Open terminal",
+    "Stop",
+    "Choose another host",
+    "—",
+    "Rename",
+    "Details",
+    "—",
+    "Destroy",
+  ];
   function renderFailed(
     overrides: Partial<SandboxSummary>,
     settingsFailed: boolean,
@@ -1490,64 +1769,25 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     );
   }
 
-  async function menuItems(): Promise<readonly string[]> {
-    await userEvent.click(
-      screen.getByRole("button", { name: /^More actions for/ }),
-    );
-    const menu = await screen.findByTestId("sandbox-row-menu-content");
-    return within(menu)
-      .getAllByRole("menuitem")
-      .map((item) => item.textContent);
-  }
-
   describe("on a host that negotiated the combined retry", () => {
     beforeEach(() => {
       settings.retrySupported.value = true;
       recordNegotiatedHostMethods("host-failed", [REPAIR_METHOD]);
     });
 
-    it("shows setup recovery actions inline and excludes menu duplicates", async () => {
-      renderFailed({ state: "awake" }, false);
-
-      expect(
-        screen.getByRole("button", { name: "Retry applying" }),
-      ).toBeTruthy();
-      for (const name of [
-        "Open terminal",
-        "Stop",
-        "Choose another host",
-        "Details",
-      ]) {
-        expect(screen.getAllByRole("button", { name })).toHaveLength(1);
-      }
-      expect(await menuItems()).toEqual(["Rename", "Destroy"]);
-    });
-
-    it("offers Retry applying for an environment-only failure on a configured sandbox", () => {
-      renderFailed({ state: "awake", guestConfigured: true }, true);
-
-      expect(
-        screen.getByRole("button", { name: "Retry applying" }),
-      ).toBeTruthy();
-    });
-
     it.each([
       { guestConfigured: false, settingsFailed: false },
       { guestConfigured: true, settingsFailed: true },
     ])(
-      "shows each setup recovery action inline for guestConfigured=$guestConfigured, settingsFailed=$settingsFailed",
+      "puts Retry applying first for guestConfigured=$guestConfigured, settingsFailed=$settingsFailed",
       async ({ guestConfigured, settingsFailed }) => {
         renderFailed({ state: "awake", guestConfigured }, settingsFailed);
-        expect(
-          screen.getAllByRole("button", { name: "Open terminal" }),
-        ).toHaveLength(1);
-        expect(screen.getAllByRole("button", { name: "Stop" })).toHaveLength(1);
-        expect(
-          screen.getAllByRole("button", { name: "Choose another host" }),
-        ).toHaveLength(1);
-        expect(await menuItems()).toEqual(["Rename", "Destroy"]);
-        await userEvent.keyboard("{Escape}");
-        await userEvent.click(screen.getByRole("button", { name: "Details" }));
+
+        const menu = await openRowMenu("build-box");
+        expect(menuLines(menu)).toEqual(["Retry applying", "—", ...UNREPAIRED]);
+        await userEvent.click(
+          within(menu).getByRole("menuitem", { name: "Details" }),
+        );
         expect(useSandboxPageRequestStore.getState().request).toEqual({
           sandboxId: "sbx-failed",
           created: null,
@@ -1559,13 +1799,22 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     it("retries with the combined retry, never the guest-only repair", async () => {
       renderFailed({ state: "awake" }, false);
 
-      await userEvent.click(
-        screen.getByRole("button", { name: "Retry applying" }),
-      );
+      await chooseInRowMenu("build-box", "Retry applying");
 
       expect(settings.retry).toHaveBeenCalledTimes(1);
       expect(settings.retry.mock.calls[0][0]).toEqual({});
       expect(settings.legacy).not.toHaveBeenCalled();
+    });
+
+    it("leaves for a new task without the sandbox on Choose another host", async () => {
+      useStagedSandboxStore.getState().stage(SURFACE, PERSONAL_NEW);
+      renderFailed({ state: "awake" }, false);
+
+      await chooseInRowMenu("build-box", "Choose another host");
+
+      expect(readStagedSandbox(SURFACE)).toBeNull();
+      expect(automation.close).toHaveBeenCalledTimes(1);
+      expect(automation.activateTab).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1576,52 +1825,52 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
       recordNegotiatedHostMethods("host-failed", [REPAIR_METHOD]);
     });
 
-    it("offers Repair setup for a sandbox whose setup really failed", () => {
+    it("offers Repair setup for a sandbox whose setup really failed", async () => {
       renderFailed({ state: "awake" }, false);
 
-      expect(
-        screen.getAllByRole("button", { name: "Repair setup" }),
-      ).toHaveLength(1);
+      expect(await rowMenu("build-box")).toEqual([
+        "Repair setup",
+        "—",
+        ...UNREPAIRED,
+      ]);
     });
 
     it("runs the guest-only repair, never the combined retry", async () => {
       renderFailed({ state: "awake" }, false);
 
-      await userEvent.click(
-        screen.getByRole("button", { name: "Repair setup" }),
-      );
+      await chooseInRowMenu("build-box", "Repair setup");
 
       expect(settings.retry).not.toHaveBeenCalled();
       expect(settings.legacy).toHaveBeenCalledTimes(1);
       expect(settings.legacy.mock.calls[0][0]).toEqual({});
     });
 
-    it("offers no guest repair for an environment-only failure whose guest is fine", () => {
+    it("offers no guest repair for an environment-only failure whose guest is fine", async () => {
       renderFailed({ state: "awake", guestConfigured: true }, true);
 
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
+      expect(await rowMenu("build-box")).toEqual(UNREPAIRED);
     });
 
-    it("offers no guest repair while the guest fact is unknown", () => {
+    it("offers no guest repair while the guest fact is unknown", async () => {
       renderFailed({ state: "awake", guestConfigured: null }, true);
 
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
+      expect(await rowMenu("build-box")).toEqual(UNREPAIRED);
     });
 
-    it("offers no repair when the repair method is present but its version is not known to be 1.0", () => {
+    it("offers no repair when the repair method is present but its version is not known to be 1.0", async () => {
       settings.legacySupported.value = false;
       recordNegotiatedHostMethods("host-failed", [REPAIR_METHOD]);
       renderFailed({ state: "awake" }, false);
 
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
+      expect(await rowMenu("build-box")).toEqual(UNREPAIRED);
     });
 
-    it("offers no repair when the host has no repair method at all", () => {
+    it("offers no repair when the host has no repair method at all", async () => {
       settings.legacySupported.value = false;
       recordNegotiatedHostMethods("host-failed", ["terminal.plain.create"]);
       renderFailed({ state: "awake" }, false);
 
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
+      expect(await rowMenu("build-box")).toEqual(UNREPAIRED);
     });
   });
 
@@ -1634,61 +1883,55 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     it("starts a stopped sandbox and cannot stop or open a terminal on it", async () => {
       renderFailed({ state: "stopped" }, false);
 
-      expect(screen.getByRole("button", { name: "Start" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Open terminal" }),
-      ).toBeNull();
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
-      const items = await menuItems();
-      expect(items).not.toContain("Stop");
-      expect(items).toContain("Destroy");
+      expect(await rowMenu("build-box")).toEqual([
+        "Start",
+        "Choose another host",
+        "—",
+        "Rename",
+        "Idle settings…",
+        "Details",
+        "—",
+        "Destroy",
+      ]);
     });
 
-    it("offers neither Stop nor Open terminal on a sandbox being destroyed", () => {
+    it("offers nothing to press on a sandbox being destroyed", () => {
       renderFailed({ state: "destroying" }, false);
 
-      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Open terminal" }),
-      ).toBeNull();
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
     });
 
     it.each(["stopping", "suspending"] as const)(
-      "shows Destroy inline while a sandbox is %s",
-      (state) => {
+      "offers Destroy and another host while a sandbox is %s",
+      async (state) => {
         renderFailed({ state }, false);
 
-        expect(
-          screen.getByRole("button", { name: "Destroy build-box" }),
-        ).toBeTruthy();
-        expect(
-          screen.queryByRole("button", { name: /^More actions for/ }),
-        ).toBeNull();
+        expect(await rowMenu("build-box")).toEqual([
+          "Choose another host",
+          "—",
+          "Details",
+          "—",
+          "Destroy",
+        ]);
       },
     );
 
-    it("opens the Destroy confirmation from a failed ordinary sandbox row", async () => {
+    it("asks for a failed sandbox's page from its row", async () => {
       renderFailed({ state: "failed", guestConfigured: true }, false);
 
-      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Destroy build-box" }),
-      ).toBeTruthy();
-      expect(
-        screen.queryByRole("button", { name: /^More actions for/ }),
-      ).toBeNull();
-      await userEvent.click(screen.getByRole("button", { name: "Details" }));
+      await chooseInRowMenu("build-box", "Details");
+
       expect(useSandboxPageRequestStore.getState().request).toEqual({
         sandboxId: "sbx-failed",
         created: null,
         returnTo: RETURN_TO_SANDBOXES,
       });
-      await userEvent.click(
-        screen.getByRole("button", { name: "Destroy build-box" }),
-      );
+    });
+
+    it("opens the Destroy confirmation from a failed ordinary sandbox row", async () => {
+      renderFailed({ state: "failed", guestConfigured: true }, false);
+
+      await chooseInRowMenu("build-box", "Destroy");
 
       expect(
         screen.getByRole("alertdialog", {
@@ -1701,72 +1944,12 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
     it("still resumes a suspended sandbox", async () => {
       renderFailed({ state: "suspended" }, false);
 
-      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-      expect(await menuItems()).toContain("Destroy");
-    });
+      await chooseInRowMenu("build-box", "Resume");
 
-    it("shows Give it another period inline on a stopped sandbox near its destroy time", async () => {
-      renderFailed(
-        {
-          state: "stopped",
-          destroyAfterRestingMinutes: 60,
-          destroyAt: Date.now() + 1_000,
-        },
-        false,
+      expect(verbMutate).toHaveBeenCalledExactlyOnceWith(
+        "resume",
+        expect.any(Object),
       );
-
-      const giveAnother = screen.getByRole("button", {
-        name: "Give it another 1 hour",
-      });
-      const start = screen.getByRole("button", { name: "Start" });
-      expect(giveAnother.textContent).toContain("Give it another 1 hour");
-      expect(
-        giveAnother.compareDocumentPosition(start) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).not.toBe(0);
-      expect(await menuItems()).not.toContain("Give it another 1 hour");
-    });
-  });
-
-  describe("on a sandbox whose settings applied", () => {
-    it("keeps the full awake menu and Suspend", async () => {
-      renderFailed({ state: "awake", guestConfigured: true }, false);
-
-      expect(screen.getByRole("button", { name: "Suspend" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
-      expect(await menuItems()).toEqual([
-        "Open a tab",
-        "Open terminal",
-        "Rename",
-        "Idle settings…",
-        "Stop",
-        "Destroy",
-      ]);
-      expect(screen.queryByRole("button", { name: SETUP_RETRY })).toBeNull();
-    });
-
-    it("keeps Stop as the primary of an unreachable awake sandbox", () => {
-      renderRow(
-        <DrawnSandboxRowActions
-          pod={null}
-          summary={sandboxSummaryFixture({
-            id: "sbx-unreachable",
-            hostId: "host-failed",
-            state: "awake",
-            burst: false,
-            guestConfigured: true,
-          })}
-          configuration={{ kind: "personal" }}
-          credits={{ kind: "personal" }}
-          unreachable
-          frozenOffersAddCredits={false}
-          now={Date.now()}
-          settingsFailed={false}
-        />,
-      );
-
-      expect(screen.getByTestId("sandbox-row-stop")).toBeTruthy();
     });
   });
 });
@@ -1810,31 +1993,30 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     );
   }
 
-  async function menuItems(name: string): Promise<readonly string[]> {
-    await userEvent.click(
-      screen.getByRole("button", { name: `More actions for ${name}` }),
-    );
-    return (await screen.findAllByRole("menuitem")).map(
-      (item) => item.textContent,
-    );
-  }
-
-  it("offers Rename, Stop and Destroy on an awake pod, headed by its label, with no Resume or Suspend", async () => {
+  it("offers Stop and Destroy on an awake pod, headed by its label, with no Resume or Suspend", async () => {
     renderPod(new QueryClient(), pod("awake"), {
       name: LABEL,
       lifecycle: true,
     });
-    expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
-    expect(
-      within(screen.getByTestId("sandbox-row-menu-content")).getByText(LABEL),
-    ).toBeTruthy();
+
+    const menu = await openRowMenu(LABEL);
+    expect(menuLines(menu)).toEqual([
+      "Open terminal",
+      "—",
+      "Rename",
+      "Stop",
+      "Details",
+      "—",
+      "Destroy",
+    ]);
+    expect(within(menu).getByText(LABEL)).toBeTruthy();
   });
 
   it.each([
     { settingsFailed: true, guestConfigured: true },
     { settingsFailed: false, guestConfigured: false },
   ])(
-    "keeps Stop in More and confirms it on an awake pod with setup failure (%j)",
+    "confirms Stop from the menu on an awake pod with setup failure (%j)",
     async ({ settingsFailed, guestConfigured }) => {
       renderRowIn(
         new QueryClient(),
@@ -1850,10 +2032,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
         />,
       );
 
-      const inlineStop = screen.queryByRole("button", { name: "Stop" });
-      expect(await menuItems(LABEL)).toEqual(["Rename", "Stop", "Destroy"]);
-      expect(inlineStop).toBeNull();
-      await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+      await chooseInRowMenu(LABEL, "Stop");
 
       const dialog = screen.getByTestId("sandbox-confirm-stop");
       expect(within(dialog).getByText(`Stop ${LABEL}?`)).toBeTruthy();
@@ -1872,40 +2051,50 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     },
   );
 
-  it("offers Rename, Start and Destroy on a released pod", async () => {
-    renderPod(new QueryClient(), pod("released"), {
-      name: LABEL,
+  it.each([
+    {
+      name: "offers Start and Destroy on a released pod",
+      state: "released",
       lifecycle: true,
-    });
-    expect(await menuItems(LABEL)).toEqual(["Rename", "Start", "Destroy"]);
-  });
-
-  it("offers a pod only Rename without lifecycle access", () => {
-    renderPod(new QueryClient(), pod("awake"), {
-      name: LABEL,
+      menu: [
+        "Open terminal",
+        "—",
+        "Rename",
+        "Start",
+        "Details",
+        "—",
+        "Destroy",
+      ],
+    },
+    {
+      name: "offers a pod no lifecycle action without lifecycle access",
+      state: "awake",
       lifecycle: false,
-    });
-    expect(
-      screen.getByRole("button", { name: `Rename ${LABEL}` }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: /^More actions for/ }),
-    ).toBeNull();
+      menu: ["Open terminal", "—", "Rename", "Details"],
+    },
+  ] as const)("$name", async ({ state, lifecycle, menu }) => {
+    renderPod(new QueryClient(), pod(state), { name: LABEL, lifecycle });
+    expect(await rowMenu(LABEL)).toEqual(menu);
   });
 
-  it("shows no notice and no Retry for a Destroy that failed elsewhere while this row does not offer Destroy", async () => {
+  it("shows no failure and no Retry for a Destroy that failed elsewhere while this row does not offer Destroy", async () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: false });
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(await rowMenu(LABEL)).toEqual([
+      "Open terminal",
+      "—",
+      "Rename",
+      "Details",
+    ]);
   });
 
   it("reopens the Destroy confirmation, naming the label, on Retry of a failed Destroy, and sends nothing", async () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-pod", "destroy", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await chooseInRowMenu(LABEL, "Retry destroy");
     expect(screen.getByRole("alertdialog").textContent).toBe(
       "Destroy Auto (Pod 2)?",
     );
@@ -1917,19 +2106,18 @@ describe("<SandboxRowActions /> a team pod's row", () => {
     const client = new QueryClient();
     await leaveFailedSandboxOperation(client, "sbx-pod", "stop", "u1");
     renderPod(client, pod("awake"), { name: LABEL, lifecycle: true });
-    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await chooseInRowMenu(LABEL, "Retry stop");
     expect(screen.getByRole("dialog", { name: `Stop ${LABEL}?` })).toBeTruthy();
     expect(verbMutate).not.toHaveBeenCalled();
     expect(destroyMutate).not.toHaveBeenCalled();
   });
 
-  it("names the label in the More button, the menu and the Destroy confirmation", async () => {
+  it("names the label in the menu button and the Destroy confirmation", async () => {
     renderPod(new QueryClient(), pod("awake"), {
       name: LABEL,
       lifecycle: true,
     });
-    await menuItems(LABEL);
-    await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await chooseInRowMenu(LABEL, "Destroy");
     expect(screen.getByRole("alertdialog").textContent).toBe(
       "Destroy Auto (Pod 2)?",
     );

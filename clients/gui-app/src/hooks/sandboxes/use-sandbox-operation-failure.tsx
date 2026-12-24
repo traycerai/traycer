@@ -1,9 +1,6 @@
 import type { ReactNode } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import {
-  SuspendAnywayAction,
-  SuspendAnywayButton,
-} from "@/components/hosts/sandbox-confirm-dialogs";
+import { SuspendAnywayAction } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxFailureDetails } from "@/components/hosts/sandbox-failure-details";
 import { Button } from "@/components/ui/button";
 import type {
@@ -31,8 +28,6 @@ import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 /** The same lasting outcome and remedies on every sandbox action surface. */
 export interface SandboxOperationFailureProps {
   readonly suspendTarget?: SandboxSummary | null;
-  /** From a surface that holds this confirmation itself, instead of a target. */
-  readonly onSuspendAnyway?: (() => void) | null;
   readonly sandboxId: string;
   readonly name: string;
   readonly hostId?: string;
@@ -44,7 +39,8 @@ export interface SandboxOperationFailureProps {
   readonly onDetails: (() => void) | null;
 }
 
-function creditRefusalOf(
+/** The refusal of an action for want of credits, which adding some would lift. */
+export function creditRefusalOf(
   error: unknown,
 ): Extract<SandboxControlFailure, { kind: "refused" }> | null {
   const failure = error instanceof SandboxOperationError ? error.failure : null;
@@ -108,9 +104,6 @@ export function useSandboxOperationFailure(
           key={operation.busySuspend}
           sandbox={props.suspendTarget}
         />
-      ) : null}
-      {props.onSuspendAnyway ? (
-        <SuspendAnywayButton onClick={props.onSuspendAnyway} />
       ) : null}
       {onRetry === null ? null : (
         <Button

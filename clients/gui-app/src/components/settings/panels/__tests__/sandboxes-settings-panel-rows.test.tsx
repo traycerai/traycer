@@ -44,6 +44,7 @@ import type {
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { menuLines } from "./sandbox-row-menu-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   resetSandboxesPage,
@@ -430,12 +431,46 @@ function readsOf(w: World, method: string, hostId: string): number {
   ).length;
 }
 
-function openSuspend(index: number): void {
-  const button = within(rowOf(index)).getByTestId("sandbox-row-suspend");
-  act(() => button.focus());
-  act(() => {
-    fireEvent.click(button);
+function stateOf(index: number): string {
+  return within(rowOf(index)).getByTestId("sandboxes-row-state").textContent;
+}
+
+/** Opens the row's "⋯" from the keyboard, which needs no timer. */
+function openMenu(index: number): HTMLElement {
+  const trigger = within(rowOf(index)).getByRole("button", {
+    name: `Actions for box-${index}`,
   });
+  act(() => trigger.focus());
+  act(() => {
+    fireEvent.keyDown(trigger, { key: "Enter" });
+  });
+  return screen.getByRole("menu");
+}
+
+function openSuspend(index: number): void {
+  const item = within(openMenu(index)).getByRole("menuitem", {
+    name: "Suspend",
+  });
+  act(() => {
+    fireEvent.click(item);
+  });
+}
+
+/** A sandbox the next list read adds, sorting ahead of every other row. */
+function joinNewest(w: World): string {
+  const created = "sbx_new";
+  w.addHost(`host-${created}`);
+  w.state.rows = [
+    ...w.state.rows,
+    {
+      ...w.state.rows[0],
+      id: created,
+      hostId: `host-${created}`,
+      displayName: "newest",
+      lastActivityAt: Date.now() + 60_000,
+    },
+  ];
+  return created;
 }
 
 /** Sends the open Suspend confirmation; the verb is then in flight. */
@@ -465,10 +500,14 @@ function holdSuspend(w: World): () => Promise<void> {
   };
 }
 
+function listAllAs(w: World, state: SandboxSummary["state"]): void {
+  w.state.rows = w.state.rows.map((row) => ({ ...row, state }));
+}
+
 function listRowAs(
   w: World,
   index: number,
-  state: "suspending" | "suspended",
+  state: SandboxSummary["state"],
 ): void {
   w.state.rows = w.state.rows.map((row) =>
     row.id === rowId(index) ? { ...row, state } : row,
@@ -575,9 +614,7 @@ describe("Settings › Sandboxes with a long list", () => {
     w.state.hostStatus = () => ONE_TERMINAL;
     await mountPanel(w);
     goToPage(LAST_PAGE);
-    await advanceUntil(() =>
-      rowOf(far).textContent.includes("1 session running"),
-    );
+    await advanceUntil(() => stateOf(far) === "1 session running");
 
     goToPage(1);
     expect(queryRow(far)).toBeNull();
@@ -593,9 +630,7 @@ describe("Settings › Sandboxes with a long list", () => {
     await advanceUntil(() => readsOf(w, "host.status", hostOf(far)) > before);
 
     goToPage(LAST_PAGE);
-    await advanceUntil(() =>
-      rowOf(far).textContent.includes("0 sessions running"),
-    );
+    await advanceUntil(() => stateOf(far) === "Nothing running");
   });
 
   it("keeps polling the host of a row the search hides", async () => {
@@ -636,7 +671,7 @@ describe("Settings › Sandboxes with a long list", () => {
     expect(mocks.toastSuccess.mock.calls).toEqual([["Suspended box-0"]]);
   });
 
-  it("keeps a failed Suspend's notice and its Retry on the row after six minutes on another page", async () => {
+  it("keeps a failed Suspend's lines and its Retry on the row after six minutes on another page", async () => {
     const w = world(0);
     w.binding.auth.runSandboxVerb.mockImplementation(() =>
       Promise.resolve({ kind: "network-error", detail: "no route" } as never),
@@ -644,9 +679,11 @@ describe("Settings › Sandboxes with a long list", () => {
     await mountPanel(w);
     await everyRowRead(w);
     await suspendRow(w, 0);
-    await advanceUntil(
-      () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
-    );
+    await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+    const reference = within(rowOf(0)).getByTestId(
+      "sandboxes-row-next",
+    ).textContent;
+    expect(reference).toMatch(/^SBX-\d{4}$/);
 
     goToPage(2);
     expect(queryRow(0)).toBeNull();
@@ -656,10 +693,11 @@ describe("Settings › Sandboxes with a long list", () => {
       vi.advanceTimersByTime(6 * 60_000);
     });
     goToPage(1);
-    await advanceUntil(
-      () => within(rowOf(0)).queryByRole("button", { name: /retry/i }) !== null,
+    await advanceUntil(() => stateOf(0) === "Couldn't suspend");
+    expect(within(rowOf(0)).getByTestId("sandboxes-row-next").textContent).toBe(
+      reference,
     );
-    expect(within(rowOf(0)).getByText(/Couldn't suspend box-0/)).toBeTruthy();
+    expect(menuLines(openMenu(0))[0]).toBe("Retry suspend");
   });
 
   it("keeps an open Suspend confirmation when a link takes the list to another page", async () => {
@@ -691,19 +729,8 @@ describe("Settings › Sandboxes with a long list", () => {
     await everyRowRead(w);
     await suspendRow(w, 3);
 
-    const created = "sbx_new";
-    w.addHost(`host-${created}`);
     listRowAs(w, 3, "suspending");
-    w.state.rows = [
-      ...w.state.rows,
-      {
-        ...w.state.rows[0],
-        id: created,
-        hostId: `host-${created}`,
-        displayName: "newest",
-        lastActivityAt: Date.now() + 60_000,
-      },
-    ];
+    const created = joinNewest(w);
     await readList(w);
     expect(drawnRows()).toEqual([
       created,
@@ -722,6 +749,121 @@ describe("Settings › Sandboxes with a long list", () => {
     goToPage(LAST_PAGE + 1);
     expect(drawnRows()).toEqual([rowId(3)]);
   });
+
+  it("keeps a row whose menu is open on the page until the menu is closed", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    await everyRowRead(w);
+    const last = PAGE_ROWS - 1;
+    const menu = openMenu(last);
+
+    const created = joinNewest(w);
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId),
+    ]);
+    expect(screen.getByRole("menu")).toBe(menu);
+
+    act(() => {
+      fireEvent.keyDown(menu, { key: "Escape" });
+    });
+    await advanceUntil(() => queryRow(last) === null);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map(rowId),
+    ]);
+    goToPage(2);
+    expect(drawnRows()[0]).toBe(rowId(last));
+  });
+
+  it("opens no menu and takes no focus when a row that had nothing to offer has again", async () => {
+    const w = world(0);
+    listAllAs(w, "suspended");
+    await mountPanel(w);
+    openMenu(0);
+
+    listRowAs(w, 0, "resuming");
+    await readList(w);
+    expect(screen.queryByRole("menu")).toBeNull();
+    const search = screen.getByTestId("sandboxes-search");
+    act(() => search.focus());
+
+    listRowAs(w, 0, "awake");
+    await readList(w);
+    await advanceUntil(() => stateOf(0) !== "Resuming…");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("lets go of a row whose open menu is left with nothing to offer", async () => {
+    const w = world(0);
+    // The one row asleep sorts last; waking, it sorts among the awake rows.
+    const woken = PAGE_ROWS - 1;
+    listRowAs(w, woken, "suspended");
+    await mountPanel(w);
+    goToPage(LAST_PAGE);
+    openMenu(woken);
+
+    listRowAs(w, woken, "resuming");
+    await readList(w);
+    await advanceUntil(() => queryRow(woken) === null);
+    goToPage(1);
+    expect(drawnRows()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, woken].map(rowId));
+  });
+
+  it("shows a row's menu closed when the list comes back to its page", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    await everyRowRead(w);
+    openMenu(0);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("sandboxes", sandboxSettingsRowAnchor(rowId(25)));
+    });
+    await advanceUntil(() => queryRow(25) !== null);
+    expect(queryRow(0)).toBeNull();
+
+    goToPage(1);
+    expect(queryRow(0)).not.toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it.each([
+    { choice: "Resume", state: "suspended" },
+    { choice: "Suspend", state: "awake" },
+  ] as const)(
+    "keeps a row in its place when $choice is chosen from its open menu",
+    async ({ choice, state }) => {
+      const w = world(0);
+      listAllAs(w, state);
+      holdSuspend(w);
+      await mountPanel(w);
+      const last = PAGE_ROWS - 1;
+      const menu = openMenu(last);
+      const created = joinNewest(w);
+      await readList(w);
+      const held = [created, ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId)];
+      expect(drawnRows()).toEqual(held);
+
+      act(() => {
+        fireEvent.click(within(menu).getByRole("menuitem", { name: choice }));
+      });
+      expect(drawnRows()).toEqual(held);
+
+      if (choice === "Suspend") await confirmSuspend(w);
+      else {
+        await advanceUntil(
+          () => w.binding.auth.runSandboxVerb.mock.calls.length > 0,
+        );
+      }
+      await readList(w);
+      expect(drawnRows()).toEqual(held);
+    },
+  );
 
   it("keeps a row under Awake until its own Suspend settles", async () => {
     const w = world(0);

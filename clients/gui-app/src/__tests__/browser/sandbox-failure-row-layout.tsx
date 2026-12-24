@@ -55,7 +55,7 @@ const PERSONAL_ENVIRONMENT: EnvironmentDescriptorV11 = {
   providerHandle: null,
 };
 
-const rows = [
+const failureRows = [
   sandboxSummaryFixture({
     id: "settings-failure",
     hostId: "fixture-settings-failure",
@@ -72,6 +72,30 @@ const rows = [
     createdByTaskTitle: "Windows acceptance and integration checks",
   }),
 ];
+
+// Two awake rows with a short name, an idle rule and price ranges of two widths.
+const idleRows = [
+  { id: "idle-narrow-cost", startAwakeMc: 135, ceilingAwakeMc: 1_444 },
+  { id: "idle-wide-cost", startAwakeMc: 1_350, ceilingAwakeMc: 14_440 },
+].map(({ id, startAwakeMc, ceilingAwakeMc }) =>
+  sandboxSummaryFixture({
+    id,
+    hostId: `fixture-${id}`,
+    displayName: "stale-command-checks",
+    idleMinutes: 90,
+    guestConfigured: true,
+    priceMcPerHour: {
+      awakeMc: startAwakeMc,
+      suspendedMc: 4,
+      stoppedMc: 2,
+      offer: { startAwakeMc, ceilingAwakeMc },
+    },
+  }),
+);
+const showsIdleRows =
+  new URLSearchParams(window.location.search).get("rows") === "idle";
+const rows = showsIdleRows ? idleRows : failureRows;
+let listReads = 0;
 
 useSettingsStore.setState({ uiFontSize: 16 });
 recordNegotiatedHostManifest("fixture-settings-failure", {
@@ -106,6 +130,10 @@ class SandboxLayoutRunnerHost extends MockRunnerHost {
   }
 
   override listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+    listReads += 1;
+    // No host is listed here, and a row says it cannot connect once a second
+    // read confirms it: left unanswered, the idle rows keep their awake lines.
+    if (showsIdleRows && listReads > 1) return new Promise(() => undefined);
     return Promise.resolve(
       bearerToken === FIXTURE_TOKEN
         ? { kind: "ok", response: { sandboxes: rows } }

@@ -31,7 +31,7 @@ import {
   useSandboxListSelection,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { sandboxFailedRowLine } from "@/lib/sandboxes/sandbox-row-lines";
+import { sandboxFailedToStart } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   clearSandboxPageRequest,
   useSandboxPageRequestStore,
@@ -96,7 +96,10 @@ function sandboxPageAnswer(input: {
   if (resolution.outcome.kind === "complete")
     return { kind: "open", hostId: resolution.outcome.host.hostId };
   if (sandbox.state === "failed")
-    return { kind: "failed", headline: sandboxFailedRowLine(sandbox) };
+    return {
+      kind: "failed",
+      headline: sandboxFailedToStart(sandbox.failureCode),
+    };
   return {
     kind: sandbox.state === "creating" || waiting ? "starting" : "unreadable",
   };

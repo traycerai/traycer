@@ -25,6 +25,7 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
@@ -33,6 +34,8 @@ import {
   SANDBOX_FAILED_ROW_RETRY_STORAGE_PREFIX,
   sandboxFailedRowRetryStorageKey,
 } from "@/stores/sandboxes/__tests__/sandbox-failed-row-retry-storage";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { SandboxBillingRuntime } from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -133,7 +136,6 @@ function renderRetryWindow(
         summary={failedRowSummary()}
         configuration={PERSONAL_CONFIGURATION}
         credits={PERSONAL_CONFIGURATION}
-        onDetails={() => undefined}
       />
     </modules.SandboxBillingRuntime>,
   );
@@ -315,7 +317,6 @@ function renderFailedRows({
           summary={summary}
           configuration={configuration}
           credits={configuration}
-          onDetails={() => undefined}
         />
       ))}
     </SandboxBillingRuntime>,
@@ -331,6 +332,7 @@ function failedRowSummary(): SandboxSummary {
 }
 
 beforeEach(() => {
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   clearSandboxFailedRowRetryStorage();
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
@@ -340,6 +342,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   mocks.binding = null;
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();
@@ -386,6 +389,36 @@ const RETRY_REFUSAL_CASES: readonly RetryRefusalCase[] = [
 ];
 
 describe("SandboxFailedRowActions Retry", () => {
+  it("names a failed Stop on the failed sandbox and offers no Retry for it", async () => {
+    const queryClient = createQueryClient();
+    signInAs("viewer");
+    renderFailedRow(
+      createFakeSandboxBinding(),
+      PERSONAL_CONFIGURATION,
+      "editor",
+      queryClient,
+    );
+    await screen.findByRole("button", { name: "Retry" });
+    const userId = useAuthStore.getState().contextMetadata?.userId;
+    if (userId === undefined) throw new Error("Expected a signed-in user");
+    await leaveFailedSandboxOperation(
+      queryClient,
+      FAILED_SANDBOX_ID,
+      "stop",
+      userId,
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      `Couldn't stop ${failedRowSummary().displayName}`,
+    );
+    expect(
+      within(alert)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Details"]);
+  });
+
   it.each(RETRY_REFUSAL_CASES)(
     "shows the right create refusal to a $reader after Retry",
     async ({ configuration, environmentRole, refusal, expected }) => {

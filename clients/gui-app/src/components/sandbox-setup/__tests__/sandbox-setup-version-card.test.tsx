@@ -89,6 +89,8 @@ function card(shown: SandboxSetupVersion) {
       version={shown}
       badge={null}
       note={null}
+      message={null}
+      lastRow={null}
       footer={null}
     />
   );
@@ -725,6 +727,8 @@ describe("sandbox setup version card", () => {
           version={shown}
           badge={null}
           note={null}
+          message={null}
+          lastRow={null}
           footer={
             <SandboxSetupCardFooter
               actions={{
@@ -738,6 +742,7 @@ describe("sandbox setup version card", () => {
                 discard: null,
               }}
               message={null}
+              onSave={null}
             />
           }
         />
