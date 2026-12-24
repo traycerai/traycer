@@ -8,6 +8,7 @@ import {
   authnWritesSince,
 } from "./environment-mcp-servers-test-support";
 import {
+  addressBox,
   checked,
   field,
   json,
@@ -627,9 +628,10 @@ describe("Connector sign-in", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("textbox", { name: "Name" });
     expect(field("Name").value).toBe("Work Notion gateway");
+    expect(addressBox().value).toBe(declaration.url);
     expectSavedHeader(dialog);
     expect(
-      await screen.findByText(
+      within(dialog).getByText(
         "Remove the existing credential before connecting.",
       ),
     ).toBeTruthy();

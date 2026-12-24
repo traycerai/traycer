@@ -28,7 +28,7 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { mountConnectorReturns } from "./connector-return-runtime-test-support";
+import { mountBrowserForm } from "./custom-connector-browser-test-support";
 import { withHeldConnectorNotifications } from "./environment-connectors-support";
 import { poolSource } from "./team-configuration-test-support";
 
@@ -100,12 +100,10 @@ describe("One write for each press of the custom connector form", () => {
   });
 
   it("opens no browser once the form is closed during the save", async () => {
-    const fake = mountFormAuthn(EMPTY);
-    const create = held();
-    fake.check = () => checked({ signIn: "browser" });
-    fake.create = () => create.answer;
-    const { wire, runtime } = await mountConnectorReturns(fake.harness, {});
-    fake.render();
+    const { fake, wire, runtime } = await mountBrowserForm({});
+    const gate = Promise.withResolvers<void>();
+    const { create } = fake;
+    fake.create = (body) => gate.promise.then(() => create(body));
     await openForm();
     await filled(ADDRESS);
     press("Connect");
@@ -113,9 +111,9 @@ describe("One write for each press of the custom connector form", () => {
 
     press("Cancel");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    create.release(
-      json(201, { server: connectorRow({ serverId: NEW_ID, name: "Acme" }) }),
-    );
+    gate.resolve();
+    // The save's answer is in: the page has read the new connector.
+    await screen.findByRole("button", { name: "More for Acme" });
     await idle(fake);
     await waitFor(() => expect(fake.harness.queryClient.isFetching()).toBe(0));
 

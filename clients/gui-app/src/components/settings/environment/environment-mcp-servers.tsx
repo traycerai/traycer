@@ -89,6 +89,7 @@ import {
   type ConnectorAction,
   type GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
+import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -525,6 +526,16 @@ interface ServiceDisconnect {
   readonly send: () => void;
 }
 
+/** What the page says of a connector that was saved but not switched on. */
+function stillOffIssue(
+  switchedOn: McpServerEnableOutcome,
+  lines: { readonly refused: string; readonly unknown: string },
+): ConfigurationWriteIssue {
+  return switchedOn === "refused" || switchedOn === "unknown"
+    ? { kind: "refused", line: lines[switchedOn] }
+    : null;
+}
+
 /** A connector's form, or only its key where that is all its service still needs. */
 function EditingDialog(props: {
   readonly editing: ExistingTokenConnector;
@@ -545,7 +556,14 @@ function EditingDialog(props: {
       <EditConnectorDialog
         {...dialog}
         server={server}
-        onSaved={() => onIssue(null)}
+        onSaved={(switchedOn, name) =>
+          onIssue(
+            stillOffIssue(switchedOn, {
+              refused: `Saved. ${name} is off. Try turning it on again.`,
+              unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
+            }),
+          )
+        }
       />
     );
   const service = connectorDisplayName(server);
@@ -558,15 +576,10 @@ function EditingDialog(props: {
       server={server}
       onSaved={(switchedOn) =>
         onIssue(
-          switchedOn === "refused" || switchedOn === "unknown"
-            ? {
-                kind: "refused",
-                line:
-                  switchedOn === "unknown"
-                    ? `Token saved. Couldn't confirm whether ${service} is on. Refresh and check.`
-                    : `Token saved. ${service} is off. Check its token and try turning it on again.`,
-              }
-            : null,
+          stillOffIssue(switchedOn, {
+            refused: `Token saved. ${service} is off. Check its token and try turning it on again.`,
+            unknown: `Token saved. Couldn't confirm whether ${service} is on. Refresh and check.`,
+          }),
         )
       }
     />

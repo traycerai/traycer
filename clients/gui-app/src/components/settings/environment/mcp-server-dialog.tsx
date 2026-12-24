@@ -122,7 +122,10 @@ function neverConnects(): void {}
 export function EditConnectorDialog(
   props: ConnectorDialogProps & {
     readonly server: ConfigurationConnectorServer;
-    readonly onSaved: () => void;
+    readonly onSaved: (
+      switchedOn: McpServerEnableOutcome,
+      name: string,
+    ) => void;
   },
 ): ReactNode {
   const { server } = props;
