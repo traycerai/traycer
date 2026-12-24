@@ -550,12 +550,15 @@ function SelectAll(props: {
       sideOffset={undefined}
       align="start"
     >
-      <Checkbox
-        checked={headerCheckboxState(tickableCount, tickedCount)}
-        disabled={props.disabled || tickableCount === 0}
-        aria-label={anyTicked ? "Clear selection" : "Select all"}
-        onCheckedChange={() => props.onChange(!anyTicked)}
-      />
+      {/* The tooltip's own state would take the place of the box's, which draws its fill. */}
+      <span className="flex shrink-0">
+        <Checkbox
+          checked={headerCheckboxState(tickableCount, tickedCount)}
+          disabled={props.disabled || tickableCount === 0}
+          aria-label={anyTicked ? "Clear selection" : "Select all"}
+          onCheckedChange={() => props.onChange(!anyTicked)}
+        />
+      </span>
     </TooltipWrapper>
   );
 }
