@@ -1,10 +1,15 @@
 import type { HostNotificationKind } from "@traycer/protocol/host/notifications/contracts";
+import {
+  HOST_NOTIFICATION_CATEGORIES,
+  NOTIFICATION_CATEGORY_BY_HOST_KIND,
+  type HostNotificationCategory,
+} from "@traycer/protocol/host/notifications/notification-category";
 import type { MergedNotificationSource } from "@/stores/notifications/merged-notifications";
 
-export type NotificationCategory = "task" | "collaboration" | "system";
+export type NotificationCategory = HostNotificationCategory | "system";
 
 export const ALL_NOTIFICATION_CATEGORIES: ReadonlySet<NotificationCategory> =
-  new Set(["task", "collaboration", "system"]);
+  new Set([...HOST_NOTIFICATION_CATEGORIES, "system"]);
 
 const CATEGORY_BY_SOURCE: Readonly<
   Record<MergedNotificationSource, NotificationCategory>
@@ -24,25 +29,6 @@ export function categoryForNotificationSource(
   return CATEGORY_BY_SOURCE[source];
 }
 
-/** Membership changes share the Collaboration filter with task sharing. */
-const CATEGORY_BY_HOST_KIND: Readonly<
-  Partial<Record<HostNotificationKind, NotificationCategory>>
-> = {
-  "team.role.changed": "collaboration",
-  "access.readonly.retired": "collaboration",
-  "collab.invited": "collaboration",
-  "collab.role.changed": "collaboration",
-  "collab.revoked": "collaboration",
-  "collab.thread.created": "collaboration",
-  "collab.comment.added": "collaboration",
-  "collab.thread.resolved": "collaboration",
-  "collab.thread.deleted": "collaboration",
-  "a2a.review.pending": "collaboration",
-  "task.move.requested": "collaboration",
-  "task.move.ended": "collaboration",
-  "setup.proposal.sent": "collaboration",
-};
-
 /**
  * The category of a host or cloud row: its kind, where that kind names its own
  * category, and otherwise its source.
@@ -51,5 +37,8 @@ export function categoryForHostNotification(
   source: "host" | "cloud",
   kind: HostNotificationKind,
 ): NotificationCategory {
-  return CATEGORY_BY_HOST_KIND[kind] ?? categoryForNotificationSource(source);
+  return (
+    NOTIFICATION_CATEGORY_BY_HOST_KIND[kind] ??
+    categoryForNotificationSource(source)
+  );
 }

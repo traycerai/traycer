@@ -17,7 +17,11 @@ import type {
   SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
 import { SandboxSetupBuildControls } from "./sandbox-setup-build-controls";
-import { sandboxSetupRepositoryWords } from "./sandbox-setup-card-model";
+import {
+  sandboxSetupLineRepositories,
+  sandboxSetupRepositoryWords,
+  sandboxSetupSavedVerdict,
+} from "./sandbox-setup-card-model";
 import { SandboxSetupError } from "./sandbox-setup-cards";
 import { SandboxSetupImageRow } from "./sandbox-setup-image-row";
 import {
@@ -90,7 +94,7 @@ function useSavedStanding(
     current,
     inUse: settings.running?.versionId === versionId,
     mine: userId !== null && approver?.userId === userId,
-    toolsHere: useSandboxSetupToolsHere({ versionId, settings, builds }),
+    toolsHere: useSandboxSetupToolsHere(versionId),
     build,
     image: imageOf(build, known !== null && current),
     usual: sandboxSetupUsualBuild(builds, os),
@@ -103,23 +107,23 @@ function SavedSetup(
   },
 ) {
   const { environmentId, version, evidence, settings } = props;
-  const { os, approver } = version;
   const standing = useSavedStanding(version, settings, props.builds);
   const { current, image } = standing;
-  const onSandbox = useSetupSandboxHere({ environmentId, os }) !== null;
+  const onSandbox =
+    useSetupSandboxHere({ environmentId, os: version.os }) !== null;
   const waiting = onSandbox && !standing.inUse ? "waiting" : null;
   return (
     <SandboxSetupSavedLine
-      savedBy={standing.mine ? "you" : (approver?.displayName ?? null)}
+      verdict={sandboxSetupSavedVerdict(version, standing.mine)}
       image={current ? image : null}
       usual={standing.usual}
       here={standing.toolsHere === null ? waiting : "has-tools"}
       about={
         current
           ? null
-          : sandboxSetupRepositoryWords(
-              props.repositories,
-              evidence?.content.repositories ?? [],
+          : sandboxSetupLineRepositories(
+              version,
+              sandboxSetupRepositoryWords(props.repositories, evidence),
             )
       }
       details={
@@ -147,6 +151,7 @@ function SavedSetupCard(
         environmentId={environmentId}
         repositories={props.repositories}
         version={evidence}
+        versionNumber={props.version.versionNumber}
         badge={<SandboxSetupVersionBadge pill={savedPill(image)} />}
         note=""
         message={
@@ -154,6 +159,7 @@ function SavedSetupCard(
             ? failureEffect(standing, narrow || props.settings.running === null)
             : null
         }
+        past={false}
         lastRow={
           image === null ? null : (
             <SandboxSetupImageRow

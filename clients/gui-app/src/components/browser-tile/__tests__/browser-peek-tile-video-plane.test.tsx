@@ -38,6 +38,7 @@ import type {
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
+  BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
@@ -4106,6 +4107,11 @@ describe("BrowserPeekTile input ack", () => {
       ...matchMedia(query),
       matches: query === "(pointer: coarse)",
     }));
+    // A host that takes one letter per answer, so the key is held.
+    hookState.streamClient = new ScreencastLineStreamClient(true, {
+      major: 2,
+      minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+    });
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}

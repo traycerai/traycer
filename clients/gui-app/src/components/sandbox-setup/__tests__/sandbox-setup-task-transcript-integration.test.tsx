@@ -17,6 +17,18 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/schemas";
+import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import type {
+  ChatSessionStoreHandle,
+  LiveAssistantMessage,
+} from "@/stores/chats/chat-session-store";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import { openRequestSession } from "@/stores/chats/__tests__/request-test-support";
 import { useContext, useEffect, type ReactNode } from "react";
 import {
   defaultScheduler,
@@ -53,7 +65,10 @@ import {
   sandboxSetupProposalStamp,
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import type { SandboxSetupSubscribeServerFrame } from "@traycer/protocol/host/sandbox-setup";
+import type {
+  SandboxSetupSubscribeServerFrame,
+  SandboxSetupSubscribeServerFrameV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxSetupBuild,
@@ -99,7 +114,11 @@ import type {
 } from "../sandbox-setup-account";
 
 type FakeSessionContract = IStreamSession & {
-  emit(frame: SandboxSetupSubscribeServerFrame): void;
+  emit(
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10,
+  ): void;
   closed: boolean;
 };
 
@@ -148,6 +167,9 @@ const state = vi.hoisted(() => ({
   offerRenders: 0,
   sandboxState: "none" as "none" | "released",
   versionRead: null as SandboxSetupProposalRead | null,
+  /** Answers for one version each, ahead of `versionRead`. */
+  versionReads: new Map<unknown, SandboxSetupProposalRead>(),
+  chatSession: null as ChatSessionStoreHandle | null,
   originClient: {},
   hostClient: {} as object | null,
   hostBinding: null as {
@@ -192,7 +214,11 @@ class FakeSetupSession implements FakeSessionContract {
     this.closed = true;
   }
 
-  emit(frame: SandboxSetupSubscribeServerFrame): void {
+  emit(
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10,
+  ): void {
     const envelope: StreamFrameEnvelope = { ...frame };
     this.frameHandler(envelope, null);
   }
@@ -355,7 +381,15 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-actions", () => ({
     isError: false,
     data: undefined,
     refusal: null,
+    lastAction: undefined,
   }),
+}));
+
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
+  useExistingChatSessionHandle: () => state.chatSession,
 }));
 
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
@@ -490,10 +524,15 @@ function makeSetupAuth() {
             declined: false,
           }),
         });
-      if (operation === "version" && state.versionRead !== null)
+      const { body } = request;
+      const versionRead =
+        typeof body === "object" && body !== null && "versionId" in body
+          ? (state.versionReads.get(body.versionId) ?? state.versionRead)
+          : state.versionRead;
+      if (operation === "version" && versionRead !== null)
         return Promise.resolve({
           status: 200,
-          text: JSON.stringify(state.versionRead),
+          text: JSON.stringify(versionRead),
         });
       return Promise.resolve({ status: 404, text: "{}" });
     },
@@ -585,7 +624,7 @@ function makeQueryClient(): QueryClient {
 
 function TranscriptCards() {
   const transcript = useContext(SandboxSetupTranscriptContext);
-  return transcript?.cards?.(new Set()) ?? null;
+  return transcript?.cards(new Set()) ?? null;
 }
 
 function nextSetupAccountRead(operation: string): Promise<void> {
@@ -646,6 +685,10 @@ beforeEach(() => {
   };
   state.sandboxState = "none";
   state.versionRead = null;
+  state.versionReads.clear();
+  state.chatSession?.dispose();
+  state.chatSession = null;
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   state.originClient = {};
   state.hostClient = {};
   state.catalogue = budgetCatalogue(480_000);
@@ -1672,6 +1715,62 @@ describe("sandbox setup task transcript projection", () => {
     client.clear();
   });
 
+  it("draws an older host's cards and nothing for the tool switches its frame still carries", async () => {
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+    onTestFinished(restoreLegendListTestClock);
+    const rows = transcriptListRows({
+      window: null,
+      rendered: [makeMessageAt(1, "user", 10)],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const olderHostFrame: SandboxSetupSubscribeServerFrameV10 = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [sandboxSetupOfferCards.unlinked],
+        toolSwitches: [
+          {
+            switchId: "switch-1",
+            createdAt: 0,
+            changes: [{ tool: "node", previous: "20.0.0", current: "22.0.0" }],
+          },
+        ],
+      },
+    };
+    const sessionReady = nextSession();
+    const client = makeQueryClient();
+    render(
+      transcriptTreeOf(
+        true,
+        "creator-chat",
+        client,
+        <div style={{ height: 700, width: 800 }}>
+          <ChatTimeline
+            oldHistory={null}
+            rows={rows}
+            taskTitle="Test transcript"
+            backgroundToolBlockIds={new Set<string>()}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            listRef={{ current: null }}
+            isTranscriptWindowInvalidated={false}
+            className="h-full"
+          />
+        </div>,
+      ),
+    );
+    const session = await sessionReady;
+
+    act(() => session.emit(olderHostFrame));
+
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+    await settleLegendList();
+    expect(screen.queryByText("Tools updated")).toBeNull();
+    client.clear();
+  });
+
   it("leaves the cards and every unchanged timeline row unrendered when the tile re-renders for a streamed delta", async () => {
     // The list's fake clock would hold the query observers' timer-scheduled
     // notifications back; run them inline.
@@ -1804,9 +1903,9 @@ describe("a saved setup's line in the chat", () => {
     state.builds = builds;
   }
 
-  function running(versionId: string): SandboxSetupSettings["running"] {
+  function running(): SandboxSetupSettings["running"] {
     return {
-      versionId,
+      versionId: sandboxSetupProposalStamp.versionId,
       approvalNumber: 3,
       buildNumber: 1,
       heldLock: null,
@@ -1865,7 +1964,7 @@ describe("a saved setup's line in the chat", () => {
       ),
     );
     for (let step = 0; step < 20; step += 1) await advance(10);
-    return screen.getByRole("button", { name: /^Setup saved/ });
+    return screen.getByRole("button", { name: /^Setup (v4 · )?saved/ });
   }
 
   /** The builds read's next poll answers with `builds`. */
@@ -1888,7 +1987,7 @@ describe("a saved setup's line in the chat", () => {
     const line = await renderSaved();
     const says = (status: string) => {
       expect(screen.getByRole("button", { name: /^Setup saved/ })).toBe(line);
-      expect(line.textContent).toBe(`Setup saved by Editor${status}`);
+      expect(line.textContent).toBe(`Setup saved by Editor ${status}`);
     };
     says("Image: queued");
 
@@ -1928,83 +2027,119 @@ describe("a saved setup's line in the chat", () => {
     const line = await renderSaved();
     await tickTo(startedAt, 130_000);
 
-    expect(line.textContent).toBe(`Setup saved by Editor${status}`);
+    expect(line.textContent).toBe(`Setup saved by Editor ${status}`);
   });
 
   const HAS_TOOLS = "Image ready · this sandbox now has the tools";
+  const SAVED = "New sandboxes start with this setup.";
+  const CHANGES = [
+    { tool: "node", previous: "26.14.0", current: "24.20.0" },
+    ...["bun", "gh", "go", "jq", "rg", "uv"].map((tool) => ({
+      tool,
+      previous: null,
+      current: "1",
+    })),
+  ];
 
-  it.each([
+  /** A host's report that it has `versionId` selected, five minutes ago. */
+  function reports(
+    versionId: string,
+    changes: typeof CHANGES,
+  ): SandboxSetupSubscribeServerFrame {
+    return {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [],
+        selected: { versionId, switchedAt: NOW - 5 * MINUTE, changes },
+      },
+    };
+  }
+
+  it.each<{
+    when: string;
+    frame:
+      | SandboxSetupSubscribeServerFrame
+      | SandboxSetupSubscribeServerFrameV10;
+    saved: string | null;
+    status: string;
+    says: string | null;
+  }>([
     {
-      when: "a switch after the image",
-      switched: 5,
-      inUse: null,
+      when: "this version is selected",
+      frame: reports(sandboxSetupProposalStamp.versionId, CHANGES),
       saved: null,
       status: HAS_TOOLS,
+      says: `${SAVED} This sandbox switched 5m ago: node 26.14.0 → 24.20.0, 6 tools added.`,
     },
     {
-      when: "a switch from before the image was ready",
-      switched: 20,
-      inUse: null,
+      when: "this version is selected and changed no tool",
+      frame: reports(sandboxSetupProposalStamp.versionId, []),
+      saved: null,
+      status: HAS_TOOLS,
+      says: `${SAVED} This sandbox now has its tools.`,
+    },
+    {
+      when: "nothing is selected",
+      frame: {
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [], selected: null },
+      },
       saved: null,
       status: "Image ready",
+      says: null,
     },
     {
-      when: "another version in use",
-      switched: 5,
-      inUse: otherVersionId,
+      when: "another version is selected",
+      frame: reports(otherVersionId, CHANGES),
       saved: null,
       status: "Image ready",
+      says: null,
     },
     {
-      when: "another version saved",
-      switched: 5,
-      inUse: null,
+      when: "an older host reports a switch",
+      frame: {
+        kind: "task",
+        hasBinaryPayload: false,
+        state: {
+          cards: [],
+          toolSwitches: [
+            {
+              switchId: "switch",
+              createdAt: NOW - 5 * MINUTE,
+              changes: CHANGES,
+            },
+          ],
+        },
+      },
+      saved: null,
+      status: "Image ready",
+      says: null,
+    },
+    {
+      when: "a newer setup is saved",
+      frame: reports(sandboxSetupProposalStamp.versionId, CHANGES),
       saved: otherVersionId,
       status: "traycer and traycer-website",
+      says: null,
     },
   ])(
     "claims the tools only when it can: $when",
-    async ({ switched, inUse, saved, status }) => {
-      const { versionId } = sandboxSetupProposalStamp;
+    async ({ frame, saved, status, says }) => {
       save(editor, [ready]);
-      state.running = running(inUse ?? versionId);
+      state.running = running();
       if (saved !== null && state.approved !== null)
         state.approved = { ...state.approved, versionId: saved };
       const line = await renderSaved();
       const session = state.sessions[0];
-      act(() =>
-        session.emit({
-          kind: "task",
-          hasBinaryPayload: false,
-          state: {
-            cards: [],
-            toolSwitches: [
-              {
-                switchId: "switch",
-                createdAt: NOW - switched * MINUTE,
-                changes: [
-                  { tool: "node", previous: "26.14.0", current: "24.20.0" },
-                  ...["bun", "gh", "go", "jq", "rg", "uv"].map((tool) => ({
-                    tool,
-                    previous: null,
-                    current: "1",
-                  })),
-                ],
-              },
-            ],
-          },
-        }),
-      );
+      act(() => session.emit(frame));
       await advance(10);
 
-      expect(line.textContent).toBe(`Setup saved by Editor${status}`);
+      expect(line.textContent).toBe(`Setup saved by Editor ${status}`);
       fireEvent.click(line);
-      expect(
-        screen.queryByText(/This sandbox switched/)?.textContent ?? null,
-      ).toBe(
-        status === HAS_TOOLS
-          ? "New sandboxes start with this setup. This sandbox switched 5m ago: node 26.14.0 → 24.20.0, 6 tools added."
-          : null,
+      expect(screen.queryByText(/This sandbox/)?.textContent ?? null).toBe(
+        says,
       );
     },
   );
@@ -2022,7 +2157,7 @@ describe("a saved setup's line in the chat", () => {
     await poll([failure]);
     expect(screen.getByRole("button", { name: /^Setup saved/ })).toBe(line);
     expect(line.textContent).toBe(
-      "Setup saved by EditorImage failed while installing tools",
+      "Setup saved by Editor Image failed while installing tools",
     );
     expect(line.getAttribute("aria-expanded")).toBe("true");
     const shown = within(screen.getByRole("region", { name: /^Setup for / }));
@@ -2042,7 +2177,7 @@ describe("a saved setup's line in the chat", () => {
       screen.getByRole("button", { name: /^Setup saved/, hidden: true }),
     ).toBe(line);
     expect(line.getAttribute("aria-expanded")).toBe("true");
-    expect(line.textContent).toBe("Setup saved by EditorImage: queued");
+    expect(line.textContent).toBe("Setup saved by Editor Image: queued");
   });
 
   it("keeps an opened row, and the focus on it, through a failed image and its retry", async () => {
@@ -2063,11 +2198,11 @@ describe("a saved setup's line in the chat", () => {
 
     await poll([failure]);
     kept();
-    expect(line.textContent).toBe("Setup saved by EditorImage did not build");
+    expect(line.textContent).toBe("Setup saved by Editor Image did not build");
 
     await poll([savedBuild({ buildId: "retry" }), failure]);
     kept();
-    expect(line.textContent).toBe("Setup saved by EditorImage: queued");
+    expect(line.textContent).toBe("Setup saved by Editor Image: queued");
   });
 
   it("draws a shut line's card only once opened, and keeps its rows from then", async () => {
@@ -2096,7 +2231,7 @@ describe("a saved setup's line in the chat", () => {
       what: "superseded",
       saved: otherVersionId,
       build: failedBuild({}),
-      text: "Setup saved by Editortraycer and traycer-website",
+      text: "Setup saved by Editor traycer and traycer-website",
     },
   ])(
     "keeps a $what setup shut, with no image on its line",
@@ -2120,13 +2255,26 @@ describe("a saved setup's line in the chat", () => {
     },
     { approver: editor, verdict: "Setup saved by Editor" },
     { approver: null, verdict: "Setup saved" },
-  ])("says $verdict", async ({ approver, verdict }) => {
+    {
+      approver: { userId: own, displayName: "Me" },
+      versionNumber: 4,
+      verdict: "Setup v4 · saved by you",
+    },
+    {
+      approver: editor,
+      versionNumber: 4,
+      verdict: "Setup v4 · saved by Editor",
+    },
+    { approver: null, versionNumber: 4, verdict: "Setup v4 · saved" },
+  ])("says $verdict", async ({ approver, versionNumber, verdict }) => {
     // An approver's id is a uuid, so the viewer takes one to be them.
     setViewer(own);
     save(approver, [ready]);
+    if (state.versionRead !== null)
+      state.versionRead.version.versionNumber = versionNumber;
     const line = await renderSaved();
 
-    expect(line.textContent).toBe(`${verdict}Image ready`);
+    expect(line.textContent).toBe(`${verdict} Image ready`);
   });
 
   it("puts the image's status under the line on a narrow window", async () => {
@@ -2198,3 +2346,222 @@ function outOfDateProposalRead(): SandboxSetupProposalRead {
     },
   };
 }
+
+describe("proposals of one chat, one replacing another", () => {
+  const { environmentId, versionId: firstId } = sandboxSetupProposalStamp;
+  const secondId = "77777777-7777-4777-8777-777777777777";
+  const thirdId = "88888888-8888-4888-8888-888888888888";
+
+  /** An open proposal numbered `versionNumber`, with what `status` changes. */
+  function numberedRead(
+    versionId: string,
+    versionNumber: number,
+    status: Partial<SandboxSetupProposalRead["version"]>,
+  ): SandboxSetupProposalRead {
+    const read = outOfDateProposalRead();
+    return {
+      ...read,
+      version: {
+        ...read.version,
+        versionId,
+        versionNumber,
+        state: "ready",
+        current: true,
+        ...status,
+      },
+    };
+  }
+
+  function replacedRead(
+    versionId: string,
+    versionNumber: number,
+    replacedById: string,
+  ): SandboxSetupProposalRead {
+    return numberedRead(versionId, versionNumber, {
+      state: "discarded",
+      current: false,
+      replacedBy: {
+        versionId: replacedById,
+        versionNumber: versionNumber + 1,
+      },
+    });
+  }
+
+  function versionKey(versionId: string) {
+    return sandboxSetupQueryKeys.version(
+      state.hostBinding?.auth ?? null,
+      "viewer-creator",
+      environmentId,
+      versionId,
+    );
+  }
+
+  function proposalAt(versionId: string) {
+    return (
+      <StampedSandboxSetupProposal
+        stamp={{ ...sandboxSetupProposalStamp, versionId }}
+        nextStepActions={null}
+        findUnitId={versionId}
+      />
+    );
+  }
+
+  async function cardNumbered(pill: string) {
+    const card = (await screen.findByText(pill)).closest("section");
+    if (card === null) throw new Error(`Missing the card of ${pill}`);
+    return within(card);
+  }
+
+  it("turns the earlier proposal into its replaced line in place, and leaves the newer one to decide", async () => {
+    state.versionReads.set(firstId, numberedRead(firstId, 3, {}));
+    state.versionReads.set(secondId, numberedRead(secondId, 4, {}));
+    const client = makeQueryClient();
+    onTestFinished(() => client.clear());
+    render(
+      <TestRouterProvider>
+        <QueryClientProvider client={client}>
+          {proposalAt(firstId)}
+          {proposalAt(secondId)}
+        </QueryClientProvider>
+      </TestRouterProvider>,
+    );
+    const older = await cardNumbered("v3");
+    expect(await older.findByRole("button", { name: "Save" })).toBeTruthy();
+    const newer = await cardNumbered("v4");
+    await newer.findByRole("button", { name: "Save" });
+
+    state.versionReads.set(firstId, replacedRead(firstId, 3, secondId));
+    await refetchAndRender(client, {
+      queryKey: versionKey(firstId),
+      exact: true,
+    });
+
+    expect(screen.getByText("Setup v3 · replaced by v4")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Save" })).toEqual([
+      newer.getByRole("button", { name: "Save" }),
+    ]);
+  });
+
+  function chatHolding(versionId: string, where: "loaded" | "live"): void {
+    const session = openRequestSession(true);
+    state.chatSession = session.handle;
+    const message: Extract<OpenMessage, { readonly role: "assistant" }> = {
+      role: "assistant",
+      messageId: "turn-1",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Agent",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      blocks: [
+        toolCallBlockSchema.parse({
+          blockId: "card-block",
+          timestamp: 5,
+          type: "tool_call",
+          status: "completed",
+          toolName: "propose",
+          error: null,
+          sandboxSetupProposal: { ...sandboxSetupProposalStamp, versionId },
+        }),
+      ],
+      startedAt: 5,
+      timestamp: 10,
+      turnId: "turn-1",
+      usage: null,
+      reasoningEffort: null,
+      serviceTier: null,
+      envCredentialVar: null,
+      imageResolutions: [],
+    };
+    if (where === "loaded") {
+      session.handle.store.setState({ messages: [message] });
+      return;
+    }
+    const live: LiveAssistantMessage = {
+      turnId: "turn-1",
+      sender: message.sender,
+      blocks: message.blocks,
+      blocksVersion: 1,
+      startedAt: 5,
+      timestamp: 10,
+      reasoningEffort: null,
+      serviceTier: null,
+      imageResolutions: [],
+      imageResolutionsVersion: 0,
+    };
+    session.handle.store.setState({ liveAssistantMessage: live });
+  }
+
+  it.each([
+    {
+      holds: "the newest card",
+      heldId: thirdId,
+      where: "loaded" as const,
+      offered: ["Go to v4"],
+    },
+    {
+      holds: "the newest card in the message being written",
+      heldId: thirdId,
+      where: "live" as const,
+      offered: ["Go to v4"],
+    },
+    {
+      holds: "no card of the newest",
+      heldId: secondId,
+      where: "loaded" as const,
+      offered: [],
+    },
+  ])(
+    "goes on from a replaced proposal where the chat holds $holds",
+    async ({ heldId, where, offered }) => {
+      state.versionReads.set(firstId, replacedRead(firstId, 2, secondId));
+      state.versionReads.set(secondId, replacedRead(secondId, 3, thirdId));
+      chatHolding(heldId, where);
+      const client = makeQueryClient();
+      onTestFinished(() => client.clear());
+      render(
+        <TestRouterProvider>
+          <QueryClientProvider client={client}>
+            <ChatAttachmentScopeContext
+              value={{
+                epicId: sandboxSetupEpicId,
+                chatId: "creator-chat",
+                hostId: "task-host",
+                servingHostId: "task-host",
+                computerOutOfReach: false,
+                hostVersion: null,
+                client: null,
+              }}
+            >
+              {proposalAt(firstId)}
+            </ChatAttachmentScopeContext>
+          </QueryClientProvider>
+        </TestRouterProvider>,
+      );
+      const line = await screen.findByRole("button", { name: /^Setup v2/ });
+      // A line never opened reads nothing about what replaced its replacement.
+      expect(client.getQueryState(versionKey(secondId))).toBeUndefined();
+      fireEvent.click(line);
+      await refetchAndRender(client, {
+        queryKey: versionKey(secondId),
+        exact: true,
+      });
+
+      const buttons = screen.queryAllByRole("button", { name: /^Go to/ });
+      expect(buttons.map((button) => button.textContent)).toEqual(offered);
+      for (const button of buttons) fireEvent.click(button);
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("task-host", "creator-chat")
+        ]?.target,
+      ).toEqual(
+        offered.length === 0
+          ? undefined
+          : { kind: "block", blockId: "card-block" },
+      );
+    },
+  );
+});

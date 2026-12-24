@@ -1234,6 +1234,7 @@ import {
   browserScreencastV28,
   browserScreencastV29,
   browserScreencastV210,
+  browserScreencastV211,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1469,6 +1470,7 @@ import {
 import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
+  sandboxSetupSubscribeV11,
 } from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
@@ -16621,9 +16623,10 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   "sandboxSetup.subscribe": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: sandboxSetupSubscribeV10 },
+        1: { contract: sandboxSetupSubscribeV11 },
       },
     },
   },
@@ -17048,7 +17051,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17075,6 +17078,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         8: { contract: browserScreencastV28 },
         9: { contract: browserScreencastV29 },
         10: { contract: browserScreencastV210 },
+        11: { contract: browserScreencastV211 },
       },
     },
   },
