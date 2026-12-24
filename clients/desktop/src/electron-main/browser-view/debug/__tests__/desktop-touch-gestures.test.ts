@@ -96,6 +96,9 @@ class FakeNode {
     whiteSpace: "pre-wrap",
     paddingLeft: "0px",
     paddingRight: "0px",
+    textAlign: "start",
+    unicodeBidi: "normal",
+    webkitTextSecurity: "none",
   };
   rect: FakeRect = { left: 0, top: 0, width: 390, height: 844 };
   href = "";
@@ -750,6 +753,9 @@ class TouchGesturesVmHarness {
         lineHeight: "20px",
         whiteSpace: el.style.whiteSpace,
         direction: el.rightToLeft ? "rtl" : "ltr",
+        textAlign: el.style.textAlign,
+        unicodeBidi: el.style.unicodeBidi,
+        webkitTextSecurity: el.style.webkitTextSecurity,
       }),
       addEventListener: (
         type: string,
@@ -2660,82 +2666,129 @@ describe("DesktopTouchGestures", () => {
     ]);
   });
 
-  describe("selection handles in a textarea, by the rows it drew", () => {
-    interface Textarea {
-      readonly rows: readonly string[];
-      readonly width: number;
-      readonly height: number;
-    }
+  interface Textarea {
+    readonly rows: readonly string[];
+    readonly width: number;
+    readonly height: number;
+  }
 
+  /** The harness's text box as a textarea with `rows` drawn in it. */
+  function drawTextarea(
+    harness: TouchGesturesVmHarness,
+    { rows, width, height }: Textarea,
+  ): void {
+    const box = harness.input;
+    box.localName = "textarea";
+    box.value = rows.join("");
+    box.rect = { left: 20, top: 100, width, height };
+    box.clientWidth = width;
+    box.clientHeight = height;
+    box.offsetHeight = height;
+    box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
+    harness.drawnText = { offsetNode: box, element: box, rows };
+  }
+
+  /** Selects in the textarea and long presses inside the selection. */
+  async function pressSelection(
+    harness: TouchGesturesVmHarness,
+    [start, end]: readonly [number, number],
+    press: { readonly x: number; readonly y: number },
+  ): Promise<() => void> {
+    const release = await harness.ready();
+    harness.input.focus();
+    harness.input.setSelectionRange(start, end, "forward");
+    await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
+    await vi.advanceTimersByTimeAsync(501);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    expect([harness.input.selectionStart, harness.input.selectionEnd]).toEqual([
+      start,
+      end,
+    ]);
+    return release;
+  }
+
+  async function readAgain(harness: TouchGesturesVmHarness): Promise<void> {
+    await harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpRefreshTouchSelection",
+    });
+    // One sent right after another waits for its frame.
+    await vi.advanceTimersByTimeAsync(100);
+  }
+
+  function selections(harness: TouchGesturesVmHarness) {
+    return harness.gestureEvents.flatMap((report) =>
+      report.kind === "touchSelection" ? [report.selection] : [],
+    );
+  }
+
+  /** The two handles the phone gets, by their corners. */
+  function handles(startX: number, startY: number, endX: number, endY: number) {
+    const size = { width: 0, height: ROW_HEIGHT };
+    return {
+      start: { x: startX, y: startY, ...size },
+      end: { x: endX, y: endY, ...size },
+      editable: true,
+    };
+  }
+
+  /**
+   * Where a text box draws its letters: for each row, from the left, the offset
+   * of the unit in each 8 px column, `null` for a blank one. A unit in no column
+   * shows nothing.
+   */
+  type Drawing = readonly (readonly (number | readonly number[] | null)[])[];
+
+  /** Gives `box` the ranges over its value that a newer Chrome has. */
+  function drawLetters(box: FakeNode, drawing: Drawing) {
+    let drawn = drawing;
+    let asked = 0;
+    let open = 0;
+    const starts: number[] = [];
+    Object.assign(box, {
+      createValueRange: (from: number, to: number) => {
+        asked += 1;
+        starts.push(from);
+        open += 1;
+        const rects = drawn.flatMap((row, line) =>
+          row.flatMap((units, column) => {
+            const here = [units]
+              .flat()
+              .some(
+                (offset) => offset !== null && offset >= from && offset < to,
+              );
+            if (!here) return [];
+            const left = box.rect.left + 8 * column;
+            // Lower than its row, as a font's letters are.
+            const top = box.rect.top + ROW_HEIGHT * line + 1;
+            return [{ left, right: left + 8, top, width: 8, height: 17 }];
+          }),
+        );
+        return {
+          getClientRects: () => rects,
+          disconnect: () => {
+            open -= 1;
+          },
+        };
+      },
+    });
+    return {
+      move: (next: Drawing): void => {
+        drawn = next;
+      },
+      asked: () => asked,
+      /** How often the range of this one unit was asked for. */
+      askedFor: (unit: number): number =>
+        starts.filter((from) => from === unit).length,
+      open: () => open,
+    };
+  }
+
+  describe("selection handles in a textarea, by the rows it drew", () => {
     const WRAPPED: Textarea = {
       rows: ["hello there ", "wonderful world"],
       width: 120,
       height: 40,
     };
-
-    /** The harness's text box as a textarea with `rows` drawn in it. */
-    function drawTextarea(
-      harness: TouchGesturesVmHarness,
-      { rows, width, height }: Textarea,
-    ): void {
-      const box = harness.input;
-      box.localName = "textarea";
-      box.value = rows.join("");
-      box.rect = { left: 20, top: 100, width, height };
-      box.clientWidth = width;
-      box.clientHeight = height;
-      box.offsetHeight = height;
-      box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
-      harness.drawnText = { offsetNode: box, element: box, rows };
-    }
-
-    /** Selects in the textarea and long presses inside the selection. */
-    async function pressSelection(
-      harness: TouchGesturesVmHarness,
-      [start, end]: readonly [number, number],
-      press: { readonly x: number; readonly y: number },
-    ): Promise<() => void> {
-      const release = await harness.ready();
-      harness.input.focus();
-      harness.input.setSelectionRange(start, end, "forward");
-      await dispatchTouch(harness.session, "touchStart", [{ id: 1, ...press }]);
-      await vi.advanceTimersByTimeAsync(501);
-      await dispatchTouch(harness.session, "touchEnd", []);
-      expect([
-        harness.input.selectionStart,
-        harness.input.selectionEnd,
-      ]).toEqual([start, end]);
-      return release;
-    }
-
-    async function readAgain(harness: TouchGesturesVmHarness): Promise<void> {
-      await harness.session.dispatch(ROOT_TARGET, {
-        kind: "cdpRefreshTouchSelection",
-      });
-      // One sent right after another waits for its frame.
-      await vi.advanceTimersByTimeAsync(100);
-    }
-
-    function selections(harness: TouchGesturesVmHarness) {
-      return harness.gestureEvents.flatMap((report) =>
-        report.kind === "touchSelection" ? [report.selection] : [],
-      );
-    }
-
-    /** The two handles the phone gets, by their corners. */
-    function handles(
-      startX: number,
-      startY: number,
-      endX: number,
-      endY: number,
-    ) {
-      const size = { width: 0, height: ROW_HEIGHT };
-      return {
-        start: { x: startX, y: startY, ...size },
-        end: { x: endX, y: endY, ...size },
-        editable: true,
-      };
-    }
 
     it.each([
       {
@@ -3085,6 +3138,508 @@ describe("DesktopTouchGestures", () => {
       });
 
       expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+      release();
+    });
+  });
+
+  describe("selection handles in a text box with right-to-left text, by its letters", () => {
+    /** The harness's text box, and a point on the first unit selected. */
+    function textBox(
+      value: string,
+      rightToLeft: boolean,
+      [start]: readonly [number, number],
+    ) {
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: value.split(/(?<=\n)/),
+        width: 200,
+        height: 60,
+      });
+      const box = harness.input;
+      box.rightToLeft = rightToLeft;
+      box.style.paddingLeft = "8px";
+      box.style.paddingRight = "4px";
+      box.clientLeft = 2;
+      const before = value.slice(0, start).split("\n");
+      const across = 8 * before[before.length - 1].length;
+      const press = {
+        x: 30 + (rightToLeft ? box.clientWidth - across : across),
+        y: 110 + ROW_HEIGHT * (before.length - 1),
+      };
+      return { harness, box, press };
+    }
+
+    it.each([
+      {
+        name: "start at the right edge of a Hebrew word in a right-to-left box",
+        value: "\u05d0\u05d1\u05d2",
+        rightToLeft: true,
+        selected: [0, 3],
+        drawing: [[2, 1, 0]],
+        expected: handles(44, 100, 20, 100),
+      },
+      {
+        name: "run left to right over a digit between Hebrew words",
+        value: "\u05d0\u05d1 7 \u05d2\u05d3",
+        rightToLeft: true,
+        selected: [3, 4],
+        drawing: [[6, 5, 4, 3, 2, 1, 0]],
+        expected: handles(44, 100, 52, 100),
+      },
+      {
+        name: "run left to right over an English word in Hebrew text",
+        value: "\u05d0\u05d1 cat \u05d2\u05d3",
+        rightToLeft: false,
+        selected: [3, 6],
+        drawing: [[null, 1, 0, 2, 3, 4, 5, 6, 8, 7]],
+        expected: handles(52, 100, 76, 100),
+      },
+      {
+        name: "start at the first digit selected, with a Hebrew word drawn further left",
+        value: "\u05d0 45 \u05d1 cat",
+        rightToLeft: false,
+        selected: [3, 10],
+        drawing: [[5, 4, 2, 3, 1, 0, 6, 7, 8, 9]],
+        expected: handles(44, 100, 100, 100),
+      },
+      {
+        name: "run a sign as the Hebrew letter it touches",
+        value: "\u05d0-5",
+        rightToLeft: false,
+        selected: [1, 2],
+        drawing: [[2, 1, 0]],
+        expected: handles(36, 100, 28, 100),
+      },
+      {
+        name: "run a space that touches neither number as the next letter's side",
+        value: "\u05d0 12 34",
+        rightToLeft: false,
+        selected: [4, 5],
+        drawing: [[5, 6, 4, 2, 3, 1, 0]],
+        expected: handles(44, 100, 36, 100),
+      },
+      {
+        name: "run a sign as the letter it touches, not the next one across a gap",
+        value: "\u05d0-5",
+        rightToLeft: false,
+        selected: [1, 2],
+        drawing: [[null, 1, 0, null, 2]],
+        expected: handles(36, 100, 28, 100),
+      },
+      {
+        name: "run a sign by the box when its only neighbour is on another row",
+        value: "-\u05d0",
+        rightToLeft: false,
+        selected: [0, 1],
+        drawing: [[null, 0], [1]],
+        expected: handles(28, 100, 36, 100),
+      },
+      {
+        name: "run a sign alone in a right-to-left box as the box does",
+        value: "-",
+        rightToLeft: true,
+        selected: [0, 1],
+        drawing: [[0]],
+        expected: handles(28, 100, 20, 100),
+      },
+      {
+        name: "run a sign alone on its row of a left-to-right box as the box does",
+        value: "-\n\u05d0",
+        rightToLeft: false,
+        selected: [0, 1],
+        drawing: [[null, 0], [2]],
+        expected: handles(28, 100, 36, 100),
+      },
+      {
+        name: "run left to right over a flag between Hebrew words",
+        value: "\u05d0 \ud83c\uddee\ud83c\uddf1 \u05d1",
+        rightToLeft: true,
+        selected: [2, 6],
+        drawing: [[7, 6, [2, 3, 4, 5], 1, 0]],
+        expected: handles(36, 100, 44, 100),
+      },
+      {
+        name: "run an emoji with a variation mark as the Hebrew words beside it",
+        value: "\u05d0 \u2764\ufe0f \u05d1",
+        rightToLeft: true,
+        selected: [2, 4],
+        drawing: [[5, 4, [2, 3], 1, 0]],
+        expected: handles(44, 100, 36, 100),
+      },
+      {
+        name: "pass over a first unit that shows nothing",
+        value: "\u200F\u05d0\u05d1",
+        rightToLeft: true,
+        selected: [0, 3],
+        drawing: [[2, 1]],
+        expected: handles(36, 100, 20, 100),
+      },
+      {
+        name: "pass over a last unit that shows nothing",
+        value: "\u05d0\u05d1\u200F",
+        rightToLeft: true,
+        selected: [0, 3],
+        drawing: [[1, 0]],
+        expected: handles(36, 100, 20, 100),
+      },
+      {
+        name: "end a selection of a line break where the text before it ends",
+        value: "\u05d0\u05d1\n\u05d2",
+        rightToLeft: true,
+        selected: [0, 3],
+        drawing: [[1, 0], [3]],
+        expected: handles(36, 100, 20, 100),
+      },
+      {
+        name: "start a selection of a line break where the text before it ends",
+        value: "\u05d0\u05d1\n\u05d2",
+        rightToLeft: true,
+        selected: [2, 4],
+        drawing: [[1, 0], [3]],
+        expected: handles(20, 100, 20, 120),
+      },
+      {
+        name: "end on an empty line at the right edge of a right-to-left box",
+        value: "\u05d0\u05d1\n\n",
+        rightToLeft: true,
+        selected: [0, 4],
+        drawing: [[1, 0]],
+        expected: handles(36, 100, 218, 120),
+      },
+      {
+        name: "end on an empty line at the left edge of a left-to-right box",
+        value: "\u05d0\u05d1\n\n",
+        rightToLeft: false,
+        selected: [0, 4],
+        drawing: [[1, 0]],
+        expected: handles(36, 100, 30, 120),
+      },
+      {
+        name: "are on the row the word is drawn on",
+        value: "\u05d0\u05d1 \u05d2\u05d3",
+        rightToLeft: true,
+        selected: [3, 5],
+        drawing: [
+          [1, 0],
+          [4, 3],
+        ],
+        expected: handles(36, 120, 20, 120),
+      },
+    ] as const)(
+      "has them $name",
+      async ({ value, rightToLeft, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, rightToLeft, selected);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "the left inner edge when it runs from left to right by itself",
+        style: { unicodeBidi: "plaintext" },
+        endX: 30,
+      },
+      {
+        name: "the middle of the inner width when it is centred",
+        style: { textAlign: "center" },
+        endX: 124,
+      },
+    ] as const)(
+      "end on an empty line of a right-to-left box at $name",
+      async ({ style, endX }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(
+          "\u05d0\u05d1\n\n",
+          true,
+          [0, 4],
+        );
+        Object.assign(box.style, style);
+        drawLetters(box, [[1, 0]]);
+
+        const release = await pressSelection(harness, [0, 4], press);
+
+        expect(selections(harness).at(-1)).toEqual(handles(36, 100, endX, 120));
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "left to right when its own line holds no letter",
+        value: "\u05d0\n-\n\u05d1",
+        rightToLeft: true,
+        selected: [2, 3],
+        drawing: [[0], [2], [4]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "left to right when its paragraph starts with a flag",
+        value: "\ud83c\uddee\ud83c\uddf1 \u05d0 -",
+        rightToLeft: false,
+        selected: [7, 8],
+        drawing: [[[0, 1, 2, 3], null, 5], [7]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "right to left when its paragraph starts with a Hebrew letter",
+        value: "ab\n\u05d0 -",
+        rightToLeft: false,
+        selected: [5, 6],
+        drawing: [[0, 1], [3], [5]],
+        expected: handles(28, 140, 20, 140),
+      },
+      {
+        name: "left to right when the first letter is more than 10,000 characters on",
+        value: `ab\n${"-".repeat(10_000)}\u05d0`,
+        rightToLeft: false,
+        selected: [3, 4],
+        drawing: [[0, 1], [3]],
+        expected: handles(20, 120, 28, 120),
+      },
+      {
+        name: "right to left when its paragraph starts with a right-to-left mark",
+        value: "ab\n\u200F-",
+        rightToLeft: false,
+        selected: [4, 5],
+        drawing: [[0, 1], [4]],
+        expected: handles(28, 120, 20, 120),
+      },
+    ] as const)(
+      'run a sign alone on its row of a dir="auto" box $name',
+      async ({ value, rightToLeft, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, rightToLeft, selected);
+        box.style.unicodeBidi = "plaintext";
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it("ends at the right edge of an emoji of two units with one place", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\n1 \ud83d\ude00",
+        true,
+        [2, 6],
+      );
+      box.style.unicodeBidi = "plaintext";
+      drawLetters(box, [[0], [2, 3, [4, 5]]]);
+
+      const release = await pressSelection(harness, [2, 6], press);
+
+      expect(selections(harness).at(-1)).toEqual(handles(20, 120, 44, 120));
+      release();
+    });
+
+    it("follows letters that move while the box and its text stay", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      const letters = drawLetters(box, [[2, 1, 0]]);
+      const release = await pressSelection(harness, [0, 3], press);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+
+      letters.move([[null, null, 2, 1, 0]]);
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(handles(60, 100, 36, 100));
+      release();
+    });
+
+    it("leaves no range open after a read", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      const letters = drawLetters(box, [[2, 1, 0]]);
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      expect(letters.asked()).toBeGreaterThan(0);
+      expect(letters.open()).toBe(0);
+      release();
+    });
+
+    it("asks for no letters of left-to-right English text", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox("alpha beta", false, [6, 10]);
+      const letters = drawLetters(box, [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
+
+      const release = await pressSelection(harness, [6, 10], press);
+
+      expect(selections(harness).at(-1)).toEqual(handles(78, 100, 110, 100));
+      expect(letters.asked()).toBe(0);
+      release();
+    });
+
+    it("reports no selection in a right-to-left password box", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      drawLetters(box, [[2, 1, 0]]);
+      // A read is only asked for again while handles show.
+      const release = await pressSelection(harness, [0, 3], press);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+
+      box.localName = "input";
+      box.type = "password";
+
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toBeNull();
+      release();
+    });
+
+    it("shows no handles for a box with no height", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      const letters = drawLetters(box, [[2, 1, 0]]);
+      // A read is only asked for again while handles show.
+      const release = await pressSelection(harness, [0, 3], press);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+
+      const asked = letters.asked();
+      box.offsetHeight = 0;
+      box.rect = { ...box.rect, height: 0 };
+
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toBeNull();
+      expect(letters.asked()).toBe(asked);
+      release();
+    });
+
+    it("leaves the start handle as computed after a long run of signs that show nothing", async () => {
+      vi.useFakeTimers();
+      const value = `${"\u200F".repeat(60)}\u05d0\u05d1`;
+      const without = textBox(value, true, [0, 62]);
+      const releaseWithout = await pressSelection(
+        without.harness,
+        [0, 62],
+        without.press,
+      );
+      const computed = selections(without.harness).at(-1);
+      releaseWithout();
+      const { harness, box, press } = textBox(value, true, [0, 62]);
+      const letters = drawLetters(box, [[61, 60]]);
+
+      const release = await pressSelection(harness, [0, 62], press);
+
+      expect(computed).toBeDefined();
+      expect(selections(harness).at(-1)?.start).toEqual(computed?.start);
+      // Each read of the start handle begins at the first unit, and the end
+      // handle's one letter is among those counted.
+      expect(letters.askedFor(0)).toBeGreaterThan(0);
+      expect(letters.asked()).toBeLessThanOrEqual(15 * letters.askedFor(0));
+      release();
+    });
+
+    it.each([
+      {
+        name: "a box that forces its direction",
+        value: "\u05d0\u05d1\u05d2",
+        style: { unicodeBidi: "bidi-override" },
+        selected: [0, 3],
+        drawing: [[0, 1, 2]],
+        expected: handles(30, 100, 54, 100),
+      },
+      {
+        name: "a text that forces its direction",
+        value: "\u202d\u05d0\u05d1\u05d2",
+        style: {},
+        selected: [1, 4],
+        drawing: [[1, 2, 3]],
+        expected: handles(38, 100, 62, 100),
+      },
+      {
+        name: "a text box that shows dots",
+        value: "\u05d0\u05d1\u05d2",
+        style: { webkitTextSecurity: "disc" },
+        selected: [0, 3],
+        drawing: [[0, 1, 2]],
+        expected: handles(30, 100, 54, 100),
+      },
+    ] as const)(
+      "keeps the computed handles in $name",
+      async ({ value, style, selected, drawing, expected }) => {
+        vi.useFakeTimers();
+        const { harness, box, press } = textBox(value, false, selected);
+        Object.assign(box.style, style);
+        drawLetters(box, drawing);
+
+        const release = await pressSelection(harness, selected, press);
+
+        expect(selections(harness).at(-1)).toEqual(expected);
+        release();
+      },
+    );
+
+    it.each([
+      {
+        name: "forces its direction",
+        change: { unicodeBidi: "bidi-override" },
+      },
+      { name: "shows dots", change: { webkitTextSecurity: "disc" } },
+    ])("follows a selected box that $name, and back", async ({ change }) => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        false,
+        [0, 3],
+      );
+      drawLetters(box, [[2, 1, 0]]);
+      const before = { ...box.style };
+      const release = await pressSelection(harness, [0, 3], press);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+
+      Object.assign(box.style, change);
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(30, 100, 54, 100));
+
+      Object.assign(box.style, before);
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(44, 100, 20, 100));
+      release();
+    });
+
+    it("keeps the computed handles when the browser's ranges throw", async () => {
+      vi.useFakeTimers();
+      const { harness, box, press } = textBox(
+        "\u05d0\u05d1\u05d2",
+        true,
+        [0, 3],
+      );
+      Object.assign(box, {
+        createValueRange: () => {
+          throw new Error("InvalidStateError");
+        },
+      });
+
+      const release = await pressSelection(harness, [0, 3], press);
+
+      expect(selections(harness).at(-1)).toEqual(handles(30, 100, 54, 100));
       release();
     });
   });
