@@ -20,7 +20,7 @@ import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
@@ -163,10 +163,11 @@ export function EpicSessionLifecycleBridge(
       // So does a terminal a sandbox row asked the landing panel for: account
       // B's panel would otherwise open one on A's sandbox.
       useLandingPanelStore.getState().clearTerminalRequest();
-      // The Details drawer is mounted at the app root and the Sandboxes page's
-      // store holds a team selection and a pending reveal: account B would
-      // otherwise see A's sandbox id in the drawer and A's team on the page.
-      closeSandboxDetails();
+      // A request for a sandbox's page is answered at the app root and the
+      // Sandboxes page's store holds a team selection and a pending reveal:
+      // account B would otherwise see a dialog about A's sandbox and A's team
+      // on the page.
+      clearSandboxPageRequest();
       resetSandboxesPage();
       // A last-copy draft toast is minted with NO duration, and the app-level
       // `<Toaster />` is mounted outside this tree - so it is the one piece of

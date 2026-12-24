@@ -62,6 +62,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
     mocks.list?.sandboxes.find((row) => row[field] === id),
   useSandboxRows: () => ({ data: mocks.list?.sandboxes ?? null }),
   useSandboxListAnswered: () => ({ data: true }),
+  listedSandboxState: () => null,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),

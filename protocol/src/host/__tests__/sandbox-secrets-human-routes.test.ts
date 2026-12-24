@@ -330,6 +330,34 @@ describe("environment secrets human routes", () => {
       });
     });
 
+    it("reads computers it can't read as left out, and still reads the other rows", () => {
+      const readable = {
+        id: SECRET_ID,
+        receivedByComputers: [{ hostId: "host-2", name: null, current: false }],
+      };
+      expect(
+        sandboxSecretsAccessListSchema.parse({
+          secrets: [
+            {
+              id: SECRET_ID,
+              computerRelease: "released",
+              receivedByComputers: [{ hostId: "host-1", name: "Build box" }],
+            },
+            readable,
+          ],
+        }),
+      ).toStrictEqual({
+        secrets: [
+          {
+            id: SECRET_ID,
+            computerRelease: "released",
+            receivedByComputers: undefined,
+          },
+          readable,
+        ],
+      });
+    });
+
     it("keeps no secret value from a row, a computer entry or computerRelease", () => {
       const value = "not-a-real-value";
       const parsed = sandboxSecretsAccessListSchema.parse({
