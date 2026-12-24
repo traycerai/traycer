@@ -57,6 +57,7 @@ import { NegotiatingChatClient, type WireOpen } from "./negotiating-chat-wire";
 import {
   installHostDirectoryRows,
   resetHostDirectoryRows,
+  sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
@@ -266,7 +267,10 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import {
+  DEFAULT_CHAT_IDLE_TTL_MS,
+  type ChatSessionAddress,
+} from "@/stores/chats/session-registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOpenExpectationEntry } from "@/lib/chats/chat-open-expectations";
 import {
@@ -1786,9 +1790,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   /**
    * Serves the chat from a machine of the user's own, at the expectation
-   * line: not a sandbox, so a session released by its last tile stays warm in
-   * the registry (`retainWhenIdle`), and no serving peer is asked about it.
-   * Returns the opens the peer sees.
+   * line, with no serving peer asked about it. Returns the opens the peer sees.
    */
   function serveFromAMachine(): WireOpen[] {
     const opened: WireOpen[] = [];
@@ -1967,22 +1969,62 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(opened[0]?.session.closed).toBe(false);
   });
 
-  it("keeps the one session of a sandbox chat it would not keep warm when acceptance marks the expectation checked", async () => {
-    // The registry reads the directory to learn this host is a sandbox.
-    installHostDirectoryRows([ownableTeamSandbox()]);
+  /** A chat on the person's own sandbox, open and accepted by it. */
+  async function openSandboxChat() {
+    const opened = serveFromAMachine();
+    const sandbox = {
+      ...sandboxHostEntry(OWNER_HOST_ID, null),
+      websocketUrl: RELAY_URL,
+    };
+    hostEntryRef.value = sandbox;
+    // The directory names it a sandbox, as it does in the app.
+    installHostDirectoryRows([sandbox]);
     onTestFinished(resetHostDirectoryRows);
-    const { opened, serve, unmount } = await openExpectingTile(undefined);
-    serve("live");
+    const { result, unmount } = renderHook(
+      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+      { wrapper },
+    );
     await waitFor(() => expect(opened).toHaveLength(1));
-
     firstFrame(opened[0]);
+    return { result, unmount, opened };
+  }
 
-    expect(checked()).toBe(true);
+  it("keeps a left sandbox chat's session open, and a return uses it without a second open", async () => {
+    const { result, unmount, opened } = await openSandboxChat();
+    const left = result.current;
+    expect(left).not.toBeNull();
+
+    unmount();
+    await settle();
+    expect(opened[0]?.session.closed).toBe(false);
+
+    const returned = renderHook(
+      () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+      { wrapper },
+    );
+    await settle();
+    expect(returned.result.current).toBe(left);
     expect(opened).toHaveLength(1);
     expect(opened[0]?.session.closed).toBe(false);
-    // Released, the session goes at once: it was never held warm.
+  });
+
+  it("closes a left sandbox chat's session only after the ordinary idle time", async () => {
+    const { unmount, opened } = await openSandboxChat();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
     unmount();
-    await waitFor(() => expect(opened[0]?.session.closed).toBe(true));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DEFAULT_CHAT_IDLE_TTL_MS - 1);
+    });
+    expect(opened[0]?.session.closed).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(opened[0]?.session.closed).toBe(true);
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
