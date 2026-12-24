@@ -1,7 +1,8 @@
 /**
  * A stand-in for the React DevTools hook, installed before React loads: it
  * records which function components performed work in each commit, and in which
- * screen. A screen is a top-level surface or a hosted chat body.
+ * screen. A screen is a top-level surface or a hosted chat body. Only renders
+ * are seen: a selector that runs and returns the same value leaves no trace.
  */
 
 import * as React from "react";
@@ -45,6 +46,8 @@ export interface ScreenRender {
   readonly causes: readonly RenderCause[];
   /** Its parent rendered it, whatever else changed in it. */
   readonly followedItsParent: boolean;
+  /** Nothing above it in its screen rendered, so the work began with it. */
+  readonly beganHere: boolean;
   readonly label: string;
 }
 
@@ -197,18 +200,25 @@ function newProps(fiber: Fiber, previous: Fiber): string[] | null {
   return Object.keys(next).filter((key) => !Object.is(next[key], old[key]));
 }
 
+/** What lies above a fiber: its screen, its component, and whether that rendered. */
+interface Above {
+  readonly screen: string | null;
+  readonly owner: string;
+  readonly rendered: boolean;
+}
+
 function record(
   fiber: Fiber,
   previous: Fiber | null,
   screen: string,
-  owner: string,
+  above: Above,
 ): void {
   const component = nameOf(fiber.type);
   const props = previous === null ? null : newProps(fiber, previous);
   const causes = previous === null ? [] : causesOf(fiber, previous);
   const label = [
     component,
-    owner === "" ? "" : ` (in ${owner})`,
+    above.owner === "" ? "" : ` (in ${above.owner})`,
     props === null ? "" : ` [new props: ${props.join(",")}]`,
     causes.length === 0 ? "" : " woken by ",
     causes.map((entry) => entry.label).join(" + "),
@@ -217,29 +227,32 @@ function record(
   renders.set(label, {
     component,
     causes,
-    followedItsParent: props !== null,
+    followedItsParent: previous === null || props !== null,
+    beganHere: !above.rendered,
     label,
   });
   work.set(screen, renders);
 }
 
-function visit(
-  fiber: Fiber,
-  previous: Fiber | null,
-  outer: string | null,
-  owner: string,
-): void {
-  const screen = screenOf(fiber, outer);
+function visit(fiber: Fiber, previous: Fiber | null, outer: Above): void {
+  const screen = screenOf(fiber, outer.screen);
+  const above =
+    screen === outer.screen ? outer : { ...outer, screen, rendered: false };
   const component = COMPONENT_TAGS.has(fiber.tag);
-  const rendered = previous === null || (fiber.flags & PERFORMED_WORK) !== 0;
-  if (component && rendered && screen !== null) {
-    record(fiber, previous, screen, owner);
-  }
+  const rendered =
+    component && (previous === null || (fiber.flags & PERFORMED_WORK) !== 0);
+  if (rendered && screen !== null) record(fiber, previous, screen, above);
   // An unchanged child list is a subtree React did not enter.
   if (previous !== null && fiber.child === previous.child) return;
-  const inner = component ? nameOf(fiber.type) : owner;
+  const inner = component
+    ? {
+        screen,
+        owner: nameOf(fiber.type),
+        rendered: above.rendered || rendered,
+      }
+    : above;
   for (let child = fiber.child; child !== null; child = child.sibling) {
-    visit(child, child.alternate, screen, inner);
+    visit(child, child.alternate, inner);
   }
 }
 
@@ -265,7 +278,12 @@ if (!installed) {
       inject: () => 1,
       onCommitFiberRoot: (_id: number, root: { readonly current: Fiber }) => {
         const { current: tree } = root;
-        if (tree.alternate !== null) visit(tree, tree.alternate, null, "");
+        if (tree.alternate === null) return;
+        visit(tree, tree.alternate, {
+          screen: null,
+          owner: "",
+          rendered: false,
+        });
       },
     },
   });

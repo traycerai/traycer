@@ -14,7 +14,7 @@ import {
   type RenderCause,
   type ScreenRender,
 } from "./commit-census";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import {
   createMemoryHistory,
@@ -76,6 +76,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import { createAppQueryClient } from "@/lib/query-client";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -83,6 +84,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
@@ -128,12 +130,14 @@ const LOCAL_HOST = "host-local";
 const UNREACHABLE_HOST = "host-unreachable";
 /** Offline, so its row words when it was last seen. */
 const OFFLINE_HOST = "host-offline";
-const TASKS = ["a", "b", "c"].map((letter) => ({
+const TASKS = ["a", "b", "c", "d"].map((letter) => ({
   epicId: `epic-${letter}`,
   tabId: `tab-${letter}`,
   chatId: `chat-${letter}`,
   instanceId: `chat-${letter}-instance`,
 }));
+/** The last one is opened for the first time while measuring. */
+const KEPT_TASKS = TASKS.slice(0, -1);
 /** Each shows its dashboard, in front of a chat its lists never name. */
 const DASHBOARD_TASKS = [
   { report: "Work", figure: "factory-stat-value" },
@@ -356,9 +360,7 @@ export function RequestContext(props: {
 }
 
 function mountApp(): App {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient = createAppQueryClient();
   const runnerHost = new MockRunnerHost({
     signInUrl: "http://127.0.0.1:9/sign-in",
     authnBaseUrl: "http://127.0.0.1:9",
@@ -440,6 +442,25 @@ interface App {
 
 const settle = (): Promise<void> => advanceLegendListTime(2_000);
 
+function addTab(
+  task: Pick<
+    (typeof TASKS)[number],
+    "epicId" | "tabId" | "chatId" | "instanceId"
+  >,
+): void {
+  const canvas = useEpicCanvasStore.getState();
+  canvas.openEpicTabWithId(task.tabId, task.epicId, task.epicId);
+  canvas.openTileInTab(task.tabId, {
+    id: task.chatId,
+    instanceId: task.instanceId,
+    type: "chat",
+    name: task.chatId,
+    hostId: LOCAL_HOST,
+    chatMark: { kind: "bot", appearance: SAVED_LOOK },
+  });
+  useTabsStore.getState().ensurePresent({ kind: "epic", id: task.tabId });
+}
+
 async function openTask(
   app: App,
   task: Pick<(typeof TASKS)[number], "epicId" | "tabId">,
@@ -472,10 +493,22 @@ const ACCEPTED: readonly AcceptedWork[] = [
     component: "ChatIndicatorHostScopes",
     reader: "useFleetNotificationIndicators",
   },
+  // This host sends no news of changes, so an answer is stale after a minute.
   {
-    step: "every read answered or refused again",
-    component: "ComputerLandingComposer",
-    reader: "useHostOwnership",
+    step: "61 seconds pass",
+    component: "ChatIndicatorHostScopes",
+    reader: "useChatIndicatorHostScopes",
+  },
+  // Which chats are open decides which drafts it lists. One small button.
+  {
+    step: "open a task for the first time",
+    component: "ComposerDraftsControlImpl",
+    reader: "useOpenChatDraftKeys",
+  },
+  {
+    step: "close its tab",
+    component: "ComposerDraftsControlImpl",
+    reader: "useOpenChatDraftKeys",
   },
   // The row can show an age. One short line a minute.
   { step: null, component: "TaskBotRowLine", reader: "useSampledNow" },
@@ -521,59 +554,41 @@ function find(root: ParentNode | undefined, selector: string): HTMLElement {
   return element;
 }
 
-function changedSomething(record: MutationRecord): boolean {
-  if (record.type === "childList") return true;
-  if (record.type === "characterData") {
-    return record.oldValue !== record.target.textContent;
-  }
-  const name = record.attributeName ?? "";
-  return record.oldValue !== (record.target as Element).getAttribute(name);
+/** Woke itself, or was given something new from outside its screen. */
+function hasItsOwnReason(render: ScreenRender): boolean {
+  return (
+    render.beganHere ||
+    !render.followedItsParent ||
+    !render.causes.every(isQueryResult)
+  );
 }
 
 /**
- * Runs `step` and returns one line per screen, hidden before and after it, that
- * performed React work and drew nothing new.
+ * Runs `step` and returns one line per screen, hidden before and after it, with
+ * the components that rendered for a reason of their own. No step changes what
+ * a hidden screen shows, so all of that is work for nothing.
  */
 async function idleWork(name: string, step: () => unknown): Promise<string[]> {
   const before = hiddenScreens();
-  const records: MutationRecord[] = [];
-  const observer = new MutationObserver((batch) => records.push(...batch));
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeOldValue: true,
-    characterData: true,
-    characterDataOldValue: true,
-  });
   takeScreenWork();
   await step();
   await settle();
-  records.push(...observer.takeRecords());
-  observer.disconnect();
   const work = takeScreenWork();
   const after = hiddenScreens();
   const accepted = ACCEPTED.filter(
     (entry) => entry.step === null || entry.step === name,
   );
-  const changed = records.filter(changedSomething);
   return [...work].flatMap(([testId, renders]) => {
     const screen = before.get(testId);
     if (screen === undefined || after.get(testId) !== screen) return [];
-    if (changed.some((record) => screen.contains(record.target))) return [];
-    // The components that woke themselves say why; the rest followed them.
-    const woken = renders.filter((render) => render.causes.length > 0);
-    const allowed = woken.filter((render) =>
-      accepted.some((entry) => isAccepted(render, entry)),
-    );
-    const unexpected = woken.filter(
-      (render) =>
-        !allowed.includes(render) &&
-        !(render.followedItsParent && render.causes.every(isQueryResult)),
-    );
-    if (allowed.length > 0 && unexpected.length === 0) return [];
-    const named = unexpected.length > 0 ? unexpected : renders.slice(0, 5);
-    const labels = named.map((render) => render.label);
+    const labels = renders
+      .filter(
+        (render) =>
+          hasItsOwnReason(render) &&
+          !accepted.some((entry) => isAccepted(render, entry)),
+      )
+      .map((render) => render.label);
+    if (labels.length === 0) return [];
     return [`${name} | ${testId} | ${labels.join("; ")}`];
   });
 }
@@ -617,6 +632,10 @@ describe("hidden task screens", () => {
         [],
       );
     const lastSeenAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    vi.spyOn(AuthService.prototype, "currentAuthEra").mockReturnValue({
+      identity: OWNER_ID,
+      credentialGeneration: 0,
+    });
     // The other cloud reads stand still too.
     for (const read of [
       "listEnvironments",
@@ -625,6 +644,7 @@ describe("hidden task screens", () => {
       "listSandboxes",
       "getSandboxCosts",
       "getSandboxCatalogue",
+      "readHostOwnership",
     ] as const) {
       vi.spyOn(AuthService.prototype, read).mockImplementation(
         () => new Promise<never>(() => undefined),
@@ -688,19 +708,10 @@ describe("hidden task screens", () => {
       });
       return createInProcessEpicRuntimeWorker(driver.factories).createWorker();
     });
-    for (const task of [...TASKS, ...DASHBOARD_TASKS]) {
-      const canvas = useEpicCanvasStore.getState();
-      canvas.openEpicTabWithId(task.tabId, task.epicId, task.epicId);
-      canvas.openTileInTab(task.tabId, {
-        id: task.chatId,
-        instanceId: task.instanceId,
-        type: "chat",
-        name: task.chatId,
-        hostId: LOCAL_HOST,
-        chatMark: { kind: "bot", appearance: SAVED_LOOK },
-      });
-      useTabsStore.getState().ensurePresent({ kind: "epic", id: task.tabId });
-    }
+    for (const task of [...KEPT_TASKS, ...DASHBOARD_TASKS]) addTab(task);
+    const [first, second, third, late] = TASKS;
+    // This computer has shown that task before: its artifacts have a baseline.
+    useArtifactReadStateStore.getState().seedEpicArtifacts(late.epicId, []);
     for (const { epicId, tabId } of DASHBOARD_TASKS) {
       useEpicCanvasStore
         .getState()
@@ -736,7 +747,7 @@ describe("hidden task screens", () => {
       await settle();
       find(document, `[data-testid="${task.figure}"]`);
     }
-    for (const task of TASKS) {
+    for (const task of KEPT_TASKS) {
       await openTask(app, task);
       await settle();
       const session = getOpenEpicRegistry().get(task.epicId);
@@ -762,7 +773,6 @@ describe("hidden task screens", () => {
       });
       await settle();
     }
-    const [first, second, third] = TASKS;
     // The preconditions the measure rests on: two hidden dashboards, one on each
     // report, and two hidden tasks, each with its surface, its chat body and a
     // loaded chat with a real message box.
@@ -815,6 +825,9 @@ describe("hidden task screens", () => {
       });
     });
     await measure("leave the start page", () => openTask(app, third));
+    expect([...hiddenScreens().keys()]).toContain(
+      `top-level-surface-draft-${draftId}`,
+    );
     await measure("open Settings over it", async () => {
       await act(() =>
         app.router.navigate({
@@ -860,18 +873,37 @@ describe("hidden task screens", () => {
       });
     });
     await measure("61 seconds pass", () => advanceLegendListTime(61_000));
+    await measure("a message arrives in the visible chat", () => {
+      act(() => {
+        sendSnapshot(third, [`Hello from ${third.chatId}`, "One more"]);
+      });
+    });
+    await measure("open a task for the first time", async () => {
+      act(() => addTab(late));
+      await openTask(app, late);
+    });
+    find(
+      document,
+      `[data-testid="stable-tile-surface-record-${late.instanceId}"]`,
+    );
+    await measure("close its tab", async () => {
+      act(() => {
+        tabCommandCoordinator.closeRef({ kind: "epic", id: late.tabId });
+      });
+      await openTask(app, third);
+    });
 
     // A real change still reaches a hidden chat, and it is there on the first
     // frame the chat is shown.
     const arrival = "A message that arrives while hidden";
-    takeScreenWork();
     act(() => {
       sendSnapshot(first, [`Hello from ${first.chatId}`, arrival]);
     });
     await settle();
-    expect([...takeScreenWork().keys()]).toContain(
-      `stable-tile-surface-record-${first.instanceId}`,
-    );
+    expect(
+      hiddenScreens().get(`stable-tile-surface-record-${first.instanceId}`)
+        ?.textContent,
+    ).toContain(arrival);
     await openTask(app, first);
     expect(
       find(
