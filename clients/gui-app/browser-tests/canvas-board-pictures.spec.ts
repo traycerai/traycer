@@ -334,11 +334,11 @@ test("a style block with an import keeps the rule that the board's script added"
   await open(page, "away");
   await expect.poll(() => wordsOf(page)).toEqual(WAITING);
   await setPicture(page, "there");
-  // The last one to come: its block has an import too, but no script's rule.
+  // The style blocks are loaded again one after another. This one has an import
+  // too, but no script's rule, and it is the last: the other's turn is over.
   await expect
     .poll(() => paintedIn(page, ["imported"]), { timeout: 30_000 })
     .toEqual([GREEN]);
-  await nextFrames(page, 30);
   // Its picture comes when the board is loaded again, as before.
   expect(await paintedIn(page, ["scripted"])).not.toEqual([GREEN]);
   const scripted = board(page).locator("#scripted");
@@ -383,6 +383,122 @@ test("a background that names its file in a shorthand with a variable comes on i
   await expect
     .poll(() => paintedIn(page, ["only"]), { timeout: 30_000 })
     .toEqual([GREEN]);
+});
+
+test("what a board's script did to its styles stays, also while they load again", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await board(page)
+    .locator("html")
+    .evaluate((html) => {
+      for (const node of html.querySelectorAll("link, style"))
+        if (!node.textContent.includes(".popup")) node.remove();
+      const pictures = html.querySelector("#pictures");
+      if (pictures === null) return;
+      const block = (id: string): string =>
+        `<style id="${id}-styles">@import url(../assets/imported.css);.${id}{letter-spacing:7px}</style>`;
+      const at = "display:block;width:20px;height:20px";
+      pictures.innerHTML = `${["off", "print", "extra", "during", "gone"].map(block).join("")}<style>@import url(../assets/imported.css);</style><i id="off" class="off"></i><i id="print" class="print"></i><i id="extra" class="linked"></i><i id="during" class="during"></i><i id="gone" class="gone"></i><i id="last" class="imported" style="${at}"></i><i id="capitals" style="${at};background-image:URL(../assets/plan.png)"></i>`;
+      const styles = (id: string) =>
+        pictures.querySelectorAll<HTMLStyleElement>(`[id="${id}-styles"]`);
+      const sheetOf = (id: string) => styles(id)[0].sheet;
+      const off = sheetOf("off");
+      if (off !== null) off.disabled = true;
+      const print = sheetOf("print");
+      if (print !== null) print.media.mediaText = "print";
+      sheetOf("extra")?.insertRule("@import url(../assets/pictures.css)", 1);
+      // These two once the app's copy of the block is in, before it has loaded.
+      const during = new MutationObserver(() => {
+        if (styles("during").length < 2) return;
+        during.disconnect();
+        sheetOf("during")?.insertRule(
+          ".during{letter-spacing:5px!important}",
+          1,
+        );
+      });
+      during.observe(pictures, { childList: true });
+      const gone = new MutationObserver(() => {
+        if (styles("gone").length < 2) return;
+        gone.disconnect();
+        for (const node of styles("gone")) node.remove();
+      });
+      gone.observe(pictures, { childList: true });
+    });
+  const spacings = () =>
+    board(page)
+      .locator("#off, #print, #extra, #during, #gone")
+      .evaluateAll((elements) =>
+        Object.fromEntries(
+          elements.map((element) => [
+            element.id,
+            getComputedStyle(element).letterSpacing,
+          ]),
+        ),
+      );
+  await expect.poll(spacings).toEqual({
+    off: "normal",
+    print: "normal",
+    extra: "3px",
+    during: "7px",
+    gone: "7px",
+  });
+  await setPicture(page, "there");
+  // The last block comes only if the one that was taken out holds up nothing.
+  await expect
+    .poll(() => paintedIn(page, ["last", "capitals"]), { timeout: 30_000 })
+    .toEqual([GREEN, GREEN]);
+  expect(await spacings()).toEqual({
+    off: "normal",
+    print: "normal",
+    extra: "3px",
+    during: "5px",
+    gone: "normal",
+  });
+  expect(
+    await board(page)
+      .locator("#pictures style")
+      .evaluateAll((nodes) => nodes.map((node) => node.id)),
+  ).toEqual([
+    "off-styles",
+    "print-styles",
+    "extra-styles",
+    "during-styles",
+    "",
+  ]);
+});
+
+test("a picture comes also when the browser reports its failure late", async ({
+  page,
+}) => {
+  await open(page, "away");
+  await expect.poll(() => wordsOf(page)).toEqual(WAITING);
+  await board(page)
+    .locator("#pictures")
+    .evaluate((element) => {
+      const hold = (event: Event): void => {
+        const { target } = event;
+        if (!(target instanceof HTMLImageElement) || target.id !== "late")
+          return;
+        event.stopImmediatePropagation();
+        window.removeEventListener("error", hold, true);
+        target.title = "held";
+      };
+      window.addEventListener("error", hold, true);
+      element.innerHTML = `<img id="late" src="../assets/plan.png" width="40" height="20" alt=""><img id="other" src="../assets/plan.png" width="40" height="20" alt="">`;
+    });
+  const late = board(page).locator("#late");
+  await expect(late).toHaveAttribute("title", "held");
+  await setPicture(page, "there");
+  const width = (id: string) =>
+    board(page)
+      .locator(`#${id}`)
+      .evaluate((image: HTMLImageElement) => image.naturalWidth);
+  await expect.poll(() => width("other"), { timeout: 30_000 }).toBe(40);
+  expect(await width("late")).toBe(0);
+  await late.evaluate((image) => image.dispatchEvent(new Event("error")));
+  await expect.poll(() => width("late")).toBe(40);
 });
 
 test("a board shows every picture, however many arrive at the same moment", async ({

@@ -273,6 +273,8 @@ export const MAX_INBOUND_MESSAGE_BYTES = 256 * 1024;
 const MAX_INBOUND_DOWNLOAD_MESSAGE_BYTES =
   6 * MAX_EMBEDDED_DOWNLOAD_BYTES + MAX_INBOUND_MESSAGE_BYTES;
 export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
+/** The app's own questions to a canvas page that are open at one time. */
+const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
@@ -736,7 +738,8 @@ export class SandboxBridgeHost {
 
   /**
    * One message at a time: many pictures can arrive together, and past the
-   * limit of open requests the page would never hear of the rest.
+   * limit of open requests the page would never hear of the rest. While others
+   * use up that limit, the pictures wait for the next free place.
    */
   showImages(images: readonly CanvasImageState[]): void {
     for (const image of images) this.imagesToShow.set(image.src, image);
@@ -744,7 +747,12 @@ export class SandboxBridgeHost {
   }
 
   private sendImages(): void {
-    if (this.isSendingImages || this.imagesToShow.size === 0) return;
+    if (
+      this.isSendingImages ||
+      this.imagesToShow.size === 0 ||
+      this.canvasResponses.size >= MAX_OPEN_CANVAS_REQUESTS
+    )
+      return;
     const images = [...this.imagesToShow.values()];
     this.imagesToShow.clear();
     this.isSendingImages = true;
@@ -807,7 +815,10 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
-    if (!this.canvasEnabled() || this.canvasResponses.size >= 32)
+    if (
+      !this.canvasEnabled() ||
+      this.canvasResponses.size >= MAX_OPEN_CANVAS_REQUESTS
+    )
       return Promise.resolve(null);
     return new Promise((settle) => {
       this.nextRequestId += 1;
@@ -815,6 +826,7 @@ export class SandboxBridgeHost {
       const timer = window.setTimeout(() => {
         this.canvasResponses.delete(id);
         settle(null);
+        this.sendImages();
       }, PING_TIMEOUT_MS);
       this.canvasResponses.set(id, { timer, settle });
       this.post({
@@ -839,6 +851,7 @@ export class SandboxBridgeHost {
     this.canvasResponses.delete(id);
     window.clearTimeout(pending.timer);
     pending.settle(data.result);
+    this.sendImages();
     return true;
   }
 

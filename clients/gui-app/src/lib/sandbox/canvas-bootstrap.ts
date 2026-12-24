@@ -597,6 +597,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const imageWords = new Map<string, string>();
   /** For files that are there: said only if the browser can't draw them. */
   const wordsIfBroken = new Map<string, string>();
+  /** Per file that is there, the images that asked for it once more. */
+  const askedAgain = new Map<string, WeakSet<HTMLImageElement>>();
   const wordsSheet =
     page || !("adoptedStyleSheets" in document) ? null : new CSSStyleSheet();
   if (wordsSheet !== null)
@@ -675,7 +677,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const arrived = new Set<string>();
   let restyled = Promise.resolve();
   const holds = (text: string, base: string, files: Set<string>): boolean =>
-    Array.from(text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/g)).some((match) =>
+    Array.from(text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)).some((match) =>
       files.has(addressOf(match[2], base)),
     );
   /** Null for a file of another origin, which every linked one is here. */
@@ -738,32 +740,50 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     inSheet(sheet);
     return seen;
   };
+  /** False as well once a script takes the node out: it would never load. */
   const loaded = (node: Element): Promise<boolean> =>
     new Promise((resolve) => {
-      node.addEventListener("load", () => resolve(true), { once: true });
-      node.addEventListener("error", () => resolve(false), { once: true });
+      const done = (isLoaded: boolean): void => {
+        removals.disconnect();
+        resolve(isLoaded);
+      };
+      const removals = new MutationObserver(() => {
+        if (!node.isConnected) done(false);
+      });
+      removals.observe(document, { childList: true, subtree: true });
+      node.addEventListener("load", () => done(true), { once: true });
+      node.addEventListener("error", () => done(false), { once: true });
     });
   /** No script changed the rules. It cannot change those it may not read. */
   const isAsWritten = (sheet: CSSStyleSheet, written: CSSStyleSheet) => {
+    // Only a sheet that belongs to an element has its imports.
+    const hasImports = written.ownerNode !== null;
     const [now, first] = [sheet, written].map((one) =>
       rulesOf(one)
-        ?.filter((rule) => !(rule instanceof CSSImportRule))
+        ?.filter((rule) => hasImports || !(rule instanceof CSSImportRule))
         .map((rule) => rule.cssText)
         .join(),
     );
     return now === undefined || now === first;
   };
+  /** No script switched the sheet off or to another medium. */
+  const isInUse = (
+    sheet: CSSStyleSheet,
+    { media }: HTMLLinkElement | HTMLStyleElement,
+  ): boolean =>
+    !sheet.disabled &&
+    sheet.media.mediaText === new CSSStyleSheet({ media }).media.mediaText;
   const mayLoadAgain = async (
     sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
     files: Set<string>,
   ): Promise<boolean> => {
-    const node = sheet.ownerNode;
+    if (!isInUse(sheet, node)) return false;
     if (node instanceof HTMLStyleElement) {
       const written = new CSSStyleSheet();
       written.replaceSync(node.textContent);
       return isAsWritten(sheet, written);
     }
-    if (!(node instanceof HTMLLinkElement)) return false;
     // Asked for this way, the page may read the file, though not its imports.
     const probe = document.createElement("link");
     probe.rel = "stylesheet";
@@ -782,18 +802,30 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     return may;
   };
   /** Taken out alone, it would show the page unstyled: a copy stands in. */
-  const loadAgain = async (node: Element): Promise<void> => {
+  const loadAgain = async (
+    sheet: CSSStyleSheet,
+    node: HTMLLinkElement | HTMLStyleElement,
+  ): Promise<void> => {
+    if (sheet.ownerNode !== node) return;
     const copy = document.importNode(node, true);
     const isCopyLoaded = loaded(copy);
     node.after(copy);
-    if (!(await isCopyLoaded)) {
+    // The board's scripts went on meanwhile, and what they did stays.
+    const mayReplace =
+      (await isCopyLoaded) &&
+      copy.isConnected &&
+      copy.sheet !== null &&
+      sheet.ownerNode === node &&
+      isInUse(sheet, node) &&
+      isAsWritten(sheet, copy.sheet);
+    if (!mayReplace) {
       copy.remove();
       return;
     }
     const isLoaded = loaded(node);
     node.remove();
     copy.before(node);
-    ((await isLoaded) ? copy : node).remove();
+    ((await isLoaded) || !node.isConnected ? copy : node).remove();
   };
   const setStylesAgain = async (): Promise<void> => {
     const files = new Set(arrived);
@@ -809,9 +841,22 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     for (const sheet of sheets) {
       const { unreadable } = setRulesAgain(sheet, files);
       const node = sheet.ownerNode;
-      if (!unreadable || !(node instanceof Element)) continue;
-      if (await mayLoadAgain(sheet, files)) await loadAgain(node);
+      const isFromElement =
+        node instanceof HTMLStyleElement || node instanceof HTMLLinkElement;
+      if (!unreadable || !isFromElement) continue;
+      if (await mayLoadAgain(sheet, node, files)) await loadAgain(sheet, node);
     }
+  };
+  /** The same address again: the browser asks for it once more. */
+  const askAgain = (image: HTMLImageElement, src: string): boolean => {
+    const asked = askedAgain.get(src);
+    if (asked === undefined || asked.has(image)) return false;
+    asked.add(image);
+    for (const name of ["src", "srcset"]) {
+      const value = image.getAttribute(name);
+      if (value !== null) image.setAttribute(name, value);
+    }
+    return true;
   };
   const showImages = (params: Record<string, unknown>) => {
     if (!Array.isArray(params.images)) return null;
@@ -826,16 +871,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       if (image.isThere !== true) {
         imageWords.set(src, image.words);
         wordsIfBroken.delete(src);
+        askedAgain.delete(src);
         continue;
       }
       wordsIfBroken.set(src, image.words);
-      // The same address again: the browser asks for it once more.
+      askedAgain.set(src, new WeakSet());
       for (const failed of failedImages)
-        for (const name of ["src", "srcset"]) {
-          const value = failed.getAttribute(name);
-          if (value !== null && imageAddress(failed) === src)
-            failed.setAttribute(name, value);
-        }
+        if (imageAddress(failed) === src) askAgain(failed, src);
       arrived.add(src);
     }
     drawImageWordsSoon();
@@ -849,7 +891,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         if (!(target instanceof HTMLImageElement)) return;
         failedImages.add(target);
         const src = imageAddress(target);
-        const words = wordsIfBroken.get(src);
+        // The browser can report the first failure after the file has come.
+        const words = askAgain(target, src)
+          ? undefined
+          : wordsIfBroken.get(src);
         if (words !== undefined) imageWords.set(src, words);
         drawImageWordsSoon();
       },

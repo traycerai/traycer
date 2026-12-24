@@ -519,6 +519,23 @@ describe("canvas requests", () => {
     expect(requests()).toHaveLength(3);
   });
 
+  it("keeps the pictures while other requests use up the limit", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    const sentFor = (method: string) =>
+      harness.sent.filter((sent) => sent.method === `traycer/canvas/${method}`);
+    for (let index = 0; index < 32; index++)
+      void harness.host.hitTest({ x: index, y: 1 });
+    const image = { src: "picture", words: "Image unavailable", isThere: true };
+    harness.host.showImages([image]);
+    expect(sentFor("hit-test")).toHaveLength(32);
+    expect(sentFor("show-images")).toHaveLength(0);
+
+    harness.host.receive(respond(sentFor("hit-test")[0], { nonce: NONCE }));
+    expect(sentFor("show-images").map(({ params }) => params)).toEqual([
+      { images: [image], nonce: NONCE },
+    ]);
+  });
+
   it("ignores an answer with the wrong or missing nonce, then times out", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const answer = harness.host.hitTest({ x: 1, y: 1 });
