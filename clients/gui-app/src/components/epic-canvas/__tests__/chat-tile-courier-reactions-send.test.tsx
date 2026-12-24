@@ -2,12 +2,28 @@ import {
   REACTIONS_MINOR,
   botConversation,
   openPicker,
+  reactButton,
 } from "./chat-tile-courier-reactions-harness";
-import { describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { toast } from "sonner";
+import type {
+  ProviderCliState,
+  ProviderManagedInstallState,
+} from "@traycer/protocol/host/provider-schemas";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pairing";
+import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -28,6 +44,97 @@ import {
   SEND_BLOCK_ID,
   SEND_RECORD_ID,
 } from "./chat-tile-courier-reactions-fixtures";
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+// The tab's computer's `providers.list`, which its mock client never answers.
+// `null` leaves the real query.
+const tabProviders = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const state = {
+    providers: null as ReadonlyArray<ProviderCliState> | null,
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    publish: (providers: ReadonlyArray<ProviderCliState>): void => {
+      state.providers = providers;
+      listeners.forEach((listener) => listener());
+    },
+  };
+  return state;
+});
+vi.mock(
+  "@/hooks/providers/use-providers-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-providers-list-query")
+      >();
+    const { useSyncExternalStore } = await import("react");
+    return {
+      ...actual,
+      useProvidersListForClient: (
+        client: Parameters<typeof actual.useProvidersListForClient>[0],
+        activity: Parameters<typeof actual.useProvidersListForClient>[1],
+      ) => {
+        const query = actual.useProvidersListForClient(client, activity);
+        const providers = useSyncExternalStore(
+          tabProviders.subscribe,
+          () => tabProviders.providers,
+        );
+        return providers === null ? query : { ...query, data: { providers } };
+      },
+    };
+  },
+);
+
+// A finger's pointer, under which a bubble's actions open on a tap.
+const pointer = vi.hoisted(() => ({ coarse: false }));
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  useCoarsePointer: () => pointer.coarse,
+}));
+
+beforeEach(() => {
+  tabProviders.providers = null;
+  pointer.coarse = false;
+});
+
+/** What the tab's computer says about installing the chat's Claude Code. */
+function publishClaudeInstall(pack: ProviderManagedInstallState): void {
+  act(() => tabProviders.publish([providerRow("claude-code", pack)]));
+}
+
+const PREPARING = "Preparing Claude Code… 40%";
+
+function toastTexts(): string[] {
+  return toast
+    .getToasts()
+    .flatMap((entry) =>
+      "title" in entry && typeof entry.title === "string" ? [entry.title] : [],
+    );
+}
+
+/** A finger's tap on the words of the bot's bubble. */
+async function tapBotBubble(): Promise<void> {
+  const words = screen.getByText(
+    "The release notes are consistent with the changelog.",
+  );
+  // With the keyboard down: the composer takes focus as the tile mounts here,
+  // which a phone does not do.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement) act(() => focused.blur());
+  // jsdom's stand-in geometry gives the message box the list's whole height,
+  // which would leave no message on screen for the overlay to open over.
+  for (const list of document.querySelectorAll<HTMLElement>(
+    '[style*="--transcript-end-inset"]',
+  )) {
+    list.style.setProperty("--transcript-end-inset", "0px");
+  }
+  fireEvent.pointerDown(words);
+  fireEvent.click(words);
+  await settleLegendList();
+}
 
 const STAGED_PICK: WorktreeIntent = {
   entries: [
@@ -46,6 +153,12 @@ const STAGED_PICK: WorktreeIntent = {
     },
   ],
 };
+
+/** The chat actions a reaction uses, each recording its calls. */
+interface RecordingActions {
+  readonly sendMessage: Mock<ChatActions["sendMessage"]>;
+  readonly queueCancel: Mock<ChatActions["queueCancel"]>;
+}
 
 async function pickHeart(): Promise<void> {
   openPicker();
@@ -126,6 +239,126 @@ describe("React on a bot's bubble, through the chat tile", () => {
       expect(frame.deliveryPolicy).toBe(policy);
     },
   );
+
+  it("keeps React off while the agent installs, saying why at a press, and sends once installed", async () => {
+    await botConversation(REACTIONS_MINOR);
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+    expect(reactButton()?.getAttribute("aria-disabled")).toBe("true");
+
+    openPicker();
+    await settleLegendList();
+
+    expect(screen.queryByRole("button", { name: "Heart" })).toBeNull();
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+
+    publishClaudeInstall({ status: "installed" });
+    expect(reactButton()?.getAttribute("aria-disabled")).toBeNull();
+    await pickHeart();
+    await waitFor(() => {
+      expect(chatHarness.sent.at(-1)?.kind).toBe("send");
+    });
+  });
+
+  it("sends nothing and says why when a reaction is picked from a row opened before the install began", async () => {
+    await botConversation(REACTIONS_MINOR);
+    openPicker();
+    const heart = await screen.findByRole("button", { name: "Heart" });
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(heart);
+    await settleLegendList();
+
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+  });
+
+  it("sends nothing from the phone's message menu during an install, says why and closes it, and sends once installed", async () => {
+    pointer.coarse = true;
+    await botConversation(REACTIONS_MINOR);
+    await tapBotBubble();
+    const heart = screen.getByRole("button", { name: "Heart" });
+    publishClaudeInstall({ status: "downloading", percent: 40 });
+    const sentBefore = chatHarness.sent.length;
+    const toastsBefore = toastTexts().length;
+
+    fireEvent.click(heart);
+    await settleLegendList();
+
+    expect(chatHarness.sent).toHaveLength(sentBefore);
+    expect(toastTexts().slice(toastsBefore)).toEqual([PREPARING]);
+    expect(
+      screen.queryByRole("dialog", { name: "Message actions" }),
+    ).toBeNull();
+
+    publishClaudeInstall({ status: "installed" });
+    await tapBotBubble();
+    fireEvent.click(screen.getByRole("button", { name: "Heart" }));
+    await settleLegendList();
+
+    expect(
+      chatHarness.sent.slice(sentBefore).map((frame) => frame.kind),
+    ).toEqual(["send"]);
+  });
+
+  it("keeps one react callback as the chat's settings and actions are renewed, and a press uses the latest of both", async () => {
+    await botConversation(REACTIONS_MINOR);
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    if (handle === undefined) throw new Error("expected the chat's session");
+    const queue = handle.store.getState().queue;
+    const hostId = laneHostId();
+    const actions = (): RecordingActions => ({
+      sendMessage: vi.fn<ChatActions["sendMessage"]>(),
+      queueCancel: vi.fn<ChatActions["queueCancel"]>(),
+    });
+    const earlier = actions();
+    const later = actions();
+    const agentInstallRefusal = () => null;
+    const view = renderHook(
+      (props: {
+        readonly settings: ChatRunSettings;
+        readonly chatActions: RecordingActions;
+      }) =>
+        usePersonReactionsValue({
+          store: handle.store,
+          reactions: NO_COURIER_REACTIONS,
+          viewerUserId: "owner-1",
+          hostId,
+          settings: props.settings,
+          canSend: true,
+          agentInstallRefusal,
+          chatActions: props.chatActions,
+          queue,
+        }),
+      {
+        initialProps: { settings: QUEUED_SETTINGS, chatActions: earlier },
+      },
+    );
+    const react = view.result.current.react;
+    if (react === null) throw new Error("expected to be able to react");
+    const renewed = { ...QUEUED_SETTINGS, model: "renewed-model" };
+
+    view.rerender({ settings: renewed, chatActions: later });
+
+    expect(view.result.current.react).toBe(react);
+    act(() => {
+      react({
+        onMessageId: SEND_RECORD_ID,
+        onBlockId: SEND_BLOCK_ID,
+        emoji: "❤️",
+      });
+    });
+    expect(earlier.sendMessage).not.toHaveBeenCalled();
+    expect(later.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ settings: renewed }),
+    );
+  });
 
   describe("a reaction the host parks in a paused queue", () => {
     function emitQueued(status: "pending" | "paused"): void {

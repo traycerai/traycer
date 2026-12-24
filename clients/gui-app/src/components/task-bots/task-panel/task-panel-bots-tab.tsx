@@ -81,6 +81,10 @@ import {
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
+  useOpenBotSkills,
+  type OpenBotSkills,
+} from "@/hooks/skill-store/use-open-bot-skills";
+import {
   readHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
@@ -241,14 +245,20 @@ export function TaskPanelBotsTab(props: {
 }): ReactNode {
   const { frontBotId, ...body } = props;
   const chatSharing = useChatSharingValue(props.epicId);
+  const { open: openSkills } = useOpenBotSkills();
   return (
     <SidebarChatSharingContext.Provider value={chatSharing}>
-      <FrontBotContext value={frontBotId}>
-        <BotsTabBody {...body} />
-      </FrontBotContext>
+      <OpenBotSkillsContext value={openSkills}>
+        <FrontBotContext value={frontBotId}>
+          <BotsTabBody {...body} />
+        </FrontBotContext>
+      </OpenBotSkillsContext>
     </SidebarChatSharingContext.Provider>
   );
 }
+
+/** Opens a bot's skills. One for all rows, so of two bots pressed in turn the last one opens. */
+const OpenBotSkillsContext = createContext<OpenBotSkills>(() => {});
 
 /**
  * The bot whose tab is in front in the task's bots pane, read by the rows
@@ -1705,6 +1715,7 @@ function TaskBotRow(props: {
   );
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
+  const openSkills = use(OpenBotSkillsContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
@@ -1731,6 +1742,7 @@ function TaskBotRow(props: {
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
     holdAnchor,
+    openSkills: () => openSkills({ taskId: epicId, chatId: bot.chat.id }),
     privacy: privacy.control,
   };
   const {

@@ -7,7 +7,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   EpicSweepMenuFlow,
-  EpicSweepMenuItem,
+  EpicSweepAction,
 } from "@/components/epic-canvas/panels/epic-sweep-action";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
@@ -117,7 +117,8 @@ function SweepMenuHarness() {
     <>
       <DropdownMenu open>
         <DropdownMenuContent>
-          <EpicSweepMenuItem
+          <EpicSweepAction
+            surface="menu"
             epicId={EPIC_ID}
             tabId={TAB_ID}
             onSelect={() => setOpen(true)}
@@ -141,7 +142,7 @@ function renderAction(): void {
   render(<SweepMenuHarness />);
 }
 
-describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic session host", () => {
+describe("EpicSweepAction and EpicSweepMenuFlow resolve through the Epic session host", () => {
   beforeEach(() => {
     state.worktreeCount = 1;
     state.nodeHostIds = new Set();
@@ -228,7 +229,7 @@ describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic sessi
   });
 });
 
-describe("EpicSweepMenuItem on a task served by Traycer cloud", () => {
+describe("EpicSweepAction on a task served by Traycer cloud", () => {
   beforeEach(() => {
     state.worktreeCount = 0;
     state.nodeHostIds = new Set(["host-b"]);

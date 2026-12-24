@@ -316,15 +316,10 @@ export async function loadMainWindow(
  * - The hold is taken after `loadURL`, not before: until the load is asked for
  *   the page has nothing to show, and the call would do nothing.
  * - It is given back as soon as the page arrives, not when the load ends: a
- *   reload in between would carry it to a page that no release reaches.
- * - A closing window's page is destroyed before the window, and then throws on
- *   any call.
+ *   window hidden in between would draw unseen until then.
  *
- * This rests on two things Chromium does. It makes the page's host inside
- * `loadURL`; if an upgrade delays that, the hold silently does nothing. And
- * when the process dies before the page arrives, it makes the reload's host
- * the current one at once, so giving the hold back reaches it; if an upgrade
- * changes that, the window draws unseen.
+ * This rests on Chromium making the page's host inside `loadURL`: if an upgrade
+ * delays that, the hold silently does nothing.
  */
 async function loadOutOfBackground(
   window: MainWindowLoadTarget,
@@ -334,7 +329,6 @@ async function loadOutOfBackground(
   const loaded = window.loadURL(url);
   const hold = holdBackgroundRendering(page);
   const giveBack = (): void => {
-    if (page.isDestroyed()) return;
     page.off("did-navigate", giveBack);
     hold.release();
   };
@@ -352,7 +346,6 @@ export interface MainWindowLoadTarget {
 }
 
 interface LoadingPage extends BackgroundRenderingTarget {
-  isDestroyed(): boolean;
   on(event: "did-navigate", listener: () => void): unknown;
   off(event: "did-navigate", listener: () => void): unknown;
 }

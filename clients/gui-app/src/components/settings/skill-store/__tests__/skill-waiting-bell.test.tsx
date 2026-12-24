@@ -46,11 +46,11 @@ import {
   withWaiting,
 } from "./skill-list-world";
 import {
+  byAgent,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
-  byBot,
   minutesAgo,
   unmountSkillsPage,
   waitingChange,
@@ -103,7 +103,8 @@ function mountWaitingInTeamAndPersonal(): void {
         waitingChange({
           version: "gamma-w",
           at: minutesAgo(10),
-          by: byBot("Linter"),
+          // A worker of Linter's, shown as Linter.
+          by: byAgent({ botName: "Linter" }),
         }),
       ],
     },

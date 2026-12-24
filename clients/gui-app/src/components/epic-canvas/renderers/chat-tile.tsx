@@ -77,7 +77,6 @@ import {
   OpeningBotContext,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
-import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
@@ -159,6 +158,11 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import {
+  packAgentName,
+  useProviderPackGateForClient,
+} from "@/hooks/providers/use-provider-pack-gate";
+import { providerPackSendOffReason } from "@/components/providers/provider-pack-readiness";
 import { useTabProvidersList } from "@/hooks/providers/use-tab-providers-list-query";
 import type {
   ProviderCliState,
@@ -275,6 +279,7 @@ import {
   pairCourierReactions,
 } from "@/components/courier/courier-reaction-pairing";
 import { CourierReactionsContext } from "@/components/courier/courier-reactions-context";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
@@ -445,7 +450,10 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type {
+  GuiHarnessId,
+  HostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -3057,21 +3065,28 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
   } = useMeasuredElementHeight(!view.surfaceVisible);
+  // Every bubble holds the jump, so it reads the messages when it runs instead
+  // of being remade with each of them. Written before the effects that jump.
+  const messagesRef = useRef(view.messages);
+  useLayoutEffect(() => {
+    messagesRef.current = view.messages;
+  }, [view.messages]);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
   const scrollToBlock = useCallback(
     (blockId: string, card: ChatScrollCardKind, glide: QuoteGlide): void => {
+      const messages = messagesRef.current;
       if (
         pendingComposerInterviewBlockId === blockId ||
-        isStreamingInterviewBlock(view.messages, blockId)
+        isStreamingInterviewBlock(messages, blockId)
       ) {
         highlightComposerBlock(blockId);
         return;
       }
       clearComposerHighlight();
-      const messageId = messageIdForBlock(view.messages, blockId);
+      const messageId = messageIdForBlock(messages, blockId);
       if (messageId === null) return;
       if (card === "subagent") {
         useSubagentOpenStore
@@ -3097,7 +3112,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       highlightComposerBlock,
       pendingComposerInterviewBlockId,
       props.node.instanceId,
-      view.messages,
     ],
   );
   const scrollToTranscriptBlock = useCallback(
@@ -3985,7 +3999,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   return (
     <CourierReactionsContext value={view.reactions}>
       <ChatSurfaceAttentionContext value={surfaceAttention}>
-        {tile}
+        <ChatSendOffReasonContext value={view.sendOffReason}>
+          {tile}
+        </ChatSendOffReasonContext>
         <ChatReadReceipt
           chatId={view.node.id}
           visible={view.surfaceVisible}
@@ -5814,6 +5830,11 @@ function useChatTileSessionViewModel(
   // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
   // and when both are on, TanStack Query dedupes the subscribers into one fetch.
   const tabHostClient = useTabHostClient();
+  const agentInstall = useChatAgentInstall(
+    tabHostClient,
+    nextStepSettings.harnessId,
+    activationQueries.discoverActionSlashCommands,
+  );
   const {
     data: slashCommands,
     isLoading: slashCommandsLoading,
@@ -6107,6 +6128,8 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
+    agentInstalling: agentInstall.installing,
+    agentInstallRefusal: agentInstall.refusal,
     canAct,
     interviewDeliveryRetryProtocolSupported:
       state.interviewDeliveryRetryProtocolSupported,
@@ -6757,7 +6780,8 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
-  const canSendNextStep =
+  const agentInstallRefusal = agentInstall.refusal;
+  const canSendOnceInstalled =
     canAct &&
     !inputClosed &&
     !turnStopBusy &&
@@ -6765,6 +6789,7 @@ function useChatTileSessionViewModel(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
+  const canSendNextStep = canSendOnceInstalled && !agentInstall.installing;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -6799,8 +6824,8 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
-    return null;
-  }, [handle.store, personWriteRefusal]);
+    return agentInstallRefusal();
+  }, [agentInstallRefusal, handle.store, personWriteRefusal]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
@@ -6842,7 +6867,8 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
-    canSend: canSendNextStep,
+    canSend: canSendOnceInstalled,
+    agentInstallRefusal,
     chatActions,
     queue: state.queue,
   });
@@ -6974,6 +7000,7 @@ function useChatTileSessionViewModel(
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
     personWriteRefusal,
+    agentInstallRefusal,
   });
   const handleForkOpenChange = useCallback(
     (open: boolean): void => {
@@ -7599,6 +7626,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
+    sendOffReason: canSendOnceInstalled ? agentInstall.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -7803,12 +7831,6 @@ export function ChatSessionMessagesSurface(
     courierSkin,
     shown: props.snapshotLoaded && props.surfaceVisible,
   });
-  // Find works on the classic view only. An old chat with nothing new yet is
-  // drawn classic, so it keeps it; the provider stays either way, so the list
-  // under it is never remounted when the old part folds.
-  const tileFind = use(TileFindContext);
-  const oldUnfoldedFind =
-    props.oldHistory?.state === "unfolded" ? tileFind : null;
   const workingRow = props.messages.findLast(
     (message) => message.role === "assistant" && message.runState !== null,
   );
@@ -7899,30 +7921,26 @@ export function ChatSessionMessagesSurface(
                 workspaceRoots={props.workspaceRoots}
               >
                 {courierSkin ? (
-                  // Find searches the full transcript, most of which the
-                  // conversation does not draw; it stays in Detailed view.
-                  <TileFindContext value={oldUnfoldedFind}>
-                    <CourierConversationScope
+                  <CourierConversationScope
+                    taskId={props.epicId}
+                    chatId={props.node.id}
+                    sessionHostId={props.tabHostId}
+                    messageInput={props.messageInput}
+                    loaded={props.fatalClose === null}
+                    messages={props.messages}
+                    transcriptWindow={props.transcriptWindow}
+                  >
+                    <ChatGreetingHeader
                       taskId={props.epicId}
                       chatId={props.node.id}
-                      sessionHostId={props.tabHostId}
-                      messageInput={props.messageInput}
-                      loaded={props.fatalClose === null}
-                      messages={props.messages}
-                      transcriptWindow={props.transcriptWindow}
+                      opening={transcriptOpening(
+                        props.messages,
+                        props.transcriptWindow,
+                      )}
                     >
-                      <ChatGreetingHeader
-                        taskId={props.epicId}
-                        chatId={props.node.id}
-                        opening={transcriptOpening(
-                          props.messages,
-                          props.transcriptWindow,
-                        )}
-                      >
-                        {messagesView}
-                      </ChatGreetingHeader>
-                    </CourierConversationScope>
-                  </TileFindContext>
+                      {messagesView}
+                    </ChatGreetingHeader>
+                  </CourierConversationScope>
                 ) : (
                   <DetailedBotScope chatId={props.node.id}>
                     {messagesView}
@@ -8002,6 +8020,39 @@ function useViewSwitchFade(input: {
     fadeRef.current = null;
   }, [motionEnabled, shown]);
   return setNode;
+}
+
+/**
+ * Whether the chat's agent is still being installed on the tab's host. The
+ * composer holds its Send for that; the sends that never touch it (next steps,
+ * Implement, reactions, an edit's Save, a queued message's Send now) read it
+ * here. `reason` is what their buttons say meanwhile; `refusal` answers it as of
+ * the call, for a send confirmed in a dialog.
+ */
+function useChatAgentInstall(
+  client: HostClient<HostRpcRegistry> | null,
+  harnessId: GuiHarnessId,
+  active: boolean,
+): {
+  readonly installing: boolean;
+  readonly reason: string | null;
+  readonly refusal: () => string | null;
+} {
+  const { blocked, preparing } = useProviderPackGateForClient(
+    client,
+    harnessId,
+    active,
+  );
+  const reason =
+    blocked && preparing !== null
+      ? providerPackSendOffReason(preparing, packAgentName(harnessId))
+      : null;
+  const liveReason = useRef(reason);
+  useLayoutEffect(() => {
+    liveReason.current = reason;
+  }, [reason]);
+  const refusal = useCallback(() => liveReason.current, []);
+  return { installing: blocked, reason, refusal };
 }
 
 function useChatTileComposerSettingsSeeds(input: {

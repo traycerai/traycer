@@ -124,6 +124,7 @@ function SkillCount(props: {
 }): ReactNode {
   const { skills, skillsHeld } = props.repository;
   const here = skills.length;
+  if (here === 0 && skillsHeld === 0) return <span>No skills yet</span>;
   if (props.followed || skillsHeld === null || skillsHeld <= here)
     return <span>{here === 1 ? "1 skill" : `${String(here)} skills`}</span>;
   const some = `${String(here)} of ${String(skillsHeld)} skills`;

@@ -76,8 +76,8 @@ export interface LayoutEditorSession {
 
 /**
  * The door that opened the session. `tab`: closing the sample tab already
- * returns to the tab the user came from. `settings`: Settings > Layout at the
- * area they were reading (`null` is Presets).
+ * returns to the tab the user came from. `settings`: Settings' Layout tab at
+ * the area they were reading (`null` is Layout presets).
  */
 export type LayoutEditorOrigin =
   | { readonly kind: "tab" }

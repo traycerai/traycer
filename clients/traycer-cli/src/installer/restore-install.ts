@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import { executableState } from "@traycer-clients/shared/host-version/file-sha256";
+import {
+  executableState,
+  isNoFileError,
+} from "@traycer-clients/shared/host-version/file-sha256";
 import {
   readHostInstallRecordAtPath,
   type HostInstallRecord,
@@ -23,6 +26,11 @@ export type InstallRestoreOutcome =
       readonly version: string;
       /** What `install/` named before; `null` when it was gone or unreadable. */
       readonly replacedVersion: string | null;
+      /**
+       * A newer earlier install was passed over because a read in it was
+       * refused. It may be whole, so this pass must not sweep it.
+       */
+      readonly unreadAside: boolean;
     }
   /** `install/` is gone or damaged, and so is every earlier one. */
   | { readonly kind: "none-usable" }
@@ -70,6 +78,7 @@ export async function restoreInstallFromAside(
       kind: "restored",
       version: candidate.version,
       replacedVersion: placed.version,
+      unreadAside,
     };
   }
   return { kind: unreadAside ? "unread" : "none-usable" };
@@ -92,9 +101,10 @@ async function inspectInstall(
   try {
     record = await readHostInstallRecordAtPath(join(dir, "install.json"));
   } catch (cause) {
-    // Half a file is damage. A record this version cannot make sense of may
-    // come from a newer one, and is no more damage than a refused read.
-    return cause instanceof SyntaxError
+    // Half a file is damage, and so is no file where one belongs. A record
+    // this version cannot make sense of may come from a newer one, and is no
+    // more damage than a refused read.
+    return cause instanceof SyntaxError || isNoFileError(cause)
       ? { state: "damaged", version: null }
       : { state: "unread" };
   }

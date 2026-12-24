@@ -1,3 +1,5 @@
+import "@/components/layout-editor/__tests__/layout-usage-test-mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -11,9 +13,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LayoutAreaLevel } from "@/components/layout-editor/inspector/layout-form";
 import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import type { SurfaceGroupId } from "@/components/layout-editor/regions/region-grammar";
-import { USAGE_PROVIDER_IDS } from "@/lib/layout/layout-arrangement";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -26,54 +27,9 @@ import {
  * opens (`layout-form-host.ts`), never in which rows exist, what they are
  * called, or what operating one writes. Run through the REAL hosts rather
  * than a bare `<SurfaceSection>` fixture, so the claim covers each host's own
- * navigation wiring too - `LayoutSettingsPanel`'s tabs and `LayoutAreaLevel`'s
+ * navigation wiring too - the Appearance page's tabs and `LayoutAreaLevel`'s
  * back row - not just the shared component underneath it.
  */
-
-// Same one boundary `layout-settings-panel.test.tsx` and
-// `provider-limits-choose.test.tsx` mock: every area stays mounted
-// (`forceMount`), so the page's Status bar tab is on screen, disclosure and
-// all, whichever tab is active.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => null,
-}));
-
-vi.mock(
-  "@/components/layout-editor/inspector/provider-limit-windows",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/layout-editor/inspector/provider-limit-windows")
-    >()),
-    ProviderLimitWindowsReader: (props: {
-      readonly children: (limits: {
-        windows: ReadonlyArray<never>;
-        drawnKeys: ReadonlyArray<never>;
-      }) => ReactNode;
-    }) => props.children({ windows: [], drawnKeys: [] }),
-    LayoutUsageProvider: (props: { readonly children: ReactNode }) =>
-      props.children,
-  }),
-);
-
-vi.mock(
-  "@/components/layout-editor/inspector/use-layout-usage",
-  async (importOriginal) => {
-    const original =
-      await importOriginal<
-        typeof import("@/components/layout-editor/inspector/use-layout-usage")
-      >();
-    return {
-      ...original,
-      useLayoutUsage: () => ({
-        ...original.EMPTY_USAGE,
-        providerIds: USAGE_PROVIDER_IDS,
-        cluster: { kind: "no-providers" as const },
-        hostName: "the watched host",
-      }),
-    };
-  },
-);
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -104,7 +60,16 @@ function renderInspector(area: SurfaceGroupId): HTMLElement {
 
 async function renderPageArea(areaLabel: string): Promise<HTMLElement> {
   const user = userEvent.setup();
-  render(<LayoutSettingsPanel />);
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <AppearanceSettingsPanel />
+    </QueryClientProvider>,
+  );
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
   await user.click(
     screen.getByRole("tab", { name: new RegExp(`^${areaLabel}`) }),
   );
@@ -176,7 +141,7 @@ interface AreaCase {
 const CASES: ReadonlyArray<AreaCase> = [
   {
     area: "chat",
-    areaLabel: "Agent",
+    areaLabel: "Conversation",
     disclosingRegion: "contextUsage",
     styleLabel: "Chip style",
     optionLabel: "Text",

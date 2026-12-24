@@ -28,8 +28,6 @@ const host = vi.hoisted(() => {
     cloudError: false,
     /** The cloud read's fetch state: in flight, paused offline, or not running. */
     cloudFetchStatus: "fetching",
-    /** Whether the composer's host is a sandbox host. */
-    sandboxHost: false,
     /** Codex's model list on the host, by slug. */
     codexSlugs: ["gpt-6-astra"] as ReadonlyArray<string>,
     /** Whether the host has answered Traycer's models. */
@@ -114,14 +112,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
     };
   },
 }));
-vi.mock("@/hooks/sandboxes/use-on-team-sandbox", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-on-team-sandbox")
-  >()),
-  useSandboxHostConfiguration: () =>
-    host.sandboxHost ? { kind: "personal" as const } : null,
-}));
-
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
   useGuiHarnessModelsQueryForClient: (
@@ -301,7 +291,6 @@ beforeEach(() => {
   host.cloudTraycer = undefined;
   host.cloudError = false;
   host.cloudFetchStatus = "fetching";
-  host.sandboxHost = false;
   host.codexSlugs = ["gpt-6-astra"];
   host.traycerHostLoaded = true;
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -607,9 +596,8 @@ describe("the staged gate's model check against the sandbox's list read", () => 
   });
 });
 
-describe("a stage's model hold on a sandbox host", () => {
+describe("a stage's model hold", () => {
   it("holds the model against a catalogue change and leaves with its stage", async () => {
-    host.sandboxHost = true;
     host.harnesses = host.available(true, true);
     const { result, rerender } = renderLandingToolbar(null, PICK);
     const store = result.current;
@@ -639,35 +627,10 @@ describe("a stage's model hold on a sandbox host", () => {
       expect(chip(store.getState()).model).toBe("new-default"),
     );
   });
-
-  it("installs the hold when a stage arrives with no catalogue change", async () => {
-    host.sandboxHost = true;
-    host.harnesses = host.available(true, true);
-    const { result, rerender } = renderLandingToolbar(null, PICK);
-    const store = result.current;
-    await waitFor(() =>
-      expect(chip(store.getState()).model).toBe("gpt-6-astra"),
-    );
-
-    act(() => {
-      useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
-    });
-    await waitFor(() =>
-      expect(store.getState().sandboxRunTarget).toBe("staged"),
-    );
-    host.codexSlugs = ["new-default"];
-    rerender();
-    await waitFor(() =>
-      expect(store.getState().catalog.models[0]?.slug).toBe("new-default"),
-    );
-
-    expect(chip(store.getState()).model).toBe("gpt-6-astra");
-  });
 });
 
-describe("a stage arriving on a sandbox host that already keeps picks", () => {
+describe("a stage arriving over a healed model", () => {
   it("keeps the healed Traycer model on screen when the cloud list holds the saved one", async () => {
-    host.sandboxHost = true;
     host.cloudTraycer = [
       { slug: "traycer-saved" },
       { slug: "traycer-default" },
@@ -702,7 +665,6 @@ describe("a stage arriving on a sandbox host that already keeps picks", () => {
   });
 
   it("keeps the healed Codex model on screen when the saved slug is unlisted", async () => {
-    host.sandboxHost = true;
     host.harnesses = host.available(true, true);
     const saved: ChatRunSettings = { ...PICK, model: "codex-saved" };
     const { result } = renderLandingToolbar(null, saved);

@@ -333,6 +333,8 @@ export interface EpicSessionTabSnapshot {
    * (`artifact-index-seam.ts`).
    */
   readonly artifactIndexSession: ArtifactIndexSession | null;
+  /** The last confirmed index lane, also available to draw through a hold. */
+  readonly artifactIndexDisplaySession: ArtifactIndexSession | null;
   readonly presentation: EpicSessionPresentationState;
 }
 
@@ -649,8 +651,22 @@ interface AttachedArtifactIndex {
   readonly handle: OpenEpicStoreHandle;
   /** An index session with standing under the held handle's current selection. */
   session: ArtifactIndexSession | null;
+  displaySession: ArtifactIndexSession | null;
   /** Releases the handle and connection subscriptions and any index lane. */
   stopDeciding: () => void;
+}
+
+/** A carrier cycle can end without changing the selected replica. */
+function sameArtifactIndexMode(
+  left: OpenEpicState["artifactRecordMode"],
+  right: OpenEpicState["artifactRecordMode"],
+): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.pair === right.pair &&
+    left.authorityEpoch === right.authorityEpoch &&
+    left.replicaGeneration === right.replicaGeneration
+  );
 }
 
 interface AttachedWriteThroughs {
@@ -685,6 +701,20 @@ const NO_SESSION_PRESENTATION: EpicSessionPresentationState = {
   originalHostId: null,
 };
 
+function artifactIndexTabSnapshot(
+  attached: AttachedArtifactIndex | null,
+  handle: OpenEpicStoreHandle | null,
+): Pick<
+  EpicSessionTabSnapshot,
+  "artifactIndexSession" | "artifactIndexDisplaySession"
+> {
+  const index = attached?.handle === handle ? attached : null;
+  return {
+    artifactIndexSession: index?.session ?? null,
+    artifactIndexDisplaySession: index?.displaySession ?? null,
+  };
+}
+
 /** What a provider reads for a tab this controller has no entry for. */
 function sameTabSnapshot(
   a: EpicSessionTabSnapshot,
@@ -696,6 +726,7 @@ function sameTabSnapshot(
     a.sessionHostId === b.sessionHostId &&
     a.sessionHostClient === b.sessionHostClient &&
     a.artifactIndexSession === b.artifactIndexSession &&
+    a.artifactIndexDisplaySession === b.artifactIndexDisplaySession &&
     a.presentation === b.presentation
   );
 }
@@ -706,6 +737,7 @@ const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
   sessionHostId: null,
   sessionHostClient: null,
   artifactIndexSession: null,
+  artifactIndexDisplaySession: null,
   presentation: NO_SESSION_PRESENTATION,
 };
 
@@ -793,6 +825,7 @@ export interface EpicSessionController {
    * outside its tabs, as `registry.peek` is for the handle.
    */
   readArtifactIndexSession(epicId: string): ArtifactIndexSession | null;
+  readArtifactIndexDisplaySession(epicId: string): ArtifactIndexSession | null;
   openStatusTransport(
     hostId: string,
   ): AttributableDurableStreamTransport | null;
@@ -903,50 +936,74 @@ function createEpicSessionController(): EpicSessionController {
     const next: AttachedArtifactIndex = {
       handle: held,
       session: null,
+      displaySession: null,
       stopDeciding: () => undefined,
     };
     entry.artifactIndex = next;
     let lane: ArtifactIndexSession | null = null;
     let mode: OpenEpicState["artifactRecordMode"] = null;
+    let serving = false;
+    let stood = false;
     let stopStanding: (() => void) | null = null;
     const releaseLane = (): void => {
       stopStanding?.();
       stopStanding = null;
       lane?.dispose();
       lane = null;
+      stood = false;
     };
     const syncStanding = (): boolean => {
       const standing = lane?.store.getState();
+      const sameEpoch =
+        mode === null || standing?.authorityEpoch === mode.authorityEpoch;
       const session =
-        mode === null ||
-        (standing?.authorityEpoch === mode.authorityEpoch &&
-          standing.indexConfirmed)
+        serving && sameEpoch && (mode === null || standing?.indexConfirmed)
           ? lane
           : null;
-      if (session === next.session) return false;
+      stood ||= session !== null;
+      const displaySession = stood && sameEpoch ? lane : null;
+      if (session === next.session && displaySession === next.displaySession)
+        return false;
       next.session = session;
+      next.displaySession = displaySession;
       return true;
     };
     const notify = (): void => {
       entry.tabSnapshots = new Map();
       emit();
     };
+    const attachLane = (): void => {
+      lane = openArtifactIndexSession(
+        entry.epicId,
+        source.streamClientFor(client),
+        handleArtifactIndexAccounts.get(held) ?? null,
+      );
+      stopStanding = lane.store.subscribe(() => {
+        if (entry.artifactIndex === next && syncStanding()) notify();
+      });
+    };
     const decide = (): boolean | null => {
       const state = held.store.getState();
       const served = source.serves(client, state);
       const current = state.artifactRecordMode;
-      if (lane !== null && (!served || mode !== current)) releaseLane();
-      mode = current;
-      if (served && lane === null) {
-        lane = openArtifactIndexSession(
-          entry.epicId,
-          source.streamClientFor(client),
-          handleArtifactIndexAccounts.get(held) ?? null,
-        );
-        stopStanding = lane.store.subscribe(() => {
-          if (entry.artifactIndex === next && syncStanding()) notify();
-        });
+      const revoked =
+        TASK_STATE_SELECTION_SUPPORTED &&
+        (state.accessLost || state.epicDeleted !== null);
+      const sameSelection = sameArtifactIndexMode(current, mode);
+      const keepDisplayedLane =
+        TASK_STATE_SELECTION_SUPPORTED &&
+        stood &&
+        !revoked &&
+        (current === null || sameSelection);
+      serving = served === true && !revoked;
+      if (keepDisplayedLane) {
+        mode = current ?? mode;
+        lane?.setTaskSelectionHeld(!serving);
+      } else {
+        if (!serving || !sameSelection) releaseLane();
+        mode = current;
       }
+      if (serving && lane === null) attachLane();
       return served;
     };
     const initial = decide();
@@ -964,7 +1021,9 @@ function createEpicSessionController(): EpicSessionController {
       ? held.store.subscribe((state, previous) => {
           if (
             state.artifactRecordMode !== previous.artifactRecordMode ||
-            state.installedArm !== previous.installedArm
+            state.installedArm !== previous.installedArm ||
+            state.accessLost !== previous.accessLost ||
+            state.epicDeleted !== previous.epicDeleted
           )
             refresh();
         })
@@ -1185,10 +1244,7 @@ function createEpicSessionController(): EpicSessionController {
       sessionHostClient: handle === null ? null : entry.sessionHostClient,
       // Follows the PUBLISHED handle: the lane is attached to the held one,
       // which leads it by a microtask.
-      artifactIndexSession:
-        handle !== null && entry.artifactIndex?.handle === handle
-          ? entry.artifactIndex.session
-          : null,
+      ...artifactIndexTabSnapshot(entry.artifactIndex, handle),
       presentation: entry.presentation,
     };
     // Stable BY VALUE across invalidations: every reconcile pass invalidates
@@ -4445,6 +4501,13 @@ function createEpicSessionController(): EpicSessionController {
       const attached = entry?.artifactIndex ?? null;
       if (entry === undefined || attached === null) return null;
       return attached.handle === entry.published ? attached.session : null;
+    },
+    readArtifactIndexDisplaySession: (epicId) => {
+      const entry = entries.get(epicId);
+      const attached = entry?.artifactIndex;
+      return attached?.handle === entry?.published
+        ? (attached?.displaySession ?? null)
+        : null;
     },
     installEnvironment: (next) => {
       if (next === null) returnPauseLifecycle.dispose();

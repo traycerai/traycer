@@ -10,6 +10,7 @@ import {
   useSandboxSetupIdentity,
   useSandboxSetupSettings,
   useSandboxSetupVersion,
+  useSandboxSetupVersionAgrees,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { useSetupTime } from "@/hooks/sandbox-setup/use-setup-time";
 import type {
@@ -169,6 +170,11 @@ function ReadProposalCard(
   },
 ) {
   const { environmentId, read, source, settings } = props;
+  const decidable = useSandboxSetupVersionAgrees(
+    environmentId,
+    props.versionId,
+    settings.setup.enabled ? settings.setup.turnOnCount : null,
+  );
   const failure = props.readFailed ? (
     <SandboxSetupError operation="load" />
   ) : null;
@@ -191,6 +197,7 @@ function ReadProposalCard(
           evidence={evidence}
           repositories={repositories}
           turnOnCount={setup.turnOnCount}
+          decidable={decidable}
           undoable={source.kind === "transcript"}
         />
         {failure}
@@ -217,6 +224,7 @@ function ReadProposalCard(
         view={version}
         evidence={evidence}
         expectedState={version.state}
+        decidable={decidable}
       />
       {failure}
     </>
@@ -231,11 +239,11 @@ function OpenProposal(
     readonly view: SandboxSetupVersionStatus;
     readonly evidence: SandboxSetupVersion | null;
     readonly expectedState: "ready" | "sent";
+    readonly decidable: boolean;
   },
 ) {
   const { settings, source, view, evidence } = props;
   const { turnOnCount } = props.read.setup;
-  const decidable = turnOnCount === settings.setup.turnOnCount;
   const part = sendingPart(settings, view);
   // Once the setup has changed nobody can save it, so it waits for no one.
   if (part === "waits" && source.kind === "transcript" && view.current)
@@ -246,7 +254,7 @@ function OpenProposal(
         evidence={evidence}
         repositories={props.repositories}
         turnOnCount={turnOnCount}
-        decidable={decidable}
+        decidable={props.decidable}
         savers={settings.savers}
       />
     );
@@ -259,7 +267,6 @@ function OpenProposal(
       sourceChat={sourceChat}
       approved={settings.approved}
       turnOnCount={turnOnCount}
-      decidable={decidable}
       inUseId={settings.running?.versionId ?? null}
     />
   );
@@ -394,7 +401,7 @@ function ProposalFooter(
     versionId,
     turnOnCount,
   );
-  const { ask, asked } = useAskSetupBot(source, {
+  const { ask, asked, askOffReason } = useAskSetupBot(source, {
     environmentId,
     os: view.os,
   });
@@ -448,6 +455,7 @@ function ProposalFooter(
           sourceChat: props.sourceChat,
           ask,
           asked,
+          askOffReason,
           openSetup: onDecided === undefined ? openSetup : null,
           savedByViewer: props.savedByViewer,
         });
@@ -608,6 +616,8 @@ function useAskSetupBot(
 ): {
   readonly ask: ((prompt: string) => void) | undefined;
   readonly asked: boolean;
+  /** Why the bot can't be asked right now, or `null`. */
+  readonly askOffReason: string | null;
 } {
   const [asked, setAsked] = useState(false);
   const ask = askOf(source, target);
@@ -621,6 +631,7 @@ function useAskSetupBot(
             else void answer.then((given) => setAsked(given === "taken"));
           },
     asked,
+    askOffReason: ask?.offReason ?? null,
   };
 }
 
@@ -750,6 +761,7 @@ function proposalActions(input: {
   readonly ask: ((prompt: string) => void) | undefined;
   /** The bot has been asked, and one message is enough. */
   readonly asked: boolean;
+  readonly askOffReason: string | null;
   readonly openSetup: (() => void) | null;
   readonly savedByViewer: boolean;
 }): SandboxSetupFooterActions {
@@ -762,6 +774,7 @@ function proposalActions(input: {
     onPress: () => input.decide(intent),
     working: input.pendingAction === intent,
     disabled: pending,
+    offReason: null,
     opens: null,
   });
   const formFor = (
@@ -772,6 +785,7 @@ function proposalActions(input: {
     onPress: () => input.openForm(kind),
     working: false,
     disabled: pending,
+    offReason: null,
     opens: kind,
   });
   const askFor = (
@@ -785,6 +799,7 @@ function proposalActions(input: {
           onPress: () => ask(prompt),
           working: false,
           disabled: pending || input.asked,
+          offReason: pending || input.asked ? null : input.askOffReason,
           opens: null,
         };
   const go = (
@@ -795,6 +810,7 @@ function proposalActions(input: {
     onPress,
     working: false,
     disabled: false,
+    offReason: null,
     opens: null,
   });
   const openChat =

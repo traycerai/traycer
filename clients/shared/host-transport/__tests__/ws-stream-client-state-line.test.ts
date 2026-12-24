@@ -38,6 +38,7 @@ vi.mock("../served-stream-majors", () => ({
 }));
 
 const STATE = "epic.state.subscribe";
+const INDEX = "epic.index.subscribe";
 const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
 
 function serveMajors(majors: readonly number[] | null): void {
@@ -79,6 +80,22 @@ class StubSocket implements StreamWebSocketLike {
     this.onclose?.({ code: 1006, reason: "lost", wasClean: false });
   }
 
+  fatal(code: string, reason: string, retryable: boolean): void {
+    this.onmessage?.({
+      type: "text",
+      data: JSON.stringify({
+        kind: "fatalError",
+        details: {
+          code,
+          reason,
+          retryable,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      }),
+    });
+  }
+
   get subscribes(): Record<string, unknown>[] {
     return this.textSent.filter((frame) => frame.kind === "subscribe");
   }
@@ -99,7 +116,10 @@ interface Opened {
   readonly close: () => void;
 }
 
-function open(minimum: SchemaVersion): Opened {
+function open(
+  minimum: SchemaVersion,
+  method: typeof STATE | typeof INDEX,
+): Opened {
   const sockets: StubSocket[] = [];
   const factory: IStreamWebSocketFactory = {
     create: () => {
@@ -140,14 +160,17 @@ function open(minimum: SchemaVersion): Opened {
   });
   const provided: (SchemaVersion | null)[] = [];
   const fatal: { code: string | null } = { code: null };
-  const session = client.subscribeWithParamsProviderAtVersion(
-    STATE,
-    minimum,
-    (version) => {
-      provided.push(version);
-      return { epicId: "task-a", resume: null };
-    },
-  );
+  const session =
+    method === INDEX
+      ? client.subscribeWithParamsProvider(INDEX, () => ({ epicId: "task-a" }))
+      : client.subscribeWithParamsProviderAtVersion(
+          STATE,
+          minimum,
+          (version) => {
+            provided.push(version);
+            return { epicId: "task-a", resume: null };
+          },
+        );
   session.onStatusChange((status, reason) => {
     if (status === "closed" && reason?.kind === "fatalError") {
       fatal.code = reason.details.code;
@@ -176,7 +199,7 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
 
   it("opens on the lower line the minimum asks for, declaring and telling the provider the lesser maximum", () => {
     serveMajors(null);
-    const opened = open({ major: 1, minor: 0 });
+    const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack({
       ...DUAL_HOST,
       nonCanonicalVersions: [{ major: 1, minor: 3 }],
@@ -196,7 +219,7 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
 
   it("opens on the canonical line when the minimum asks for it", () => {
     serveMajors(null);
-    const opened = open({ major: 2, minor: 0 });
+    const opened = open({ major: 2, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
 
     expect(opened.sockets[0].subscribes[0]).toMatchObject({
@@ -206,9 +229,34 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
     opened.close();
   });
 
+  it("retries a dropped artifact index once and stops when the kept task answers NOT_FOUND", () => {
+    const opened = open({ major: 1, minor: 0 }, INDEX);
+    try {
+      opened.sockets[0].ack(DUAL_HOST);
+      expect(opened.sockets[0].subscribes).toMatchObject([{ method: INDEX }]);
+      opened.sockets[0].fatal(
+        "STREAM_DROPPED",
+        "Artifact index source is no longer available",
+        true,
+      );
+      vi.advanceTimersByTime(1_000);
+
+      expect(opened.sockets).toHaveLength(2);
+      opened.sockets[1].ack(DUAL_HOST);
+      expect(opened.sockets[1].subscribes).toMatchObject([{ method: INDEX }]);
+      opened.sockets[1].fatal("NOT_FOUND", "Task does not exist", false);
+
+      expect(opened.fatal.code).toBe("NOT_FOUND");
+      vi.advanceTimersByTime(60_000);
+      expect(opened.sockets).toHaveLength(2);
+    } finally {
+      opened.close();
+    }
+  });
+
   it("selects again on the reopened socket, and a host that lost its evidence is refused with no SUBSCRIBE", () => {
     serveMajors(null);
-    const opened = open({ major: 1, minor: 0 });
+    const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
     opened.sockets[0].drop();
     vi.advanceTimersByTime(1_000);
@@ -225,7 +273,7 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
 
   it("reopens at the new socket's own lower maximum: provider, wire and session version agree", () => {
     serveMajors(null);
-    const opened = open({ major: 1, minor: 0 });
+    const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
     expect(opened.negotiated()).toEqual({ major: 1, minor: V1_LATEST });
     opened.sockets[0].drop();
@@ -268,7 +316,7 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
     },
   ])("refuses an initial open with no SUBSCRIBE when $name", (scenario) => {
     serveMajors(null);
-    const opened = open(scenario.minimum);
+    const opened = open(scenario.minimum, STATE);
     opened.sockets[0].ack(scenario.host);
 
     expect(opened.fatal.code).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
@@ -279,13 +327,13 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
 
   it("refuses a line the client's own offer lacks, and still serves the pinned one", () => {
     serveMajors([1]);
-    const refused = open({ major: 2, minor: 0 });
+    const refused = open({ major: 2, minor: 0 }, STATE);
     refused.sockets[0].ack(DUAL_HOST);
     expect(refused.fatal.code).toBe(STATE_STREAM_VERSION_UNAVAILABLE);
     expect(refused.sockets[0].subscribes).toEqual([]);
     refused.close();
 
-    const pinned = open({ major: 1, minor: 0 });
+    const pinned = open({ major: 1, minor: 0 }, STATE);
     pinned.sockets[0].ack({ major: 1, minor: 4 });
     expect(pinned.fatal.code).toBeNull();
     expect(pinned.sockets[0].subscribes[0]).toMatchObject({

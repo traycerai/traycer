@@ -28,7 +28,6 @@ import {
   closeSystemOverlay,
   navigateToLayoutArea,
   navigateToLayoutRegion,
-  navigateToSettingsSection,
 } from "@/lib/settings-navigation";
 import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
@@ -51,8 +50,8 @@ import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 /**
  * The one door into and out of the layout editor (L-87, 5.1, 5.3).
  *
- * Every entry point - the palette, the chrome's context menus, the Appearance
- * card, a Settings search result - lands here, because the canvas, the lease,
+ * Every entry point - the palette, the chrome's context menus, Settings' own
+ * button - lands here, because the canvas, the lease,
  * the width gate and the teardown are session facts and not properties of
  * whichever gesture reached them. The entry points live elsewhere;
  * what this module owns is what happens once one of them fires.
@@ -104,7 +103,7 @@ export interface OpenLayoutEditorInput {
    * guessing from what happens to be focused.
    */
   readonly entry: LayoutEditorEntryMethod;
-  /** The region to preselect, for a deep link out of Settings search (5.3). */
+  /** The region to preselect, for a door that names one: a quick verb. */
   readonly target: RegionId | null;
   /** Where Done returns to (`LayoutEditorOrigin`). */
   readonly origin: LayoutEditorOrigin;
@@ -122,7 +121,7 @@ export interface OpenLayoutEditorInput {
  * Enter the editor, or send the user to the full-width form instead.
  *
  * Returns whether a session is now opening. `false` means the width gate
- * (L-02) redirected to `Settings > Layout`, or another window holds the lease
+ * (L-02) redirected to Settings' Layout tab, or another window holds the lease
  * (L-32). On the view-transition path the session itself begins a frame later,
  * inside the transition's update callback, which is why everything the session
  * owns - the store record, the watchers, the heartbeat - lands there together
@@ -155,12 +154,12 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
     // (a cold launch behind `HostReadyGate`), and the user would otherwise be
     // left pressing a row with no window wide enough and no page to land on.
     //
-    // The target goes WITH it. The page has a row per region now (L-95), so
-    // the region a search result or a quick verb named is something the
-    // redirect can land on rather than discard (A.5 gap 1).
+    // The target goes WITH it. The page has a row per region (L-95), so the
+    // region a quick verb named is something the redirect can land on rather
+    // than discard (A.5 gap 1).
     const reached =
       input.target === null
-        ? navigateToSettingsSection("layout")
+        ? navigateToLayoutArea(null)
         : navigateToLayoutRegion(input.target);
     // No window in the installed app is ever wide enough, so there the only
     // thing left to say is that the page is not reachable yet.
@@ -173,8 +172,8 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
     return false;
   }
   // Said rather than silently refused (T6), for a door that reached here
-  // before the lease watcher had marked it disabled - a search result, a
-  // quick verb's toast. The doors that can read the lease first say the same.
+  // before the lease watcher had marked it disabled - a quick verb's toast. The
+  // doors that can read the lease first say the same.
   if (!acquireLayoutEditorLease()) {
     toast.info(LAYOUT_EDITOR_HELD_ELSEWHERE_REASON);
     return false;
@@ -235,7 +234,7 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
  * other reason keeps what the session wrote, because changes applied live.
  * `done`, `discard` and closing the sample tab return to the door that opened
  * the session;
- * `open-settings` goes to Settings > Layout at the area the inspector shows.
+ * `open-settings` goes to Settings' Layout tab at the area the inspector shows.
  *
  * The teardown is the last thing to happen, not the first: on the fallback
  * path the inspector slides out while it is still rendering the session, so
@@ -363,7 +362,7 @@ function endSession(
 }
 
 /**
- * The Settings > Layout area an exit lands on, or `undefined` for an exit
+ * The area of Settings' Layout tab an exit lands on, or `undefined` for an exit
  * that stays in the app.
  */
 function exitArea(

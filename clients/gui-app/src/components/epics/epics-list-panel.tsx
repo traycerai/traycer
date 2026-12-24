@@ -499,6 +499,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   } = useHistoryQuery({
     search,
     nowMs: props.historyNowMs,
+    filterOptions: true,
   });
 
   const poolConfigured = readProcessHostRpcTierPlan().pool !== null;

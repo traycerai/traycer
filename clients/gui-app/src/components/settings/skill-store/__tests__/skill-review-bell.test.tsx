@@ -46,6 +46,7 @@ import {
 } from "@/stores/notifications/skill-review-requests-store";
 import { HOTFIX_TASK, RELEASE_TASK } from "./skill-list-world";
 import {
+  byAgent,
   byBot,
   listedSkill,
   waitingChange,
@@ -970,6 +971,15 @@ describe("the bell row's line for a waiting change", () => {
     {
       what: "a change of its text and where it applies",
       change: { changes: { text: true, places: true } },
+      skill: {},
+      line: "Change · Scribe",
+    },
+    {
+      what: "a worker's change, named by its bot",
+      change: {
+        by: byAgent({}),
+        changes: { text: true, places: false },
+      },
       skill: {},
       line: "Change · Scribe",
     },

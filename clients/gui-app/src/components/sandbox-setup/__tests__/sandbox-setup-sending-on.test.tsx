@@ -121,6 +121,12 @@ const LATER_SEND = "2026-12-02T00:00:00.000Z";
 const threeHoursAgo = () =>
   new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
 const sent = () => ({ state: "sent", sentAt: threeHoursAgo() });
+const discarded = () => ({
+  state: "discarded",
+  current: false,
+  discarder: viewer,
+  discardedAt: threeHoursAgo(),
+});
 
 function settingsFor(
   canEdit: boolean,
@@ -441,7 +447,7 @@ describe("an ask the chat confirms first", () => {
           repositories={repositories}
           source={{
             kind: "transcript",
-            askFor: () => ({ chatHostId: "chat-host", send }),
+            askFor: () => ({ chatHostId: "chat-host", offReason: null, send }),
           }}
         />,
       );
@@ -479,28 +485,6 @@ describe("the sent line", () => {
       await screen.findByRole("button", { name: "Send for saving" }),
     ).toBeTruthy();
     expect(posted("take-back")).toStrictEqual([press]);
-  });
-
-  it("offers Take back only once both reads agree that setup is on again", async () => {
-    serve("take-back", 200, { versionId, state: "ready" });
-    serve("settings", 200, {
-      ...settingsFor(false, savers),
-      setup: { enabled: true, turnOnCount: 5 },
-    });
-    const client = renderSender();
-    const takeBack = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Take back",
-    });
-    expect(takeBack.disabled).toBe(true);
-
-    serveVersionAt(5, sent());
-    await act(() => client.invalidateQueries());
-    await waitFor(() => expect(takeBack.disabled).toBe(false));
-    fireEvent.click(takeBack);
-
-    await waitFor(() =>
-      expect(posted("take-back")).toStrictEqual([{ ...press, turnOnCount: 5 }]),
-    );
   });
 
   it.each([
@@ -734,14 +718,38 @@ describe("the sent line", () => {
   );
 });
 
-describe("what a line's own press leaves behind", () => {
-  const discarded = () => ({
-    state: "discarded",
-    current: false,
-    discarder: viewer,
-    discardedAt: threeHoursAgo(),
-  });
+describe("a line's press after setup is turned off and on", () => {
+  it.each([
+    { label: "Take back", operation: "take-back", standing: sent },
+    { label: "Undo", operation: "restore", standing: discarded },
+  ])(
+    "offers $label only once both reads agree that setup is on again",
+    async ({ label, operation, standing }) => {
+      serveVersion(standing());
+      serve(operation, 200, { versionId, state: "ready" });
+      serve("settings", 200, {
+        ...settingsFor(false, savers),
+        setup: { enabled: true, turnOnCount: 5 },
+      });
+      const client = renderSender();
+      const action = await screen.findByRole<HTMLButtonElement>("button", {
+        name: label,
+      });
+      expect(action.disabled).toBe(true);
 
+      serveVersionAt(5, standing());
+      await act(() => client.invalidateQueries());
+      await waitFor(() => expect(action.disabled).toBe(false));
+      fireEvent.click(action);
+
+      await waitFor(() =>
+        expect(posted(operation)).toStrictEqual([{ ...press, turnOnCount: 5 }]),
+      );
+    },
+  );
+});
+
+describe("what a line's own press leaves behind", () => {
   beforeEach(() => {
     serve("settings", 200, settingsFor(false, savers));
   });

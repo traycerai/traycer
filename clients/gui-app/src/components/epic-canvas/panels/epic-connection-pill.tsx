@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { shallow } from "zustand/shallow";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   useEpicArtifactSyncReading,
   useEpicHasFreshCloudSyncStatus,
@@ -107,7 +109,7 @@ interface EpicConnectionStatusInput {
 export interface EpicConnectionStatus {
   /** What the pill says: its label, or its sentence where it shows a dot alone. */
   readonly text: string;
-  /** The pill's hover: each reported plane's sentence, the shown one first. */
+  /** Each reported plane's sentence, the shown one first. */
   readonly sentences: ReadonlyArray<string>;
   readonly severity: EpicConnectionSeverity;
   /** What the pill's live region says now; null while it says nothing. */
@@ -123,16 +125,32 @@ export function EpicConnectionStatusReader(
     readonly children: (status: EpicConnectionStatus) => ReactNode;
   },
 ): ReactNode {
-  const { state, selected, rawSelected, linkDownTooLong } =
-    usePillReading(props);
-  return props.children({
-    text: selected.indicator.label ?? selected.indicator.ariaLabel,
-    sentences: [rawSelected.indicator, ...rawSelected.alsoReported].map(
-      (indicator) => indicator.tooltip ?? indicator.ariaLabel,
-    ),
-    severity: selected.indicator.severity,
-    announcement: warningAnnouncement(state, rawSelected, linkDownTooLong),
-  });
+  const { state, selected, linkDownTooLong } = usePillReading(props);
+  // The planes it reads publish far more often than what they say changes.
+  const status = useStableValue<EpicConnectionStatus>(
+    {
+      text: selected.indicator.label ?? selected.indicator.ariaLabel,
+      sentences: [selected.indicator, ...selected.alsoReported].map(
+        (indicator) => indicator.tooltip ?? indicator.ariaLabel,
+      ),
+      severity: selected.indicator.severity,
+      announcement: warningAnnouncement(state, selected, linkDownTooLong),
+    },
+    sameConnectionStatus,
+  );
+  return props.children(status);
+}
+
+function sameConnectionStatus(
+  a: EpicConnectionStatus,
+  b: EpicConnectionStatus,
+): boolean {
+  return (
+    a.text === b.text &&
+    a.severity === b.severity &&
+    a.announcement === b.announcement &&
+    shallow(a.sentences, b.sentences)
+  );
 }
 
 const STATUS_DOT_CLASS: Readonly<Record<EpicConnectionSeverity, string>> = {
@@ -163,7 +181,7 @@ export function EpicConnectionStatusDot(props: {
 
 /**
  * {@link EpicConnectionStatus} as a line of text: a dot of its colour, what
- * the pill says, and the pill's hover beneath. It is read, not pressed.
+ * the pill says, and any other sentence beneath. It is read, not pressed.
  */
 export function EpicConnectionStatusLine(props: {
   readonly status: EpicConnectionStatus;
@@ -198,10 +216,13 @@ export function EpicConnectionStatusLine(props: {
 interface PillReading {
   /** The settled verdict the pill draws. */
   readonly state: EpicSyncPillState;
-  /** The plane the pill draws, from the settled verdict. */
+  /**
+   * The plane the pill draws and speaks for. All of it from the settled
+   * verdict: a sentence from the verdict still being held would say "All
+   * changes synced" under "Saving changes", a line that comes and goes with
+   * every save.
+   */
   readonly selected: SelectedIndicator;
-  /** The plane the hover and the live region speak for, from the graced verdict. */
-  readonly rawSelected: SelectedIndicator;
   readonly linkDownTooLong: boolean;
 }
 
@@ -253,8 +274,6 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
     derived,
   );
   const artifactSync = useArtifactSyncStatus(useEpicArtifactSyncReading());
-  // Visuals use the settled state to avoid strobing; the tooltip uses the raw
-  // verdict so it can truthfully say synced during the positive settle hold.
   const secondarySignals = {
     writeCommandAlert,
     refusedChanges,
@@ -272,14 +291,7 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
     artifactIndicator: indicatorFor(state, linkDownTooLong),
     ...secondarySignals,
   });
-  // The graced verdict, not the settled one: a cloud drop inside its grace
-  // must read as quiet on hover too, or the tooltip names an outage the dot
-  // is deliberately not showing.
-  const rawSelected = highestSeverityIndicator({
-    artifactIndicator: indicatorFor(graced, linkDownTooLong),
-    ...secondarySignals,
-  });
-  return { state, selected, rawSelected, linkDownTooLong };
+  return { state, selected, linkDownTooLong };
 }
 
 function warningAnnouncement(

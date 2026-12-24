@@ -1319,7 +1319,8 @@ export function useEpicRouteSynchronization(
     // nobody, so the recovery prune below keeps it.
     const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
       pendingCreateArtifactIds.has(tile.id) ||
-      artifactTabPins.get(tile.id)?.state !== "deleted";
+      artifactTabPins.get(tile.id)?.state !== "deleted" ||
+      (indexSession !== null && !indexSession.pinAnswerConfirmed(tile.id));
     const keepsTile = (tile: EpicCanvasTileRef) => {
       if (isEpicArtifactKind(tile.type)) {
         if (indexSession !== null) return keepsArtifactTab(tile);

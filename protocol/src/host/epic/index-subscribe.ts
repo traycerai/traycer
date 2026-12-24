@@ -14,12 +14,14 @@
  *
  * ## Pairing with `epic.state.subscribe@2`
  *
- * A client negotiates `epic.state.subscribe@2` only with a peer that also
- * serves this lane, the four `epic.index.*` questions, the checked delete
- * (`epic.index.deleteSubtree`), the export plan
- * (`epic.index.exportSelection`) and `epic.status.subscribe@1.4`; with any
- * other peer it stays on `epic.state.subscribe@1`, which still carries the
- * whole index. That manifest is only the upper bound: this lane serves a task
+ * A client negotiates `epic.state.subscribe@2` only with a peer that serves
+ * this lane, `epic.status.subscribe@1.4`, and the four index questions
+ * (`resolvePaths`, `searchTitles`, `summarizeSubtrees` and `firstOpenable`).
+ * Checked delete and export plans are separately negotiated methods. A peer
+ * advertises each only when it serves that method. With a peer that cannot
+ * serve the indexed pair, the client stays on `epic.state.subscribe@1`,
+ * which still carries the whole index. The manifest is only the upper bound:
+ * this lane serves a task
  * only when the status lane's answer for the task selects `state2Index1`
  * (`artifact-pair.ts`). An open that arrives before the selection is decided
  * waits for it, and an authorized open for a task whose selection names the
@@ -1029,12 +1031,17 @@ export const epicIndexSubscribeServerFrameSchemaV10 = lazySchema(() =>
        * Whether the serving computer holds the task's whole index as
        * confirmed: until it does, no pin is answered `unknownId` and every
        * `epic.index.*` question from this lane's caller answers `unavailable`
-       * `loading`. It holds it as confirmed only once it can also name the
-       * history its subtree tokens bind and holds the lifetime evidence
-       * they bind for every live artifact (`index-questions.ts`), so a
-       * question's `loading` never outlasts confirmation. Re-sent on any
-       * change, in either direction: a restore or a change of authority drops
-       * it.
+       * `loading`. To confirm, the peer needs a fresh authorized complete
+       * copy and a matching projection at the current authority and source.
+       * A peer serving checked delete also needs the history and lifetime
+       * evidence its subtree tokens bind for every live artifact. A peer
+       * serving only unchecked delete can confirm without that evidence.
+       *
+       * Re-sent on any change. When history continuity is uncertain, the
+       * peer withdraws confirmation and confirms again only after fetching
+       * a fresh whole copy and applying its matching projection. A history
+       * replacement retires the old logical subscription. Retained client
+       * rows cannot authorize reads or writes while confirmation is absent.
        */
       indexConfirmed: z.boolean(),
     }),

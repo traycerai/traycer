@@ -2061,15 +2061,33 @@ function titleSourceVerdict(
   tabOwner: string | null,
   namesakeRecorded: (ownerUserId: string) => boolean,
 ): TitleSourceVerdict {
-  if (sourceOwner === null || tabOwner === null || sourceOwner === tabOwner) {
+  if (sourceOwner === null || !ownersDiffer(sourceOwner, tabOwner)) {
     return TITLE_SOURCE_TRUSTED;
   }
   return { show: !namesakeRecorded(sourceOwner), save: false };
 }
 
-/** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
-function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
-  const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
+/** Whether two owners are both known and differ, so one's title may not stand for the other's tab. */
+function ownersDiffer(
+  sourceOwner: string | null,
+  tabOwner: string | null,
+): boolean {
+  return sourceOwner !== null && tabOwner !== null && sourceOwner !== tabOwner;
+}
+
+/**
+ * Whether the task's record list holds a chat of `ownerUserId` under `chatId`.
+ * The list changes with every record of the task, so it is read only while an
+ * owner is `inQuestion`.
+ */
+function useNamesakeRecorded(
+  chatId: string,
+  inQuestion: boolean,
+): (ownerUserId: string) => boolean {
+  const refs = useMaybeEpicStore(
+    (s) => (inQuestion ? s.chatRecordRefs.byKey : null),
+    null,
+  );
   return (ownerUserId) =>
     refs !== null &&
     Object.values(refs).some(
@@ -2099,7 +2117,10 @@ export function useOwnerCheckedLiveChatTitle(
 ): string | null {
   const title = useEpicLiveArtifactTitle(chatId);
   const sourceOwner = useEpicLiveChatTitleOwner(chatId);
-  const namesakeRecorded = useNamesakeRecorded(chatId);
+  const namesakeRecorded = useNamesakeRecorded(
+    chatId,
+    ownersDiffer(sourceOwner, titleOwner.ownerUserId),
+  );
   return titleSourceVerdict(
     sourceOwner,
     titleOwner.ownerUserId,
@@ -2314,12 +2335,23 @@ export function useEpicTabDisplayTitle(
   const liveChatOwner = useEpicLiveChatTitleOwner(
     matchesProjection && node.type === "chat" ? node.id : null,
   );
-  const namesakeRecorded = useNamesakeRecorded(node.id);
   const cloudChatTitle = useCloudChatTitleForAbsentRecord(node, epicId);
   const armChatTitle = useArmChatTitle(
     epicId,
     node.type === "chat" ? node.id : null,
     node.hostId,
+  );
+  const tabOwner = node.titleOwner.ownerUserId;
+  const titleSources = [
+    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
+    cloudChatTitle,
+    armChatTitle,
+  ];
+  const namesakeRecorded = useNamesakeRecorded(
+    node.id,
+    titleSources.some(
+      (source) => source !== null && ownersDiffer(source.ownerUserId, tabOwner),
+    ),
   );
   const isTerminal = node.type === "terminal";
   const liveTerminalTitle = useTerminalDisplayTitle(
@@ -2335,12 +2367,7 @@ export function useEpicTabDisplayTitle(
   if (node.titleOwner.withheld) {
     return { display: node.name, saveable: node.name };
   }
-  const tabOwner = node.titleOwner.ownerUserId;
-  const chatSources = [
-    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
-    cloudChatTitle,
-    armChatTitle,
-  ].map((source) =>
+  const chatSources = titleSources.map((source) =>
     source === null || source.title === null
       ? null
       : {

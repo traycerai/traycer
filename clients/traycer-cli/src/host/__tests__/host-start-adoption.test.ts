@@ -67,10 +67,13 @@ import {
   __setBeforeHostStartAdoptionClaimHookForTest,
   __setBeforeHostStartAdoptionReadHookForTest,
   consumeHostStartAdoption,
+  findHostStartAdoptionNonce,
   publishHostStartAdoption,
   readHostStartAdoptionNonce,
   type HostStartAdoptionConsumeResult,
 } from "../host-start-adoption";
+import type { ILogger, LogFields } from "../../logger";
+import { writeHostInstallRecordAt } from "../../manifest/host-install";
 import { writeStopIntent } from "../stop-intent";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "../../service/spawn-edge-bounds";
 
@@ -1862,4 +1865,408 @@ describe("host-start adoption — origin plumbing (`host/lifecycle-origin.ts`)",
       },
     );
   });
+});
+
+describe("findHostStartAdoptionNonce", () => {
+  it("J. returns null, logs one warning and does not throw when reading fails", async () => {
+    const warnings: Array<{
+      readonly message: string;
+      readonly fields: LogFields;
+    }> = [];
+    const logger: ILogger = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (message, fields) => {
+        warnings.push({ message, fields });
+      },
+      error: () => undefined,
+    };
+    __setBeforeHostStartAdoptionReadHookForTest(async () => {
+      throw new Error("disk read failed");
+    });
+
+    const nonce = await findHostStartAdoptionNonce(
+      "production",
+      serviceLabel,
+      logger,
+    );
+
+    expect(nonce).toBeNull();
+    expect(warnings).toEqual([
+      {
+        message: "Could not read the host start adoption nonce",
+        fields: { errorName: "Error", errorMessage: "disk read failed" },
+      },
+    ]);
+  });
+});
+
+describe("host start --find-adoption-nonce (real child process)", () => {
+  interface HostStartChildFixture {
+    readonly environment: "dev";
+    readonly userHome: string;
+    readonly hostHomeDir: string;
+    readonly findMarkerPath: string;
+    readonly spawnedArgsPath: string;
+    readonly label: string;
+    runChild(args: readonly string[]): Promise<{
+      readonly code: number | null;
+      readonly signal: NodeJS.Signals | null;
+      readonly stdout: string;
+      readonly stderr: string;
+    }>;
+  }
+
+  async function prepareHostStartFixture(): Promise<HostStartChildFixture> {
+    const root = await mkdtemp(
+      join(tmpdir(), "host-start-find-adoption-process-"),
+    );
+    roots.push(root);
+    const userHome = join(root, "user");
+    const environment = "dev" as const;
+    const label = "ai.traycer.host.dev";
+    const hostHomeDir = join(userHome, ".traycer", "host", environment);
+    const installDir = join(hostHomeDir, "install");
+    homeRef.current = hostHomeDir;
+    await mkdir(installDir, { recursive: true });
+
+    const spawnedArgsPath = join(root, "spawned-args.txt");
+    const hostStubPath = join(
+      root,
+      isWindows ? "host-stub.cmd" : "host-stub.sh",
+    );
+    if (isWindows) {
+      await writeFile(
+        hostStubPath,
+        `@echo off\r\necho %* > ${JSON.stringify(spawnedArgsPath)}\r\nexit /b 0\r\n`,
+        "utf8",
+      );
+    } else {
+      await writeFile(
+        hostStubPath,
+        `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(spawnedArgsPath)}\nexit 0\n`,
+        "utf8",
+      );
+      await chmod(hostStubPath, 0o700);
+    }
+
+    await writeHostInstallRecordAt(installDir, {
+      installId: null,
+      version: "1.0.0",
+      runtimeVersion: null,
+      platform:
+        process.platform === "darwin"
+          ? "darwin"
+          : process.platform === "win32"
+            ? "win32"
+            : "linux",
+      arch: process.arch === "arm64" ? "arm64" : "x64",
+      installedAt: "2026-01-01T00:00:00.000Z",
+      source: { kind: "local-file", value: hostStubPath },
+      archiveSha256: null,
+      signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+      signatureKeyId: "test-key",
+      sizeBytes: 12,
+      executablePath: hostStubPath,
+      executableSha256: null,
+    });
+
+    const adoptionModulePath = fileURLToPath(
+      new URL("../host-start-adoption.ts", import.meta.url),
+    );
+    const hostStartModulePath = fileURLToPath(
+      new URL("../../commands/host-start.ts", import.meta.url),
+    );
+    const cliEntryPath = fileURLToPath(
+      new URL("../../index.ts", import.meta.url),
+    );
+    const findMarkerPath = join(root, "find-calls.txt");
+    const preloadPath = join(root, "preload.ts");
+    await writeFile(
+      preloadPath,
+      [
+        'import { mock } from "bun:test";',
+        'import { appendFileSync } from "node:fs";',
+        `import * as adoptionMod from ${JSON.stringify(adoptionModulePath)};`,
+        `import * as hostStartMod from ${JSON.stringify(hostStartModulePath)};`,
+        "const realAdoption = { ...adoptionMod };",
+        "const realHostStart = { ...hostStartMod };",
+        `mock.module(${JSON.stringify(adoptionModulePath)}, () => ({`,
+        "  ...realAdoption,",
+        "  findHostStartAdoptionNonce: async (...args: Parameters<typeof realAdoption.findHostStartAdoptionNonce>) => {",
+        `    appendFileSync(${JSON.stringify(findMarkerPath)}, "find\\n", "utf8");`,
+        "    return realAdoption.findHostStartAdoptionNonce(...args);",
+        "  },",
+        "}));",
+        `mock.module(${JSON.stringify(hostStartModulePath)}, () => ({`,
+        "  ...realHostStart,",
+        "  runHostStart: (opts: Parameters<typeof realHostStart.runHostStart>[0], injected: Parameters<typeof realHostStart.runHostStart>[1]) =>",
+        "    realHostStart.runHostStart(opts, {",
+        "      ...injected,",
+        "      maxRelaunches: 0,",
+        "      sleep: async () => undefined,",
+        "      refreshServiceDefinitionAtStart: async () => undefined,",
+        "    }),",
+        "}));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const childEnvironment: NodeJS.ProcessEnv = {
+      HOME: userHome,
+      USERPROFILE: userHome,
+      PATH: process.env.PATH,
+    };
+    if (process.platform === "win32") {
+      const systemRoot = process.env.SystemRoot;
+      if (systemRoot === undefined) {
+        throw new Error("the Bun source child needs SystemRoot on Windows");
+      }
+      childEnvironment.SystemRoot = systemRoot;
+    }
+
+    const runChild = (args: readonly string[]) =>
+      new Promise<{
+        readonly code: number | null;
+        readonly signal: NodeJS.Signals | null;
+        readonly stdout: string;
+        readonly stderr: string;
+      }>((resolve, reject) => {
+        const child = spawn(
+          "bun",
+          [
+            "run",
+            `--preload=${preloadPath}`,
+            cliEntryPath,
+            "host",
+            "start",
+            ...args,
+          ],
+          {
+            cwd: userHome,
+            env: childEnvironment,
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
+        const stopChild = (): void => {
+          if (
+            child.exitCode === null &&
+            child.signalCode === null &&
+            !child.killed
+          ) {
+            child.kill("SIGKILL");
+          }
+        };
+        onTestFinished(stopChild);
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          resolve({ code, signal, stdout, stderr });
+        });
+      });
+
+    return {
+      environment,
+      userHome,
+      hostHomeDir,
+      findMarkerPath,
+      spawnedArgsPath,
+      label,
+      runChild,
+    };
+  }
+
+  it.each(["find-flag", "explicit-nonce"] as const)(
+    "H. consumes a published grant via %s the same way",
+    async (mode) => {
+      const fixture = await prepareHostStartFixture();
+      await withUpdateContender(
+        {
+          hostHomeDir: fixture.hostHomeDir,
+          reason: "host-update",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const lease = await publishHostStartAdoption(
+            capability,
+            {
+              environment: fixture.environment,
+              hostHomeDir: fixture.hostHomeDir,
+              reason: "parent-service-restart",
+              waitMs: 0,
+              pollIntervalMs: 10,
+              admission: "recovery-maintenance",
+            },
+            fixture.label,
+            "terminal",
+          );
+          try {
+            const expectedNonce = await readAdoptionNonce(fixture.hostHomeDir);
+            const exit = await fixture.runChild(
+              mode === "find-flag"
+                ? ["--service-label", fixture.label, "--find-adoption-nonce"]
+                : [
+                    "--service-label",
+                    fixture.label,
+                    "--adoption-nonce",
+                    expectedNonce,
+                  ],
+            );
+
+            expect({
+              code: exit.code,
+              signal: exit.signal,
+              stderr: exit.stderr,
+            }).toEqual({ code: 0, signal: null, stderr: "" });
+            await expect(
+              readFile(fixture.spawnedArgsPath, "utf8"),
+            ).resolves.toContain(fixture.hostHomeDir);
+            await expect(
+              readFile(
+                join(fixture.hostHomeDir, ".host-start-adoption.json"),
+                "utf8",
+              ),
+            ).rejects.toMatchObject({ code: "ENOENT" });
+            await expect(
+              readFile(
+                join(
+                  fixture.hostHomeDir,
+                  `.host-start-adoption.${expectedNonce}.ack`,
+                ),
+                "utf8",
+              ),
+            ).resolves.toEqual(expect.any(String));
+            const holder = await readLockHolder(
+              updateAttemptLockPath(fixture.hostHomeDir),
+            );
+            if (holder.kind !== "held") {
+              throw new Error("parent lost the update attempt lock");
+            }
+            expect(holder.holder.pid).toBe(process.pid);
+
+            if (mode === "find-flag") {
+              await expect(
+                readFile(fixture.findMarkerPath, "utf8"),
+              ).resolves.toBe("find\n");
+            } else {
+              await expect(
+                readFile(fixture.findMarkerPath, "utf8"),
+              ).rejects.toMatchObject({ code: "ENOENT" });
+            }
+          } finally {
+            await lease.cancel();
+          }
+        },
+      );
+    },
+    30_000,
+  );
+
+  it("I. starts without a nonce when no grant is published", async () => {
+    const fixture = await prepareHostStartFixture();
+
+    const exit = await fixture.runChild([
+      "--service-label",
+      fixture.label,
+      "--find-adoption-nonce",
+    ]);
+
+    expect({
+      code: exit.code,
+      signal: exit.signal,
+      stderr: exit.stderr,
+    }).toEqual({ code: 0, signal: null, stderr: "" });
+    await expect(readFile(fixture.spawnedArgsPath, "utf8")).resolves.toContain(
+      fixture.hostHomeDir,
+    );
+    await expect(readFile(fixture.findMarkerPath, "utf8")).resolves.toBe(
+      "find\n",
+    );
+  }, 20_000);
+
+  it("K. --find-adoption-nonce without --service-label reads nothing", async () => {
+    const fixture = await prepareHostStartFixture();
+
+    const exit = await fixture.runChild(["--find-adoption-nonce"]);
+
+    expect({
+      code: exit.code,
+      signal: exit.signal,
+      stderr: exit.stderr,
+    }).toEqual({ code: 0, signal: null, stderr: "" });
+    await expect(readFile(fixture.spawnedArgsPath, "utf8")).resolves.toContain(
+      fixture.hostHomeDir,
+    );
+    await expect(
+      readFile(fixture.findMarkerPath, "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  }, 20_000);
+
+  it("L. explicit --adoption-nonce wins when both options are given", async () => {
+    const fixture = await prepareHostStartFixture();
+    await withUpdateContender(
+      {
+        hostHomeDir: fixture.hostHomeDir,
+        reason: "host-update",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async (capability) => {
+        const lease = await publishHostStartAdoption(
+          capability,
+          {
+            environment: fixture.environment,
+            hostHomeDir: fixture.hostHomeDir,
+            reason: "parent-service-restart",
+            waitMs: 0,
+            pollIntervalMs: 10,
+            admission: "recovery-maintenance",
+          },
+          fixture.label,
+          "terminal",
+        );
+        try {
+          const expectedNonce = await readAdoptionNonce(fixture.hostHomeDir);
+          const exit = await fixture.runChild([
+            "--service-label",
+            fixture.label,
+            "--adoption-nonce",
+            "explicit-wrong-nonce",
+            "--find-adoption-nonce",
+          ]);
+
+          expect(exit.code).toBe(66);
+          await expect(
+            readFile(fixture.findMarkerPath, "utf8"),
+          ).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(
+            readFile(fixture.spawnedArgsPath, "utf8"),
+          ).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(
+            readFile(
+              join(
+                fixture.hostHomeDir,
+                `.host-start-adoption.${expectedNonce}.ack`,
+              ),
+              "utf8",
+            ),
+          ).rejects.toMatchObject({ code: "ENOENT" });
+        } finally {
+          await lease.cancel();
+        }
+      },
+    );
+  }, 20_000);
 });
