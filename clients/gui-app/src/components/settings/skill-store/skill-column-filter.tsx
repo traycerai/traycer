@@ -130,7 +130,14 @@ function ValueList(props: {
               type="button"
               variant="muted"
               size="xs"
-              onClick={() => props.onTicks(() => new Set())}
+              onClick={({ currentTarget }) => {
+                // The button goes with the last tick; the keyboard stays in
+                // the list.
+                currentTarget
+                  .closest<HTMLElement>('[data-slot="popover-content"]')
+                  ?.focus();
+                props.onTicks(() => new Set());
+              }}
             >
               Clear
             </Button>

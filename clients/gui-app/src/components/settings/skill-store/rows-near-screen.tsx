@@ -1,9 +1,23 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactElement,
+  type SetStateAction,
+} from "react";
 
+/** How many rows a block has on average. */
 const ROWS_IN_BLOCK = 25;
 
-/** What a row that was never drawn is taken to measure. */
-const ROW_PX = 46;
+/** What a row measures, and the list's width it does so at. */
+interface RowHeight {
+  readonly px: number;
+  readonly width: number;
+}
+
+/** Taken for every row until one was drawn: a wide row of the Skills table. */
+const NOT_MEASURED: RowHeight = { px: 46, width: 0 };
 
 /**
  * A table's rows, drawn only near the screen: with thousands of them, each
@@ -13,50 +27,75 @@ const ROW_PX = 46;
  * offset: a heading would no longer stay in view over its rows by itself.
  */
 export function RowsNearScreen(props: {
-  readonly rows: readonly ReactNode[];
+  /** Each with a key of its own. */
+  readonly rows: readonly ReactElement[];
   /** The index of a row to draw wherever it is; -1 for none. */
   readonly always: number;
-}): ReactNode {
+}): ReactElement[] {
   const { rows, always } = props;
-  const starts = rows.flatMap((_, index) =>
-    index % ROWS_IN_BLOCK === 0 ? [index] : [],
+  const [listHeight, setListHeight] = useState(NOT_MEASURED);
+  const starts = rows.flatMap((row, index) =>
+    index === 0 || beginsBlock(row) ? [index] : [],
   );
-  return starts.map((start) => {
-    const block = rows.slice(start, start + ROWS_IN_BLOCK);
+  return starts.map((start, position) => {
+    const block = rows.slice(start, starts[position + 1]);
     return (
       <RowBlock
-        key={start}
+        key={start === 0 ? "first" : rows[start].key}
         rows={block}
         always={always >= start && always < start + block.length}
+        listHeight={listHeight}
+        onListHeight={setListHeight}
       />
     );
   });
 }
 
+/**
+ * Whether a block begins at this row, told by its own key. Counted off by
+ * position, a row that comes in would push every later one along, and a row
+ * that lands in another block is made anew and loses the keyboard.
+ */
+function beginsBlock(row: ReactElement): boolean {
+  let hash = 0;
+  for (const letter of row.key ?? "")
+    hash = (hash * 31 + letter.charCodeAt(0)) % 1_000_003;
+  return hash % ROWS_IN_BLOCK === 0;
+}
+
 function RowBlock(props: {
-  readonly rows: readonly ReactNode[];
+  readonly rows: readonly ReactElement[];
   readonly always: boolean;
-}): ReactNode {
+  /** What a row of this list measures, for a block that was not drawn at this width. */
+  readonly listHeight: RowHeight;
+  readonly onListHeight: Dispatch<SetStateAction<RowHeight>>;
+}): ReactElement {
+  const { rows, listHeight, onListHeight } = props;
   const box = useRef<HTMLDivElement>(null);
-  // The height kept for each row while the block is empty; null while drawn.
-  const [emptyRowPx, setEmptyRowPx] = useState<number | null>(ROW_PX);
+  const [near, setNear] = useState(false);
+  const [ownHeight, setOwnHeight] = useState(NOT_MEASURED);
   useLayoutEffect(() => {
     const block = box.current;
     if (block === null) return;
     // The observer answers after the first paint, which would show no rows.
-    if (block.getBoundingClientRect().top <= window.innerHeight)
-      setEmptyRowPx(null);
+    if (block.getBoundingClientRect().top <= window.innerHeight) setNear(true);
     const observer = new IntersectionObserver(
       (entries) => {
         const { isIntersecting, boundingClientRect } =
           entries[entries.length - 1];
+        const { width, height } = boundingClientRect;
         // While another tab of the app is in front this one has no layout,
         // which is not being far away.
-        if (boundingClientRect.width === 0) return;
+        if (width === 0) return;
+        if (block.childElementCount > 0) {
+          const measured = { px: height / block.childElementCount, width };
+          setOwnHeight(measured);
+          // The first block drawn at a width speaks for the others, so the
+          // scroll bar does not change under the hand with every block.
+          onListHeight((known) => (known.width === width ? known : measured));
+        }
         // A focused row stays: without it the keyboard would no longer scroll.
-        const near = isIntersecting || block.contains(document.activeElement);
-        const rowPx = boundingClientRect.height / block.childElementCount;
-        setEmptyRowPx((kept) => (near ? null : (kept ?? rowPx)));
+        setNear(isIntersecting || block.contains(document.activeElement));
       },
       {
         root: block.closest("[data-settings-panel-pane]"),
@@ -65,14 +104,12 @@ function RowBlock(props: {
     );
     observer.observe(block);
     return () => observer.disconnect();
-  }, []);
-  const drawn = props.always || emptyRowPx === null;
+  }, [onListHeight]);
+  const drawn = props.always || near;
+  const { px } = ownHeight.width === listHeight.width ? ownHeight : listHeight;
   return (
-    <div
-      ref={box}
-      style={drawn ? undefined : { height: props.rows.length * emptyRowPx }}
-    >
-      {drawn ? props.rows : null}
+    <div ref={box} style={drawn ? undefined : { height: rows.length * px }}>
+      {drawn ? rows : null}
     </div>
   );
 }
