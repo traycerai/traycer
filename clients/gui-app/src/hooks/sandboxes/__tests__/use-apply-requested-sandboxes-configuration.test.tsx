@@ -75,7 +75,7 @@ afterEach(() => {
   reads.personal = { environmentId: "env-me", resolved: true };
   resetSandboxesPage();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
-  useSettingsSearchStore.getState().clearReveal();
+  useSettingsSearchStore.setState({ pendingReveal: null });
 });
 
 describe("useApplyRequestedSandboxesConfiguration", () => {

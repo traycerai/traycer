@@ -184,7 +184,7 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
@@ -2559,8 +2559,7 @@ function useLandingModelPickerHostStarting(
   embedding: HarnessModelPickerEmbedding | null,
   tileId: string,
 ): boolean {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  return startPageAwaitingHost && embedding === null && tileId === "landing";
+  return useAwaitsHostOnStartPage(embedding === null && tileId === "landing");
 }
 
 function resolvePickerCreateProfileGate(

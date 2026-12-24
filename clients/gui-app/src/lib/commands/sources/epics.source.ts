@@ -73,7 +73,11 @@ function useEpicsItems(_ctx: CommandContext): ReadonlyArray<CommandItem> {
         : patchHistorySearch(DEFAULT_HISTORY_SEARCH, { query }),
     [query],
   );
-  const history = useHistoryQuery({ search, nowMs: null });
+  const history = useHistoryQuery({
+    search,
+    nowMs: null,
+    filterOptions: false,
+  });
 
   const historyItems = history.data?.items;
   // A task whose delete is in flight is still in both lists until the host

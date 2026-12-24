@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import {
   Cpu,
+  Ellipsis,
   MoveHorizontal,
   Paintbrush,
   PanelLeft,
@@ -18,7 +19,10 @@ import { Button } from "@/components/ui/button";
 import { navigateToLayoutRegion } from "@/lib/settings-navigation";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { SegmentedControl } from "@/components/layout-editor/inspector/segmented-control";
-import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
+import {
+  setTaskTitleAction,
+  writeArrangementField,
+} from "@/lib/layout/arrangement-gestures";
 import {
   AREA_ROWS,
   type AreaRowId,
@@ -36,9 +40,10 @@ import {
   type LayoutFormContext,
   type ShownRowAvailability,
 } from "@/components/layout-editor/regions/row-availability";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import {
   DEFAULT_ARRANGEMENT,
+  TASK_TITLE_ACTION_IDS,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
   WIDE_READING_WIDTH_STEP_PX,
@@ -47,9 +52,12 @@ import {
   mobileFooterChanged,
   sidebarSideChanged,
   tabStripPlacementChanged,
+  taskTitleActionsChanged,
 } from "@/lib/layout/layout-diff";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
   Slider,
@@ -67,8 +75,9 @@ import {
  * The rows that belong to an AREA rather than to a region: where the task tabs
  * sit and how they overflow; which side of the
  * task canvas the sidebar takes, whether a new task tab opens with it
- * collapsed and whether agent rows carry resource readings; the reading
- * width; the composer toolbar's style; and the small-screen status bar.
+ * collapsed, which buttons show by the task title and whether agent rows carry
+ * resource readings; the reading width; the composer toolbar's style; and the
+ * small-screen status bar.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads
@@ -79,14 +88,16 @@ import {
  * under what and with what reason is `regions/area-rows.ts`'s (P1).
  */
 
-const TAB_STRIP_PLACEMENT_ROW = LAYOUT.definitions.tabStripPlacement;
-const TAB_OVERFLOW_ROW = LAYOUT.definitions.taskTabLayout;
-const SIDEBAR_SIDE_ROW = LAYOUT.definitions.sidebarSide;
-const SIDEBAR_START_COLLAPSED_ROW = LAYOUT.definitions.sidebarStartCollapsed;
-const READING_WIDTH_ROW = LAYOUT.definitions.readingWidth;
-const RESOURCE_READINGS_ROW = LAYOUT.definitions.resourceReadings;
-const TOOLBAR_STYLE_ROW = LAYOUT.definitions.toolbarStyle;
-const MOBILE_FOOTER_ROW = LAYOUT.definitions.mobileFooter;
+const TAB_STRIP_PLACEMENT_ROW = APPEARANCE.definitions.tabStripPlacement;
+const TAB_OVERFLOW_ROW = APPEARANCE.definitions.taskTabLayout;
+const SIDEBAR_SIDE_ROW = APPEARANCE.definitions.sidebarSide;
+const SIDEBAR_START_COLLAPSED_ROW =
+  APPEARANCE.definitions.sidebarStartCollapsed;
+const TASK_TITLE_ACTIONS_ROW = APPEARANCE.definitions.taskTitleActions;
+const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
+const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
+const TOOLBAR_STYLE_ROW = APPEARANCE.definitions.toolbarStyle;
+const MOBILE_FOOTER_ROW = APPEARANCE.definitions.mobileFooter;
 
 /** What every area row takes from where the registry places it. */
 interface AreaRowPlacement {
@@ -135,6 +146,8 @@ function AreaRowView(
       return <SidebarSideRow {...placement} />;
     case "sidebarStartCollapsed":
       return <SidebarStartCollapsedRow {...placement} />;
+    case "taskTitleActions":
+      return <TaskTitleActionsRow {...placement} />;
     case "resourceReadings":
       return <ResourceReadingsRow {...placement} context={context} />;
     case "readingWidth":
@@ -296,6 +309,50 @@ export function SidebarStartCollapsedRow(props: AreaRowPlacement): ReactNode {
   );
 }
 
+/** Which of the task menu's actions also show as buttons beside the task's title. */
+function TaskTitleActionsRow(props: AreaRowPlacement): ReactNode {
+  const arrangement = useLayoutStore((state) => state.arrangement);
+  return (
+    <PlacementRow
+      {...props}
+      row={TASK_TITLE_ACTIONS_ROW}
+      icon={Ellipsis}
+      onRevert={
+        taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT)
+          ? () => {
+              writeArrangementField(
+                "taskTitleActions",
+                DEFAULT_ARRANGEMENT.taskTitleActions,
+              );
+            }
+          : null
+      }
+      revertLabel="Reset buttons by the task title to default: None"
+      description={TASK_TITLE_ACTIONS_ROW.description}
+      stacked
+      control={
+        <div className="flex flex-col gap-1.5">
+          {TASK_TITLE_ACTION_IDS.map((id) => {
+            const { label, icon: Icon } = TASK_TITLE_ACTIONS[id];
+            return (
+              <label key={id} className="flex items-center gap-2 text-ui-sm">
+                <Checkbox
+                  checked={arrangement.taskTitleActions.includes(id)}
+                  onCheckedChange={(next) => {
+                    setTaskTitleAction(id, next === true);
+                  }}
+                />
+                <Icon aria-hidden className="size-3.5 text-muted-foreground" />
+                {label}
+              </label>
+            );
+          })}
+        </div>
+      }
+    />
+  );
+}
+
 /** How wide the transcript, the composer and an artifact's body run. */
 export function ReadingWidthRow(props: AreaRowPlacement): ReactNode {
   const readingWidth = useLayoutStore(
@@ -378,7 +435,8 @@ export function WideReadingWidthRow(props: AreaRowPlacement): ReactNode {
       depth={props.depth}
       control={
         <Slider
-          className="min-w-0 flex-1"
+          // As tall as its thumb, which hangs out of the track on both sides.
+          className="h-4 min-w-0 flex-1"
           value={[px]}
           min={WIDE_READING_WIDTH_MIN_PX}
           max={WIDE_READING_WIDTH_MAX_PX}

@@ -176,7 +176,7 @@ export function LayoutEditor(props: LayoutEditorProps): ReactNode {
       className="h-safe-dvh"
     >
       {/* Which host is drawing the form, published ONCE at the root of it
-        (L-03) - the same place and the same way `layout-settings-panel.tsx`
+        (L-03) - the same place and the same way `appearance-settings-panel.tsx`
         publishes `"page"`. It used to ride on `RegionSection`'s own `host`
         prop, which only ever arrived here and only ever said `"inspector"`,
         so the prop carried a branch the page never took. */}

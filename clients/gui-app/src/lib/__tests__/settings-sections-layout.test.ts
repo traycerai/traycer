@@ -1,10 +1,9 @@
 /**
- * Getting started leads the whole list, Browser is the third Application-group
- * entry, Alerts follows Sounds, and the Application group ends with Layout,
- * then Diagnostics - the tenth desktop entry, which takes leader digit 0.
- * Account follows it, so Sessions - the first Account entry - and everything
- * after it (the rest of Account, all of Environment) has no digit, Providers
- * included. Hosts is an Environment page immediately after Environments.
+ * Getting started leads the whole list. Customization is the second
+ * Application entry. With Sounds, Diagnostics takes leader digit 9 and
+ * Sessions takes 0. Without Sounds, Diagnostics takes 8, Sessions takes 9
+ * and Link mobile app takes 0. `layout` is retired and resolves to
+ * appearance. Hosts is an Environment page immediately after Environments.
  * Worktrees and host Diagnostics stay in the table but are retired from the
  * offered list. Mobile omits Keybindings and Link mobile app. This suite pins
  * the positions against `visibleSettingsSections()`, the same list the
@@ -15,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setMobileApp } from "@/lib/mobile-app";
 import {
+  shownSettingsSection,
   visibleSettingsSections,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
@@ -38,21 +38,17 @@ beforeEach(() => {
   soundtrackOfferedMock.value = true;
 });
 
-describe("Layout section placement and digit reassignment", () => {
-  it("offers layout on desktop at index 8 (leader digit 9), with Diagnostics after it on 0", () => {
-    setMobileApp(false);
-    const sections = visibleSettingsSections();
-    const layoutIndex = sections.findIndex(
-      (section) => section.id === "layout",
-    );
-    expect(layoutIndex).toBe(8);
-    expect(singleDigitLeaderDigitFor(layoutIndex)).toBe("9");
-    const diagnosticsIndex = sections.findIndex(
-      (section) => section.id === "app-diagnostics",
-    );
-    expect(diagnosticsIndex).toBe(9);
-    expect(singleDigitLeaderDigitFor(diagnosticsIndex)).toBe("0");
-  });
+describe("Customization placement and digit reassignment", () => {
+  it.each([false, true])(
+    "retires layout and resolves it to appearance (mobile %s)",
+    (mobile) => {
+      setMobileApp(mobile);
+      const ids = visibleSettingsSections().map((section) => section.id);
+      expect(ids).not.toContain("layout");
+      expect(ids).toContain("appearance");
+      expect(shownSettingsSection("layout")).toBe("appearance");
+    },
+  );
 
   it("files Alerts straight after Sounds in the Application group", () => {
     setMobileApp(false);
@@ -64,7 +60,7 @@ describe("Layout section placement and digit reassignment", () => {
     );
   });
 
-  it("shifts the digits up by one on a build without Sounds, so Sessions takes 0", () => {
+  it("gives Diagnostics 8, Sessions 9 and Link mobile app 0 without Sounds", () => {
     setMobileApp(false);
     soundtrackOfferedMock.value = false;
     const sections = visibleSettingsSections();
@@ -74,38 +70,29 @@ describe("Layout section placement and digit reassignment", () => {
       singleDigitLeaderDigitFor(ids.indexOf(id));
     expect(digitOf("alerts")).toBe("6");
     expect(digitOf("keybindings")).toBe("7");
-    expect(digitOf("layout")).toBe("8");
-    expect(digitOf("app-diagnostics")).toBe("9");
-    expect(digitOf("devices")).toBe("0");
+    expect(digitOf("app-diagnostics")).toBe("8");
+    expect(digitOf("devices")).toBe("9");
+    expect(digitOf("link-phone")).toBe("0");
     expect(sections.find((section) => section.id === "alerts")?.group).toBe(
       "app",
     );
   });
 
-  it("offers layout in the installed mobile app too", () => {
-    setMobileApp(true);
-    const ids = visibleSettingsSections().map((section) => section.id);
-    expect(ids).toContain("layout");
-    // Two slots earlier than on desktop: "keybindings" and Sounds are omitted
-    // in the installed mobile app and sit ahead of layout.
-    expect(ids.indexOf("layout")).toBe(6);
-  });
-
-  it("leaves Sessions, the first Account entry, and every section after it - Providers included - without a leader digit", () => {
+  it("gives Sessions digit 0, and no digit to the sections after the first ten", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const devicesIndex = sections.findIndex(
       (section) => section.id === "devices",
     );
-    expect(devicesIndex).toBe(SINGLE_DIGIT_LEADER_INDEX_LIMIT);
+    expect(devicesIndex).toBe(SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1);
+    expect(singleDigitLeaderDigitFor(devicesIndex)).toBe("0");
     const providersIndex = sections.findIndex(
       (section) => section.id === "providers",
     );
     // Four desktop Account pages, Environments, Hosts and Worktrees sit ahead of
     // Providers.
-    expect(providersIndex).toBe(17);
+    expect(providersIndex).toBe(16);
     for (const id of [
-      "devices",
       "link-phone",
       "environments",
       "host",
@@ -184,11 +171,11 @@ describe("Layout section placement and digit reassignment", () => {
     ).toBe("personal");
   });
 
-  it("places Hosts at index 15, immediately after Environments", () => {
+  it("places Hosts at index 14, immediately after Environments", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
     const hostIndex = sections.findIndex((section) => section.id === "host");
-    expect(hostIndex).toBe(15);
+    expect(hostIndex).toBe(14);
     expect(sections[hostIndex - 1]?.id).toBe("environments");
     expect(sections[hostIndex + 1]?.id).toBe("worktrees");
     expect(sections[hostIndex + 2]?.id).toBe("providers");
@@ -201,8 +188,6 @@ describe("Layout section placement and digit reassignment", () => {
         visibleSettingsSections().map((section) => section.id),
       ).not.toContain("notifications");
     }
-    // It sat in Account, past the digit range, so every digit still lands on
-    // the page it did (with the soundtrack offered, as in this file's default).
     setMobileApp(false);
     const ids = visibleSettingsSections().map((section) => section.id);
     expect(ids.slice(0, SINGLE_DIGIT_LEADER_INDEX_LIMIT)).toEqual([
@@ -214,25 +199,20 @@ describe("Layout section placement and digit reassignment", () => {
       "app-notifications",
       "alerts",
       "keybindings",
-      "layout",
       "app-diagnostics",
+      "devices",
     ]);
   });
 
   it("keeps the first ten sections within the single-digit range", () => {
     setMobileApp(false);
     const sections = visibleSettingsSections();
-    // Getting started leads the list and owns digit 1.
     expect(sections[0]?.id).toBe("getting-started");
     expect(singleDigitLeaderDigitFor(0)).toBe("1");
-    expect(sections[SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1]?.id).toBe(
-      "app-diagnostics",
-    );
+    expect(sections[SINGLE_DIGIT_LEADER_INDEX_LIMIT - 1]?.id).toBe("devices");
     const hostIndex = sections.findIndex((section) => section.id === "host");
     expect(hostIndex).toBeGreaterThanOrEqual(SINGLE_DIGIT_LEADER_INDEX_LIMIT);
     for (let index = 0; index < SINGLE_DIGIT_LEADER_INDEX_LIMIT; index += 1) {
-      expect(index).toBeLessThan(SINGLE_DIGIT_LEADER_INDEX_LIMIT);
-      // Every index in range resolves to a typable single digit ("1".."9", "0").
       expect(singleDigitLeaderDigitFor(index)).toMatch(/^[0-9]$/);
     }
   });
