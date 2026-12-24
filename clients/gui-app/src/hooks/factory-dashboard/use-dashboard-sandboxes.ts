@@ -26,6 +26,8 @@ export interface DashboardSandboxes {
   /** The rows are by charge, though time awake was asked for. */
   readonly byChargeInstead: boolean;
   readonly paging: SandboxUsagePaging;
+  /** The task runs on no sandbox, and never did. */
+  readonly hasNone: boolean;
 }
 
 /**
@@ -63,6 +65,7 @@ export function useDashboardSandboxes(
     without: withoutView(taskData, readable, list.loading),
     byChargeInstead: sortBy === "awake" && list.summary?.sortedBy === "charge",
     paging: list.paging,
+    hasNone: neverOnSandbox(taskData),
   };
 }
 
@@ -77,4 +80,15 @@ function withoutView(
   return !readable || taskData.listError || taskData.hosts.kind === "error"
     ? "unavailable"
     : "loading";
+}
+
+function neverOnSandbox(taskData: TaskSandboxRows): boolean {
+  const { hosts, listAvailable, membershipResolved, taskRows } = taskData;
+  return (
+    membershipResolved &&
+    listAvailable &&
+    taskRows.length === 0 &&
+    hosts.kind === "hosts" &&
+    hosts.hosts.every((host) => host.sandboxEnd === null)
+  );
 }

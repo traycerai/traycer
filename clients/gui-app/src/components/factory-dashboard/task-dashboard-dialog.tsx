@@ -103,7 +103,7 @@ export function TaskDashboardTile(props: {
   );
 }
 
-export function TaskDashboardDialog(props: {
+interface TaskDashboardDialogProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly hostId: string;
@@ -115,7 +115,23 @@ export function TaskDashboardDialog(props: {
   /** A sandbox whose charge it shows in place of the open tab. */
   readonly sandboxId: string | null;
   readonly onSandboxBack: () => void;
-}): ReactNode {
+}
+
+/**
+ * The dashboard over the task. Its callers keep it mounted while closed, and
+ * each opening starts afresh, on the tab asked for.
+ */
+export function TaskDashboardDialog(
+  props: TaskDashboardDialogProps,
+): ReactNode {
+  const { open } = props;
+  const [visit, setVisit] = useState({ open, id: 0 });
+  if (visit.open !== open)
+    setVisit({ open, id: open ? visit.id + 1 : visit.id });
+  return <DashboardVisit key={visit.id} {...props} />;
+}
+
+function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
   const { epicId, hostId, onOpenChange, viewTabId } = props;
   const navigation = useEpicTileNavigation();
   const showTileTab = useEpicCanvasStore(

@@ -288,7 +288,13 @@ function UsageSummaryCard(props: {
           onRetry={() => retryDashboardRead(scope.hostId, usage.refetch)}
         />
       );
-    if (usage.data === undefined) return <SummaryLoading />;
+    if (usage.data === undefined)
+      return (
+        <>
+          <SummaryLoading />
+          <SandboxesLine />
+        </>
+      );
     return (
       <UsageSummaryFigures
         usage={usage.data}
@@ -384,19 +390,26 @@ function formatCost(value: number): string {
   return formatUsageMetric(value, "usage.cost");
 }
 
-/** Sandboxes are charged for real, so their amount never joins the estimate. */
+/**
+ * Sandboxes are charged for real, so their amount never joins the estimate.
+ * The line keeps its place while the amount is read, unless the task is known
+ * to have had no sandbox.
+ */
 function SandboxesLine(): ReactNode {
   const { openerFor } = useDashboardTabScope();
-  const { view } = useDashboardSandboxes({
+  const { view, without, hasNone } = useDashboardSandboxes({
     sortBy: "charge",
     limit: TASK_SANDBOX_PAGE_ROWS,
   });
   const charged = view?.chargedMc ?? null;
-  if (charged === null || charged === 0) return null;
+  const loading = view?.loading ?? without === "loading";
+  if (charged === null)
+    return loading && !hasNone ? <p className="h-4" /> : null;
+  if (charged === 0) return null;
   const amount = formatSandboxMillicredits(charged);
   const open = openerFor("usage");
   return (
-    <p className={CAPTION} data-testid="dashboard-summary-sandboxes">
+    <p className={cn(CAPTION, "h-4")} data-testid="dashboard-summary-sandboxes">
       Sandboxes{" "}
       {open === null ? (
         amount

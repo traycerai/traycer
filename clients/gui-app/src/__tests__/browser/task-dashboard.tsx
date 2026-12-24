@@ -1,5 +1,5 @@
 /* oxlint-disable react/only-export-components -- Browser fixture keeps its components with the page that renders them. */
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -40,6 +40,7 @@ import {
   DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
   negotiateDashboardHost,
+  negotiateReleasedHost,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes/dashboard-drafted-requests";
@@ -65,7 +66,6 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
@@ -122,6 +122,11 @@ declare global {
 
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW_TAB_ID = "dashboard-view-tab";
+const OTHER_VIEW_TAB_ID = "other-person";
+for (const tabId of [OTHER_VIEW_TAB_ID, VIEW_TAB_ID])
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(tabId, DASHBOARD_EPIC_ID, DASHBOARD_TASK_TITLE);
 const VIEWER_ID = "dashboard-viewer";
 
 useAuthStore.setState({
@@ -345,15 +350,8 @@ const TASK = createDashboardChangesHost({
   tabs: tabsShown(),
   overrides: { "host.factory.metrics.custom": reportedAnswer, ...answers() },
 });
-negotiateDashboardHost(
-  PARAMS.get("computer") === "old"
-    ? DASHBOARD_METHODS.filter(
-        (method) =>
-          method !== "host.work.agents" &&
-          method !== "host.factory.dashboard.edit",
-      )
-    : DASHBOARD_METHODS,
-);
+if (PARAMS.get("computer") === "old") negotiateReleasedHost();
+else negotiateDashboardHost(DASHBOARD_METHODS);
 
 const CONTEXT = emptyWorkspaceContext({
   epicId: DASHBOARD_EPIC_ID,
@@ -459,36 +457,6 @@ setRuns({
   [DASHBOARD_AGENTS[4].agentId]: DASHBOARD_NOW - 3 * 3_600_000,
 });
 
-const PANE = makeBlankTileRef();
-/** The canvas holds a tile's tab, and this page draws tiles without one. */
-const showTabIn = new Map<string, (dashboardTabId: string) => void>();
-useEpicCanvasStore.setState({
-  tabsById: {
-    [VIEW_TAB_ID]: {
-      tabId: VIEW_TAB_ID,
-      epicId: DASHBOARD_EPIC_ID,
-      name: DASHBOARD_TASK_TITLE,
-    },
-  },
-  canvasByTabId: {
-    [VIEW_TAB_ID]: {
-      activePaneId: "pane",
-      root: {
-        kind: "pane",
-        id: "pane",
-        tabInstanceIds: [PANE.instanceId],
-        activeTabId: PANE.instanceId,
-        previewTabId: null,
-        activationHistory: [PANE.instanceId],
-      },
-      tilesByInstanceId: { [PANE.instanceId]: PANE },
-      sizesByGroupId: {},
-    },
-  },
-  showDashboardTileTabInTab: (viewTabId, _tileId, dashboardTabId) =>
-    showTabIn.get(viewTabId)?.(dashboardTabId),
-});
-
 function draftOf(chatId: string) {
   return readComposerDraftSnapshot({ epicId: DASHBOARD_EPIC_ID, chatId })
     .content;
@@ -575,24 +543,31 @@ function InDialog(): ReactNode {
   );
 }
 
-const TILE = makeDashboardTileRef({
-  epicId: DASHBOARD_EPIC_ID,
-  hostId: DASHBOARD_HOST_ID,
-  dashboardTabId: PARAMS.get("open"),
-});
+function openTileIn(viewTabId: string): void {
+  useEpicCanvasStore.getState().openTileInTab(
+    viewTabId,
+    makeDashboardTileRef({
+      epicId: DASHBOARD_EPIC_ID,
+      hostId: DASHBOARD_HOST_ID,
+      dashboardTabId: PARAMS.get("open"),
+    }),
+  );
+}
+if (PARAMS.has("surface")) openTileIn(VIEW_TAB_ID);
+if (PARAMS.get("surface") === "two") openTileIn(OTHER_VIEW_TAB_ID);
 
 function InTile(props: { readonly viewTabId: string }): ReactNode {
   const { viewTabId } = props;
-  const [node, setNode] = useState(TILE);
-  useLayoutEffect(() => {
-    showTabIn.set(viewTabId, (dashboardTabId) =>
-      setNode((current) => ({ ...current, dashboardTabId })),
-    );
-  }, [viewTabId]);
+  const tile = useEpicCanvasStore((state) =>
+    Object.values(state.canvasByTabId[viewTabId]?.tilesByInstanceId ?? {}).find(
+      (ref) => ref?.type === "dashboard",
+    ),
+  );
+  if (tile?.type !== "dashboard") return null;
   return (
     <div className="h-dvh min-w-0 flex-1 bg-canvas" data-testid={viewTabId}>
       <TaskDashboardTile
-        node={node}
+        node={tile}
         epicId={DASHBOARD_EPIC_ID}
         viewTabId={viewTabId}
       />
@@ -609,7 +584,7 @@ function Surface(): ReactNode {
         <div className="flex gap-px">
           <InTile viewTabId={VIEW_TAB_ID} />
           <QueryClientProvider client={otherQueryClient}>
-            <InTile viewTabId="other-person" />
+            <InTile viewTabId={OTHER_VIEW_TAB_ID} />
           </QueryClientProvider>
         </div>
       );

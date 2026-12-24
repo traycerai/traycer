@@ -26,8 +26,6 @@ export interface DashboardTabMenuActions {
   readonly onMoveRight: (() => void) | null;
   /** `null` for the last tab, which stays. */
   readonly onRemove: (() => void) | null;
-  /** `null` for a tab that is not built in, which has no default. */
-  readonly onReset: (() => void) | null;
   readonly onResetAll: () => void;
 }
 
@@ -40,6 +38,8 @@ interface DashboardMenuProps {
   readonly onFilter: (() => void) | null;
   /** `null` for a viewer, and on a computer that cannot save it. */
   readonly tab: DashboardTabMenuActions | null;
+  /** `null` for a tab without a default to go back to. */
+  readonly onReset: (() => void) | null;
   /** `null` on a computer that cannot copy it. */
   readonly onCopyLayout: (() => void) | null;
   readonly onCopyImage: (() => void) | null;
@@ -72,6 +72,7 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
     onFilter,
     onNewTab,
     onOpenAsTile,
+    onReset,
     onShareImage,
   } = props;
   const groups: readonly MenuGroup[] = [
@@ -122,13 +123,10 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
     },
     {
       name: "reset",
-      entries:
-        tab === null
-          ? []
-          : [
-              item("Reset this tab to default", tab.onReset),
-              item("Reset all tabs to default", tab.onResetAll),
-            ],
+      entries: [
+        item("Reset this tab to default", onReset),
+        item("Reset all tabs to default", tab === null ? null : tab.onResetAll),
+      ],
     },
     {
       name: "layout",

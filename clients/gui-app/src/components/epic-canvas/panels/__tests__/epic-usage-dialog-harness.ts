@@ -13,7 +13,6 @@ import {
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   type RequestOfMethod,
@@ -349,17 +348,6 @@ function renderDialog(
         request: SandboxUsageRequest,
       ) => SandboxUsageResponse | Promise<SandboxUsageResponse>)
     | undefined,
-) {
-  return renderSurface("usage", handler, sandboxHandler);
-}
-function renderSurface(
-  viewKind: "usage" | "dashboard",
-  handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
-  sandboxHandler:
-    | ((
-        request: SandboxUsageRequest,
-      ) => SandboxUsageResponse | Promise<SandboxUsageResponse>)
-    | undefined,
 ): {
   readonly onOpenChange: Mock<(open: boolean) => void>;
   readonly queryClient: QueryClient;
@@ -410,29 +398,17 @@ function renderSurface(
     });
   const onOpenChange = vi.fn();
   const dialog = (): ReactNode =>
-    viewKind === "dashboard"
-      ? createElement(TaskDashboardDialog, {
-          hostId: mockLocalHostEntry.hostId,
-          viewTabId: "view-tab",
-          epicId: "epic-1",
-          client,
-          open: true,
-          onOpenChange,
-          initialTabId: null,
-          sandboxId: null,
-          onSandboxBack: () => undefined,
-        })
-      : createElement(EpicUsageDialog, {
-          epicId: "epic-1",
-          client,
-          open: true,
-          onOpenChange,
-          chatTitles: new Map([["chat-1", "Chat chat-1"]]),
-          selectedSandboxId: mocks.selectedSandboxId,
-          onSandboxOverview: mocks.taskNavigation
-            ? mocks.overviewAction
-            : undefined,
-        });
+    createElement(EpicUsageDialog, {
+      epicId: "epic-1",
+      client,
+      open: true,
+      onOpenChange,
+      chatTitles: new Map([["chat-1", "Chat chat-1"]]),
+      selectedSandboxId: mocks.selectedSandboxId,
+      onSandboxOverview: mocks.taskNavigation
+        ? mocks.overviewAction
+        : undefined,
+    });
   const view = render(dialog(), { wrapper });
   return {
     onOpenChange,
@@ -448,7 +424,6 @@ export {
   usageSummaryResponse,
   firstArgAt,
   renderDialog,
-  renderSurface,
   FIRST_PAGE,
   type UsageSummaryRequest,
   type UsageSummaryResponse,

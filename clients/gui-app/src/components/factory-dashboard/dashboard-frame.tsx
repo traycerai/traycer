@@ -31,6 +31,7 @@ import {
   type DashboardSelection,
 } from "@/components/factory-dashboard/dashboard-selection";
 import { useDashboardWorkList } from "@/components/factory-dashboard/use-dashboard-work-list";
+import { useKeepFocus } from "@/components/factory-dashboard/use-keep-focus";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { useDashboardChangeWrites } from "@/hooks/factory-dashboard/use-dashboard-change-writes";
@@ -92,7 +93,7 @@ export interface DashboardFrameProps {
  */
 export function DashboardFrame(props: DashboardFrameProps): ReactNode {
   const { client, epicId, hostId, open } = props;
-  const { dashboard, canEdit } = useTaskDashboard({
+  const { dashboard, savedTabIds, canEdit, canReset } = useTaskDashboard({
     client,
     hostId,
     epicId,
@@ -105,7 +106,9 @@ export function DashboardFrame(props: DashboardFrameProps): ReactNode {
     <OpenDashboard
       {...props}
       dashboard={edits.shown}
+      savedTabIds={savedTabIds}
       edits={canEdit ? edits : null}
+      onReset={(tab) => (canReset(tab) ? () => edits.resetTab(tab) : null)}
     />
   );
 }
@@ -136,6 +139,10 @@ interface OpenDashboardProps extends DashboardFrameProps {
   readonly dashboard: FactoryDashboardV2;
   /** `null` for a viewer, and on a computer that cannot save a change. */
   readonly edits: DashboardEdits | null;
+  /** The tabs the task has by its computer's own word; `null` without one. */
+  readonly savedTabIds: readonly string[] | null;
+  /** `null` for a tab this person or computer cannot put back. */
+  readonly onReset: (tab: FactoryDashboardTab) => (() => void) | null;
 }
 
 function OpenDashboard(props: OpenDashboardProps): ReactNode {
@@ -145,7 +152,12 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   const tabs = useMemo(() => row.map((entry) => entry.tab), [row]);
   const open = row.find((entry) => entry.tab.tabId === props.tabId) ?? row[0];
   const { tab } = open;
-  useFollowRemovedTab(tabs, props.tabId, onTabChange);
+  useFollowRemovedTab({
+    savedTabIds: props.savedTabIds,
+    tabs,
+    tabId: props.tabId,
+    onTabChange,
+  });
   const [rowRef, compact] = useNarrowerThan(COMPACT_ROW_PX);
   const [period, setPeriod] = useState<DashboardPeriod>(
     DEFAULT_DASHBOARD_PERIOD,
@@ -155,6 +167,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   const range = usePeriodRange(period, tab);
   const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const keepFocus = useKeepFocus(root);
   const editor = isEditableRole(useEpicPermissionRole());
   const canAsk =
     useHostSupportsMethod(hostId, "host.factory.dashboard.request") && editor;
@@ -172,6 +185,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
   const openFromRow = (tabId: string): void => {
     workList.drop();
     setLinkedTo(null);
+    if (sandboxId !== null) props.onSandboxBack();
     onTabChange(tabId);
   };
   const openerFor = useCallback(
@@ -234,6 +248,8 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
       ref={root}
       value={tab.tabId}
       onValueChange={openFromRow}
+      onFocus={keepFocus.onFocus}
+      onBlur={keepFocus.onBlur}
       className="min-h-0 min-w-0 flex-1 gap-0"
     >
       <div
@@ -274,6 +290,7 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           onChange={ask}
           onNewTab={askForTab}
           onRename={() => setNaming(tab.tabId)}
+          onReset={open.saved ? props.onReset(saved) : null}
           onFilter={() => setFilter(filters[tab.tabId] ?? [])}
         />
       </div>
@@ -376,15 +393,25 @@ type LabelFilters = Readonly<
 
 /**
  * Once the open tab is gone the first is the open one for good, so the tab
- * coming back does not pull the view away from what is being read.
+ * coming back does not pull the view away from what is being read. Only the
+ * task's own tabs say so: the default ones stand in for an answer that did
+ * not come, and a tile must keep its tab until one does. A tab that is only
+ * in a preview is there for as long as the row has it.
  */
-function useFollowRemovedTab(
-  tabs: readonly FactoryDashboardTab[],
-  tabId: string | null,
-  onTabChange: (tabId: string) => void,
-): void {
+function useFollowRemovedTab(input: {
+  readonly savedTabIds: readonly string[] | null;
+  /** The tabs of the row. */
+  readonly tabs: readonly FactoryDashboardTab[];
+  readonly tabId: string | null;
+  readonly onTabChange: (tabId: string) => void;
+}): void {
+  const { onTabChange, savedTabIds, tabId, tabs } = input;
   const first = tabs[0].tabId;
-  const removed = tabId !== null && !tabs.some((tab) => tab.tabId === tabId);
+  const removed =
+    savedTabIds !== null &&
+    tabId !== null &&
+    !savedTabIds.includes(tabId) &&
+    !tabs.some((tab) => tab.tabId === tabId);
   useEffect(() => {
     if (removed) onTabChange(first);
   }, [first, onTabChange, removed]);
