@@ -27,19 +27,21 @@ export function useHistoryKindView(input: {
     "organization.history",
   );
   const kinds = input.search.taskKinds ?? [];
-  if (
-    !negotiatedOrganizationHistorySupportsTaskKinds(version) &&
-    kinds.length === 0
-  )
-    return null;
-  const blocked =
+  const supportsKinds = negotiatedOrganizationHistorySupportsTaskKinds(version);
+  if (!supportsKinds && kinds.length === 0) return null;
+  let blocked: string | null = null;
+  // A version not known yet (`null`) is no evidence that an update is needed.
+  if (!supportsKinds && version !== null) blocked = "Update to filter by type.";
+  else if (
     !negotiatedOrganizationHistorySupportsV14(version) &&
-    (input.search.labelNames?.length ?? 0) > 0;
+    (input.search.labelNames?.length ?? 0) > 0
+  )
+    blocked = "Update to combine Type and Labels.";
   return {
     // Both kinds, from an older link, is every task.
     value: kinds.length === 1 ? kinds[0] : "all",
     onSelect: (value) =>
       input.onSearchChange({ taskKinds: value === "all" ? [] : [value] }),
-    blocked: blocked ? "Update to combine Type and Labels." : null,
+    blocked,
   };
 }

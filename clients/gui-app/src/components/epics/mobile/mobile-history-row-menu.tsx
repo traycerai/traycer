@@ -35,6 +35,7 @@ export interface MobileHistoryRowMenuProps {
   readonly titleBusy: boolean;
   /** False where the open tray has a Delete already. */
   readonly hasDelete: boolean;
+  readonly isPinPending: boolean;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
   readonly onSelect: () => void;
@@ -82,7 +83,7 @@ export function MobileHistoryRowMenu(
         {isPhase ? null : (
           <>
             <DropdownMenuItem
-              disabled={pin.unavailable !== null}
+              disabled={pin.unavailable !== null || props.isPinPending}
               onSelect={props.onTogglePinned}
             >
               {item.isPinned ? <PinOff /> : <Pin />}

@@ -597,9 +597,7 @@ export function useHistorySelection(
     if (sweepEpicIds === null || surfaceWorktreesUnsettled) return null;
     const hostIds = new Set<string>();
     for (const epicId of sweepEpicIds) {
-      const chatHostIds =
-        items.find((candidate) => candidate.epicId === epicId)?.chatHostIds ??
-        null;
+      const chatHostIds = itemsByEpicId.get(epicId)?.chatHostIds ?? null;
       if (chatHostIds === null) return null;
       for (const chatHostId of chatHostIds) hostIds.add(chatHostId);
     }
@@ -615,7 +613,7 @@ export function useHistorySelection(
     });
   }, [
     hostId,
-    items,
+    itemsByEpicId,
     surfaceWorktreeIndex.worktrees,
     surfaceWorktreesUnsettled,
     sweepEpicIds,
@@ -882,13 +880,12 @@ export function useHistorySelection(
         if ((worktreesByEpicId.get(id) ?? EMPTY_WORKTREES).length > 0) {
           return true;
         }
-        const item = items.find((candidate) => candidate.epicId === id);
         return namesHostOutsideSurface({
-          hostIds: item?.chatHostIds ?? null,
+          hostIds: itemsByEpicId.get(id)?.chatHostIds ?? null,
           surfaceHostId: hostId,
         });
       }),
-    [hostId, items, visibleSelectedIds, worktreesByEpicId],
+    [hostId, itemsByEpicId, visibleSelectedIds, worktreesByEpicId],
   );
   const enterSelectionMode = useCallback(() => {
     if (!selectionEnabled) return;

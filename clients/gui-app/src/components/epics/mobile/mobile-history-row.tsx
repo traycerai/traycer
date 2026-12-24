@@ -250,6 +250,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
             swipe={swipe}
             isRenaming={isRenaming}
             titleBusy={titleBusy}
+            isPinPending={isPinPending}
             onMenuOpen={() => props.onMenuOpen(item.epicId)}
             onTogglePinned={() => {
               // The pin flips optimistically, so a second one landing inside
@@ -309,6 +310,7 @@ function RowActions(props: {
   readonly swipe: RowSwipeTray;
   readonly isRenaming: boolean;
   readonly titleBusy: boolean;
+  readonly isPinPending: boolean;
   readonly onMenuOpen: () => void;
   readonly onTogglePinned: () => void;
   readonly onRename: () => void;
@@ -350,6 +352,7 @@ function RowActions(props: {
         isRenaming={props.isRenaming}
         titleBusy={props.titleBusy}
         hasDelete={!menu.fromTray || !rights.canDeleteItem}
+        isPinPending={props.isPinPending}
         onTogglePinned={props.onTogglePinned}
         onRename={props.onRename}
         onSelect={props.onSelect}

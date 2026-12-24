@@ -634,9 +634,16 @@ describe("History's page list", () => {
       testState.items = [task(4, false)];
       const user = userEvent.setup();
       renderHistory();
-      // By Tab: jsdom does not match `:focus-visible` after every arrow key.
+      // Tab's focus shows in a browser. jsdom guesses `:focus-visible` from
+      // events earlier test files sent too, so it answers here as one would.
+      const link = await screen.findByRole("link", {
+        name: "Open task Task 4",
+      });
+      const matches = link.matches.bind(link);
+      vi.spyOn(link, "matches").mockImplementation(
+        (selector) => selector === ":focus-visible" || matches(selector),
+      );
       await tabIntoList(user);
-      const link = linkOf(4);
       expect(document.activeElement).toBe(link);
 
       publish(() => {

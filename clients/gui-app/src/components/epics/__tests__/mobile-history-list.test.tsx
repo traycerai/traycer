@@ -162,6 +162,8 @@ const testState = vi.hoisted(() => ({
   mutate: vi.fn<(variables: DeleteEpicsMutationVariables) => void>(),
   titleClient: null as HostClient<HostRpcRegistry> | null,
   setPinnedMutate: vi.fn<(variables: SetEpicPinnedVariables) => void>(),
+  /** Tasks whose pin is being saved. */
+  pinPending: new Set<string>() as ReadonlySet<string>,
   refetch: vi.fn<() => Promise<void>>(),
   fetchNextPage: vi.fn<() => void>(),
   /** No cloud verdict, and a computer that cannot list on its own. */
@@ -362,7 +364,7 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
   useEpicSetPinned: () => ({
     mutate: testState.setPinnedMutate,
   }),
-  usePendingSetPinnedEpicIds: () => new Set<string>(),
+  usePendingSetPinnedEpicIds: () => testState.pinPending,
 }));
 
 vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
@@ -730,6 +732,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     testState.mutate.mockReset();
     testState.titleClient = null;
     testState.setPinnedMutate.mockReset();
+    testState.pinPending = new Set<string>();
     testState.fetchNextPage.mockReset();
     testState.hostRequiresCloudToList = false;
     testState.hasUnloadedItems = false;
@@ -1161,6 +1164,18 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         isLocalHome: false,
         hostId: null,
       });
+    });
+
+    it("keeps Pin off in the menu while that task's pin is being saved", async () => {
+      testState.pinPending = new Set(["epic-from-history"]);
+      renderPanel("page", "/");
+      await openRowMenu("Open from landing");
+
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Pin" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
     });
 
     it("renames from the menu, without a swipe", async () => {
