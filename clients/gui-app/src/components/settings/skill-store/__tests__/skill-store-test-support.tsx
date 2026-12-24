@@ -177,8 +177,40 @@ export type PullRequest = {
 
 /** A row of `repository/list`, as far as the app reads it. */
 export type RepositoryRow = {
+  readonly sourceId?: string;
+  readonly owner?: string;
+  readonly repo?: string;
+  /** `pinned`: the import was taken at a tag or a commit. */
+  readonly refKind?: "branch" | "pinned";
+  readonly ref?: string;
+  readonly subpath?: string;
+  /** Null for a repository that skills were only imported from. */
+  readonly follow?: { readonly newSkillsFolder?: string } | null;
   readonly mayPropose?: boolean;
+  /** Null where GitHub has not said; a server from before it was sent leaves it out. */
+  readonly isPublic?: boolean | null;
   readonly skills: readonly { readonly skillId: string }[];
+  /** How many skills it held when last read; left out, nobody has counted them. */
+  readonly skillsHeld?: number | null;
+  /** Null while a check is owed, and for a pinned one. */
+  readonly lastCheckedAt?: number | null;
+  readonly failure?: {
+    readonly kind: string;
+    readonly message: string;
+  } | null;
+};
+
+/** What the server always says of a repository, for the fields a case leaves out. */
+const UNFOLLOWED_REPOSITORY = {
+  sourceId: "source-1",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch",
+  ref: "main",
+  subpath: "",
+  follow: null,
+  lastCheckedAt: null,
+  failure: null,
 };
 
 export type ListedSkill = {
@@ -638,9 +670,16 @@ export class SkillStoreShell {
   directoryUnreadable = false;
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** The followed repository new skills are raised in; null while they are made in Traycer. */
-  newSkillsIn: { readonly sourceId: string } | null = null;
+  newSkillsIn: {
+    readonly sourceId: string;
+    readonly folder?: string | null;
+  } | null = null;
   /** What `repository/list` answers. */
   repositories: RepositoryRow[] = [];
+  followedSkillsPropose = false;
+  /** Off, the environment's agents have no skill tools. */
+  skillsOn = true;
+  laterTraycerSkillsOn = true;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
   /**
@@ -683,7 +722,11 @@ export class SkillStoreShell {
   onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "checked" });
+    answered({ failures: [] });
+  onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ outcome: "stopped" });
+  onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
+    answered({ added: 0, sourceId: "source-1" });
   /**
    * What `activity` answers for one environment. The default is that nothing
    * changed. A case replaces it to answer the period, or the read after the
@@ -845,18 +888,49 @@ export class SkillStoreShell {
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
     if (route === "repository/list")
-      return answered({ repositories: this.repositories });
-    if (route === "repository/follow" || route === "repository/stop")
-      throw new Error(`No screen sends ${route}.`);
+      return answered({
+        repositories: this.repositories.map((row) => ({
+          ...UNFOLLOWED_REPOSITORY,
+          ...row,
+        })),
+      });
+    if (route === "repository/follow") return this.onRepositoryFollow(body);
+    if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
-    if (route === "new-skills") {
-      this.newSkillsMode =
-        body.mode === "supervised" ? "supervised" : "self_evolving";
-      return answered({ mode: this.newSkillsMode });
+    if (route === "new-skills") return this.newSkillsAnswer(body);
+    if (route === "switch") {
+      this.skillsOn = body.on === true;
+      return answered({ on: this.skillsOn });
+    }
+    if (route === "later-traycer-skills") {
+      this.laterTraycerSkillsOn = body.enabled === true;
+      return answered({ enabled: this.laterTraycerSkillsOn });
     }
     if (route === "traycer-skill") return this.traycerSkillAnswer(body);
     return this.personReadAnswer(route, body);
+  }
+
+  /** The store takes only what changes, and answers all three. */
+  private newSkillsAnswer(body: Record<string, unknown>): ShellAnswer {
+    // Left out, a setting stays as it is.
+    if (body.mode === "supervised" || body.mode === "self_evolving")
+      this.newSkillsMode = body.mode;
+    if (body.createdIn === null) this.newSkillsIn = null;
+    else if (body.createdIn !== undefined) {
+      const { sourceId, folder } = recordOf(body.createdIn);
+      this.newSkillsIn = {
+        sourceId: String(sourceId),
+        folder: typeof folder === "string" ? folder : null,
+      };
+    }
+    if (typeof body.followedSkillsPropose === "boolean")
+      this.followedSkillsPropose = body.followedSkillsPropose;
+    return answered({
+      mode: this.newSkillsMode,
+      createdIn: this.newSkillsIn,
+      followedSkillsPropose: this.followedSkillsPropose,
+    });
   }
 
   /** A removal is recorded as the person signed in; a restore clears it. */
@@ -890,6 +964,9 @@ export class SkillStoreShell {
           reviewer: this.reviewer,
           newSkillsMode: this.newSkillsMode,
           newSkillsIn: this.newSkillsIn,
+          followedSkillsPropose: this.followedSkillsPropose,
+          skillsOn: this.skillsOn,
+          laterTraycerSkillsOn: this.laterTraycerSkillsOn,
           traycerSkills: this.traycerSkills,
         });
       case "deleted":
@@ -1337,6 +1414,25 @@ export async function openPageTab(
 export async function openNeedsApproval(): Promise<HTMLElement> {
   await openPageTab("Needs approval");
   return screen.findByRole("region", { name: "Needs approval" });
+}
+
+/** The Settings tab, once it has drawn what the store holds. */
+export async function openSettingsTab(): Promise<void> {
+  await openPageTab("Settings");
+  await screen.findByRole("switch", { name: "Skills" });
+}
+
+/** What a select offers, top to bottom, closed again. */
+export async function optionsOf(
+  user: UserEvent,
+  select: HTMLElement,
+): Promise<string[]> {
+  await user.click(select);
+  const options = screen
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  return options;
 }
 
 const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([

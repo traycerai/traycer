@@ -76,7 +76,7 @@ export function SettingsRow(props: SettingsRowProps) {
       <div
         className={cn("min-w-[50%] flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
       >
-        <div className="font-medium text-foreground">
+        <div className="font-medium break-words text-foreground">
           {row.label}
           {badged ? (
             <>

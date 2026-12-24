@@ -4,6 +4,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
+  BOT_ID,
+  SAVED_BOT_MARK,
+  expectSavedLook,
+  tileSavedWithMark,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
   chatProjection,
   coolAllEpics,
   warmEpic,
@@ -92,5 +98,12 @@ describe("MobileTileLabel's icon for a chat tile", () => {
     const icon = renderIcon(chatTileOn("bot-1", "host-b"));
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(icon.querySelector(".lucide-message-square")).not.toBeNull();
+  });
+
+  it("is the remembered bot while the task has not listed the chat", () => {
+    const icon = renderIcon(
+      tileSavedWithMark(chatTile(BOT_ID), SAVED_BOT_MARK),
+    );
+    expectSavedLook(icon, "xs");
   });
 });

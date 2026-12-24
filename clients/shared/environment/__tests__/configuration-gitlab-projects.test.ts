@@ -4,6 +4,7 @@ import {
   readGitlabProjectChoices,
   readGitlabProjects,
   saveGitlabProjects,
+  searchGitlabProjects,
 } from "../configuration-gitlab-projects";
 import {
   EnvironmentCloudError,
@@ -124,5 +125,82 @@ describe("saving the GitLab projects", () => {
 
     await expect(save).rejects.toBeInstanceOf(EnvironmentCloudError);
     await expect(save).rejects.not.toBeInstanceOf(GitlabProjectsRefusal);
+  });
+});
+
+describe("searching the GitLab projects a list leaves out", () => {
+  const SEARCH = { handle: "later-handle", search: "acme" };
+  const found = [{ id: "101", name: "acme/app-101" }];
+  const run = (cloud: EnvironmentCloud) =>
+    searchGitlabProjects(cloud, "team-a", SEARCH, new AbortController().signal);
+
+  it("posts the handle and the text, and answers the projects", async () => {
+    const { cloud, requests } = cloudAnswering(200, { projects: found });
+
+    await expect(run(cloud)).resolves.toEqual(found);
+    expect(
+      requests.map(({ method, url, body }) => ({ method, url, body })),
+    ).toEqual([
+      { method: "POST", url: `${PROJECTS_URL}/choices/search`, body: SEARCH },
+    ]);
+  });
+
+  it("drops the fields it does not know", async () => {
+    const { cloud } = cloudAnswering(200, {
+      projects: found.map((project) => ({ ...project, extra: 1 })),
+      extra: 1,
+    });
+
+    await expect(run(cloud)).resolves.toEqual(found);
+  });
+
+  it.each([
+    { title: "a server without the search", status: 404, body: {} },
+    { title: "a list that is over", status: 409, body: {} },
+    { title: "an answer it cannot read", status: 200, body: {} },
+  ])("is null for $title", async ({ status, body }) => {
+    const { cloud } = cloudAnswering(status, body);
+
+    await expect(run(cloud)).resolves.toBeNull();
+  });
+
+  it.each([503, 429])("throws a %s", async (status) => {
+    const { cloud } = cloudAnswering(status, { code: "refused" });
+
+    await expect(run(cloud)).rejects.toBeInstanceOf(EnvironmentCloudError);
+  });
+
+  it("throws a request that failed", async () => {
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("test-bearer"),
+      transport: () => Promise.reject(new Error("offline")),
+    };
+
+    await expect(run(cloud)).rejects.toBeInstanceOf(EnvironmentCloudError);
+  });
+
+  it("rejects as soon as it is aborted, and aborts the request", async () => {
+    const sent = Promise.withResolvers<EnvironmentTransportRequest>();
+    const cloud: EnvironmentCloud = {
+      ...createEnvironmentCloud("test-bearer"),
+      // Never answers, so only the abort can end the search.
+      transport: (request) => {
+        sent.resolve(request);
+        return new Promise(() => {});
+      },
+    };
+    const controller = new AbortController();
+    const search = searchGitlabProjects(
+      cloud,
+      "team-a",
+      SEARCH,
+      controller.signal,
+    );
+    const request = await sent.promise;
+
+    controller.abort();
+
+    await expect(search).rejects.toBeInstanceOf(EnvironmentCloudError);
+    expect(request.signal?.aborted).toBe(true);
   });
 });

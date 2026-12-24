@@ -16,6 +16,7 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  noticeIsShown,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -251,5 +252,74 @@ describe("an update with something for the person to look at first", () => {
     // It named only the update it showed, so it settled nothing else.
     expect(shell.writes()).toHaveLength(1);
     expect(shell.writes()[0]?.replaced).toEqual(["upstream"]);
+  });
+});
+
+describe("a review opened from the skill", () => {
+  async function openReviewOf(
+    shell: SkillStoreShell,
+    user: UserEvent,
+  ): Promise<HTMLElement> {
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openNotes(user);
+    await user.click(within(dialog).getByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Accept" });
+    return screen.getByRole("dialog");
+  }
+
+  it("goes back to the skill when it is closed", async () => {
+    const user = userEvent.setup();
+    const review = await openReviewOf(
+      shellWithSkill(importedSkill({ waiting: [PROPOSAL] })),
+      user,
+    );
+
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    expect(within(dialog).getByRole("tab", { name: "History" })).toBeTruthy();
+  });
+
+  it("goes back to the skill once its last change is accepted", async () => {
+    const shell = shellWithSkill(importedSkill({ waiting: [PROPOSAL] }));
+    shell.onWrite = () => {
+      shell.skills = [importedSkill({ waiting: [] })];
+      return answered({
+        outcome: "live",
+        skillId: "notes",
+        version: "scribes",
+      });
+    };
+    const user = userEvent.setup();
+    const review = await openReviewOf(shell, user);
+
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+    await findNotice("Accepted");
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    expect(within(dialog).getByRole("tab", { name: "History" })).toBeTruthy();
+  });
+
+  it("closes on the page when the decision took the skill away", async () => {
+    const removal: ListedSkill = importedSkill({
+      waiting: [{ ...PROPOSAL, gone: true }],
+    });
+    const shell = shellWithSkill(removal);
+    shell.onWrite = () => {
+      shell.skills = [];
+      return answered({
+        outcome: "live",
+        skillId: "notes",
+        version: "scribes",
+      });
+    };
+    const user = userEvent.setup();
+    const review = await openReviewOf(shell, user);
+
+    await user.click(within(review).getByRole("button", { name: "Accept" }));
+
+    await findNotice("Accepted");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });
 });

@@ -170,7 +170,7 @@ export interface EnvironmentHostPreviewItem {
   readonly kind: "computer" | "sandbox";
   readonly platformLabel: string | null;
   readonly isThisMac: boolean;
-  readonly status: "online" | "offline" | "awake" | "suspended";
+  readonly status: "online" | "offline" | "unreachable" | "awake" | "suspended";
   readonly statusLabel: string;
   readonly canUpdate: boolean;
   readonly environmentPick: EnvironmentPick;

@@ -20,6 +20,7 @@ import {
 } from "./skill-list-world";
 import {
   ACME_PLACE,
+  ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byPerson,
@@ -161,6 +162,8 @@ function headingIsOpen(label: string): boolean {
   return heading(label).getAttribute("aria-expanded") === "true";
 }
 
+const BOT_LINE = "Everything that reaches Release bot.";
+
 function searchBox(): HTMLElement {
   return screen.getByRole("searchbox", { name: "Search skills" });
 }
@@ -278,6 +281,8 @@ describe("the columns' filters", () => {
     await user.click(within(again).getByRole("button", { name: "Clear" }));
     await showsRows("alpha");
     expect(ticked(again, "Release 2.1")).toBe("false");
+    // The button is gone, and the keyboard goes on in the filter.
+    expect(again.contains(document.activeElement)).toBe(true);
     expect(funnel("Source").textContent).toBe("1");
   });
 
@@ -531,6 +536,104 @@ describe("the search", () => {
   });
 });
 
+describe("the number beside the search", () => {
+  it("says how many skills there are, and of how many while a search, a tick or both leave some out", async () => {
+    const user = mountWorld();
+    await findListRow("gamma");
+    expect(screen.getByText("5 skills")).toBeTruthy();
+
+    await user.type(searchBox(), "eps");
+    expect(await screen.findByText("1 of 5")).toBeTruthy();
+
+    const filter = await openFilter(user, "Who gets it");
+    await user.click(box(filter, "All of Acme"));
+    await user.keyboard("{Escape}");
+    expect(await screen.findByText("0 of 5")).toBeTruthy();
+
+    await user.clear(searchBox());
+    expect(await screen.findByText("1 of 5")).toBeTruthy();
+  });
+
+  it("says 1 skill where there is one", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [skill("gamma", [WHOLE_ENVIRONMENT], 5)];
+    mountSkillsPage(shell, "team", "admin");
+    await findListRow("gamma");
+
+    expect(screen.getByText("1 skill")).toBeTruthy();
+  });
+});
+
+describe("the table's row numbers", () => {
+  /** The `aria-rowindex` of every row the table holds, top to bottom. */
+  function rowIndexes(): number[] {
+    return within(table())
+      .getAllByRole("row")
+      .map((row) => Number(row.getAttribute("aria-rowindex")));
+  }
+
+  function upTo(count: number): number[] {
+    return Array.from({ length: count }, (_, index) => index + 1);
+  }
+
+  it("number the heads and every row, and with headings each heading too, but not what a folded one holds", async () => {
+    const user = mountWorld();
+    await findListRow("gamma");
+    expect(table().getAttribute("aria-rowcount")).toBe("6");
+    expect(rowIndexes()).toEqual(upTo(6));
+
+    await groupBy(user, "Who gets it");
+    // The heads, four headings and five rows.
+    await waitFor(() => {
+      expect(table().getAttribute("aria-rowcount")).toBe("10");
+    });
+    expect(rowIndexes()).toEqual(upTo(10));
+
+    await user.click(heading("Release 2.1"));
+    await waitFor(() => {
+      expect(table().getAttribute("aria-rowcount")).toBe("8");
+    });
+    expect(rowIndexes()).toEqual(upTo(8));
+  });
+});
+
+describe("a heading that folds", () => {
+  it("scrolls into view, since a long group folded from its middle ends above it", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const user = mountWorld();
+    await findListRow("gamma");
+    await groupBy(user, "Who gets it");
+    const folded = heading("Release 2.1");
+    scrolled.mockClear();
+
+    await user.click(folded);
+
+    expect(scrolled.mock.contexts).toEqual([folded]);
+    scrolled.mockRestore();
+  });
+});
+
+describe("a task opened in the filter", () => {
+  it("scrolls its bots into view with it, the last task's too", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const user = mountWorld();
+    await findListRow("gamma");
+    const filter = await openFilter(user, "Who gets it");
+    const [, releaseBots] = within(filter).getAllByRole("button", {
+      name: "Its bots",
+    });
+    scrolled.mockClear();
+
+    await user.click(releaseBots);
+
+    const [shown] = scrolled.mock.contexts;
+    if (!(shown instanceof Element)) throw new Error("nothing scrolled");
+    expect(shown.contains(box(filter, "Release 2.1"))).toBe(true);
+    expect(shown.contains(box(filter, "Release bot"))).toBe(true);
+    scrolled.mockRestore();
+  });
+});
+
 describe("what was set on the list", () => {
   it("survives a visit to another tab, and another environment starts plain", async () => {
     const shell = new SkillStoreShell();
@@ -570,7 +673,11 @@ describe("what was set on the list", () => {
 });
 
 describe("a bot's Browse", () => {
-  it("opens the list on what reaches the bot: the environment, Everywhere, its task and itself, with nothing searched or grouped", async () => {
+  /**
+   * The team's page with the Release bot's settings beside it, on `skills`:
+   * pressing Browse there is how the list is opened for the bot.
+   */
+  function mountBesideBot(skills: readonly ListedSkill[]): UserEvent {
     const shell = new SkillStoreShell();
     shell.places = [
       taskBotRow({
@@ -582,26 +689,41 @@ describe("a bot's Browse", () => {
         environment: ACME_PLACE,
       }),
     ];
-    // The bot has no skill of its own, and another bot of its task has one.
-    shell.skills = [
-      ...world().filter(({ skillId }) => skillId !== "delta"),
-      skill(
-        "docs-only",
-        [{ ...releaseBot, chatId: "chat-docs", name: "Docs bot" }],
-        30,
-      ),
-    ];
+    shell.skills = [...skills];
     mountSkillsPageBesideChat(
       shell,
       "admin",
       <BotSkillsField taskId={RELEASE_TASK_ID} chatId="chat-release" />,
     );
-    const user = userEvent.setup();
+    // The page is on the bot's environment already, so Browse changes what is
+    // set on a list that is on screen.
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+    });
+    return userEvent.setup();
+  }
+
+  const docsBot = { ...releaseBot, chatId: "chat-docs", name: "Docs bot" };
+
+  async function browse(user: UserEvent): Promise<void> {
+    await user.click(screen.getByRole("button", { name: "Browse" }));
+    await screen.findByText(BOT_LINE);
+  }
+
+  it("opens the list on what reaches the bot: the environment, Everywhere, its task and itself, with nothing searched or grouped", async () => {
+    // The bot has no skill of its own, and another bot of its task has one.
+    const user = mountBesideBot([
+      ...world().filter(({ skillId }) => skillId !== "delta"),
+      skill("docs-only", [docsBot], 30),
+    ]);
     await findListRow("epsilon");
     await user.type(searchBox(), "eps");
     await groupBy(user, "Source");
+    expect(screen.queryByText(BOT_LINE)).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Browse" }));
+    await browse(user);
 
     await showsRows("alpha", "beta", "gamma");
     expect(screen.queryByRole("button", { name: /^docs-only/ })).toBeNull();
@@ -612,6 +734,72 @@ describe("a bot's Browse", () => {
     expect(await tooltipOf(funnel("Who gets it"))).toBe(
       "Who gets it: All of Acme, Everywhere, Release 2.1, Release bot",
     );
+  });
+
+  it("says what the list is over a search, a grouping, a Source tick and a visit to another tab, until who gets it changes, also back again", async () => {
+    const user = mountBesideBot(world());
+    await findListRow("epsilon");
+    await browse(user);
+
+    await user.type(searchBox(), "a");
+    await groupBy(user, "Who gets it");
+    const source = await openFilter(user, "Source");
+    await user.click(box(source, "Made here"));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    expect(screen.getByText(BOT_LINE)).toBeTruthy();
+
+    const who = await openFilter(user, "Who gets it");
+    await user.click(box(who, "Everywhere"));
+    await waitFor(() => {
+      expect(screen.queryByText(BOT_LINE)).toBeNull();
+    });
+    await user.click(box(who, "Everywhere"));
+    expect(ticked(who, "Everywhere")).toBe("true");
+    expect(screen.queryByText(BOT_LINE)).toBeNull();
+  });
+
+  it("no longer says it after Clear", async () => {
+    const user = mountBesideBot(world());
+    await findListRow("epsilon");
+    await browse(user);
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+
+    await showsRows(...WORLD_NAMES);
+    expect(screen.queryByText(BOT_LINE)).toBeNull();
+  });
+
+  it("marks a skill the bot does not use, having another of its name, only while the list is the bot's", async () => {
+    const user = mountBesideBot([
+      skillWithCopy(TEAM_OWNER, "gamma", {
+        places: [releaseBot],
+        name: "review",
+      }),
+      skillWithCopy(TEAM_OWNER, "beta", {
+        places: [WHOLE_ENVIRONMENT],
+        name: "review",
+      }),
+    ]);
+    await screen.findAllByRole("button", { name: /^review/ });
+    expect(screen.queryByText("not in use")).toBeNull();
+
+    await browse(user);
+
+    const marked = await screen.findByText("not in use");
+    const row = marked.closest("button");
+    expect(row?.textContent).toContain("All of Acme");
+    expect(await tooltipOf(marked)).toBe(
+      "Another skill with this name is used instead.",
+    );
+
+    const who = await openFilter(user, "Who gets it");
+    await user.click(box(who, "Everywhere"));
+
+    await waitFor(() => {
+      expect(screen.queryByText("not in use")).toBeNull();
+    });
   });
 });
 

@@ -22,6 +22,7 @@ import {
   type TerminalTitleSource,
 } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -226,9 +227,9 @@ function parsePinnedVersions(
   return {};
 }
 
-function parseChatTileOwners(
+function parseChatTileFields(
   value: Record<string, unknown>,
-): Pick<EpicArtifactRef, "ownerUserId" | "localDraftOwnerUserId"> {
+): Pick<EpicArtifactRef, "ownerUserId" | "localDraftOwnerUserId" | "chatMark"> {
   if (value.type !== "chat") return {};
   return {
     ...(typeof value.ownerUserId === "string"
@@ -237,12 +238,13 @@ function parseChatTileOwners(
     ...(typeof value.localDraftOwnerUserId === "string"
       ? { localDraftOwnerUserId: value.localDraftOwnerUserId }
       : {}),
+    ...parseChatMarkField(value.chatMark),
   };
 }
 
-function serializeChatTileOwners(
+function serializeChatTileFields(
   node: EpicArtifactRef,
-): Record<string, string> {
+): Readonly<Record<string, DesktopJsonValue>> {
   if (node.type !== "chat") return {};
   return {
     ...(node.ownerUserId === undefined
@@ -251,6 +253,7 @@ function serializeChatTileOwners(
     ...(node.localDraftOwnerUserId === undefined
       ? {}
       : { localDraftOwnerUserId: node.localDraftOwnerUserId }),
+    ...serializeChatMarkField(node),
   };
 }
 
@@ -302,7 +305,7 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
     name: value.name,
     hostId: value.hostId,
     ...pinned,
-    ...parseChatTileOwners(value),
+    ...parseChatTileFields(value),
   };
 }
 
@@ -388,7 +391,7 @@ function serializeEpicNodeRef(node: EpicNodeRef): DesktopJsonValue {
     ...(node.type === "html" && node.htmlVersion !== undefined
       ? { htmlVersion: node.htmlVersion }
       : {}),
-    ...serializeChatTileOwners(node),
+    ...serializeChatTileFields(node),
     ...(node.type === "file" && node.fileVersion !== undefined
       ? { fileVersion: node.fileVersion }
       : {}),

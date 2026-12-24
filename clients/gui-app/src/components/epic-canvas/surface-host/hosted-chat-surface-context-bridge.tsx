@@ -1,5 +1,6 @@
 /** Restores the contexts lost when a chat moves into the stable surface host. */
 import { memo, useMemo, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { renderTile } from "@/components/epic-canvas/renderers/tile-render";
@@ -21,7 +22,10 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  isChatTabTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
@@ -112,17 +116,23 @@ export function HostedChatSurfaceContextBridge(props: {
  * which tab currently owns it. Placement/providers deliberately stay on the
  * last-ready environment until the destination publish replaces them; only
  * the node CONTENT needs to survive the gap.
+ *
+ * The tab's mark is left out: the chat does not draw it, and must not render
+ * when its tab learns one.
  */
 function useCurrentCanvasTile(
   instanceId: string,
 ): EpicCanvasTileRef | undefined {
-  return useEpicCanvasStore((s) => {
-    for (const canvas of Object.values(s.canvasByTabId)) {
-      const tile = canvas?.tilesByInstanceId[instanceId];
-      if (tile !== undefined) return tile;
-    }
-    return undefined;
-  });
+  return useEpicCanvasStore(
+    useShallow((s) => {
+      for (const canvas of Object.values(s.canvasByTabId)) {
+        const tile = canvas?.tilesByInstanceId[instanceId];
+        if (tile === undefined) continue;
+        return isChatTabTileRef(tile) ? { ...tile, chatMark: undefined } : tile;
+      }
+      return undefined;
+    }),
+  );
 }
 
 // A top-level switch changes the pane contexts above. Let their consumers

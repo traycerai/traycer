@@ -58,12 +58,14 @@ import {
   isListed,
   reviewPositionOf,
   reviewSteps,
+  openOnceClosed,
   type OpenOverList,
   type ReviewSteps,
   type ShownOverList,
 } from "./skill-open-selection";
 import { viewForBot } from "./skill-table-model";
 import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
+import { SkillsOffNote } from "./skills-off-note";
 import { SkillsPageShell } from "./skills-page-shell";
 import { SkillsSettingsTab } from "./skills-settings-tab";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
@@ -81,6 +83,7 @@ import type {
 import {
   listRows,
   skillListsForActions,
+  TRAYCER_SOURCE,
   waitingRows,
   type DeletedRow,
   type ListRow,
@@ -201,6 +204,9 @@ export function SkillsPage(props: {
           <TabsTrigger value="deleted">Deleted</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
+        {tab === "settings" ? null : (
+          <SkillsOffNote environmentId={environmentId} />
+        )}
         <TabsContent value="skills">
           <SkillListTab
             environment={environment}
@@ -235,6 +241,7 @@ export function SkillsPage(props: {
                     kind: "review",
                     skillId: row.skill.skillId,
                     version: row.changes[0].version,
+                    fromSkill: false,
                   })
                 }
               />
@@ -256,16 +263,17 @@ export function SkillsPage(props: {
             onRetry={lists.reread}
           />
         </TabsContent>
-        <TabsContent value="settings">
-          <SkillListRead
-            environmentName={environment.name}
+        {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
+        <TabsContent value="settings" tabIndex={-1}>
+          <SkillsSettingsTab
+            environment={environment}
             failed={failed}
             onRetry={lists.reread}
-          >
-            {read === null ? null : (
-              <SkillsSettingsTab environment={environment} />
-            )}
-          </SkillListRead>
+            onShowTraycerSkills={() =>
+              showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
+            }
+            onImportMore={addSkill.openAddSkill}
+          />
         </TabsContent>
       </Tabs>
       {read === null ? null : (
@@ -367,7 +375,7 @@ function OpenedOverTabs(props: {
 }): ReactNode {
   const { environment, read } = props;
   const { environmentId } = environment;
-  const { shown, steps, askCount, openManually, onDecided, close } =
+  const { shown, steps, askCount, openManually, onDecided, close, clear } =
     props.selection;
   return (
     <>
@@ -391,6 +399,7 @@ function OpenedOverTabs(props: {
               kind: "review",
               skillId: shown.skill.skillId,
               version: change.version,
+              fromSkill: true,
             })
           }
           openSource={(source) => {
@@ -420,6 +429,7 @@ function OpenedOverTabs(props: {
             onStep={openManually}
             onDecided={() => onDecided(shown)}
             onClose={close}
+            onLeave={clear}
           />
           <ReviewBack onClose={close} />
         </>
@@ -537,12 +547,14 @@ function usePageSelection(input: {
           kind: "review",
           skillId: asked.skill.skillId,
           version: asked.version,
+          fromSkill: false,
         });
       else setOpen(asked);
     },
   );
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
+  const onceClosed = openOnceClosed(open, skills);
   const queue = useReviewQueue({
     rows: waiting,
     listStatus,
@@ -555,6 +567,7 @@ function usePageSelection(input: {
         listState?.dataUpdateCount ?? 0,
         confirmed,
       ),
+    onceClosed,
     writing,
   });
   const { shown } = queue;
@@ -578,7 +591,7 @@ function usePageSelection(input: {
     steps: queue.steps,
     onDecided: queue.onDecided,
     openManually: show,
-    close: () => setOpen(null),
+    close: () => setOpen(onceClosed),
     clear: () => show(null),
     askCount,
   };
@@ -589,13 +602,15 @@ function usePageSelection(input: {
  * listed, and where it goes once its own decision lands. By then the
  * decision's write has read the list again. Only when that read answered does
  * the change after it take its place; otherwise, or with none left, the review
- * closes on Needs approval, which shows what is left.
+ * closes.
  */
 function useReviewQueue(input: {
   readonly rows: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;
   readonly open: OpenOverList | null;
   readonly shown: ShownOverList | null;
+  /** What closing the review leaves open. */
+  readonly onceClosed: OpenOverList | null;
   readonly writing: boolean;
 }): {
   /**
@@ -630,7 +645,8 @@ function useReviewQueue(input: {
     afterDecision:
       decided === null
         ? undefined
-        : reviewAfterDecision(decided, input.listStatus, rows),
+        : (reviewAfterDecision(decided, input.listStatus, rows) ??
+          input.onceClosed),
     onDecided: setDecided,
   };
 }
