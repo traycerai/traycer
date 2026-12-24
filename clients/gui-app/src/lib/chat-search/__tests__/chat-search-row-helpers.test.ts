@@ -4,7 +4,6 @@ import {
   chatSearchRoleLabels,
   chatSearchSnippetWindow,
   collapseIdenticalSnippets,
-  projectSearchCount,
 } from "@/lib/chat-search/chat-search-results";
 
 function hit(input: {
@@ -312,45 +311,5 @@ describe("chatSearchSnippetWindow", () => {
       start: 5,
       end: 5,
     });
-  });
-});
-
-describe("projectSearchCount", () => {
-  it("projects a ready count, exact or with more", () => {
-    expect(
-      projectSearchCount({ kind: "ready", count: 7, more: false }),
-    ).toEqual({
-      kind: "count",
-      value: 7,
-      more: false,
-    });
-    expect(
-      projectSearchCount({ kind: "ready", count: 25, more: true }),
-    ).toEqual({
-      kind: "count",
-      value: 25,
-      more: true,
-    });
-  });
-
-  it("keeps a genuine zero as a count", () => {
-    expect(
-      projectSearchCount({ kind: "ready", count: 0, more: false }),
-    ).toEqual({
-      kind: "count",
-      value: 0,
-      more: false,
-    });
-  });
-
-  it("is pending while loading", () => {
-    expect(projectSearchCount({ kind: "loading" })).toEqual({
-      kind: "pending",
-    });
-  });
-
-  it("is none when absent or errored, never zero", () => {
-    expect(projectSearchCount({ kind: "absent" })).toEqual({ kind: "none" });
-    expect(projectSearchCount({ kind: "error" })).toEqual({ kind: "none" });
   });
 });

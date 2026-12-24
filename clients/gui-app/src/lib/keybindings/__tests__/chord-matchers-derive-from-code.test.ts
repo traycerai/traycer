@@ -196,8 +196,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Seven viewer keys, plus the zoom percent input's Enter (commits) and
   // Escape (cancels) - named keys on a focused field, not registered chords.
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
-  // The search box's Escape (clears a non-empty query; not a registered chord).
-  "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  // Escape leaves the filter list, Space picks its highlighted row and Tab is
+  // left to the surface around it. None is a registered binding.
+  "gui-app/src/components/epics/history-browse-list.tsx": 3,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,
@@ -249,7 +250,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Type-to-search needs the actual character the layout produced. Right
   // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
   // and selection within the picker. None resolve a registered binding.
-  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
+  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 9,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
   // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
@@ -268,6 +269,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
+  // Escape is left to the list that holds focus instead of the overlay around
+  // it. A named key, not registered shortcut identity.
+  "gui-app/src/hooks/ui/use-own-escape-key.ts": 1,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a
   // trackpad pinch; this does not resolve a registered shortcut.
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,

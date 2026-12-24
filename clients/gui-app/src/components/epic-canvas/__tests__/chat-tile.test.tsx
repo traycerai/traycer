@@ -4192,6 +4192,17 @@ async function waitForChatTileLoaded(): Promise<void> {
   });
 }
 
+/** The button is no dead one: a press sends nothing and says why. */
+function expectPressSays(button: HTMLButtonElement, reason: string): void {
+  const toastsBefore = toastTexts().length;
+  const sentBefore = chatHarness.sent.length;
+  expect(button.disabled).toBe(false);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(button);
+  expect(chatHarness.sent).toHaveLength(sentBefore);
+  expect(toastTexts().slice(toastsBefore)).toEqual([reason]);
+}
+
 /**
  * Edits or deletes the person's own message where it is offered: the Detailed
  * view's message menu. A bot's conversation offers neither, so a case that
@@ -23377,33 +23388,42 @@ describe("<ChatTile />", () => {
     }
 
     it.each([
-      ["a next-step suggestion", "/implementation-validation all"],
-      ["Implement", "Implement"],
+      [
+        "a next-step suggestion",
+        nextStepsAssistantMessage,
+        () => getButtonContainingText("/implementation-validation all"),
+      ],
+      [
+        "Implement",
+        planAssistantMessage,
+        () =>
+          screen.getByRole<HTMLButtonElement>("button", { name: "Implement" }),
+      ],
+      [
+        "an edited message",
+        nextStepsAssistantMessage,
+        async () => {
+          await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
+          return getButtonByAriaLabel("Send edit");
+        },
+      ],
     ] as const)(
-      "offers no %s to send while a kept provider has no listed models",
-      async (_name, label) => {
+      "does not send %s while a kept provider has no listed models, and says why",
+      async (_name, answer, button) => {
         setCourierDetailedView(CHAT_ARTIFACT.id, true);
         await keepUnlistedProvider(OWN);
         await wakingTile();
         hostShows({
           ...IDLE,
           settings: OWN,
-          messages: [
-            hostUserMessage(),
-            label === "Implement"
-              ? planAssistantMessage()
-              : nextStepsAssistantMessage(),
-          ],
+          messages: [hostUserMessage(), answer()],
         });
         await settleLegendList();
 
-        const button =
-          label === "Implement"
-            ? screen.getByRole("button", { name: "Implement" })
-            : getButtonContainingText(label);
-        expect(button).toHaveProperty("disabled", true);
-        fireEvent.click(button);
-        expect(sentFrames("send")).toEqual([]);
+        expectPressSays(
+          await button(),
+          "The agent's model is loading — try again in a moment.",
+        );
       },
     );
 
@@ -23635,16 +23655,6 @@ describe("<ChatTile />", () => {
       await settleLegendList();
       await listAnswers(mounted.queryClient, boxRow({ state: "suspending" }));
       return mounted;
-    }
-
-    /** The button is no dead one: a press sends nothing and says why. */
-    function expectPressSaysSuspending(button: HTMLButtonElement): void {
-      const toastsBefore = toastTexts().length;
-      expect(button.disabled).toBe(false);
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      fireEvent.click(button);
-      expect(chatHarness.sent).toHaveLength(0);
-      expect(toastTexts().slice(toastsBefore)).toEqual([ANY_MOMENT]);
     }
 
     /** Claude with two models and Auto, as the box offers it. */
@@ -23989,7 +23999,7 @@ describe("<ChatTile />", () => {
           settings: SESSION_SETTINGS,
         });
 
-        expectPressSaysSuspending(button());
+        expectPressSays(button(), ANY_MOMENT);
 
         await listAnswers(queryClient, boxRow({ state: "awake" }));
         expect(button().getAttribute("aria-disabled")).toBeNull();
@@ -24041,7 +24051,7 @@ describe("<ChatTile />", () => {
       });
       await chooseOwnMessageAction(hostUserMessage().messageId, "Edit");
 
-      expectPressSaysSuspending(getButtonByAriaLabel("Send edit"));
+      expectPressSays(getButtonByAriaLabel("Send edit"), ANY_MOMENT);
 
       await listAnswers(queryClient, boxRow({ state: "awake" }));
       expect(

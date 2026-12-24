@@ -360,6 +360,11 @@ export function taskOrBotName(place: TaskOrBotPlace): string {
   return place.name ?? (place.kind === "bot" ? "a bot" : "a task");
 }
 
+/** Over the table of a bot that works in a team's task but runs in Personal. */
+export function runsOnYourOwn(sandbox: boolean): string {
+  return `Runs on your ${sandbox ? "sandbox" : "computer"}, with your Personal skills.`;
+}
+
 /** After Add skill from a bot's table: what was added does not reach the bot, so no new row shows. */
 export function addedOutsideTable(
   added: string,

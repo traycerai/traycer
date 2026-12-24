@@ -60,7 +60,7 @@ export interface SkillPageAsked {
   readonly opens:
     | "activity"
     | "needs approval"
-    | { readonly skillsOf: BotPick };
+    | { readonly skillsOf: BotPick; readonly hostId: string | null };
 }
 
 /**

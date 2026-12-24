@@ -508,6 +508,7 @@ import {
   readKeptPicks,
   withPick,
   type KeptPick,
+  type KeptPicksChat,
 } from "@/stores/composer/kept-picks-store";
 import {
   NO_LOCAL_SLASH_COMMANDS,
@@ -5963,16 +5964,16 @@ function useChatTileSessionViewModel(
     box: props.restingSandbox,
   });
   const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
-  const agentInstall = useChatAgentInstall(
-    tabHostClient,
-    nextStepSettings.harnessId,
-    activationQueries.discoverActionSlashCommands,
-  );
-  const { refusal: agentInstallRefusal } = agentInstall;
-  const sendWaitsRefusal = useCallback(
-    () => sandboxSendRefusalNow() ?? agentInstallRefusal(),
-    [sandboxSendRefusalNow, agentInstallRefusal],
-  );
+  const sendWait = useTileSendWait({
+    keptPicks,
+    sandboxSend,
+    agentInstall: useChatAgentInstall(
+      tabHostClient,
+      nextStepSettings.harnessId,
+      activationQueries.discoverActionSlashCommands,
+    ),
+  });
+  const { refusal: sendWaitsRefusal } = sendWait;
   const { refusal: sendNowInstallRefusal } = useChatAgentInstall(
     tabHostClient,
     sendNowSettings.harnessId,
@@ -6275,7 +6276,7 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeInlineEdit,
     canModifyMessages,
-    sendWaits: agentInstall.installing || sandboxSend.refusal !== null,
+    sendWaits: sendWait.waits,
     sendWaitsRefusal,
     canAct,
     interviewDeliveryRetryProtocolSupported:
@@ -6924,20 +6925,15 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
-  const { chat: keptPicksChat, agentModelUnresolved } = keptPicks;
   const canSendOnceReady =
     canAct &&
     !inputClosed &&
-    !agentModelUnresolved &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
-  const canSendNextStep =
-    canSendOnceReady &&
-    sandboxSend.refusal === null &&
-    !agentInstall.installing;
+  const canSendNextStep = canSendOnceReady && !sendWait.waits;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -6972,18 +6968,8 @@ function useChatTileSessionViewModel(
     ) {
       return "Resolve the pending approval before sending.";
     }
-    const sandboxRefusal = sandboxSendRefusalNow();
-    if (sandboxRefusal !== null) return sandboxRefusal;
-    if (readKeptPicks(keptPicksChat)?.agent?.model === "")
-      return "The agent's model is loading — try again in a moment.";
-    return agentInstallRefusal();
-  }, [
-    agentInstallRefusal,
-    handle.store,
-    keptPicksChat,
-    personWriteRefusal,
-    sandboxSendRefusalNow,
-  ]);
+    return sendWaitsRefusal();
+  }, [handle.store, personWriteRefusal, sendWaitsRefusal]);
   const sendNextStep = useCallback(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
@@ -7825,9 +7811,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: canSendOnceReady
-      ? (sandboxSend.refusal ?? agentInstall.reason)
-      : null,
+    sendOffReason: canSendOnceReady ? sendWait.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8223,6 +8207,58 @@ function useViewSwitchFade(input: {
   return setNode;
 }
 
+interface ChatAgentInstall {
+  readonly installing: boolean;
+  readonly reason: string | null;
+  readonly refusal: () => string | null;
+}
+
+const AGENT_MODEL_LOADING =
+  "The agent's model is loading — try again in a moment.";
+
+/**
+ * Whether a message of the tile's own has to wait: for the chat's sandbox, the
+ * model of a kept agent or the agent's install. `reason` is what a button says
+ * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
+ * the call.
+ */
+function useTileSendWait(input: {
+  readonly keptPicks: {
+    readonly chat: KeptPicksChat;
+    readonly agentModelUnresolved: boolean;
+  };
+  readonly sandboxSend: {
+    readonly refusal: string | null;
+    readonly refusalNow: () => string | null;
+  };
+  readonly agentInstall: ChatAgentInstall;
+}): {
+  readonly waits: boolean;
+  readonly reason: string | null;
+  readonly refusal: () => string | null;
+} {
+  const { sandboxSend, agentInstall } = input;
+  const { chat, agentModelUnresolved } = input.keptPicks;
+  const { refusalNow: sandboxRefusal } = sandboxSend;
+  const { refusal: installRefusal } = agentInstall;
+  const refusal = useCallback(
+    () =>
+      sandboxRefusal() ??
+      (readKeptPicks(chat)?.agent?.model === ""
+        ? AGENT_MODEL_LOADING
+        : installRefusal()),
+    [chat, installRefusal, sandboxRefusal],
+  );
+  const reason =
+    sandboxSend.refusal ??
+    (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
+  return {
+    waits: reason !== null || agentInstall.installing,
+    reason,
+    refusal,
+  };
+}
+
 /**
  * Whether the chat's agent is still being installed on the tab's host. The
  * composer holds its Send for that; the sends that never touch it (next steps,
@@ -8234,11 +8270,7 @@ function useChatAgentInstall(
   client: HostClient<HostRpcRegistry> | null,
   harnessId: GuiHarnessId,
   active: boolean,
-): {
-  readonly installing: boolean;
-  readonly reason: string | null;
-  readonly refusal: () => string | null;
-} {
+): ChatAgentInstall {
   const { blocked, preparing } = useProviderPackGateForClient(
     client,
     harnessId,
