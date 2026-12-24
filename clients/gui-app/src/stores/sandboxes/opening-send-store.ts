@@ -133,15 +133,27 @@ export function readOpeningSend(chatId: string): OpeningSend | null {
 
 /**
  * What holds text typed for a next message: a reload of this window, its close
- * or a quit loses that text. `id` is the task's, `content` its first message.
+ * or a quit loses that text. `id` is the task's, or the Start page draft's
+ * while there is no task; `content` is the first message.
  */
 export function openingsWithTypedText(): ReadonlyArray<{
   readonly id: string;
   readonly content: JsonContent;
 }> {
-  return Object.values(useOpeningSendStore.getState().byChatId).flatMap(
-    ({ epicId, content, typed }) =>
-      typed !== null && contentHasInput(typed) ? [{ id: epicId, content }] : [],
+  const { byChatId, byDraftId } = useOpeningSendStore.getState();
+  return [
+    ...Object.values(byChatId).map(({ epicId, content, typed }) => ({
+      id: epicId,
+      content,
+      typed,
+    })),
+    ...Object.values(byDraftId).map(({ draftId, content, typed }) => ({
+      id: draftId,
+      content,
+      typed,
+    })),
+  ].flatMap(({ id, content, typed }) =>
+    typed !== null && contentHasInput(typed) ? [{ id, content }] : [],
   );
 }
 
