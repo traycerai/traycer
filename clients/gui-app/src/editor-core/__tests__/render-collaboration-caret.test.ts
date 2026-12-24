@@ -61,7 +61,7 @@ function pushRemoteCaret(params: {
   );
 }
 
-function assertCaretHasWordJoiners(
+function assertCaretHasLeadingWordJoiner(
   root: ParentNode,
   expectedName: string,
 ): void {
@@ -71,11 +71,12 @@ function assertCaretHasWordJoiners(
   const label = caret.querySelector<HTMLElement>(
     ".collaboration-carets__label",
   );
+  expect(label).not.toBeNull();
   expect(label?.textContent).toBe(expectedName);
+  expect(caret.childNodes).toHaveLength(2);
   expect(caret.firstChild?.nodeType).toBe(Node.TEXT_NODE);
   expect(caret.firstChild?.textContent).toBe(WORD_JOINER);
-  expect(caret.lastChild?.nodeType).toBe(Node.TEXT_NODE);
-  expect(caret.lastChild?.textContent).toBe(WORD_JOINER);
+  expect(caret.lastChild).toBe(label);
 }
 
 describe("renderCollaborationCaret", () => {
@@ -91,19 +92,19 @@ describe("renderCollaborationCaret", () => {
     vi.useRealTimers();
   });
 
-  it("wraps the caret label with U+2060 word joiners and preserves sanitization", () => {
+  it("prepends only a leading U+2060 word joiner and preserves sanitization", () => {
     const valid = renderCollaborationCaret({
       name: "Olive",
       color: "#2563eb",
     });
+    const label = valid.querySelector(".collaboration-carets__label");
     expect(valid.classList.contains("collaboration-carets__caret")).toBe(true);
     expect(valid.style.borderColor).toBe("rgb(37, 99, 235)");
-    expect(valid.childNodes).toHaveLength(3);
+    expect(valid.childNodes).toHaveLength(2);
+    expect(valid.firstChild?.nodeType).toBe(Node.TEXT_NODE);
     expect(valid.firstChild?.textContent).toBe(WORD_JOINER);
-    expect(valid.lastChild?.textContent).toBe(WORD_JOINER);
-    expect(
-      valid.querySelector(".collaboration-carets__label")?.textContent,
-    ).toBe("Olive");
+    expect(valid.lastChild).toBe(label);
+    expect(label?.textContent).toBe("Olive");
 
     const invalid = renderCollaborationCaret({
       name: "Olive",
@@ -141,7 +142,7 @@ describe("renderCollaborationCaret", () => {
       offset: 0,
     });
     vi.advanceTimersByTime(1);
-    assertCaretHasWordJoiners(editor.view.dom, "Olive");
+    assertCaretHasLeadingWordJoiner(editor.view.dom, "Olive");
 
     const successor = makeBinding(rows);
     cleanups.push(() => {
@@ -173,6 +174,6 @@ describe("renderCollaborationCaret", () => {
       offset: 0,
     });
     vi.advanceTimersByTime(1);
-    assertCaretHasWordJoiners(editor.view.dom, "Olive");
+    assertCaretHasLeadingWordJoiner(editor.view.dom, "Olive");
   });
 });

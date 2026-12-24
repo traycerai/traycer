@@ -5,12 +5,17 @@ const WORD_JOINER = "\u2060";
 /**
  * Renders a remote collaborator's caret widget for `yCursorPlugin`.
  *
- * Wraps Tiptap's caret label in U+2060 word joiners (matching `y-prosemirror`'s
- * `defaultCursorBuilder`). Because `.collaboration-carets__label` is absolutely
- * positioned, the `contenteditable="false"` caret `<span>` otherwise has no
- * in-flow content; when a peer's caret sits at column 0 (`side: 10`), Chromium's
- * `End`, `Shift+End`, and `Selection.modify(..., "forward", "lineboundary")`
- * stall before it.
+ * Prepends a single leading U+2060 word joiner before Tiptap's caret label.
+ * Because `.collaboration-carets__label` is absolutely positioned, the
+ * `contenteditable="false"` caret `<span>` otherwise has no in-flow content,
+ * causing Chromium's `End`, `Shift+End`, and
+ * `Selection.modify(..., "forward", "lineboundary")` to stall at column 0
+ * (`side: 10`).
+ *
+ * Intentionally omits the trailing U+2060 that `y-prosemirror`'s
+ * `defaultCursorBuilder` appends: when a peer's caret stands at the end of a
+ * word, a trailing word joiner bridges the following space into the word so
+ * `Ctrl+Delete` / `Ctrl+Right` (Option on macOS) consumes the next word too.
  */
 export function renderCollaborationCaret(
   user: Record<string, unknown>,
@@ -18,6 +23,5 @@ export function renderCollaborationCaret(
   const caret = CollaborationCaret.options.render(user);
   const doc = caret.ownerDocument;
   caret.insertBefore(doc.createTextNode(WORD_JOINER), caret.firstChild);
-  caret.appendChild(doc.createTextNode(WORD_JOINER));
   return caret;
 }

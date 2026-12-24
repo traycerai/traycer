@@ -26,6 +26,7 @@ declare global {
       ) => void;
       rebind: () => void;
       selection: () => SelectionSnapshot;
+      paragraphText: (blockIndex: number) => string;
       extendToLineEnd: () => {
         readonly text: string;
         readonly collapsed: boolean;
@@ -161,4 +162,22 @@ test("End, Shift+End, and line-boundary selection work when peer carets sit at c
   await expect
     .poll(async () => (await readSelection(page)).headOffset)
     .toBe(LINE_ONE.length);
+
+  // 8. Peer caret at the end of the first word: Ctrl+Delete (Option+Delete on
+  // macOS) from column 0 must remove only that word, not the next one too.
+  await setPeer(page, 0, 1, 5);
+  await expect(carets).toHaveCount(1);
+  await target.click({ position: { x: 5, y: 8 } });
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await readSelection(page)).headOffset).toBe(0);
+  const deleteWordShortcut =
+    process.platform === "darwin" ? "Alt+Delete" : "Control+Delete";
+  await page.keyboard.press(deleteWordShortcut);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__collabCaretLineEndFixture?.paragraphText(1) ?? "",
+      ),
+    )
+    .toBe(" zwei one");
 });

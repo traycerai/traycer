@@ -33,6 +33,7 @@ interface CollabCaretLineEndFixture {
   ) => void;
   readonly rebind: () => void;
   readonly selection: () => SelectionSnapshot;
+  readonly paragraphText: (blockIndex: number) => string;
   readonly extendToLineEnd: () => {
     readonly text: string;
     readonly collapsed: boolean;
@@ -172,6 +173,8 @@ export function Fixture(): ReactElement {
           domSelectionText: window.getSelection()?.toString() ?? "",
         };
       },
+      paragraphText: (blockIndex: number) =>
+        editor.state.doc.child(blockIndex).textContent,
       extendToLineEnd: () => {
         const domSelection = window.getSelection();
         if (domSelection === null) throw new Error("Missing window selection");
