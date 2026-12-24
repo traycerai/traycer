@@ -7761,6 +7761,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
+    // The destination now is the one this navigation names: a New line found
+    // further up afterwards does not take the view from it.
+    unreadLinePlaceRef.current = null;
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
