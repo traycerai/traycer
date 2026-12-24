@@ -86,8 +86,11 @@ import "@/index.css";
  * given when the spec asks (`window.__newBotProbe`).
  */
 
-/** "still-connecting" is past the deadline with a server still being tried. */
-type TaskSessionState = "ready" | "establishing" | "still-connecting";
+/**
+ * "still-connecting" is past the deadline with a server still being tried,
+ * "ended" is the failure whose card has Retry.
+ */
+type TaskSessionState = "ready" | "establishing" | "still-connecting" | "ended";
 
 interface NewBotProbe {
   readonly createRequested: () => boolean;
@@ -406,7 +409,7 @@ export function TaskInShell(): ReactNode {
     };
     if (state === "still-connecting")
       return { ...common, kind: "failed", successorPending: true };
-    return { ...common, kind: state };
+    return { ...common, kind: state === "ended" ? "failed" : state };
   }, [state]);
   return (
     <CommandPaletteRouterContext value={KEYBINDING_ROUTER}>

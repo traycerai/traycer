@@ -560,7 +560,7 @@ describe("<MobileEpicTileView />", () => {
     epicHandleMock.state.chats = { allIds: [], byId: {} };
   });
 
-  it("leaves a new bot's box and the title to the person while the task's session is made again, and not once it ended", () => {
+  it("leaves a new bot's box and the title to the person while the task's session is made again, and once it ended", () => {
     const draft: EpicCanvasTileRef = {
       id: "draft-1",
       instanceId: "inst-draft-1",
@@ -595,8 +595,8 @@ describe("<MobileEpicTileView />", () => {
     expect(bar.closest("[inert]")).toBeNull();
 
     view.rerender(inSession("failed"));
-    expect(box.closest("[inert]")).not.toBeNull();
-    expect(bar.closest("[inert]")).not.toBeNull();
+    expect(box.closest("[inert]")).toBeNull();
+    expect(bar.closest("[inert]")).toBeNull();
   });
 
   describe("stream-syncing report", () => {

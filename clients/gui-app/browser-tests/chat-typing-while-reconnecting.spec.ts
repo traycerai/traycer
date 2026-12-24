@@ -20,14 +20,17 @@ test.afterEach(() => {
   expect(tileCrashes, "a tile crashed").toEqual([]);
 });
 
-/** The real task shell around the panes, with its note. */
+/** The real task shell around the panes, with its note and its card. */
 const PAGE = `${fixture("new-bot-first-send")}?shell`;
 const EDITOR = "[data-chat-composer] [contenteditable=true]";
 const RECONNECTING = "Reconnecting to the host — sending is paused";
 const BESIDE = '[data-hosted-tile-instance-id="inst-beside-chat"]';
 
-/** "still-connecting" is past the deadline with a server still being tried. */
-type Session = "ready" | "establishing" | "still-connecting";
+/**
+ * "still-connecting" is past the deadline with a server still being tried,
+ * "ended" is the failure whose card has Retry.
+ */
+type Session = "ready" | "establishing" | "still-connecting" | "ended";
 
 async function setTaskSession(page: Page, kind: Session): Promise<void> {
   await page.evaluate(
@@ -168,6 +171,34 @@ for (const chat of [
       await expect(page.locator(EDITOR)).toHaveText("Then open a PR");
     });
 
+    for (const over of ["goes away", "takes a press on Retry"] as const) {
+      test(`keeps every letter typed under the card with Retry, which then ${over}`, async ({
+        page,
+      }) => {
+        await page.keyboard.type("before ");
+        const sent = await actionsSent(page);
+        await setTaskSession(page, "ended");
+        const retry = page
+          .getByTestId("epic-repoint-failure")
+          .getByRole("button", { name: "Retry", exact: true });
+        await expect(retry).toBeVisible();
+        await page.keyboard.type("meanwhile", { delay: 100 });
+        await page.keyboard.press("Enter");
+        await nextFrames(page, 10);
+        // Counted once: a retried check would wait until a notice has faded.
+        expect(await page.getByText(RECONNECTING).count()).toBe(0);
+        await expect(page.locator(EDITOR)).toBeFocused();
+        if (over === "takes a press on Retry") {
+          await pressAt(page, retry);
+          await expect(retry).toHaveCount(0);
+        }
+        await setTaskSession(page, "ready");
+
+        await expect(page.locator(EDITOR)).toHaveText("before meanwhile");
+        expect(await actionsSent(page)).toEqual(sent);
+      });
+    }
+
     test("keeps an edited message open until it can be saved", async ({
       page,
     }) => {
@@ -236,7 +267,7 @@ test("Tab goes from a chat to Retry, and no letter lands in the chat beside", as
   ).toHaveText("");
 });
 
-for (const away of ["establishing", "still-connecting"] as const) {
+for (const away of ["establishing", "ended"] as const) {
   test(`a new bot's box keeps every letter while the session is ${away}, and sends once it is back`, async ({
     page,
   }) => {

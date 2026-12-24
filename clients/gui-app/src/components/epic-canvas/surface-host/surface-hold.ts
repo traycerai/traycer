@@ -17,10 +17,12 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
  *
  * - `"acts"`: every control. Its text fields stay live, so a person typing
  *   keeps the caret, the selection, the word being composed and every letter.
+ * - `"acts-under-card"`: the same under the task's card with Retry. The card
+ *   says why, so a refused key says nothing.
  * - `"all"`: everything. The surface is inert, and a browser takes the caret
  *   out of an inert field and does not give it back.
  */
-export type SurfaceHold = "none" | "acts" | "all";
+export type SurfaceHold = "none" | "acts" | "acts-under-card" | "all";
 
 /** What the state of the task's session holds. */
 export function useSessionHold(): SurfaceHold {
@@ -29,7 +31,7 @@ export function useSessionHold(): SurfaceHold {
   return presentation.kind === "establishing" ||
     presentation.successorPending === true
     ? "acts"
-    : "all";
+    : "acts-under-card";
 }
 
 /**
@@ -39,7 +41,7 @@ export function useSessionHold(): SurfaceHold {
  */
 export const SurfaceHoldContext = createContext<SurfaceHold>("none");
 
-/** What a held key says. */
+/** What a held key says, or `null` where something in view says it already. */
 export function heldActHint(hold: SurfaceHold): string | null {
   return hold === "acts" ? CHAT_STREAM_RECONNECTING_COPY : null;
 }
@@ -60,14 +62,15 @@ export function useRefuseHeldAct(): () => boolean {
 
 /**
  * Whether a tab's body is inert under `hold`. A New bot's or New thread's tab
- * holds its own controls, and a document stays live.
+ * holds its own controls, and a document stays live until the task's card is
+ * over it.
  */
 export function tabBodyInert(
   kind: EpicCanvasTileRef["type"],
   hold: SurfaceHold,
 ): boolean {
-  if (hold === "none") return false;
-  return kind === "chat-draft" ? hold === "all" : !isMarkdownArtifactKind(kind);
+  if (hold === "none" || kind === "chat-draft") return false;
+  return !isMarkdownArtifactKind(kind) || hold === "acts-under-card";
 }
 
 const TEXT_FIELD_SELECTOR = [
@@ -94,7 +97,7 @@ export function useSurfaceHold(
   hold: SurfaceHold,
   elementRef: RefObject<HTMLElement | null>,
 ): { readonly inert: boolean; readonly className: string | null } {
-  const fieldsLive = hold === "acts";
+  const fieldsLive = hold === "acts" || hold === "acts-under-card";
   useLayoutEffect(() => {
     const element = elementRef.current;
     if (!fieldsLive || element === null) return undefined;

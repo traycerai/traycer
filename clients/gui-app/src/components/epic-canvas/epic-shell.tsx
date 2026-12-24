@@ -11,7 +11,14 @@ import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { displayTaskStore } from "@/lib/perf/open-timing";
 import {
   RestoredCanvasGeometry,
@@ -25,6 +32,7 @@ import {
   useEpicSnapshotLoaded,
 } from "@/lib/epic-selectors";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { useSurfaceHold } from "@/components/epic-canvas/surface-host/surface-hold";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
@@ -59,6 +67,7 @@ import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context"
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import { cn } from "@/lib/utils";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -242,6 +251,11 @@ function EpicShellSessionBody(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
   );
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const held = useSurfaceHold(
+    props.blockAll ? "acts-under-card" : "none",
+    canvasRef,
+  );
 
   return (
     <SnapshotLoadingProvider value={snapshotContextValue}>
@@ -258,15 +272,16 @@ function EpicShellSessionBody(
         }
         canvas={
           <div
+            ref={canvasRef}
             // `h-full min-h-0` is load-bearing, not decoration: `TileCanvas`
             // sizes itself with `h-full`, so every element between it and
             // `CanvasColumn`'s `min-h-0 flex-1` slot must carry a definite
             // height forward. A wrapper left at `height: auto` gives that
             // percentage nothing to resolve against, and the canvas collapses
             // to its tab strip (~36px) with the tile body at 0.
-            className="h-full min-h-0"
+            className={cn("h-full min-h-0", held.className)}
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
-            inert={props.blockAll}
+            inert={held.inert}
           >
             <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
               <TileCanvas epicId={props.epicId} tabId={props.tabId} />

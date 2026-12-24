@@ -424,7 +424,6 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   const messageBoxOnly = useMessageBoxOnlyGuard(viewTabIdOf(environment));
   const { sessionHold, held } = useRecordHold(
     environment,
-    composing,
     visible && restored === null && opening === null,
     elementRef,
   );
@@ -500,13 +499,10 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
  */
 function useRecordHold(
   environment: TileSurfaceEnvironment | null,
-  composing: boolean,
   undocked: boolean,
   elementRef: RefObject<HTMLElement | null>,
 ) {
-  const asked = environment?.presentation.hold ?? "none";
-  // A word being composed finishes first: an inert field ends it.
-  const sessionHold = asked === "all" && composing ? "acts" : asked;
+  const sessionHold = environment?.presentation.hold ?? "none";
   const held = useSurfaceHold(undocked ? sessionHold : "none", elementRef);
   return { sessionHold, held };
 }

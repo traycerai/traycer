@@ -16683,7 +16683,7 @@ describe("<ChatTile />", () => {
     );
   });
 
-  it("keeps a composing word's message box out of an inert record when the hosted session turns read-only, until the word ends", async () => {
+  it("keeps the message box live under the task's card, through a word being composed and after it", async () => {
     harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
@@ -16770,16 +16770,16 @@ describe("<ChatTile />", () => {
     fireEvent.compositionStart(editor);
     paragraph.appendChild(document.createTextNode("composedword"));
 
-    publish("all");
+    publish("acts-under-card");
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(editor.closest("[inert]")).toBeNull();
 
     fireEvent.compositionEnd(editor);
     await waitFor(() => {
-      expect(editor.closest("[inert]")).not.toBeNull();
+      expect(chatDraftPlainText()).toBe("composedword");
     });
-    expect(chatDraftPlainText()).toBe("composedword");
+    expect(editor.closest("[inert]")).toBeNull();
   });
 
   it("shows the pool actions at once when the cloud starts serving and no word is being composed", async () => {
