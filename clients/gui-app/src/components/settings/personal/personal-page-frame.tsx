@@ -189,6 +189,7 @@ export function PersonalPageFrame(props: {
  */
 const CLOUD_ONLY_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "host",
+  "worktrees",
   "providers",
   "fallback",
   "mcp-servers",

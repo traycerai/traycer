@@ -7,7 +7,10 @@ import { fixture } from "./support/fixtures.ts";
  * the machine tools nor the narrow back control can cover its first input.
  */
 
+const NARROW_WIDTH = 1100;
+
 const VIEWPORTS = [
+  { width: NARROW_WIDTH, height: 720 },
   { width: 1280, height: 720 },
   { width: 1440, height: 900 },
   { width: 1800, height: 1000 },
@@ -43,7 +46,7 @@ for (const viewport of VIEWPORTS) {
     await trigger.scrollIntoViewIfNeeded();
 
     const tools = page.locator("[data-slot=tabs-trigger]");
-    if (viewport.width === 1280) {
+    if (viewport.width === NARROW_WIDTH) {
       await expect(
         page.getByRole("button", { name: "Back to overview" }),
       ).toBeVisible();
@@ -52,7 +55,7 @@ for (const viewport of VIEWPORTS) {
       await trigger.click({ trial: true });
       return;
     }
-    await expect(tools).toHaveCount(7);
+    await expect(tools).toHaveCount(6);
     const report = await page.evaluate((): WrapReport => {
       const overlaps = (a: Rect, b: Rect): boolean => {
         const horizontal =
@@ -136,8 +139,8 @@ for (const viewport of VIEWPORTS) {
       return measure(list, body, menu, triggers);
     });
 
-    expect(report.triggerCount).toBe(7);
-    expect(report.firstRowCount, JSON.stringify(report)).toBe(7);
+    expect(report.triggerCount).toBe(6);
+    expect(report.firstRowCount, JSON.stringify(report)).toBe(6);
     expect(report.menuInsetDelta).toBeLessThanOrEqual(0.5);
     expect(report.clearance).toBeGreaterThan(0);
     expect(report.failures, JSON.stringify(report)).toEqual([]);

@@ -58,10 +58,12 @@ import {
   writeSkillStore,
 } from "@/lib/skill-store/skill-store-call";
 import {
+  addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
   sourceUpdateName,
   whyNotRaised,
+  type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import {
   changeSkillListsLocally,
@@ -754,7 +756,7 @@ function withoutSettled(
  * effect, and "Sent for approval" where it waits for an admin anywhere.
  */
 function liveOrSentNotice(
-  done: "Applied" | "Added",
+  done: string,
 ): (answer: SkillWritten) => string | null {
   return (answer) => {
     switch (answer.outcome) {
@@ -818,6 +820,8 @@ export interface SkillAdd {
   readonly mode: SkillMode | null;
   /** New skills here become pull requests, so a failure is one that was not opened. */
   readonly becomesPullRequest: boolean;
+  /** The bot whose table shows no row for it, since it does not reach that bot; null otherwise. */
+  readonly missedBot: BotPlace | null;
 }
 
 /**
@@ -841,7 +845,7 @@ export function useSkillAdd(
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
       showFailure,
-      prepare: ({ skill, appliesTo, mode }: SkillAdd) => ({
+      prepare: ({ skill, appliesTo, mode, missedBot }: SkillAdd) => ({
         operation: {
           kind: "create",
           places: createPlaces(appliesTo, environmentId),
@@ -861,7 +865,11 @@ export function useSkillAdd(
           }
           if (answer.outcome === "not_raised")
             throw new Error(whyNotRaised(answer, skill.name));
-          return liveOrSentNotice("Added")(answer);
+          return liveOrSentNotice(
+            missedBot === null
+              ? "Added"
+              : addedOutsideTable(skill.name, 1, missedBot),
+          )(answer);
         },
       }),
     },
@@ -901,6 +909,8 @@ export interface SkillRepositoryImportInput {
   readonly skillNames: readonly string[];
   readonly appliesTo: AppliesTo;
   readonly mode: SkillMode;
+  /** The bot whose table shows no row for them, since they do not reach that bot; null otherwise. */
+  readonly missedBot: BotPlace | null;
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -943,7 +953,7 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: ({ skills, tooLarge }) => {
+    onSuccess: ({ skills, tooLarge }, { missedBot }) => {
       const leftOut = {
         description:
           tooLarge.length === 0
@@ -964,8 +974,11 @@ export function useSkillRepositoryImport(
       if (anyWaiting) {
         toast.success("Sent for approval", leftOut);
       } else {
+        const added = count === 1 ? "1 skill" : `${String(count)} skills`;
         toast.success(
-          count === 1 ? "Added 1 skill." : `Added ${String(count)} skills.`,
+          missedBot === null
+            ? `Added ${added}.`
+            : addedOutsideTable(added, count, missedBot),
           leftOut,
         );
       }

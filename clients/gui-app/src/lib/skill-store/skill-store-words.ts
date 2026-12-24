@@ -353,10 +353,23 @@ export function reachWords(
 
 /** A place that gives a skill to one task or one bot, not to a whole environment. */
 export type TaskOrBotPlace = Extract<SkillPlace, { kind: "factory" | "bot" }>;
+export type BotPlace = Extract<SkillPlace, { kind: "bot" }>;
 
 /** A task or bot by its name, or as "a task" or "a bot" when this person cannot open it. */
 export function taskOrBotName(place: TaskOrBotPlace): string {
   return place.name ?? (place.kind === "bot" ? "a bot" : "a task");
+}
+
+/** After Add skill from a bot's table: what was added does not reach the bot, so no new row shows. */
+export function addedOutsideTable(
+  added: string,
+  count: number,
+  bot: BotPlace,
+): string {
+  const name = taskOrBotName(bot);
+  return count === 1
+    ? `Added ${added}. It doesn't reach ${name}, so it isn't in this table.`
+    : `Added ${added}. They don't reach ${name}, so they aren't in this table.`;
 }
 
 function usedOnlyIn(place: TaskOrBotPlace): string {
