@@ -1338,16 +1338,6 @@ export function diffLines(): {
   };
 }
 
-/** One of the page's tabs with its number; at zero the tab draws none. */
-export function pageTab(
-  label: "Skills" | "Deleted",
-  count: number,
-): HTMLElement {
-  return screen.getByRole("tab", {
-    name: new RegExp(`^${label}\\s*${count === 0 ? "" : String(count)}$`),
-  });
-}
-
 /**
  * A skill's row in the list: its button, not the name on a strip line above
  * it. A row with a change waiting starts with its dot's words.

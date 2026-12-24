@@ -11,12 +11,9 @@ import {
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { environmentPick } from "@/lib/skill-store/skills-pick";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSkillsPickStore } from "@/stores/settings/skills-pick-store";
 import { holdDrawing } from "./diff-drawing-gate";
 import {
-  ACME_PLACE,
   bySource,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
