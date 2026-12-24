@@ -2177,21 +2177,28 @@ test("Fit to screen shows the whole canvas from every zoom", async ({
 }) => {
   await open(page);
   const zoomMenu = page.getByRole("button", { name: /%, zoom$/ });
-
-  const fitted = new Set<string>();
-  for (let round = 0; round < 2; round += 1) {
-    // The view a glide starts from differs each round, and so would a glide
-    // that stopped partway.
-    for (let step = 0; step <= round; step += 1) {
-      await zoomMenu.click();
-      await page.getByRole("menuitem", { name: /^Zoom in/ }).click();
-    }
+  const choose = async (name: RegExp): Promise<void> => {
     await zoomMenu.click();
-    await page.getByRole("menuitem", { name: "Fit to screen" }).click();
-    await waitForCanvasCentred(page);
-    fitted.add((await zoomMenu.getAttribute("aria-label")) ?? "");
-  }
-  expect(fitted.size).toBe(1);
+    await page.getByRole("menuitem", { name }).click();
+  };
+  const view = (): Promise<string> => viewportTransform(page);
+
+  await choose(/^Fit to screen$/);
+  await waitForCanvasCentred(page);
+  // Centred to the pixel can still be a frame short of the end.
+  let fitted = await view();
+  await expect(async () => {
+    const before = fitted;
+    await nextFrames(page, 3);
+    fitted = await view();
+    expect(fitted).toBe(before);
+  }).toPass({ timeout: 2000 });
+
+  await choose(/^Zoom in/);
+  await choose(/^Zoom in/);
+  await expect.poll(view).not.toBe(fitted);
+  await choose(/^Fit to screen$/);
+  await expect.poll(view).toBe(fitted);
 });
 
 test.describe("relative links and the query-navigation reload", () => {

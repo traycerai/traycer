@@ -455,6 +455,12 @@ function useCanvasReveal({
   readonly suspended: boolean;
 }): CanvasRevealController {
   const flowSizeRef = useRef<CanvasPaneSize>({ width: 0, height: 0 });
+  // Read when a glide starts. A `start` that changed with the size would draw
+  // every board and note again on each step of a resize.
+  const fallbackSizeRef = useRef(fallbackSize);
+  useLayoutEffect(() => {
+    fallbackSizeRef.current = fallbackSize;
+  }, [fallbackSize]);
   const activeRevealRef = useRef<RevealTarget | null>(null);
   const windowTimerRef = useRef<number | null>(null);
   const glideFrameRef = useRef<number | null>(null);
@@ -491,7 +497,9 @@ function useCanvasReveal({
       if (flow === null) return;
       const measured = flowSizeRef.current;
       const pane =
-        measured.width > 0 && measured.height > 0 ? measured : fallbackSize;
+        measured.width > 0 && measured.height > 0
+          ? measured
+          : fallbackSizeRef.current;
       if (!(pane.width > 0 && pane.height > 0)) return;
       cancelGlide();
       const from = viewportRef.current;
@@ -517,7 +525,7 @@ function useCanvasReveal({
       };
       glideFrameRef.current = window.requestAnimationFrame(step);
     },
-    [flow, fallbackSize, viewportRef, minZoom, maxZoom, cancelGlide],
+    [flow, viewportRef, minZoom, maxZoom, cancelGlide],
   );
 
   const start = useCallback(
