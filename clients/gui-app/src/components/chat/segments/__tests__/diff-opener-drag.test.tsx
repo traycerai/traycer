@@ -145,6 +145,7 @@ function renderRow(row: ReactNode, draggable: boolean) {
     segment: () => target(SEGMENT_DRAG),
     cumulative: () => target(null),
     cumulativeBundle: () => ({ onClick: vi.fn(), dragData: null }),
+    text: () => target(null),
     hash: () => target(HASH_DRAG),
   };
   render(

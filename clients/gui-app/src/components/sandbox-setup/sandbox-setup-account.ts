@@ -65,6 +65,14 @@ const versionViewSchema = z.object({
     script: z.string(),
     needsSecrets: z.boolean(),
     repositories: z.array(repositorySchema),
+    /** Which repository asked for each tool, one entry per repository. */
+    repositoryVersions: z.array(
+      z.object({
+        tool: z.string(),
+        version: z.string(),
+        repository: repositorySchema,
+      }),
+    ),
     card: z.object({
       summary: z.string(),
       installed: z.array(z.object({ tool: z.string(), version: z.string() })),
@@ -73,6 +81,7 @@ const versionViewSchema = z.object({
           name: z.string(),
           // Shown as written, so a value a later service adds reads as itself.
           outcome: z.string(),
+          detail: z.string().nullable(),
         }),
       ),
       toCommit: z.array(z.string()),

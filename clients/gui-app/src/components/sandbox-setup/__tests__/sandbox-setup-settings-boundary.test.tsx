@@ -42,6 +42,9 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { createAppQueryClient } from "@/lib/query-client";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
@@ -169,6 +172,22 @@ vi.mock("@/stores/auth/auth-store", () => ({
       subscribe: () => () => undefined,
     },
   ),
+}));
+
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    isSuccess: true,
+    data: {
+      environments: [
+        {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          ownerKind: "user",
+          ownerId: "setup-user",
+          label: "Personal",
+        },
+      ],
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -704,6 +723,12 @@ function renderStampedProposal(client: QueryClient) {
   );
 }
 
+/** A saved proposal's card, opened from its line. */
+async function openSavedSetup(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: /^Setup saved/ }));
+  return screen.getByRole("region", { name: /^Setup for / });
+}
+
 function stampedProposal() {
   return (
     <StampedSandboxSetupProposal
@@ -776,6 +801,7 @@ function contentProposal(stateName: "ready" | "sent" | "approved") {
         script: "#!/bin/sh\necho proposed\n",
         needsSecrets: false,
         repositories: repositoriesWithPaths,
+        repositoryVersions: [],
         card: {
           summary: "Install tools",
           installed: [{ tool: "node", version: "22" }],
@@ -1356,10 +1382,7 @@ describe("sandbox setup Settings boundary", () => {
     renderSettings(client);
     renderStampedProposal(client);
 
-    const card = (await screen.findByText(/^Setup for /)).closest<HTMLElement>(
-      '[data-slot="card"]',
-    );
-    if (card === null) throw new Error("Expected the stamped setup card");
+    const card = await openSavedSetup();
     expect(await within(card).findByText("Image ready")).toBeTruthy();
     expect(
       within(card).queryByRole("button", { name: "Fix with an agent" }),
@@ -1444,11 +1467,7 @@ describe("sandbox setup Settings boundary", () => {
         sandboxSetupQueryKeys.builds(state.auth, "setup-user", environmentId),
       ),
     ).toEqual([failed]);
-    const proposalCard = screen
-      .getByText(/^Setup for /)
-      .closest<HTMLElement>('[data-slot="card"]');
-    if (proposalCard === null)
-      throw new Error("Expected the stamped setup card");
+    const proposalCard = await openSavedSetup();
     expect(
       await within(proposalCard).findByRole("button", { name: "Open log" }),
     ).toBeTruthy();
@@ -1483,7 +1502,10 @@ describe("sandbox setup Settings boundary", () => {
     });
     renderStampedProposal(queryClient());
 
-    fireEvent.click(await screen.findByRole("button", { name: "Open log" }));
+    const card = await openSavedSetup();
+    fireEvent.click(
+      await within(card).findByRole("button", { name: "Open log" }),
+    );
     expect(await screen.findByText("build output")).toBeTruthy();
     expect(state.logReads).toEqual([
       {
@@ -1618,7 +1640,7 @@ describe("sandbox setup Settings boundary", () => {
       "Could not save setup.",
     );
     expect(scriptText(editor)).toBe(editedScript);
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
     expect(save.disabled).toBe(true);
     fireEvent.click(save);
     expect(editRequests()).toEqual([editRequest]);
@@ -1626,14 +1648,14 @@ describe("sandbox setup Settings boundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard and reload" }));
 
     await waitFor(() => expect(scriptText(editor)).toBe(winningScript));
-    expect(screen.queryByText("The setup changed")).toBeNull();
+    expect(screen.queryByText("Setup changed")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Discard and reload" }),
     ).toBeNull();
     typeScript(editor, "echo mine again");
     await waitFor(() => expect(saveButton().disabled).toBe(false));
-    expect(screen.queryByText("The setup changed")).toBeNull();
+    expect(screen.queryByText("Setup changed")).toBeNull();
   });
 
   it("keeps Save disabled until the version read says whether the script needs secrets", async () => {
@@ -2632,7 +2654,8 @@ describe("sandbox setup Settings boundary", () => {
 
     expect(stampedDrawing()).toBe("card");
     expect(screen.getByText("Build failed")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+    const card = await openSavedSetup();
+    fireEvent.click(within(card).getByRole("button", { name: "Open log" }));
     expect(
       await screen.findByText("failure from before the switch"),
     ).toBeTruthy();
@@ -2932,16 +2955,14 @@ describe("sandbox setup Settings boundary", () => {
     state.userId = "44444444-4444-4444-8444-444444444444";
     renderStampedProposal(queryClient());
 
-    const title = await screen.findByText(
-      (_content, element) =>
-        element?.getAttribute("data-slot") === "card-title",
-    );
-    expect(title.textContent).toBe(
-      "Setup for traycerai/traycer, traycerai/traycer-website",
-    );
+    expect(
+      await screen.findByRole("region", {
+        name: "Setup for traycer and traycer-website",
+      }),
+    ).toBeTruthy();
     expect(await screen.findByText("Waiting for an editor")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
-    expect(screen.queryByText("Installed")).toBeNull();
+    expect(screen.queryByText("Installs")).toBeNull();
   });
 
   it("discards the stamped sender's sent proposal with the saved repository list and sent state", async () => {
@@ -2969,11 +2990,9 @@ describe("sandbox setup Settings boundary", () => {
 
     expect(await screen.findByRole("button", { name: "Discard" })).toBeTruthy();
     expect(
-      screen.getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      screen.getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
-    expect(screen.queryByText("Setup for private/content-only")).toBeNull();
+    expect(screen.queryByText("Setup for content-only")).toBeNull();
     const discarded = callsReach(() =>
       state.accountCalls.some((call) => call.operation === "discard"),
     );
@@ -3156,8 +3175,10 @@ describe("sandbox setup Settings boundary", () => {
     const onSend = vi.fn(() => true);
     renderTaskStampedProposal(queryClient(), { canSend: true, onSend });
 
-    expect(await screen.findByText("The setup changed")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    expect(await screen.findByText("Setup changed")).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask the bot to update" }),
+    );
 
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith({
@@ -3195,8 +3216,8 @@ describe("sandbox setup Settings boundary", () => {
     const replacedClient = queryClient();
     renderStampedProposal(replacedClient);
 
-    expect(await screen.findByText("Replaced")).toBeTruthy();
-    expect(screen.queryByText("Discarded")).toBeNull();
+    expect(await screen.findByText("Setup replaced")).toBeTruthy();
+    expect(screen.queryByText("Setup discarded")).toBeNull();
     cleanup();
     replacedClient.clear();
   });
@@ -3403,9 +3424,7 @@ describe("sandbox setup Settings boundary", () => {
     await approvedCardReadsRendered(client);
 
     expect(
-      screen.getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      screen.getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(screen.queryByText("Building")).toBeNull();
     expect(screen.queryByText("Image ready")).toBeNull();
@@ -3441,9 +3460,7 @@ describe("sandbox setup Settings boundary", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByText(
-          "Setup for traycerai/traycer, traycerai/traycer-website",
-        ),
+        screen.queryByText("Setup for traycer and traycer-website"),
       ).toBeNull();
     });
   });
@@ -3731,6 +3748,7 @@ describe("sandbox setup Settings boundary", () => {
             script: "npm ci",
             needsSecrets: false,
             repositories: [{ owner: "org", repo: "private-project" }],
+            repositoryVersions: [],
             card: {
               summary: "Install the project",
               installed: [],
@@ -3760,9 +3778,7 @@ describe("sandbox setup Settings boundary", () => {
       method: "POST",
       body: { environmentId, versionId },
     });
-    expect(
-      await screen.findByText("Setup for org/private-project"),
-    ).toBeTruthy();
+    expect(await screen.findByText("Setup for private-project")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await screen.findAllByRole("button", { name: "Review" });
 
@@ -4356,9 +4372,7 @@ describe("sandbox setup Settings through failed checks", () => {
 
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(
-      within(dialog).getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      within(dialog).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     client.clear();
@@ -4474,9 +4488,7 @@ describe("sandbox setup Settings through failed checks", () => {
       discard,
     );
     expect(
-      within(dialog).getByText(
-        "Setup for traycerai/traycer, traycerai/traycer-website",
-      ),
+      within(dialog).getByText("Setup for traycer and traycer-website"),
     ).toBeTruthy();
     expect(within(dialog).getAllByText("Could not load setup.")).toHaveLength(
       1,
@@ -4498,12 +4510,12 @@ describe("sandbox setup Settings through failed checks", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await settle();
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
 
     await failVersionPollsUntilShown(view.container);
 
     expect(stampedDrawing()).toBe("card");
-    expect(screen.getByText("The setup changed")).toBeTruthy();
+    expect(screen.getByText("Setup changed")).toBeTruthy();
     expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
     client.clear();
   });
@@ -4546,7 +4558,7 @@ describe("sandbox setup Settings through failed checks", () => {
     function expectWithheldDecision(): void {
       expect(screen.getByText(/^Setup for /)).toBeTruthy();
       expect(decisions()).toEqual([]);
-      expect(screen.queryByText("The setup changed")).toBeNull();
+      expect(screen.queryByText("Setup changed")).toBeNull();
       expect(screen.queryByText("Waiting for an editor")).toBeNull();
       expect(writes()).toEqual([]);
     }
@@ -5209,5 +5221,211 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(await screen.findByText("Could not save setup.")).toBeTruthy();
     expect(state.selectedBuilds).toHaveLength(1);
     expect(useItem().getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("the compact proposal card's decision", () => {
+  function readyProposal(
+    current: boolean,
+    checks: ReadonlyArray<{
+      readonly name: string;
+      readonly outcome: string;
+      readonly detail: string | null;
+    }>,
+  ) {
+    const proposal = contentProposal("ready");
+    const { content } = proposal.version;
+    return {
+      ...proposal,
+      version: {
+        ...proposal.version,
+        current,
+        content: { ...content, card: { ...content.card, checks } },
+      },
+    };
+  }
+
+  const approval = {
+    environmentId: sandboxSetupProposalStamp.environmentId,
+    os: "linux",
+    versionId,
+    turnOnCount: 4,
+    approvalNumber: 4,
+  };
+
+  it("asks the bot to fix a failing check once, and still saves anyway", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, [
+        { name: "unit", outcome: "failed", detail: null },
+      ]),
+    });
+    state.accountResponses.set("approve", { status: 200, body: approval });
+    const onSend = vi.fn(() => true);
+    renderTaskStampedProposal(queryClient(), { canSend: true, onSend });
+
+    const ask = await screen.findByRole("button", {
+      name: "Ask the bot to fix",
+    });
+    expect(screen.getByText("1 check failing")).toBeTruthy();
+    fireEvent.click(ask);
+    fireEvent.click(ask);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledWith({
+      id: sandboxSetupProposalStamp.versionId,
+      prompt:
+        "This check is failing: unit. Fix it and propose the setup again.",
+    });
+
+    const approved = callsReach(() =>
+      state.accountCalls.some((call) => call.operation === "approve"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
+    await act(() => approved);
+  });
+
+  it("says a stale proposal's setup changed, offers no Save, and opens what was saved", async () => {
+    const modal = {
+      active: null,
+      openSettings: vi.fn(),
+      openHistory: vi.fn(),
+      close: vi.fn(),
+      setSection: vi.fn(),
+      isOverlayActive: () => false,
+    };
+    setSystemTabModalApi(modal);
+    onTestFinished(() => {
+      setSystemTabModalApi(null);
+      useSettingsEnvironmentPickStore.setState({ pick: null });
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(false, []),
+    });
+    renderTaskStampedProposal(queryClient(), {
+      canSend: true,
+      onSend: () => true,
+    });
+
+    const see = await screen.findByRole("button", {
+      name: "See what they saved",
+    });
+    expect(screen.getByText("Setup changed")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Personal · The setup changed since this was written, so it cannot be saved as it is.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Ask the bot to update" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    fireEvent.click(see);
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(modal.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ section: "sandboxes" }),
+    );
+  });
+
+  it.each([
+    {
+      status: 403,
+      said: "Not saved. You cannot edit this setup. Nothing changed.",
+    },
+    { status: 500, said: "Could not save setup." },
+  ])("says what a save answered $status did", async ({ status, said }) => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, []),
+    });
+    state.actionReplies.push({
+      status,
+      body: { code: "setup_editor_required" },
+      held: false,
+    });
+    renderStampedProposal(queryClient());
+
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+  });
+
+  it("holds Save, busy and still labelled Save, while the save is out", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: readyProposal(true, []),
+    });
+    state.actionReplies.push({ status: 200, body: approval, held: true });
+    renderStampedProposal(queryClient());
+    const save = await screen.findByRole("button", { name: "Save" });
+    const started = new Promise<void>((resolve) => {
+      state.onFirstActionStarted = resolve;
+    });
+    notifyInline();
+
+    fireEvent.click(save);
+    await act(() => started);
+
+    expect(screen.getByRole("button", { name: "Save" })).toBe(save);
+    expect(save).toHaveProperty("disabled", true);
+    expect(save.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("opens a saved line to the three rows, with nothing left to decide", async () => {
+    const read = approvedVersionRead();
+    const { content } = read.version;
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...read,
+        version: {
+          ...read.version,
+          content: {
+            ...content,
+            card: {
+              ...content.card,
+              checks: [{ name: "unit", outcome: "passed", detail: null }],
+            },
+          },
+        },
+      },
+    });
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    renderStampedProposal(queryClient());
+
+    const card = await openSavedSetup();
+
+    for (const name of [/^Installs/, /^Checks/, /^Script/])
+      expect(within(card).getByRole("button", { name })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+  });
+
+  it.each([
+    { replaced: false, line: "Setup discarded" },
+    { replaced: true, line: "Setup replaced" },
+  ])("keeps a $line line shut", async ({ replaced, line }) => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        setup: { enabled: true, turnOnCount: 4 },
+        version: {
+          ...approvedVersionStatus(),
+          state: "discarded",
+          current: false,
+          replaced,
+        },
+      },
+    });
+    renderStampedProposal(queryClient());
+
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

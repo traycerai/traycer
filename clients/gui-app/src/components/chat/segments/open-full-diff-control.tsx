@@ -5,6 +5,7 @@ import {
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import { useTileDragSource } from "@/components/epic-canvas/dnd/use-tile-drag-source";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -97,5 +98,52 @@ export function OpenFullDiffControl(props: {
         <Maximize2 aria-hidden className="size-3.5" />
       </span>
     </TooltipWrapper>
+  );
+}
+
+/**
+ * The labelled form, for a diff of two texts. A real button, so it goes beside
+ * a disclosure row's trigger (`SegmentRow`'s `headerAction`), never inside it.
+ */
+export function OpenFullTextDiffControl(props: {
+  readonly textId: string;
+  readonly filePath: string;
+  readonly beforeContent: string;
+  readonly afterContent: string;
+  readonly title: string;
+}) {
+  const { textId, filePath, beforeContent, afterContent, title } = props;
+  const opener = useChatSnapshotDiffOpener();
+  const target = useMemo<DiffRowTarget | null>(
+    () =>
+      opener === null
+        ? null
+        : opener.text({
+            textId,
+            filePath,
+            beforeContent,
+            afterContent,
+            title,
+          }),
+    [opener, textId, filePath, beforeContent, afterContent, title],
+  );
+  const { setNodeRef, listeners } = useTileDragSource(
+    target === null ? null : target.dragData,
+  );
+  if (target === null) return null;
+  return (
+    <Button
+      ref={setNodeRef}
+      {...listeners}
+      type="button"
+      size="xs"
+      variant="muted"
+      aria-label={`Full diff: ${title}`}
+      onClick={target.onClick}
+      onDoubleClick={target.onDoubleClick}
+    >
+      <Maximize2 aria-hidden />
+      Full diff
+    </Button>
   );
 }
