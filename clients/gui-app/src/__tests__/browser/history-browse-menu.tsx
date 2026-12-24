@@ -101,7 +101,7 @@ const params = new URLSearchParams(window.location.search);
 function Surface(props: { readonly children: ReactNode }): ReactElement {
   if (!params.has("dialog"))
     return (
-      <div className="flex h-dvh items-center justify-center bg-canvas p-6">
+      <div className="flex h-safe-dvh items-center justify-center bg-canvas p-6">
         {props.children}
       </div>
     );

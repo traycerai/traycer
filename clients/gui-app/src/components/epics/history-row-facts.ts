@@ -85,14 +85,20 @@ export function splitAtMatch(
   const number = historyPullRequestQueryNumber(query);
   const wanted = [query.trim(), ...(number === null ? [] : [String(number)])];
   for (const candidate of wanted) {
-    const start = text.toLowerCase().indexOf(candidate.toLowerCase());
-    if (candidate.length === 0 || start < 0) continue;
-    const end = start + candidate.length;
+    if (candidate.length === 0) continue;
+    // Not `toLowerCase`: that can change a text's length, and so its offsets.
+    const found = new RegExp(escapeRegExp(candidate), "iu").exec(text);
+    if (found === null) continue;
+    const [match] = found;
     return {
-      before: text.slice(0, start),
-      match: text.slice(start, end),
-      after: text.slice(end),
+      before: text.slice(0, found.index),
+      match,
+      after: text.slice(found.index + match.length),
     };
   }
   return { before: text, match: "", after: "" };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[$()*+./?[\\\]^{|}]/g, "\\$&");
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   historyRowLabel,
   historySearchMatch,
+  splitAtMatch,
 } from "@/components/epics/history-row-facts";
 import {
   LABEL_VIEWER_ID,
@@ -47,5 +48,19 @@ describe("historySearchMatch", () => {
     ["uplod", null],
   ])("says what %j found", (query, match) => {
     expect(historySearchMatch(item, query)).toEqual(match);
+  });
+});
+
+describe("splitAtMatch", () => {
+  it.each([
+    // Lowercasing the first letter makes the text one character longer.
+    ["\u0130 fix", "FIX", ["\u0130 ", "fix", ""]],
+    ["Retry (a+b) again", "(A+B)", ["Retry ", "(a+b)", " again"]],
+    ["#7431", "PR #7431", ["#", "7431", ""]],
+    ["Retry", "fix", ["Retry", "", ""]],
+  ])("finds in %j what %j asks for", (text, query, parts) => {
+    const { before, match, after } = splitAtMatch(text, query);
+
+    expect([before, match, after]).toEqual(parts);
   });
 });

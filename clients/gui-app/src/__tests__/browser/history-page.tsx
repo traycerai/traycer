@@ -591,7 +591,7 @@ function SignedInClient(props: { readonly children: ReactNode }): ReactNode {
 export function Page(): ReactNode {
   return (
     <div
-      className="flex h-dvh bg-background text-foreground"
+      className="flex h-safe-dvh bg-background text-foreground"
       style={{ width: Number(params.get("frame") ?? "1180") }}
     >
       <EpicsListPanel

@@ -617,13 +617,18 @@ function openTrayByDrag(card: Element): void {
 }
 
 /**
- * A whole tap. A click with no press before it is what a finished hold leaves
- * behind, which History swallows.
+ * The click a pointer leaves behind. After a hold it comes with no press of its
+ * own, and History swallows it. A click from a key counts no presses.
  */
+function pointerClick(element: Element): void {
+  fireEvent.click(element, { detail: 1 });
+}
+
+/** A whole tap. */
 function tap(element: Element): void {
   firePointerDown(element, 300, 100);
   firePointerUp(element, 300, 100);
-  fireEvent.click(element);
+  pointerClick(element);
 }
 
 /** Holds a row still until it starts selecting, then lifts. */
@@ -1622,7 +1627,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       firePointerUp(card, 300, 100);
       // Selection mode swaps the overlay from a `Link` to a toggle button, so
       // the trailing click this case is about lands there.
-      fireEvent.click(
+      pointerClick(
         screen.getByRole("button", {
           name: "Toggle selection for Open from landing",
         }),
@@ -2420,7 +2425,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       async (_title, role, name) => {
         await holdFirstOfTwo();
 
-        fireEvent.click(screen.getByRole(role, { name }));
+        pointerClick(screen.getByRole(role, { name }));
 
         expect(selectedCount()).toBe("1 selected");
         // The same control answers a press of its own.
@@ -2435,7 +2440,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         name: "Select Open from landing",
       });
 
-      fireEvent.click(checkbox);
+      pointerClick(checkbox);
 
       expect(selectedCount()).toBe("1 selected");
       tap(checkbox);
@@ -2446,11 +2451,33 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       await holdFirstOfTwo();
       const remove = screen.getByRole("button", { name: "Delete" });
 
-      fireEvent.click(remove);
+      pointerClick(remove);
 
       expect(screen.queryByRole("alertdialog")).toBeNull();
       tap(remove);
       expect(await deleteSheet("Open from landing")).not.toBeNull();
+    });
+
+    it("leaves a press from the keyboard alone", async () => {
+      await holdFirstOfTwo();
+
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+
+      expect(selectedCount()).toBe("2 selected");
+    });
+
+    it("leaves the next press alone when the system took the hold's touch", async () => {
+      await holdFirstOfTwo();
+      const [card] = screen.getAllByTestId("epics-list-row-card");
+      fireEvent.pointerCancel(card, {
+        pointerId: TOUCH_POINTER_ID,
+        pointerType: "touch",
+        isPrimary: true,
+      });
+
+      pointerClick(screen.getByRole("button", { name: "Select all" }));
+
+      expect(selectedCount()).toBe("2 selected");
     });
   });
 

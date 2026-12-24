@@ -30,6 +30,7 @@ import {
   DEFAULT_HISTORY_SEARCH,
   type HistorySearchState,
 } from "@/lib/history-search";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 
 vi.mock("@/lib/host", async (load) => ({
@@ -68,17 +69,25 @@ function Sections(props: {
   return <HistoryFilterList sections={sections} place={props.place} />;
 }
 
+/** Draws the sections; the answer draws them again with other facets. */
 function renderSections(
   facets: HistoryFacets,
   place: HistoryBrowsePlace,
-): void {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+): (next: HistoryFacets) => void {
+  const queryClient = new QueryClient();
+  const tree = (current: HistoryFacets): ReactNode => (
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <Sections facets={facets} place={place} />
+        <Sections facets={current} place={place} />
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree(facets));
+  return (next) => view.rerender(tree(next));
+}
+
+function signIn(userId: string): void {
+  useAuthStore.setState({ contextMetadata: { userId, username: userId } });
 }
 
 function setSearch(patch: Partial<HistorySearchState>): void {
@@ -172,6 +181,7 @@ beforeEach(() => {
   );
   window.localStorage.clear();
   resetHistoryFilterSources();
+  useAuthStore.setState({ contextMetadata: null });
   setSearch({});
 });
 
@@ -301,6 +311,20 @@ describe("History filter sections", () => {
     expect(search().ownershipScopes).toEqual(["mine", "shared"]);
     expect(search().environmentIds).toEqual(["env-a", "env-b"]);
     expect(screen.queryByRole("group", { name: /^Match / })).toBeNull();
+  });
+
+  it("keeps an account's sections while its list is read again, and not for the next account", () => {
+    signIn("user-a");
+    const show = renderSections(
+      { ...NO_FACETS, repos: [{ label: "acme/secret", count: 1 }] },
+      BESIDE,
+    );
+
+    show(NO_FACETS);
+    expect(rowNames("Repositories")).toHaveLength(1);
+
+    act(() => signIn("user-b"));
+    expect(screen.queryByRole("region", { name: "Repositories" })).toBeNull();
   });
 
   it("leaves out a section with nothing to pick", () => {

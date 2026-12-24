@@ -164,6 +164,7 @@ export function HistoryPageLayout(props: {
                 focusSearch();
               },
               onRetry: props.retryCompletesList ? () => void refresh() : null,
+              isRetrying: controls.refresh.isFetching,
             }}
           >
             {props.taskList}

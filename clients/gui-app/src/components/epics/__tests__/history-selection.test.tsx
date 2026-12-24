@@ -10,6 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
 import { HistorySelectionBar } from "@/components/epics/history-selection-bar";
@@ -304,6 +305,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useTaskMoveDialogStore.setState({ frozenTasks: new Map() });
 });
@@ -492,6 +494,19 @@ describe("Select all over pages that are not loaded yet", () => {
     await screen.findByRole("button", { name: "Deselect all" });
     expectCount(6);
     expect(isDisabled("Delete")).toBe(false);
+  });
+
+  it("still deselects all while the list refreshes", async () => {
+    const current = scenario({});
+    const view = mountHistory(current);
+    press("Start selecting");
+    press("Select all");
+    await screen.findByRole("button", { name: "Deselect all" });
+
+    view.show({ ...current, history: { isFetching: true } });
+    press("Deselect all");
+
+    expectCount(0);
   });
 
   it("keeps what is selected on Stop, without saying any task is missing", async () => {
@@ -733,5 +748,19 @@ describe("Try again on the tasks a delete left behind", () => {
     expect(
       screen.getByRole("dialog", { name: 'Delete "Bravo"?' }),
     ).toBeTruthy();
+  });
+
+  it("says so when History opens and the task may not be deleted any more", () => {
+    const refused = vi.spyOn(toast, "error").mockReturnValue("refused");
+    deleteTwo().leave();
+    expect(tryAgainOn(["b"])).toBe(true);
+    useAuthStore.setState({ status: "unverified" });
+
+    mountHistory(scenario({ items: [] }));
+
+    expect(screen.queryByTestId("delete-tasks-dialog")).toBeNull();
+    expect(refused).toHaveBeenCalledExactlyOnceWith(
+      "That task can't be deleted right now",
+    );
   });
 });

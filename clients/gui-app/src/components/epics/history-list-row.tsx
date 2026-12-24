@@ -136,7 +136,9 @@ export const EpicsListRow = memo(function EpicsListRow(
         />
       }
       sweepControl={
-        isPhase ? null : <HistoryRowNoSweep displayTitle={displayTitle} />
+        isPhase || props.worktrees.length > 0 ? null : (
+          <HistoryRowNoSweep displayTitle={displayTitle} />
+        )
       }
       hasSweepControl={!isPhase}
       contextMenuItems={
@@ -182,7 +184,7 @@ function blockPress(event: MouseEvent<HTMLElement>): void {
 }
 
 /**
- * The picker sweeps nothing, so its control only holds its place in the row.
+ * The picker sweeps nothing; it only says so of a task with nothing to sweep.
  * `aria-disabled` rather than `disabled`, matching the delete control: a truly
  * disabled button swallows pointer events, and the tooltip is the only place
  * the reason is stated.

@@ -379,8 +379,17 @@ export function EpicsListReducedCoverage(): ReactNode {
           size="xs"
           variant="outline"
           className="h-6.5"
+          aria-busy={remedies.isRetrying}
           onClick={remedies.onRetry}
         >
+          {remedies.isRetrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
           Retry
         </Button>
       )}

@@ -100,6 +100,7 @@ const testState = vi.hoisted(() => ({
   facets: null as HistoryFacets | null,
   completeness: null as ListTasksCompleteness | null,
   createdSortAvailable: true,
+  isFetching: false,
   refetch: vi.fn<() => Promise<void>>(),
   hits: { kind: "absent" } as ChatSearchMessageHitsStatus,
   /** Use the real message-hits hook instead of `hits`. */
@@ -163,7 +164,7 @@ vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
     sort: params.search.sort,
     createdSortAvailable: testState.createdSortAvailable,
     isPending: false,
-    isFetching: false,
+    isFetching: testState.isFetching,
     cloudPagePending: false,
     isCountPending: false,
     error: null,
@@ -427,6 +428,7 @@ beforeEach(() => {
   };
   testState.completeness = null;
   testState.createdSortAvailable = true;
+  testState.isFetching = false;
   testState.refetch.mockReset();
   testState.refetch.mockResolvedValue(undefined);
   testState.hits = { kind: "absent" };
@@ -688,6 +690,21 @@ describe("History empty and partial lists", () => {
 
     expect(testState.refetch).toHaveBeenCalledTimes(1);
     expect(historyFilterSources.refetchFacets).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a Retry under way without taking the button away", async () => {
+    testState.isFetching = true;
+    testState.completeness = {
+      cloudPage: "unavailable",
+      facets: "partial",
+      localRows: "present",
+      sort: "loaded-union",
+    };
+    await renderPage();
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(retry.hasAttribute("disabled")).toBe(false);
   });
 
   it("offers no Retry where a retry cannot help", async () => {

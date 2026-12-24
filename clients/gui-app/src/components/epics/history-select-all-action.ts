@@ -39,7 +39,7 @@ export function historySelectAllAction(
     ? {
         kind: "deselect",
         label: "Deselect all",
-        disabled,
+        disabled: false,
         onPress: selection.onDeselectAll,
       }
     : {

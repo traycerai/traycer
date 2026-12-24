@@ -553,6 +553,29 @@ test.describe("a hold on a row's icon", () => {
   });
 });
 
+test.describe("in a narrow window on a laptop with a touch screen", () => {
+  test.use({ isMobile: false, viewport: { width: 390, height: 844 } });
+
+  test("an open tray keeps the whole of Delete under the mouse", async ({
+    page,
+  }) => {
+    await openHistory(page, "stakes=on");
+    await swipeOpen(page);
+    const remove = await boxOf(
+      page.getByRole("button", { name: `Delete ${TITLE}` }),
+    );
+
+    await page.mouse.click(
+      remove.x + remove.width - 8,
+      remove.y + remove.height / 2,
+    );
+
+    await expect(
+      page.getByRole("alertdialog", { name: `Delete "${TITLE}"?` }),
+    ).toBeVisible();
+  });
+});
+
 for (const theme of ["dark", "light"] as const) {
   test.describe(`a row's menu in ${theme}`, () => {
     test.use({ viewport: { width: 390, height: 844 } });

@@ -257,6 +257,7 @@ function nothingFound(
   return (
     count === 0 &&
     !more &&
+    !status.loadingMore &&
     status.loadMoreError === null &&
     status.recheck === null
   );

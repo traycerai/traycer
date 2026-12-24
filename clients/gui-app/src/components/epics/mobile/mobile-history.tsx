@@ -94,10 +94,15 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
   const handlePointerDownCapture = () => {
     pressedWhilePicking.current = picking;
   };
+  const handlePointerCancelCapture = () => {
+    pressedWhilePicking.current = null;
+  };
   // A hold that starts picking moves the list under the finger, so its click
   // can land on whatever came to stand there: another row, a button, or the
   // held row's own checkbox.
   const handleClickCapture = (event: MouseEvent<HTMLElement>) => {
+    // A key or a screen reader pressed it, which no hold comes before.
+    if (event.detail === 0) return;
     const pressed = pressedWhilePicking.current;
     pressedWhilePicking.current = null;
     if (pressed === null || pressed === picking) return;
@@ -109,6 +114,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
     <div
       data-mobile-shell-touch-scope=""
       onPointerDownCapture={handlePointerDownCapture}
+      onPointerCancelCapture={handlePointerCancelCapture}
       onClickCapture={handleClickCapture}
       className="flex min-h-0 w-full flex-1 flex-col px-4 pt-4"
     >
@@ -135,6 +141,7 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
           noMatches: historyNoMatches(search),
           onApply: onSearchChange,
           onRetry: retryCompletesList ? list.onRetry : null,
+          isRetrying: refresh.isFetching,
         }}
       >
         <MobileHistoryList

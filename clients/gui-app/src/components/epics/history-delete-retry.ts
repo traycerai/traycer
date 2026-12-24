@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
@@ -36,7 +37,14 @@ export function takeHistoryDeleteRetries(open: OpenRetry): () => void {
   if (waiting !== null) {
     const retry = waiting;
     waiting = null;
-    open(retry);
+    // The toast it was pressed on is gone, so nothing else would answer.
+    if (!open(retry)) {
+      toast.error(
+        retry.ids.length === 1
+          ? "That task can't be deleted right now"
+          : "Those tasks can't be deleted right now",
+      );
+    }
   }
   return () => {
     if (openOnScreen === open) openOnScreen = null;

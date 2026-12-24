@@ -20,6 +20,8 @@ export interface HistoryListRemedies {
   readonly onApply: (patch: HistorySearchPatch) => void;
   /** null when reading the list again could not bring the tasks back. */
   readonly onRetry: (() => void) | null;
+  /** Whether the list is being read again now. */
+  readonly isRetrying: boolean;
 }
 
 /**

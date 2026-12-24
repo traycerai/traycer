@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
  * What a swipe uncovers: More and Delete, in the space the row's text gives up
  * at its trailing edge. A clip as wide as the swipe, so the two arrive under
  * the finger. Closed, it is inert: nothing in it can be focused or read out.
+ * Open, it lies over the row's "⋯", which widens under a mouse.
  */
 export function MobileHistoryRowTray(props: {
   readonly displayTitle: string;
@@ -21,7 +22,7 @@ export function MobileHistoryRowTray(props: {
       data-testid="epics-list-row-tray"
       inert={props.revealedPx === 0}
       className={cn(
-        "absolute inset-y-0 right-0 z-10 overflow-hidden rounded-r-md",
+        "absolute inset-y-0 right-0 z-30 overflow-hidden rounded-r-md",
         !props.isDragging && "transition-[width] duration-220",
       )}
       style={{ width: `${props.revealedPx}px` }}

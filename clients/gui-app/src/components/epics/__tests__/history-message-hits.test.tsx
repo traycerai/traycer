@@ -447,6 +447,14 @@ describe("HistoryMessageHits: loading, unavailable, failure and no match", () =>
     );
     expect(screen.queryByRole("heading")).toBeNull();
   });
+
+  it("does not say nothing was found while another page is on its way", () => {
+    testState.status = { ...readyStatus([]), loadingMore: true };
+
+    renderSection({});
+
+    expect(screen.queryByTestId("history-message-hits-none")).toBeNull();
+  });
 });
 
 describe("HistoryMessageHits: the two ways out", () => {

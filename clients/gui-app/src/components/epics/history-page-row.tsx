@@ -25,6 +25,7 @@ import {
   HistoryRowDeletingIndicator,
 } from "@/components/epics/history-row-deleting-indicator";
 import {
+  historyItemIsOrganizable,
   historyRepoName,
   historySearchMatch,
   type HistorySearchMatch,
@@ -98,7 +99,8 @@ export const HistoryPageRow = memo(function HistoryPageRow(
   const rights = useHistoryRowRights(item);
   const isDeleting = rights.isDeleteInFlight;
   const isChecked = props.isSelected && rights.canDeleteItem;
-  const canEditLabels = rights.canEditTitle && !isDeleting;
+  const canEditLabels =
+    rights.canEditTitle && !isDeleting && historyItemIsOrganizable(item);
   const rename = useHistoryRowRename(item, rights.canEditTitle, rowRef);
   const menu = useHistoryRowMenuFocus(rowRef);
   const match = historySearchMatch(item, props.query);

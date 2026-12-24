@@ -1027,7 +1027,7 @@ describe("<EpicsListPanel />", () => {
 
   it("lets a destination picker replace normal row navigation", async () => {
     const onOpenItem = vi.fn();
-    const router = renderPanelWithOpenItem("page", "/", onOpenItem);
+    const router = renderPanelWithOpenItem("picker", "/", onOpenItem);
 
     fireEvent.click(
       await screen.findByRole("link", { name: "Open task Open from landing" }),
@@ -1049,7 +1049,7 @@ describe("<EpicsListPanel />", () => {
     // hover-reveal treatment used elsewhere) but must be inert: clicking it
     // must not open the destructive delete-confirmation flow.
     fireEvent.click(await screen.findByTestId("epics-list-row-delete"));
-    expect(screen.queryByText("This action cannot be undone.")).toBeNull();
+    expect(screen.queryByTestId("delete-tasks-dialog")).toBeNull();
   });
 
   // Deletion runs in the background and the dialog closes at kickoff, so the
@@ -1400,7 +1400,10 @@ describe("<EpicsListPanel />", () => {
     });
   });
 
-  it("opens the row's labels read-only for a row with no granted role", async () => {
+  it.each<readonly [string, Partial<HistoryItem>]>([
+    ["no granted role", { permissionRole: null, ownership: "shared" }],
+    ["no cloud task left", { isPreservedOrphan: true }],
+  ])("opens the labels read-only for a row with %s", async (_name, row) => {
     organizationState.value = {
       supported: true,
       userId: "user-1",
@@ -1410,8 +1413,7 @@ describe("<EpicsListPanel />", () => {
     };
     testState.items = [
       historyItem({
-        permissionRole: null,
-        ownership: "shared",
+        ...row,
         organization: labeledOrganization("epic-from-history"),
       }),
     ];
@@ -1427,7 +1429,11 @@ describe("<EpicsListPanel />", () => {
     });
   });
 
-  it("disables the row sweep affordance in the read-only picker variant", async () => {
+  it("offers no sweep in the picker, and says a task has no worktrees only when it has none", async () => {
+    testState.items = [
+      historyItem({}),
+      historyItem({ id: "second", epicId: "second", title: "Second" }),
+    ];
     testState.worktreesByEpicId = new Map([
       ["epic-from-history", [historyWorktree()]],
     ]);
@@ -1435,15 +1441,11 @@ describe("<EpicsListPanel />", () => {
 
     await screen.findByRole("link", { name: "Open task Open from landing" });
 
-    // A worktree-owning task normally renders the LIVE sweep button (not the
-    // aria-disabled variant) - confirm the picker still shows the disabled
-    // treatment instead of a live-looking control whose click is neutered.
-    expect(screen.queryByTestId("epics-list-row-sweep")).toBeNull();
-    expect(
-      screen
-        .getByTestId("epics-list-row-sweep-disabled")
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+    const noSweep = screen.getByRole("button", { name: /sweep/i });
+    expect(noSweep.getAttribute("aria-label")).toBe(
+      "No worktrees to sweep for Second",
+    );
+    expect(noSweep.getAttribute("aria-disabled")).toBe("true");
   });
 
   describe("PickerEpicsListPanel query ownership", () => {

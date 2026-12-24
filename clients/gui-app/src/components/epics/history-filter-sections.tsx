@@ -52,6 +52,7 @@ import type {
   HistorySearchState,
 } from "@/lib/history-search";
 import { useOptionalHostClient } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 export type HistoryFilterGroup =
   | "label"
@@ -205,14 +206,19 @@ interface SectionInput {
 /**
  * The list reports empty facets while a changed search is on its way. Holding
  * the last real ones keeps the sections in place on a host that cannot answer
- * for the whole history.
+ * for the whole history. They are one account's: History in its dialog stays
+ * mounted when another signs in.
  */
 function useHeldFacets(
   facets: HistoryFacets | undefined,
 ): HistoryFacets | undefined {
-  const [held, setHeld] = useState(facets);
+  const accountId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const [last, setLast] = useState({ accountId, facets });
+  const held = last.accountId === accountId ? last.facets : undefined;
   if (facets !== undefined && facets !== held && hasFacets(facets)) {
-    setHeld(facets);
+    setLast({ accountId, facets });
     return facets;
   }
   return held ?? facets;
