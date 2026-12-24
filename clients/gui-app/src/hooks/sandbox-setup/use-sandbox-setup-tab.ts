@@ -14,6 +14,7 @@ import {
   shownSandboxSetupAnswer,
   useSandboxSetupData,
   useSandboxSetupIdentity,
+  type SandboxSetupAnswer,
   type SandboxSetupData,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -66,8 +67,8 @@ export function useSandboxSetupTab(
   const linuxPlatform = shownPlatform(linux);
   const windowsPlatform = shownPlatform(windows);
   const [selectedOs, selectOs] = useState<SandboxSetupOs>("linux");
-  const linuxEdit = useScriptEdit(environmentId, "linux", linuxPlatform);
-  const windowsEdit = useScriptEdit(environmentId, "windows", windowsPlatform);
+  const linuxEdit = useScriptEdit(environmentId, "linux", linux);
+  const windowsEdit = useScriptEdit(environmentId, "windows", windows);
   return {
     platforms: [linuxPlatform, windowsPlatform].filter(
       (platform) => platform !== null,
@@ -96,7 +97,7 @@ function shownPlatform(data: SandboxSetupData): PlatformSetupSettings | null {
 function useScriptEdit(
   environmentId: string | null,
   os: SandboxSetupOs,
-  platform: PlatformSetupSettings | null,
+  data: SandboxSetupData,
 ): SandboxSetupScriptEdit {
   const { auth, userId } = useSandboxSetupIdentity();
   const queryClient = useQueryClient();
@@ -104,18 +105,8 @@ function useScriptEdit(
   const { holder, take } = useWriteSlot<"save">();
   const saving = holder !== null;
 
-  const current = editableScript(platform);
-  // A draft holds only while the shown answer still lets the person edit the
-  // setup it began on. An answer of off, of no edit or of a new turn-on drops
-  // it, so a later editable answer does not bring it back. An unread
-  // environment has no answer, so the draft waits for one.
-  if (
-    draft !== null &&
-    environmentId !== null &&
-    (current?.environmentId !== draft.environmentId ||
-      current.turnOnCount !== draft.turnOnCount)
-  )
-    setDraft(null);
+  const current = editableScript(shownSandboxSetupAnswer(data));
+  if (draft !== null && !draftHolds(draft, data)) setDraft(null);
 
   const refresh = () =>
     queryClient.invalidateQueries({
@@ -127,7 +118,11 @@ function useScriptEdit(
       return auth.environmentCloud();
     },
     {
-      mutationKey: sandboxSetupQueryKeys.action(environmentId, "edit"),
+      // The draft's own environment: a new key forgets a save and its failure.
+      mutationKey: sandboxSetupQueryKeys.action(
+        draft?.environmentId ?? environmentId,
+        "edit",
+      ),
       mutationFn: (
         input: ScriptDraft & { readonly needsSecrets: boolean },
         cloud,
@@ -180,15 +175,29 @@ function useScriptEdit(
   };
 }
 
+/**
+ * A draft holds only while the shown answer still lets the person edit the
+ * setup it began on. An answer of off, of no edit or of a new turn-on drops
+ * it, so a later editable answer does not bring it back. With no answer there
+ * is nothing to judge it by, so it waits for one.
+ */
+function draftHolds(draft: ScriptDraft, data: SandboxSetupData): boolean {
+  const answer = shownSandboxSetupAnswer(data);
+  if (answer === null && data.kind !== "idle") return true;
+  const current = editableScript(answer);
+  return (
+    current?.environmentId === draft.environmentId &&
+    current.turnOnCount === draft.turnOnCount
+  );
+}
+
 /** The approved script as an edit of it would begin, where one may begin. */
-function editableScript(
-  platform: PlatformSetupSettings | null,
-): ScriptDraft | null {
-  if (platform === null) return null;
-  const { approved, canEdit, setup } = platform.settings;
+function editableScript(answer: SandboxSetupAnswer | null): ScriptDraft | null {
+  if (answer === null) return null;
+  const { approved, canEdit, setup } = answer.settings;
   if (!canEdit || approved === null || approved.script === null) return null;
   return {
-    environmentId: platform.target.environmentId,
+    environmentId: answer.target.environmentId,
     script: approved.script,
     baseVersionId: approved.versionId,
     turnOnCount: setup.turnOnCount,
