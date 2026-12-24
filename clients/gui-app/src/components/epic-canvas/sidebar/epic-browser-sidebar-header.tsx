@@ -61,9 +61,21 @@ import {
 } from "@/stores/epics/panel-header-menu-store";
 
 export const BROWSERS_PANEL_ID = "browsers";
+/** The list's search or, while there is no list, the first button. */
 function focusHostSearch(content: HTMLDivElement | null): void {
-  if (!isCoarsePointer())
-    content?.querySelector<HTMLInputElement>('[role="combobox"]')?.focus();
+  if (content === null || isCoarsePointer()) return;
+  const search = content.querySelector<HTMLElement>('[role="combobox"]');
+  (search ?? content.querySelector("button"))?.focus();
+}
+
+/** The menu's arrow keys, which skip buttons that are not menu items. */
+function moveBetweenButtons(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const buttons = [...event.currentTarget.querySelectorAll("button")];
+  const from = buttons.findIndex((button) => button === event.target);
+  const to = from + (event.key === "ArrowDown" ? 1 : -1);
+  buttons.at(to % buttons.length)?.focus();
 }
 
 /** The Browsers header's add control. */
@@ -285,6 +297,7 @@ function BrowserLinkHostSub(props: {
         <BrowserHostFilterChoices
           surfaceKey={surfaceKey}
           epicId={props.epicId}
+          onFocusLost={() => focusHostSearch(hostMenuContent.current)}
           onDismiss={() => {
             setHostMenuOpen(false);
             hostMenuTrigger.current?.focus();
@@ -350,6 +363,8 @@ function BrowserHostFilterValue(props: {
 function BrowserHostFilterChoices(props: {
   readonly surfaceKey: string;
   readonly epicId: string;
+  /** The focused button went as the list came, or the list as it went. */
+  readonly onFocusLost: () => void;
   readonly onDismiss: () => void;
   readonly onAccepted: () => void;
 }) {
@@ -362,6 +377,12 @@ function BrowserHostFilterChoices(props: {
     taskHostIds,
     props,
   );
+  const noList =
+    choices.length === 0 && (options.isLoading || options.listsFailed);
+  const { onFocusLost } = props;
+  useEffect(() => {
+    if (document.activeElement === document.body) onFocusLost();
+  }, [noList, onFocusLost]);
   const followingHostName =
     choices.find((host) => host.hostId === hostPin.followingHostId)?.name ??
     "Task host";
@@ -411,12 +432,16 @@ function BrowserHostFilterChoices(props: {
       ) : null}
     </>
   );
-  if (choices.length === 0 && (options.isLoading || options.listsFailed)) {
+  if (noList) {
     return (
-      <>
+      <div
+        role="presentation"
+        className="contents"
+        onKeyDown={moveBetweenButtons}
+      >
         <DropdownMenuLabel className="ms-0.5">Open links on</DropdownMenuLabel>
         {actions}
-      </>
+      </div>
     );
   }
   return (

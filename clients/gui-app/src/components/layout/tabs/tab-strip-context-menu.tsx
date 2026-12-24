@@ -1,5 +1,4 @@
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { DeleteDraftMenuItem } from "./delete-draft-menu-item";
 import { TabAppearanceMenu } from "./tab-appearance-menu";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -595,7 +594,6 @@ export function TabContextMenuContent(
   props: TabContextMenuContentProps,
 ): React.ReactNode {
   const recovery = useTabRecovery();
-  const mobile = useIsMobileViewport();
   const reopenChord = useShownChord("tab.reopen");
   const duplicateChord = useShownChord("epic.duplicate-tab");
   // `epic.close` is the strip tab's chord. `tab.close` (⌘W) closes the active
@@ -726,9 +724,6 @@ export function TabContextMenuContent(
       ) : null}
       <CloseTabsAfterMenuItem tab={tab} />
       <TabSplitCloseItems tab={tab} onSplitCommand={onSplitCommand} />
-      {tab.kind === "draft" && !mobile ? (
-        <DeleteDraftMenuItem draftId={tab.id} />
-      ) : null}
     </ContextMenuContent>
   );
 }
@@ -868,6 +863,7 @@ function TabSplitMenuItems(props: {
   readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
 }): React.ReactNode {
   const { tab, onSplitCommand } = props;
+  const mobile = useIsMobileViewport();
   const addSplitChord = useShownChord("tab.split.add");
   const splitAvailability = resolveTabSplitCommandAvailability({
     kind: tab.kind,
@@ -887,7 +883,7 @@ function TabSplitMenuItems(props: {
           data-testid={`tab-add-split-${tab.kind}-${tab.id}`}
         >
           <SplitSquareHorizontal />
-          {TAB_SPLIT_COMMANDS.add.label}
+          {mobile ? "Add tab to new split view" : TAB_SPLIT_COMMANDS.add.label}
           {addSplitChord === null ? null : (
             <ShortcutHint>
               <span className="ml-auto text-ui-xs text-muted-foreground">

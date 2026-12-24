@@ -132,6 +132,9 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
   // the Settings surface this item just opened.
   const openingSettingsRef = useRef(false);
   const openedByKeyboard = useRef(false);
+  // The menu rests on the mode in force, where the keyboard opened it, and the
+  // person has not moved since: another Enter there closes it and picks nothing.
+  const restingOnOpen = useRef(false);
   // Display value is the *normalized* one: when the sticky value isn't in the
   // active harness's supported set (rehydration of a saved chat, the one-frame
   // window between a harness swap and the parent's clamp commit, or any race
@@ -180,6 +183,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
       asChild
       onPointerDown={() => {
         openedByKeyboard.current = false;
+        restingOnOpen.current = false;
       }}
       onKeyDown={() => {
         openedByKeyboard.current = true;
@@ -228,11 +232,20 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           openedByKeyboard.current = false;
           if (dismissRemovedModesNotice !== null) return;
           event.stopPropagation();
+          restingOnOpen.current = true;
           event.currentTarget
             .querySelector<HTMLElement>(
               '[role="menuitemradio"][aria-checked="true"]',
             )
             ?.focus({ preventScroll: true });
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") {
+            restingOnOpen.current = false;
+          }
+        }}
+        onPointerDownCapture={() => {
+          restingOnOpen.current = false;
         }}
         // Return focus to the composer editor instead of the trigger pill so
         // the user can keep typing after picking a mode. Without this Radix
@@ -273,7 +286,10 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           value={displayValue}
           onValueChange={(next) => {
             if (disabled) return;
-            if (!isPermissionMode(next) || next === displayValue) return;
+            if (!isPermissionMode(next)) return;
+            // Any other pick of the checked row counts: the saved mode can be
+            // a different one the provider cannot run right now.
+            if (restingOnOpen.current && next === displayValue) return;
             // Defense-in-depth: Radix's disabled RadioItem already blocks
             // click/keyboard activation, but a programmatic dispatch or future
             // primitive change could still call us with an unsupported mode.

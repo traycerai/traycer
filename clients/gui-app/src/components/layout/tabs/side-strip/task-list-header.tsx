@@ -185,7 +185,11 @@ function TaskListViewOptions(): ReactNode {
             type="button"
             variant="muted"
             size="icon-xs"
-            aria-label={VIEW_OPTIONS_LABEL}
+            aria-label={
+              changed && !inDrawer
+                ? `${VIEW_OPTIONS_LABEL}, changed`
+                : VIEW_OPTIONS_LABEL
+            }
             data-testid="task-list-view-options"
             data-grouped={changed ? true : undefined}
             data-layout-passive
@@ -218,6 +222,7 @@ function TaskListViewOptions(): ReactNode {
       >
         <DropdownMenuLabel>Group by</DropdownMenuLabel>
         <DropdownMenuRadioGroup
+          aria-label="Group by"
           value={groupBy}
           onValueChange={(value) => {
             const chosen = TASK_LIST_GROUPINGS.find(
@@ -248,6 +253,7 @@ function TaskListViewOptions(): ReactNode {
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Sort by</DropdownMenuLabel>
             <DropdownMenuRadioGroup
+              aria-label="Sort by"
               value={sortBy}
               onValueChange={(value) => {
                 const chosen = TASK_LIST_SORTS.find((sort) => sort === value);

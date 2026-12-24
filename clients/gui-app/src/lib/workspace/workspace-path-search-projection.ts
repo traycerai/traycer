@@ -16,7 +16,7 @@ import {
 } from "@/lib/workspace/workspace-file-list-tree";
 
 export interface WorkspaceSearchPathsProjection {
-  /** Flat path list for the tree adapter: one row per result outside `.git`. */
+  /** Flat path list for the tree adapter: one row per result outside a `.git` folder. */
   readonly paths: ReadonlyArray<string>;
   /** File results only - a path absent here is a directory row, not openable. */
   readonly fileNameByPath: ReadonlyMap<string, string>;
@@ -32,9 +32,9 @@ export function projectWorkspaceSearchPaths(
   const expandedDirectoryPaths = new Set<string>();
 
   for (const result of results) {
-    if (isGitInternalPath(result.relPath)) continue;
     const path =
       result.kind === "folder" ? `${result.relPath}/` : result.relPath;
+    if (isGitInternalPath(path)) continue;
     paths.push(path);
     // A matched FOLDER is a destination, not a container to open: its children
     // are not in the result set, so expanding it would only show an empty row.

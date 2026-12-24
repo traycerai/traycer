@@ -162,7 +162,7 @@ describe("projectWorkspaceFileList", () => {
     expect(projection.paths).toEqual(["src/"]);
   });
 
-  it("leaves out .git, as a folder or as a worktree's file, and nothing like it", () => {
+  it("leaves out the .git folder and what is in it, and nothing like it: a worktree's .git file stays", () => {
     const projection = projectWorkspaceFileList(
       new Map([
         [
@@ -177,13 +177,28 @@ describe("projectWorkspaceFileList", () => {
             false,
           ),
         ],
-        ["vendor/", listing([file("vendor/.git", true)], false)],
+        [
+          "vendor/",
+          listing(
+            [directory("vendor/lib/.git/", true), file("vendor/.git", false)],
+            false,
+          ),
+        ],
+        [".git/", listing([file(".git/config", false)], false)],
       ]),
-      new Set(["", "vendor/"]),
+      new Set(["", ".git/", "vendor/"]),
     );
 
-    expect(projection.paths).toEqual([".github/", "vendor/", ".gitignore"]);
-    expect([...projection.fileNameByPath.keys()]).toEqual([".gitignore"]);
+    expect(projection.paths).toEqual([
+      ".github/",
+      "vendor/",
+      ".gitignore",
+      "vendor/.git",
+    ]);
+    expect([...projection.fileNameByPath.keys()]).toEqual([
+      ".gitignore",
+      "vendor/.git",
+    ]);
     expect(projection.ignoredPaths).toEqual([]);
   });
 

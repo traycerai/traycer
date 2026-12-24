@@ -10,6 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { isInputMethodKey } from "@/lib/keybindings/plain-enter";
 import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
@@ -45,9 +47,11 @@ interface RevertOnEditDialogProps {
  * edits below it. Both choices send the message and clear later ones; "Send
  * and undo files" also puts those files back to before the edited message.
  * Enter sends and keeps the files, Shift+Enter sends and undoes them, and Esc
- * cancels - matching the key hints in the footer. Enter on a footer button the
- * person moved to presses that one. Each action closes the dialog synchronously (the composer/message
- * list reflects the result), so there is no in-dialog pending state.
+ * cancels - matching the key hints in the footer, wherever the focus is: Enter
+ * on "Send and undo files" keeps them too, and only Space or a click presses
+ * it. Cancel is the exception, and takes both Enters as a cancel. Each action
+ * closes the dialog synchronously (the composer/message list reflects the
+ * result), so there is no in-dialog pending state.
  */
 export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
@@ -59,6 +63,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     queuedCount,
     revertArtifacts,
   } = props;
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
@@ -79,17 +84,18 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
         }}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
-          const onFooterButton =
-            event.target instanceof HTMLButtonElement &&
-            event.target.getAttribute("role") !== "checkbox";
-          if (onFooterButton && !event.shiftKey) return;
+          const composing = isInputMethodKey(event.nativeEvent);
+          if (event.target === cancelRef.current && !composing) return;
           event.preventDefault();
+          // A key still held from before the question opened answers nothing.
+          if (composing || event.repeat) return;
           whileOpen(() => {
-            if (event.shiftKey) {
-              onRevert(revertArtifacts);
+            if (!event.shiftKey) {
+              onDontRevert();
               return;
             }
-            onDontRevert();
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            onRevert(revertArtifacts);
           });
         }}
       >
@@ -117,6 +123,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
 
         <DialogFooter className="mt-2">
           <Button
+            ref={cancelRef}
             type="button"
             variant="ghost"
             size="sm"
@@ -126,7 +133,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Cancel
             <ShortcutHint>
-              <Kbd>Esc</Kbd>
+              <Kbd>{formatChordForDisplay("escape")}</Kbd>
             </ShortcutHint>
           </Button>
           <Button
@@ -140,7 +147,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and keep files
             <ShortcutHint>
-              <Kbd>↵</Kbd>
+              <Kbd>{formatChordForDisplay("enter")}</Kbd>
             </ShortcutHint>
           </Button>
           <Button
@@ -156,7 +163,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and undo files
             <ShortcutHint>
-              <Kbd>⇧↵</Kbd>
+              <Kbd>{formatChordForDisplay("shift+enter")}</Kbd>
             </ShortcutHint>
           </Button>
         </DialogFooter>

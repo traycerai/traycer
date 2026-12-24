@@ -244,6 +244,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -2432,8 +2433,8 @@ function ArtifactHeaderMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly onCollapseAll: () => void;
-  /** `null` while nothing is unread. */
-  readonly onMarkAllRead: (() => void) | null;
+  readonly unreadCount: number;
+  readonly onMarkAllRead: () => void;
 }) {
   const selection = useSidebarBulkSelection();
   const placement = useColumnOverlayPlacement("top");
@@ -2479,12 +2480,16 @@ function ArtifactHeaderMoreMenu(props: {
           Collapse all
         </DropdownMenuItem>
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        {/* Last, since it cannot be undone and comes and goes. */}
-        {props.onMarkAllRead === null ? null : (
-          <DropdownMenuItem onSelect={props.onMarkAllRead}>
-            <CheckCheck className="size-4" />
-            Mark all as read
-          </DropdownMenuItem>
+        {/* Last and apart, since it cannot be undone and comes and goes. The
+            phone has it in its filter menu. */}
+        {mobile || props.unreadCount === 0 ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={props.onMarkAllRead}>
+              <CheckCheck className="size-4" />
+              Mark all as read ({props.unreadCount})
+            </DropdownMenuItem>
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -2510,7 +2515,11 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
           testId="epic-sidebar-more-artifacts"
         />
       </DropdownMenu>
-      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
+      <ArtifactFilterMenu
+        epicId={props.epicId}
+        tabId={props.tabId}
+        onMarkAllRead={null}
+      />
     </div>
   );
 }
@@ -2565,9 +2574,14 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         onCollapseAll={collapseAll}
+        unreadCount={unreadArtifacts.length}
+        onMarkAllRead={markAllRead}
+      />
+      <ArtifactFilterMenu
+        epicId={props.epicId}
+        tabId={props.tabId}
         onMarkAllRead={unreadArtifacts.length === 0 ? null : markAllRead}
       />
-      <ArtifactFilterMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
 }

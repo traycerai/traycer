@@ -187,7 +187,7 @@ describe("a cautious file-edit card in the queue", () => {
 });
 
 describe("the file card's answers", () => {
-  it("tabs to Deny before Allow on each row, and to Deny both before Allow both", async () => {
+  it("tabs to Deny both and Allow both first, then to Deny before Allow on each row", async () => {
     renderQueue(
       [fileEdit({ approvalId: "a" }), fileEdit({ approvalId: "b" })],
       vi.fn(),
@@ -200,12 +200,12 @@ describe("the file card's answers", () => {
       stops.push(document.activeElement?.textContent ?? "");
     }
     expect(stops).toEqual([
-      "Deny",
-      "Allow",
-      "Deny",
-      "Allow",
       "Deny both",
       "Allow both",
+      "Deny",
+      "Allow",
+      "Deny",
+      "Allow",
     ]);
   });
 });

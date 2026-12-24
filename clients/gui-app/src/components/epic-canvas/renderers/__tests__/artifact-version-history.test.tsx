@@ -908,7 +908,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       expect(shownVersionIds()).toEqual(["newest"]);
     });
 
-    it("starts a new run on each day", () => {
+    it("keeps a run across midnight in one row, and names each day once inside it", () => {
       const midnight = new Date(2026, 5, 10, 0, 0).getTime();
       state.historyEntries = [
         autosave("newest", NOON),
@@ -916,6 +916,42 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
         autosave("today-1", midnight + MINUTE),
         autosave("before-2", midnight - MINUTE),
         autosave("before-1", midnight - 2 * MINUTE),
+        {
+          ...userSessionObservation("yours", undefined),
+          capturedAt: midnight - 3 * MINUTE,
+        },
+      ];
+      const headings = () =>
+        [
+          ...screen
+            .getByTestId("artifact-version-history-list")
+            .querySelectorAll("p.sticky"),
+        ].map((day) => day.textContent);
+
+      openHistory();
+
+      const run = screen.getByRole("button", { name: /^4 autosaves/ });
+      expect(run.textContent).toContain("Jun 9, 11:58");
+      expect(shownVersionIds()).toEqual(["newest", "yours"]);
+      expect(headings()).toEqual(["Wednesday, June 10", "Tuesday, June 9"]);
+
+      fireEvent.click(run);
+      expect(shownVersionIds()).toHaveLength(6);
+      expect(headings()).toEqual(["Wednesday, June 10", "Tuesday, June 9"]);
+    });
+
+    it("ends a run at a person's save that can no longer be opened", () => {
+      state.historyEntries = [
+        autosave("newest", NOON),
+        autosave("late-2", NOON - MINUTE),
+        autosave("late-1", NOON - 2 * MINUTE),
+        {
+          ...userSessionObservation("lost", undefined),
+          available: false,
+          capturedAt: NOON - 3 * MINUTE,
+        },
+        autosave("early-2", NOON - 4 * MINUTE),
+        autosave("early-1", NOON - 5 * MINUTE),
       ];
 
       openHistory();
@@ -923,6 +959,47 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       expect(
         screen.getAllByRole("button", { name: /^2 autosaves/ }),
       ).toHaveLength(2);
+    });
+
+    it("keeps the focus where it was as newer versions join a run", () => {
+      const entries = [
+        autosave("run-3", NOON - MINUTE),
+        autosave("run-2", NOON - 2 * MINUTE),
+        autosave("run-1", NOON - 3 * MINUTE),
+      ];
+      state.historyEntries = entries;
+      const { rerender } = openHistory();
+      fireEvent.click(screen.getByRole("button", { name: /^2 autosaves/ }));
+      const focused = screen.getByTestId("artifact-version-observation-run-1");
+      focused.focus();
+
+      // The newest of them joins the open run, and the focused row stays.
+      state.historyEntries = [autosave("newest", NOON), ...entries];
+      rerender(historyTree(epicHandle, false));
+      expect(screen.getByRole("button", { name: /^3 autosaves/ })).toBeTruthy();
+      expect(document.activeElement).toBe(focused);
+    });
+
+    it("moves the focus to a closed run that takes the focused version in, and marks the version shown", () => {
+      const entries = [
+        autosave("run-3", NOON - MINUTE),
+        autosave("run-2", NOON - 2 * MINUTE),
+        autosave("run-1", NOON - 3 * MINUTE),
+      ];
+      state.historyEntries = entries;
+      const { rerender } = openHistory();
+      const newest = screen.getByTestId("artifact-version-observation-run-3");
+      newest.focus();
+      fireEvent.click(newest);
+      expect(newest.getAttribute("aria-current")).toBe("true");
+
+      state.historyEntries = [autosave("newest", NOON), ...entries];
+      rerender(historyTree(epicHandle, false));
+      const run = screen.getByRole("button", { name: /^3 autosaves/ });
+      expect(document.activeElement).toBe(run);
+      expect(run.getAttribute("aria-current")).toBe("true");
+      fireEvent.click(run);
+      expect(run.getAttribute("aria-current")).toBeNull();
     });
 
     it("lists every version on a phone", () => {

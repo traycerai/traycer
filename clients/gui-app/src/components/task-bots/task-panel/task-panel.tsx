@@ -498,6 +498,15 @@ function TaskPanelMoreMenuBody(props: {
   const closeDialog = (open: boolean): void => {
     if (!open) setDialog(null);
   };
+  const sweepItem = (
+    <EpicSweepMenuItem
+      epicId={epicId}
+      tabId={tabId}
+      onSelect={() => {
+        chosenDialog.current = "sweep";
+      }}
+    />
+  );
   return (
     <>
       <DropdownMenu
@@ -594,16 +603,18 @@ function TaskPanelMoreMenuBody(props: {
                 }}
               />
               <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
-              <EpicSweepMenuItem
-                epicId={epicId}
-                tabId={tabId}
-                onSelect={() => {
-                  chosenDialog.current = "sweep";
-                }}
-              />
+              {props.renderTaskItems === null ? sweepItem : null}
             </>
           ) : null}
           <SoundtrackMenuItems />
+          {/* Below every row the menu had before the task's own rows joined
+              it: none of them is pressed in its old place and opens this. */}
+          {snapshotLoaded && props.renderTaskItems !== null ? (
+            <>
+              <DropdownMenuSeparator />
+              {sweepItem}
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="sr-only" role="status" aria-live="polite">
@@ -640,6 +651,7 @@ function TaskPanelMoreMenuBody(props: {
   );
 }
 
+/** A component of its own: `afterClose` writes a ref, which a render may not. */
 function TaskItems(props: {
   readonly render: TaskPanelTaskItems;
   readonly afterClose: (action: () => void) => void;

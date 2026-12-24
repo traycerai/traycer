@@ -57,11 +57,12 @@ export function parentDirectoryPathOf(directoryPath: string): string | null {
 }
 
 /**
- * Git's own `.git` (a folder in a repository, a file in a worktree) and
- * everything in it. The host lists it; the tree never shows it.
+ * Git's own `.git` folder, whose token ends in a slash as every directory's
+ * does, or anything in it. The host lists it; the tree never shows it. A
+ * worktree's `.git` is a file, and is shown like any other.
  */
 export function isGitInternalPath(path: string): boolean {
-  return path.split("/").includes(".git");
+  return path.split("/").slice(0, -1).includes(".git");
 }
 
 function directoryDepthOf(directoryPath: string): number {

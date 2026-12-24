@@ -124,6 +124,24 @@ function RevealRowInSidebarItem(props: {
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
+/**
+ * Sets the splits apart only while the reveal row is above them: the two come
+ * and go together, so Close is at the same height with and without them.
+ */
+function SplitsSeparator(props: {
+  readonly revealRow: PanelRowRef | null;
+}): ReactNode {
+  return props.revealRow === null ? (
+    <ContextMenuSeparator />
+  ) : (
+    <RowSplitsSeparator row={props.revealRow} />
+  );
+}
+
+function RowSplitsSeparator(props: { readonly row: PanelRowRef }): ReactNode {
+  return useTaskPanelHasRow(props.row) ? <ContextMenuSeparator /> : null;
+}
+
 function PrimaryTabMenuItems(props: TabStripContextMenuProps): ReactNode {
   const {
     canRename,
@@ -197,7 +215,7 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       onCloseAutoFocus={(event) => event.preventDefault()}
     >
       <PrimaryTabMenuItems {...props} />
-      <ContextMenuSeparator />
+      <SplitsSeparator revealRow={props.revealRow} />
       <ContextMenuItem
         onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
       >
