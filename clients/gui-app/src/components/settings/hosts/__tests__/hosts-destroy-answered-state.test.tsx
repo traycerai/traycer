@@ -227,7 +227,6 @@ export function DestroyAnsweredList(): ReactNode {
         query=""
         differs={false}
         listSegment="sandboxes"
-        canEdit
         reveal={null}
         onQueryChange={() => undefined}
         onToggleDiffers={() => undefined}
