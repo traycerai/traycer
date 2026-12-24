@@ -43,13 +43,13 @@ interface HeldRow<Left, Mark> {
   readonly mark: Mark | null;
 }
 
-/** The press to send next, unless it asks for what was saved last. */
+/** The press kept so far, which leaves the run. */
 function takeWaiting<Left, Mark>(
   run: Run<Left, Mark>,
 ): RowSwitchPress<Left, Mark> | null {
   const press = run.waiting;
   run.waiting = null;
-  return press?.enabled === run.saved?.enabled ? null : press;
+  return press;
 }
 
 async function follow<Left, Mark>(
@@ -65,7 +65,7 @@ async function follow<Left, Mark>(
     if (left === null) run.waiting = null;
     else run.saved = { enabled, left };
     press = takeWaiting(run);
-    if (press !== null) continue;
+    if (press !== null && press.enabled !== run.saved?.enabled) continue;
     settle(null);
     const mark = await reread();
     press = takeWaiting(run);
@@ -79,10 +79,12 @@ async function follow<Left, Mark>(
  *
  * - A run belongs to one row and one sign-in. Another person sees none of it.
  * - It sends one save at a time. Of the presses made during it only the newest
- *   is kept, and goes out next. A save that was refused or can't be confirmed
- *   drops the press kept so far, and the row goes back to what was last saved.
+ *   is kept, and goes out next unless it asks for what was just saved. A save
+ *   that was refused or can't be confirmed drops the press kept so far, and the
+ *   row goes back to what was last saved.
  * - After its last save it reads the list again. A press made during that read
- *   waits for it, and is then sent over what the read showed.
+ *   waits for it, and is then sent over what the read showed, whatever it asks
+ *   for: another person may have changed the row since.
  * - It ends when the list shows a read begun after that save, and what it knew
  *   ends with it. Should the read fail, it rests until a later one comes.
  */

@@ -180,16 +180,11 @@ describe("a Personal profile's one dialog", () => {
     });
   });
 
-  it("keeps a second switch write pending when the first one's reread settles", async () => {
+  it("sends a second switch press while another computer still owes its read", async () => {
     let current = workProfile(4, true);
-    const firstReread = Promise.withResolvers<void>();
-    const secondReread = Promise.withResolvers<void>();
+    const slowAnswer = Promise.withResolvers<string>();
     const harness = mountPersonalPage({
       ...handlers(() => [current]),
-      "environment.configuration.items": async () => {
-        if (current.revision === 6) await secondReread.promise;
-        return { items: [current] };
-      },
       "environment.configuration.items.put": () => {
         const revision = current.revision + 1;
         current = workProfile(revision, revision !== 5);
@@ -203,41 +198,38 @@ describe("a Personal profile's one dialog", () => {
     const agents = within(editor).getByRole("switch", {
       name: "Allow agents to use Work",
     });
-    // Another host's read, slower than the item read each write also waits for.
+    const save = within(editor).getByRole("button", { name: "Save changes" });
+    await userEvent.type(
+      within(editor).getByLabelText("Profile name"),
+      " desk",
+    );
+    // Every save has it read again, along with the item list.
     const slowRead = new QueryObserver(harness.queryClient, {
       queryKey: hostQueryKeys.methodScope("slow-host", "environment.list"),
-      queryFn: () => firstReread.promise.then(() => "answered"),
+      queryFn: () => slowAnswer.promise,
       initialData: "known",
       staleTime: Infinity,
     });
     onTestFinished(slowRead.subscribe(() => undefined));
-    await userEvent.click(agents);
-    await waitFor(() => {
-      expect(agents.getAttribute("aria-checked")).toBe("false");
-      expect(agents).toHaveProperty("disabled", false);
-    });
-    expect(slowRead.getCurrentResult().isFetching).toBe(true);
 
-    const readsBefore = harness.paramsOf(
-      "environment.configuration.items",
-    ).length;
     await userEvent.click(agents);
+    expect(agents.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => {
+      expect(save).toHaveProperty("disabled", false);
+    });
+    await userEvent.click(agents);
+    expect(agents.getAttribute("aria-checked")).toBe("true");
+
     await waitFor(() => {
       expect(
-        harness.paramsOf("environment.configuration.items").length,
-      ).toBeGreaterThan(readsBefore);
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toMatchObject([{ revision: 4 }, { revision: 5 }]);
     });
-    firstReread.resolve();
     await waitFor(() => {
-      expect(slowRead.getCurrentResult().data).toBe("answered");
+      expect(save).toHaveProperty("disabled", false);
     });
-    expect(agents).toHaveProperty("disabled", true);
-
-    secondReread.resolve();
-    await waitFor(() => {
-      expect(agents.getAttribute("aria-checked")).toBe("true");
-      expect(agents).toHaveProperty("disabled", false);
-    });
+    expect(agents.getAttribute("aria-checked")).toBe("true");
+    expect(slowRead.getCurrentResult().isFetching).toBe(true);
   });
 
   it("shows the switch's result in the list when the sign-in closed before the write answered", async () => {

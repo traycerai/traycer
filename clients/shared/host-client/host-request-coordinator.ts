@@ -454,6 +454,8 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     if (active === null) return;
     if (sameAuthorityDomain(active.authorityDomain, next.authorityDomain)) {
       for (const waiter of active.waiters) {
+        // Answered already, by a request that is just ending.
+        if (waiter.settled) continue;
         waiter.detachAbortListener();
         this.attachWaiter(key, queue, next, waiter);
       }

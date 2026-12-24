@@ -1103,6 +1103,38 @@ describe("HostRequestCoordinator newest scheduling", () => {
     expect(removed).toHaveBeenCalledTimes(21);
   });
 
+  it("aborts a request once its only caller leaves, though it was sent as the last one was answered", async () => {
+    const { coordinator, sent, send } = newest();
+    const requestAuthority = authority("host-a", "user-a");
+    const requestDomain = domain("same");
+    const caller = new AbortController();
+    let nextSignal: AbortSignal | null = null;
+    // The next request goes out before the answered one has ended.
+    const next = send(requestAuthority, requestDomain).then(() =>
+      coordinator.request({
+        hostId: "host-a",
+        userId: "user-a",
+        method: "fifo.command",
+        params: { value: 1 },
+        authority: requestAuthority,
+        authorityDomain: requestDomain,
+        signal: caller.signal,
+        execute: ({ abortSignal }) => {
+          nextSignal = abortSignal;
+          return deferred<{ value: string }>().promise;
+        },
+      }),
+    );
+    sent[0].answer.resolve({ value: "first" });
+    await flush();
+    expect(nextSignal).toHaveProperty("aborted", false);
+
+    caller.abort();
+
+    await expect(next).rejects.toMatchObject({ reason: "waiter-cancelled" });
+    expect(nextSignal).toHaveProperty("aborted", true);
+  });
+
   it("ignores a replaced request's answer", async () => {
     const { sent, send } = newest();
     const requestAuthority = authority("host-a", "user-a");

@@ -24,8 +24,9 @@ export function answeredSince(now: QueryAnswers, asked: QueryAnswers): boolean {
  */
 export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   /**
-   * Runs `read`, which reads the entry again. Resolves, once it settles, to the
-   * counts it was asked at: an answer beyond them was asked for after the call.
+   * Runs `read`, which reads the entry again, alone or with others. Resolves,
+   * once the entry has answered or failed, to the counts it was asked at: an
+   * answer beyond them was asked for after the call.
    */
   readonly ask: (read: () => Promise<unknown>) => Promise<QueryAnswers>;
 } {
@@ -59,7 +60,18 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
         answers: asked?.dataUpdateCount ?? 0,
         failures: asked?.errorUpdateCount ?? 0,
       };
-      await reread();
+      const settled = Promise.withResolvers<void>();
+      const stop = queries.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash !== entryHash) return;
+        const { dataUpdateCount, errorUpdateCount } = query.state;
+        if (
+          dataUpdateCount > question.answers ||
+          errorUpdateCount > question.failures
+        ) {
+          settled.resolve();
+        }
+      });
+      await Promise.race([reread(), settled.promise]).finally(stop);
       return question;
     },
     [queries, entryHash],

@@ -145,6 +145,18 @@ describe("a press during the re-read", () => {
     expect(page.row().saved).toEqual({ enabled: true, left: 6 });
   });
 
+  it("goes out though it asks for the last save's value, which another person may have changed", async () => {
+    const page = openRow();
+    page.press(false);
+    await answerToReread(page, 0, 5);
+    page.press(true);
+    page.press(false);
+    page.rereads[0].resolve(1);
+
+    await waitFor(() => expect(page.sent).toHaveLength(2));
+    expect(page.sent[1]).toMatchObject({ enabled: false, left: 5 });
+  });
+
   it("leaves the row on the accepted value when it is refused", async () => {
     const page = openRow();
     page.press(false);
