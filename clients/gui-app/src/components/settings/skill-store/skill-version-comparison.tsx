@@ -1,10 +1,12 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
+import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { statusBadgeStyle } from "@/lib/git/status-icon";
 import type {
   SkillInUse,
   SkillOwner,
@@ -55,8 +57,10 @@ export function SkillVersionComparison(props: {
   readonly action: ReactNode;
   /**
    * History's: `SKILL.md` is offered first with every version, changed or
-   * not, and drawn whole, so its front matter always shows. A review offers
-   * only the files the change makes, each around its changed lines.
+   * not, and drawn whole, so its front matter always shows. The files that
+   * changed carry their mark there, and the first of them is the one shown. A
+   * review offers only the files the change makes, each around its changed
+   * lines.
    */
   readonly entryFileWhole: boolean;
   /**
@@ -113,7 +117,9 @@ function ReadComparison(props: {
     ? withEntryFile(props.change)
     : props.change.files;
   const chosen =
-    offered.find((file) => file.path === chosenPath) ?? offered.at(0);
+    offered.find((file) => file.path === chosenPath) ??
+    props.change.files.at(0) ??
+    offered.at(0);
   const chosenWhole = props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
   useReportDrawn(props.onDrawn, chosen === undefined);
   return (
@@ -123,7 +129,8 @@ function ReadComparison(props: {
           <div className="min-w-0 flex-1">
             {chosen === undefined ? null : (
               <SkillFileSwitcher
-                paths={offered.map((file) => file.path)}
+                files={offered}
+                marksChanged={props.entryFileWhole}
                 chosen={chosen.path}
                 onChoose={setChosenPath}
               />
@@ -244,11 +251,13 @@ function nonEmptyPlaces(
 
 /** One changed file shown alone; several, as a row of choices that wraps and scrolls on its own. */
 function SkillFileSwitcher(props: {
-  readonly paths: readonly string[];
+  readonly files: readonly ChangedSkillFile[];
+  /** Not every file offered changed, so those that did say so. */
+  readonly marksChanged: boolean;
   readonly chosen: string;
   readonly onChoose: (path: string) => void;
 }): ReactNode {
-  if (props.paths.length === 1) {
+  if (props.files.length === 1) {
     return (
       <p className="truncate py-1 font-mono text-ui-xs text-muted-foreground">
         {props.chosen}
@@ -257,20 +266,36 @@ function SkillFileSwitcher(props: {
   }
   return (
     <div className="flex max-h-[20dvh] flex-wrap gap-1 overflow-y-auto">
-      {props.paths.map((path) => (
+      {props.files.map((file) => (
         <Button
-          key={path}
+          key={file.path}
           type="button"
           variant="outline"
           size="xs"
           className="max-w-full"
-          aria-pressed={path === props.chosen}
-          onClick={() => props.onChoose(path)}
+          aria-pressed={file.path === props.chosen}
+          onClick={() => props.onChoose(file.path)}
         >
-          <span className="min-w-0 truncate font-mono">{path}</span>
+          {props.marksChanged ? <ChangedFileMark file={file} /> : null}
+          <span className="min-w-0 truncate font-mono">{file.path}</span>
         </Button>
       ))}
     </div>
+  );
+}
+
+/** Git's own mark of what happened to the file; none for one that is the same on both sides. */
+function ChangedFileMark(props: {
+  readonly file: ChangedSkillFile;
+}): ReactNode {
+  const { before, after } = props.file;
+  if (before?.sha256 === after?.sha256) return null;
+  const changed = after === null ? "deleted" : "modified";
+  return (
+    <GitStatusBadge
+      {...statusBadgeStyle(before === null ? "added" : changed)}
+      withTooltip={false}
+    />
   );
 }
 

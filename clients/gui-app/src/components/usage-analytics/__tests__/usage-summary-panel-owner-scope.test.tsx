@@ -38,6 +38,7 @@ function renderPanel(initial: UsageOwnerControl): {
             : [hostBucket(request.hostId, 3)],
       }),
     null,
+    null,
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
