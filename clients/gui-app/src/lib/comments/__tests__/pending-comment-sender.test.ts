@@ -11,6 +11,7 @@ import {
 import type {
   CommentThreadWire,
   CreateCommentThreadResponse,
+  ListCommentThreadsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
@@ -83,6 +84,35 @@ function pushThreads(threads: readonly CommentThreadWire[]): void {
       recordsTransportStatus: "open",
       commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
     });
+}
+
+/**
+ * Shows the artifact's polled list, which the computer answers with
+ * `session.list`. Returns when it was read, from the press on.
+ */
+async function watchPolledReads(): Promise<number[]> {
+  const reads: number[] = [];
+  const started = Date.now();
+  const noteRead = () => reads.push(Date.now() - started);
+  const observer = new QueryObserver(queryClient, {
+    queryKey: commentThreadsQueryKey(
+      HOST_ID,
+      { epicId: EPIC_ID, artifactType: "canvas", artifactId: ARTIFACT_ID },
+      "viewer",
+    ),
+    queryFn: () => {
+      noteRead();
+      return session.list();
+    },
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  await advance(0);
+  reads.length = 0;
+  onTestFinished(() => {
+    unsubscribe();
+    queryClient.clear();
+  });
+  return reads;
 }
 
 /** The second send repeats the first one's ids under a new write key. */
@@ -279,19 +309,86 @@ describe("saving a pending comment", () => {
 });
 
 describe("a comment that is saved and never listed", () => {
+  const answerDeleted = answerError("E_COMMENT_CREATED_THEN_DELETED");
+
+  /** Up to the last moment a list may still lack it for being saved so late. */
   async function saveAndWait(): Promise<string> {
     session.answer = answerSaved;
     const threadId = press();
     await advance(9_999);
+    settleListedComments([entry(threadId)], []);
+    await advance(0);
     expect(session.sends).toHaveLength(1);
     return threadId;
   }
 
-  it("is sent once more after 10 s, and removed if it was deleted", async () => {
-    const threadId = await saveAndWait();
-    session.answer = answerError("E_COMMENT_CREATED_THEN_DELETED");
+  it.each([
+    [
+      "pushed",
+      async () => {
+        pushThreads([]);
+        await advance(0);
+      },
+    ],
+    ["polled", watchPolledReads],
+  ])(
+    "is sent once more after 10 s with a %s list, and removed if it was deleted",
+    async (_, showList) => {
+      await showList();
+      const threadId = await saveAndWait();
+      session.answer = answerDeleted;
 
-    await advance(2);
+      await advance(2);
+      expectResentUnderNewKey();
+      expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    },
+  );
+
+  it("is not asked about until a list is shown without it, however late", async () => {
+    const threadId = await saveAndWait();
+    session.answer = answerDeleted;
+
+    await advance(60 * 60_000);
+    settleListedComments([entry(threadId)], null);
+    await advance(0);
+    expect(session.sends).toHaveLength(1);
+
+    settleListedComments([entry(threadId)], []);
+    await advance(0);
+    expectResentUnderNewKey();
+    expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+  });
+
+  it.each([
+    [
+      "the list could not be read",
+      () => {
+        session.list = () => Promise.reject(lostAnswer());
+        return () => {
+          session.list = () => ({ threads: [] });
+        };
+      },
+    ],
+    [
+      "the computer could not take the ids",
+      () => {
+        session.handshakeMinor = 3;
+        return () => {
+          session.handshakeMinor = 4;
+          recordCommentVersion(4);
+        };
+      },
+    ],
+  ])("is still asked about on the open list after %s", async (_, obstruct) => {
+    await watchPolledReads();
+    const threadId = await saveAndWait();
+    session.answer = answerDeleted;
+    const clear = obstruct();
+
+    await advance(60_000);
+    expect(session.sends).toHaveLength(1);
+    clear();
+    await advance(60_000);
     expectResentUnderNewKey();
     expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
   });
@@ -301,15 +398,32 @@ describe("a comment that is saved and never listed", () => {
     ["a lost answer", answerLost],
     ["a refusal", answerError("FORBIDDEN")],
   ])("stays saved, and is sent no more, after %s", async (_, answer) => {
+    pushThreads([]);
     const threadId = await saveAndWait();
     session.answer = answer;
 
     await advance(WINDOW_MS);
+    settleListedComments([entry(threadId)], []);
+    await advance(0);
     expect(session.sends).toHaveLength(2);
     expect(status(threadId)).toEqual({ state: "saved" });
   });
 
+  it("is not sent again when it leaves while its list is read", async () => {
+    await watchPolledReads();
+    const threadId = await saveAndWait();
+    const held = createDeferred<ListCommentThreadsResponse>();
+    session.list = () => held.promise;
+
+    await advance(2);
+    usePendingCommentStore.getState().remove(EPIC_ID, threadId);
+    held.resolve({ threads: [] });
+    await advance(60_000);
+    expect(session.sends).toHaveLength(1);
+  });
+
   it("is not sent again once listed", async () => {
+    pushThreads([]);
     const threadId = await saveAndWait();
 
     settleListedComments([entry(threadId)], [entry(threadId).thread]);
@@ -507,32 +621,6 @@ describe("an answer that comes late", () => {
 });
 
 describe("reading the list again after a save", () => {
-  /** When the artifact's polled list was read, from the press on. */
-  async function watchPolledReads(): Promise<number[]> {
-    const reads: number[] = [];
-    let started = Date.now();
-    const observer = new QueryObserver(queryClient, {
-      queryKey: commentThreadsQueryKey(
-        HOST_ID,
-        { epicId: EPIC_ID, artifactType: "canvas", artifactId: ARTIFACT_ID },
-        "viewer",
-      ),
-      queryFn: () => {
-        reads.push(Date.now() - started);
-        return { threads: [] };
-      },
-    });
-    const unsubscribe = observer.subscribe(() => undefined);
-    await advance(0);
-    reads.length = 0;
-    started = Date.now();
-    onTestFinished(() => {
-      unsubscribe();
-      queryClient.clear();
-    });
-    return reads;
-  }
-
   it("reads once after a lost answer, then at 0, 1, 3 and 10 s after the save", async () => {
     const reads = await watchPolledReads();
     session.answer = answerLost;

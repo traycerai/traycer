@@ -16,6 +16,7 @@ import {
   invalidateCommentThreads,
   mayWriteComments,
 } from "@/hooks/comments/use-comment-thread-mutations";
+import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
 import { selectLaneCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -85,6 +86,8 @@ interface Delivery {
   connected: boolean;
   /** A send may have landed, so a later refusal doesn't prove it did not. */
   mayBeSaved: boolean;
+  /** Saved a while ago, and the server is not asked yet if it was deleted. */
+  deletionCheckOwed: boolean;
   resends: number;
   resendTimer: number | undefined;
   stillSavingTimer: number | undefined;
@@ -256,6 +259,7 @@ export function savePendingComment(
     waiting: false,
     connected: true,
     mayBeSaved: false,
+    deletionCheckOwed: false,
     resends: 0,
     resendTimer: undefined,
     stillSavingTimer: undefined,
@@ -280,15 +284,19 @@ export function retryPendingComment(threadId: string): void {
 /**
  * Takes the thread list a surface shows. A comment that is in it is removed
  * here, whatever its state: the list's own thread is on screen from then on.
+ * One that it should have by now may have been deleted.
  */
 export function settleListedComments(
   pending: readonly PendingComment[],
   threads: readonly CommentThreadWire[] | null,
 ): void {
+  if (threads === null) return;
   for (const { request } of pending) {
     const { threadId } = request.ids;
-    if (threads?.some((thread) => thread.threadId === threadId))
+    const delivery = deliveries.get(threadId);
+    if (threads.some((thread) => thread.threadId === threadId))
       settle(request.epicId, threadId);
+    else if (delivery !== undefined) void removeIfDeleted(delivery, request);
   }
 }
 
@@ -449,8 +457,8 @@ async function createThread(
       CREATE_WITH_IDS.method,
       request,
       {
-        // The ids make a repeated create write nothing. A repeated key would
-        // answer with the first send's stored outcome, unknown included.
+        // The ids make a repeated create write nothing, so each send has a key
+        // of its own.
         idempotencyKey: crypto.randomUUID(),
         responseTimeoutMs: null,
         requiredHostMethodVersion: CREATE_WITH_IDS,
@@ -486,28 +494,58 @@ function onAnswer(
       window.setTimeout(() => void refreshList(delivery, request), delay),
     ),
     window.setTimeout(() => {
-      void refreshList(delivery, request).then(() =>
-        removeIfDeleted(delivery, request),
-      );
+      delivery.deletionCheckOwed = true;
+      void checkUnlisted(delivery, request);
     }, LAST_LIST_REFRESH_AT_MS),
   );
 }
 
+/** Asks about a comment that a list read just now does not have. */
+async function checkUnlisted(
+  delivery: Delivery,
+  request: PendingCommentRequest,
+): Promise<void> {
+  const read = await refreshList(delivery, request);
+  if (read === true) await removeIfDeleted(delivery, request);
+  // With no list on screen, the next one shown asks. One that is on screen
+  // may come back the same, which no surface reports.
+  if (
+    read !== null &&
+    delivery.deletionCheckOwed &&
+    deliveries.get(delivery.threadId) === delivery
+  )
+    delivery.refreshTimers.push(
+      window.setTimeout(
+        () => void checkUnlisted(delivery, request),
+        RESEND_INTERVAL_MS,
+      ),
+    );
+}
+
 /**
  * A saved comment that someone deletes before this app reads it is in no list,
- * and would stay on screen. The server says so when it is sent once more.
+ * and would stay on screen. The server says so when it is sent once more, which
+ * is done a single time, once a list lacks it.
  */
 async function removeIfDeleted(
   delivery: Delivery,
   request: PendingCommentRequest,
 ): Promise<void> {
   const peer = readPeer(delivery.epicId, delivery.lastClient);
-  if (peer === null || readStatus(delivery)?.state !== "saved") return;
+  if (
+    peer === null ||
+    !delivery.deletionCheckOwed ||
+    readStatus(delivery)?.state !== "saved"
+  )
+    return;
+  delivery.deletionCheckOwed = false;
   try {
     await createThread(peer, request);
   } catch (error) {
-    if (wasDeleted(toHostRpcError(error, CREATE_WITH_IDS.method)))
-      settle(delivery.epicId, delivery.threadId);
+    const failure = toHostRpcError(error, CREATE_WITH_IDS.method);
+    if (wasDeleted(failure)) settle(delivery.epicId, delivery.threadId);
+    else if (hostWriteFailureOutcome(failure, peer.hostId) === "not-sent")
+      delivery.deletionCheckOwed = true;
   }
 }
 
@@ -581,23 +619,34 @@ function fail(delivery: Delivery, reason: PendingCommentFailure): void {
   });
 }
 
-/** Reads the list again from whichever server the task is on by now. */
+/**
+ * Reads the list again from whichever server the task is on by now, and tells
+ * whether it could be read. `null` when nothing on screen shows it.
+ */
 async function refreshList(
   delivery: Delivery,
   request: PendingCommentRequest,
-): Promise<void> {
-  if (livePushedThreads(delivery.epicId, delivery.artifactId) !== null) return;
+): Promise<boolean | null> {
+  const { epicId, artifactId, lastClient } = delivery;
+  if (livePushedThreads(epicId, artifactId) !== null) return true;
+  const hostId = currentClient(epicId, lastClient)?.getActiveHostId() ?? null;
+  if (hostId === null) return false;
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? "";
   await invalidateCommentThreads(
     queryClient,
-    {
-      hostId:
-        currentClient(
-          delivery.epicId,
-          delivery.lastClient,
-        )?.getActiveHostId() ?? null,
-      viewerUserId: useAuthStore.getState().contextMetadata?.userId ?? "",
-    },
+    { hostId, viewerUserId },
     request,
     false,
   );
+  const shown = queryClient.getQueryCache().findAll({
+    queryKey: commentThreadsQueryKey(
+      hostId,
+      { epicId, artifactType: request.artifactType, artifactId },
+      viewerUserId,
+    ),
+    type: "active",
+  });
+  return shown.length === 0
+    ? null
+    : shown.some(({ state }) => !state.isInvalidated);
 }
