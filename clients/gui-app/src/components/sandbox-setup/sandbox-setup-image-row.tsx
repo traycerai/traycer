@@ -21,6 +21,7 @@ export function SandboxSetupImageRow(props: {
   readonly usual: SandboxSetupBuildRun | null;
   /** What the image means for sandboxes now, or `null` for nothing to say. */
   readonly effect: ReactNode;
+  /** `null` with no button to show, so that a row with nothing else stays shut. */
   readonly controls: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
@@ -91,6 +92,8 @@ function RowStatus(props: {
         : `Failed while ${sandboxSetupStageWords[image.stage]}`;
     case "replaced":
       return "Not built: a newer build took its place";
+    case "cancelled":
+      return "Not built";
   }
 }
 
@@ -110,6 +113,7 @@ function reachedStep(image: SandboxSetupImageStatus): number | null {
       return image.stage === null ? null : stepOfStage[image.stage];
     case "ready":
     case "replaced":
+    case "cancelled":
       return null;
   }
 }

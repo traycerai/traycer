@@ -25,6 +25,7 @@ import {
   type ComponentProps,
   type DragEvent,
   type HTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -155,6 +156,10 @@ import {
 } from "./composer-startup-text-context";
 import { takeStartupKeys } from "@/lib/composer/startup-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ComposerSendNoticeContext,
+  type ComposerSendNotice,
+} from "@/components/home/composer/composer-send-notice-context";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
@@ -249,6 +254,11 @@ export interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  /**
+   * Where a send refused from the box, by Enter, says `sendDisabledHint`: in a
+   * toast, or on Send's own tooltip, which a tap on Send then opens too.
+   */
+  readonly sendDisabledNotice: "toast" | "tooltip";
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
@@ -740,6 +750,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     isActive,
     sendDisabled,
     sendDisabledHint,
+    sendDisabledNotice,
     restoredDraft,
     mentionRoots,
     runWorkingDirectory,
@@ -1309,6 +1320,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
+  const { sendNotice, noteKey, repeatsRefusal } =
+    useSendNotice(sendDisabledNotice);
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1328,6 +1341,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       hasPendingApprovals,
       sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
+      sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
@@ -1412,10 +1426,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // refuses outright leaves the draft where the user is looking at it.
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      if (repeatsRefusal()) return;
       submitDraft(source);
       if (maySubmit) setComposerExpanded(false);
     },
-    [maySubmit, setComposerExpanded, submitDraft],
+    [maySubmit, repeatsRefusal, setComposerExpanded, submitDraft],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1535,7 +1550,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
             cancelledMessages={cancelledMessages}
           />
           {topSlot}
-          <div data-composer-stack="" className="relative flex flex-col gap-3">
+          <div
+            data-composer-stack=""
+            className="relative flex flex-col gap-3"
+            onKeyDownCapture={noteKey}
+          >
             <ComposerTileIdProvider tileId={taskId}>
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
@@ -1599,28 +1618,30 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     </ComposerStartupTextContext>
                   }
                   toolbar={
-                    <ChatComposerToolbarSlot
-                      store={toolbarStore}
-                      onAttachImages={attachImageFiles}
-                      onAttachFiles={attachFiles}
-                      canSubmit={canSubmit}
-                      attachmentPending={attachmentPending}
-                      onSubmit={handleSubmitFromButton}
-                      activeTurnStatus={activeTurnStatus}
-                      stopDisabled={stopDisabled}
-                      onStopTurn={onStopTurn}
-                      composerDisabledHint={sendBlockedHint}
-                      dictation={dictationControl}
-                      dictationPreparing={dictationPreparing}
-                      settingsLocked={false}
-                      settingsPending={settingsPending}
-                      createProfileHostId={tabHostId}
-                      runTargetHostId={tabHostId}
-                      terminalLoginSurface={terminalLoginSurface}
-                      autoPermissionModeProtocolSupported={
-                        autoPermissionModeProtocolSupported
-                      }
-                    />
+                    <ComposerSendNoticeContext value={sendNotice}>
+                      <ChatComposerToolbarSlot
+                        store={toolbarStore}
+                        onAttachImages={attachImageFiles}
+                        onAttachFiles={attachFiles}
+                        canSubmit={canSubmit}
+                        attachmentPending={attachmentPending}
+                        onSubmit={handleSubmitFromButton}
+                        activeTurnStatus={activeTurnStatus}
+                        stopDisabled={stopDisabled}
+                        onStopTurn={onStopTurn}
+                        composerDisabledHint={sendBlockedHint}
+                        dictation={dictationControl}
+                        dictationPreparing={dictationPreparing}
+                        settingsLocked={false}
+                        settingsPending={settingsPending}
+                        createProfileHostId={tabHostId}
+                        runTargetHostId={tabHostId}
+                        terminalLoginSurface={terminalLoginSurface}
+                        autoPermissionModeProtocolSupported={
+                          autoPermissionModeProtocolSupported
+                        }
+                      />
+                    </ComposerSendNoticeContext>
                   }
                 />
               </ComposerAttachmentDropZone>
@@ -1662,11 +1683,39 @@ function ChatComposerImpl(props: ChatComposerProps) {
 }
 
 /**
+ * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
+ * joins, and whether the submit under way only repeats a refusal it has said.
+ * A held Enter does: it asked at its first press, and its repeats would keep
+ * the tooltip open and speak it over and over.
+ */
+function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
+  readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
+  /** Hears each key before the editor does. */
+  readonly noteKey: (event: ReactKeyboardEvent) => void;
+  readonly repeatsRefusal: () => boolean;
+} {
+  const tooltip = useRef<ComposerSendNotice | null>(null);
+  const keyRepeats = useRef(false);
+  const noteKey = useCallback((event: ReactKeyboardEvent): void => {
+    keyRepeats.current = event.repeat;
+  }, []);
+  const repeatsRefusal = useCallback(
+    (): boolean => keyRepeats.current && tooltip.current !== null,
+    [],
+  );
+  return {
+    sendNotice: where === "tooltip" ? tooltip : null,
+    noteKey,
+    repeatsRefusal,
+  };
+}
+
+/**
  * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
- * it responds but its editor and the button that queues a follow-up
- * (`useTextOnlyAllowList`), the editor holds lines of plain text and nothing
- * else (`text-only-guard-extension.ts`), a paste inserts its plain text,
- * nothing is dropped on it, and its dictation hotkey is off.
+ * it responds but its editor and the button that queues a follow-up or says
+ * why Send is off (`useTextOnlyAllowList`), the editor holds lines of plain
+ * text and nothing else (`text-only-guard-extension.ts`), a paste inserts its
+ * plain text, nothing is dropped on it, and its dictation hotkey is off.
  */
 function useTextOnlyBox(
   pickerStore: ComposerPickerStore,

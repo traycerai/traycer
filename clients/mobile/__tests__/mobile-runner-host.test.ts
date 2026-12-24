@@ -1109,6 +1109,7 @@ describe("MobileRunnerHost", () => {
       { status: 200, data: { builds: [] } },
       { status: 200, data: { text: "build log", before: null, detail: null } },
       { status: 200, data: { buildId: "build-new" } },
+      { status: 200, data: { buildIds: ["build-new"] } },
       {
         status: 200,
         data: {
@@ -1148,6 +1149,9 @@ describe("MobileRunnerHost", () => {
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
+      host.cancelSandboxSetupBuild("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
       host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
     ).resolves.toEqual({
       kind: "ok",
@@ -1178,6 +1182,11 @@ describe("MobileRunnerHost", () => {
       },
       {
         url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        data: approval,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         data: approval,
       },

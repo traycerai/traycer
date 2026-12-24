@@ -529,6 +529,7 @@ describe("Review with an agent and Merge with an agent", () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
+      ownSandbox: "none",
     });
     const restoring = listedSkill({
       skillId: "old-notes",

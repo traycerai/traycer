@@ -4,6 +4,8 @@ import {
   readHostInstallRecordAtPath,
   type HostInstallRecord,
 } from "@traycer/protocol/config/installation";
+import { currentBootId } from "@traycer/protocol/config/boot-id";
+import { executableMatches } from "../host-version/file-sha256";
 import { encodeInstallGeneration } from "../host-version/install-generation";
 import {
   advanceParkSequenceUnderLock,
@@ -33,6 +35,7 @@ import {
 } from "./lock";
 import { readLockHolder } from "../host-lock/cross-process-lock";
 import {
+  attemptIsFromAnotherBoot,
   deriveAttemptLiveness,
   RECOMMENDED_ATTEMPT_STALENESS_MS,
 } from "./liveness";
@@ -208,6 +211,8 @@ export type UpdateMaintenanceExemption =
 export interface SupervisorRelaunchInstalledIdentity {
   readonly installedVersion: string;
   readonly installGeneration: string;
+  /** `executableMatches` of the installed executable; reads the whole file. */
+  readonly executableMatches: () => Promise<boolean>;
 }
 
 /**
@@ -237,6 +242,8 @@ export function supervisorRelaunchInstalledIdentityOf(
   return {
     installedVersion: record.version,
     installGeneration: encodeInstallGeneration(record),
+    executableMatches: () =>
+      executableMatches(record.executablePath, record.executableSha256),
   };
 }
 
@@ -1529,8 +1536,13 @@ async function dispositionForAttempt(
 }
 
 /**
- * Whether a host action may proceed with a park standing. An action that
- * replaces the install also has to bind the exact record and generation.
+ * Whether a host action may proceed with a park standing, or with a record
+ * another boot left active. An action that replaces the install also has to
+ * bind the exact record and generation.
+ *
+ * Over a record of another boot the answer is the relaunch's, in every phase:
+ * a registration is how a freshly booted machine gets its host, and one that
+ * refused where the start was admitted would leave the machine without it.
  *
  * The two phases are spelled out rather than read through `isParkedPhase`,
  * so a future parked phase does not silently join this exemption - it has to
@@ -1547,7 +1559,12 @@ export async function hostActionOverParkDisposition(
   readInstalledIdentity: SupervisorRelaunchIdentityReader | null,
 ): Promise<ActiveAttemptDisposition> {
   if (record.phase === "waiting-for-work") return "allow";
-  if (record.phase !== "waiting-to-activate") return "refuse";
+  if (
+    record.phase !== "waiting-to-activate" &&
+    !(await activeSinceAnotherBoot(record))
+  ) {
+    return "refuse";
+  }
   return supervisorRelaunchDisposition(record, readInstalledIdentity);
 }
 
@@ -1783,6 +1800,9 @@ export function parkedActivationMatchesInstall(
  *    started from that directory is one the swap then renames out from under
  *    (or fails against, on Windows). Nothing about a whole directory makes
  *    that safe, which is the whole reason the criterion above is idempotence.
+ *    A record of another boot has no holder left to do that. It is admitted
+ *    once the installed executable is proven whole, whichever of the two
+ *    versions it is, since the boot may have cost the install its bytes.
  *  - `downloading`, and `preparing` with a `null` or `resume-apply`
  *    continuation, have placed nothing. Starting the host is not this
  *    record's next act - its next act is to STOP the host and swap - so a
@@ -1808,8 +1828,9 @@ export function parkedActivationMatchesInstall(
  * (RCA `forced-host-update-stuck-restart-rca`, field 2026-10-09).
  *
  * The delivered-state argument above assumes a holder that resumes. When the
- * shared §1.5 derivation calls the record `interrupted` - no write for
- * `RECOMMENDED_ATTEMPT_STALENESS_MS` AND no live holder - there is none to
+ * shared §1.5 derivation calls the record `interrupted` - no live holder AND
+ * no write for `RECOMMENDED_ATTEMPT_STALENESS_MS`, or none in this boot -
+ * there is none to
  * resume, so the end state with or without this start is the same: the
  * attempt stands until `host update` recovers it, and the only difference is
  * whether a host runs meanwhile. The start runs the INSTALLED bytes, which for
@@ -1863,8 +1884,20 @@ async function supervisorRelaunchOverActive(
   record: HostUpdateAttemptRecord,
   readInstalledIdentity: SupervisorRelaunchIdentityReader | null,
 ): Promise<ActiveAttemptDisposition> {
+  if (record.phase === "applying") {
+    // Which of the two versions `install/` holds does not matter, since both
+    // are complete installs. What the boot may have cost it are its bytes.
+    if (readInstalledIdentity === null) return "refuse";
+    if (!(await activeSinceAnotherBoot(record))) return "refuse";
+    const placed = await readInstalledIdentity();
+    return placed !== null && (await placed.executableMatches())
+      ? "allow"
+      : "refuse";
+  }
   if (!startsWhatThisRecordPlaced(record)) {
-    if (!interruptedBeforePlacement(record, Date.now())) return "refuse";
+    if (!(await interruptedBeforePlacement(record, Date.now()))) {
+      return "refuse";
+    }
     // The installed bytes are what this start runs, so they have to exist:
     // the same two nulls as below, refused for the same reasons. No version
     // test - nothing was placed, so the install is the pre-attempt one and
@@ -1918,6 +1951,7 @@ function startsWhatThisRecordPlaced(record: HostUpdateAttemptRecord): boolean {
  * that have placed nothing, so starting the installed host runs exactly what
  * the machine ran before the attempt began. `applying` is deliberately absent:
  * it MOVES bytes, and no age makes starting from a directory mid-swap safe.
+ * Only another boot does, once the bytes are checked, and its caller asks.
  *
  * Interrupted is the shared §1.5 verdict, `deriveAttemptLiveness`, never a
  * second reading of it. Its holder input is `no-holder` because this contender
@@ -1929,12 +1963,12 @@ function startsWhatThisRecordPlaced(record: HostUpdateAttemptRecord): boolean {
  * CLI's `runAttemptExecutorSegment` and the desktop's activation segment each
  * write and keep working inside one lock span), so a holder-free gap on a
  * record written within `RECOMMENDED_ATTEMPT_STALENESS_MS` is not trusted to
- * mean anything.
+ * mean anything. A record of another boot has no such writer left, at any age.
  */
-function interruptedBeforePlacement(
+async function interruptedBeforePlacement(
   record: HostUpdateAttemptRecord,
   nowMs: number,
-): boolean {
+): Promise<boolean> {
   if (record.phase !== "downloading" && record.phase !== "preparing") {
     return false;
   }
@@ -1944,6 +1978,20 @@ function interruptedBeforePlacement(
       holder: { kind: "no-holder" },
       nowMs,
       stalenessMs: RECOMMENDED_ATTEMPT_STALENESS_MS,
+      bootId: await currentBootId(),
     }).kind === "interrupted"
+  );
+}
+
+/**
+ * Whether the machine went down with this record's writer. Asked under the
+ * attempt lock, so no other holder can be at work on the record either.
+ */
+export async function activeSinceAnotherBoot(
+  record: HostUpdateAttemptRecord,
+): Promise<boolean> {
+  return (
+    record.execution === "active" &&
+    attemptIsFromAnotherBoot(record, await currentBootId())
   );
 }

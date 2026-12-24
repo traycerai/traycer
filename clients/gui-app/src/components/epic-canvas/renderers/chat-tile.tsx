@@ -631,7 +631,8 @@ import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
-import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
+import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
@@ -6778,19 +6779,18 @@ function useChatTileSessionViewModel(
     return null;
   }, [handle.store, personWriteRefusal]);
   const sendNextStep = useCallback(
-    (option: TraycerNextStepOption): boolean => {
+    (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
       const content = buildSubmittedChatJSONContent(
-        plainTextPromptContent(option.prompt),
+        promptWithFileContent(step.prompt, step.file ?? null),
         slashCatalog,
       );
-      // An armed send is not yet a send: the click reports as not sent and
-      // the dialog's confirm dispatches it.
-      const outcome = submitThroughRebindGate({
+      // An armed send is not yet a send: the dialog's confirm dispatches it.
+      return submitThroughRebindGate({
         submit: {
           content,
-          contentText: option.prompt,
+          contentText: step.prompt,
           attachments: [],
           settings: nextStepSettings,
           deliveryPolicy: "auto",
@@ -6801,8 +6801,7 @@ function useChatTileSessionViewModel(
         refusal: nextStepSendRefusal,
         fromEviction: false,
         folders: STAGED_SEND_FOLDERS,
-      });
-      return outcome.kind === "dispatched" && outcome.accepted;
+      }).accepted;
     },
     [
       canSendNextStep,

@@ -224,6 +224,7 @@ describe("readTaskHosts", () => {
           return pins.get(hostId) ?? key;
         },
         readPq: async () => null,
+        readAllPq: () => Promise.reject(new Error("no shared reading")),
         pinPq: async (_hostId, _publicKey, key) => key,
         describeLocation: () => "/tmp/host-key-pins.json",
       },
