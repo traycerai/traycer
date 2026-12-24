@@ -1596,8 +1596,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(
       screen
         .getByRole("button", { name: CHECK_BUTTON_NAME })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
   it("disables the check button while another panel action is pending", () => {
@@ -1614,9 +1614,9 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
   it("keeps rows and the auto-download switch enabled while a check is pending, but disables the check button itself", async () => {
     // `isPending: false` on the rows/switch is also the DEFAULT, so that half
-    // alone would be vacuous — asserting the check button IS disabled in the
-    // same render is what proves check.isPending was actually plumbed in and
-    // deliberately excluded from `anyPending`.
+    // alone would be vacuous — asserting the check button IS `aria-disabled` in
+    // the same render is what proves check.isPending was actually plumbed in
+    // and deliberately excluded from `anyPending`.
     //
     // The check has to be DISPATCHED rather than just flagged pending: the
     // button disables on the identity captured at dispatch, so a bare
@@ -1646,7 +1646,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(toggle.hasAttribute("disabled")).toBe(false);
 
     const checkButton = screen.getByRole("button", { name: CHECK_BUTTON_NAME });
-    expect(checkButton.hasAttribute("disabled")).toBe(true);
+    expect(checkButton.getAttribute("aria-disabled")).toBe("true");
   });
 
   it.each([

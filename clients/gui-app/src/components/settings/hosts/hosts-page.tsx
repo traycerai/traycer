@@ -44,6 +44,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
@@ -96,6 +97,8 @@ import {
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { RETURN_TO_SANDBOXES } from "@/stores/sandboxes/sandbox-page-request-store";
+import { noteSandboxRowPageOpened } from "@/stores/sandboxes/sandboxes-page-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
   readNotedDetailHostId,
@@ -1334,6 +1337,22 @@ function HostsPageDetailContent(props: {
 }
 
 /**
+ * Opened from a row on Settings ▸ Sandboxes, the page starts at its top, where
+ * the way back is: the pane outlives the list, and on a phone keeps how far the
+ * list was scrolled.
+ */
+function useOpenedFromSandboxRow(): void {
+  useLayoutEffect(() => {
+    const { returnTo, reveal } = useHostsPageStore.getState();
+    // The way back outlasts one visit; the host asked for does not.
+    if (returnTo !== RETURN_TO_SANDBOXES || reveal === null) return;
+    noteSandboxRowPageOpened();
+    const pane = document.querySelector(PANEL_PANE_SELECTOR);
+    if (pane !== null) pane.scrollTop = 0;
+  }, []);
+}
+
+/**
  * Settings ▸ Hosts (`section: "host"`):
  * - Full-width single-host detail when `Local` is picked or the configuration
  *   has ≤ 1 host and 0 still-local hosts.
@@ -1343,6 +1362,7 @@ function HostsPageDetailContent(props: {
 export function HostsPage(): ReactNode {
   const scope = useHostScope();
   const { tab, selectTab, scopePending } = useHostsPageTabSelection(scope);
+  useOpenedFromSandboxRow();
 
   return (
     <HostOverviewOpening>

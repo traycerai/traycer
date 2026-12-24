@@ -1853,6 +1853,7 @@ function SandboxHeaderActionSet(props: {
         hostId={summary.hostId}
         operation={operation}
         busy={!canEdit || pendingVerb !== null}
+        onDetails={null}
         onRetry={(pressed) => {
           if (!canEditNow()) return;
           const confirmation = sandboxRetryConfirmation(summary.kind, pressed);

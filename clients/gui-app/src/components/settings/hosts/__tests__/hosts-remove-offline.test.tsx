@@ -92,7 +92,7 @@ describe("Remove N offline sandboxes", () => {
       [failed, stopped, changed, automation].map(offered),
       () => undefined,
     );
-    const names = screen.getByTestId("sandbox-destroy-all-idle-targets");
+    const names = screen.getByTestId("sandbox-remove-offline-targets");
     expect(names.textContent).toContain("failed-box");
     expect(names.textContent).toContain("stopped-box");
     expect(names.textContent).toContain("suspended-box");
@@ -201,7 +201,7 @@ describe("Remove N offline sandboxes", () => {
       () => undefined,
     );
     const lines = [
-      ...screen.getByTestId("sandbox-destroy-all-idle-targets").children,
+      ...screen.getByTestId("sandbox-remove-offline-targets").children,
     ].map((line) => line.textContent);
     expect(lines).toEqual(["Venuea1b2", "Venuec3d4"]);
   });

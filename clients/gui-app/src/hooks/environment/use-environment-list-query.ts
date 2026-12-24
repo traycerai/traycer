@@ -40,6 +40,9 @@ import {
 
 const METHOD = "environment.list";
 
+/** Where the directory a Personal reader answers from is filed. */
+export const ENVIRONMENT_DIRECTORY_QUERY_SCOPE = "authn-directory";
+
 // Stable params identity so the key stays referentially constant across renders.
 const EMPTY_PARAMS = {};
 
@@ -127,7 +130,7 @@ export function useEnvironmentListQuery(
   const directoryOptions = queryOptions<Directory, HostRpcError>({
     queryKey: [
       ...hostQueryKeys.method<HostRpcRegistry, typeof METHOD>(
-        "authn-directory",
+        ENVIRONMENT_DIRECTORY_QUERY_SCOPE,
         METHOD,
         EMPTY_PARAMS,
       ),
