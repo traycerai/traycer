@@ -80,6 +80,7 @@ function FilterListSection(props: {
                   type="button"
                   variant="muted"
                   size="segment"
+                  className="h-6.5"
                   aria-pressed={mode === value}
                   onClick={() => onModeChange(value)}
                 >
