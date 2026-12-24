@@ -190,7 +190,9 @@ describe("Follow or Import", () => {
     const dialog = await findAcmeSkills(user);
 
     const found = within(dialog).getByLabelText("Skills found");
+    // No box, and only the number that comes.
     expect(within(found).queryByRole("checkbox")).toBeNull();
+    expect(within(found).getByText("2")).toBeTruthy();
     for (const name of ["deploy", "review", "notes", "traycer-own"])
       expect(within(found).getByText(name)).toBeTruthy();
     expect(within(found).getByText("Already here")).toBeTruthy();
@@ -472,7 +474,7 @@ describe("Follow or Import", () => {
           error: "GitHub is limiting requests. Try again later.",
         },
       },
-      cause: "GitHub is limiting requests. Try again later.",
+      line: "Couldn't follow acme/skills. GitHub is limiting requests. Try again later.",
     },
     {
       why: "it has too many skills",
@@ -484,7 +486,7 @@ describe("Follow or Import", () => {
             "acme/skills has more than 500 skills. Follow a smaller folder.",
         },
       },
-      cause: "acme/skills has more than 500 skills. Follow a smaller folder.",
+      line: "Couldn't follow acme/skills. acme/skills has more than 500 skills. Follow a smaller folder.",
     },
     {
       why: "it was followed meanwhile",
@@ -495,11 +497,11 @@ describe("Follow or Import", () => {
           error: "That folder of the repository is already followed",
         },
       },
-      cause: /followed already\. Its new skills come by themselves\.$/,
+      line: /^Couldn't follow acme\/skills\. .*followed already\. Its new skills come by themselves\.$/,
     },
   ])(
     "stays open and says why following failed when $why",
-    async ({ refused, cause }) => {
+    async ({ refused, line }) => {
       const shell = shellFinding([scanned("deploy", {})], true);
       shell.onRepositoryFollow = () => refused;
       mountSkillsPage(shell, "team", "admin");
@@ -508,8 +510,9 @@ describe("Follow or Import", () => {
 
       await user.click(addButton(dialog, 1));
 
-      const notice = await findNotice("Couldn't follow acme/skills.");
-      expect(within(notice).getByText(cause)).toBeTruthy();
+      const reason = await within(dialog).findByText(line);
+      expect(reason.getAttribute("role")).toBe("alert");
+      expect(noticeIsShown("Couldn't follow acme/skills.")).toBe(false);
       expect(noticeIsShown("Following acme/skills.")).toBe(false);
       await addButtonReady(dialog, 1);
       expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
@@ -528,7 +531,9 @@ describe("Follow or Import", () => {
 
     await user.click(addButton(dialog, 1));
 
-    expect(await findNotice("Couldn't follow acme/skills.")).toBeTruthy();
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Couldn't follow acme/skills.",
+    );
     await addButtonReady(dialog, 1);
   });
 });
@@ -630,11 +635,11 @@ describe("the one setting and who gets the skills", () => {
     ).toBeTruthy();
 
     await user.click(addButton(dialog, 1));
-    await findNotice("Couldn't follow acme/skills.");
+    await within(dialog).findByText("Couldn't follow acme/skills.");
     await addButtonReady(dialog, 1);
     await user.click(choice(dialog, "Import"));
     await user.click(addButton(dialog, 1));
-    await findNotice("Couldn't import these skills.");
+    await within(dialog).findByText("Couldn't import these skills.");
 
     const chosen = {
       appliesTo: {
@@ -859,7 +864,8 @@ describe("Add skill opened to import more of a repository", () => {
     expect(
       within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
     ).toBeNull();
-    const boxes = within(found).getAllByRole("checkbox");
+    // The header's box comes first.
+    const boxes = within(found).getAllByRole("checkbox").slice(1);
     expect(boxes.map(checked)).toEqual(NAMES.map((_, index) => index >= HERE));
     expect(within(found).getAllByText("Already here")).toHaveLength(HERE);
     expect(shell.callsTo("repository/scan").map((call) => call.body)).toEqual([

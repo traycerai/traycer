@@ -1217,8 +1217,9 @@ Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
 those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
 or imported. While new skills go to a repository (`newSkillsIn`), a skill from
 a file becomes a pull request there and the page then shows Activity; anything
-else added leads back to the list. Given a `repository`, the dialog opens on it
-found, to import more of it.
+else added leads back to the list. Why adding failed stands in the dialog, above
+its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
+to import more of it.
 
 Its Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
 for the environment's skills. Off locks what is under it (`inert`, as a
