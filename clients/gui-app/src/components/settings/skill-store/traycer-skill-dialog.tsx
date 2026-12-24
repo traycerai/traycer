@@ -31,7 +31,6 @@ export function TraycerSkillDialog(props: {
   return (
     <SkillDialogFrame
       name={skill.name}
-      description={skill.description}
       marks={{ chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
       appliesTo={null}
       controls={
@@ -42,7 +41,7 @@ export function TraycerSkillDialog(props: {
           onRemove={() => setAsking(true)}
         />
       }
-      line={null}
+      lines={null}
       files={
         <TraycerSkillFilesTab environmentId={environmentId} skill={skill} />
       }

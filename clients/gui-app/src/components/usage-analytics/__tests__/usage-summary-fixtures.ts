@@ -22,6 +22,10 @@ type EnvironmentStatusResult = ResponseOfMethod<
   HostRpcRegistry,
   "environment.status"
 >;
+type SandboxSummaryResult = ResponseOfMethod<
+  HostRpcRegistry,
+  "host.usage.sandboxSummary"
+>;
 type HostBucket = UsageSummaryResponse["summary"]["hostBuckets"][number];
 
 const ZERO_PROVENANCE_SPLIT: UsageSummaryResponse["summary"]["totals"]["provenanceSplit"] =
@@ -107,11 +111,13 @@ export function response(input: {
 /**
  * A requester over a mock host whose `host.usage.summary` answers through
  * `respond`; every request it receives is recorded in `requests`. A host that
- * should answer `environment.status` passes its handler, else `null`.
+ * should answer `environment.status` passes its handler, else `null`; one
+ * that should report sandbox charges passes `sandboxSummary`, else `null`.
  */
 export function createUsageHostClient(
   respond: (request: UsageSummaryRequest) => UsageSummaryResponse,
   environmentStatus: (() => EnvironmentStatusResult) | null,
+  sandboxSummary: (() => SandboxSummaryResult) | null,
 ): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly requests: UsageSummaryRequest[];
@@ -134,6 +140,9 @@ export function createUsageHostClient(
         ...(environmentStatus === null
           ? {}
           : { "environment.status": environmentStatus }),
+        ...(sandboxSummary === null
+          ? {}
+          : { "host.usage.sandboxSummary": sandboxSummary }),
       },
     }),
   });

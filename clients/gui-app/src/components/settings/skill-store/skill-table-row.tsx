@@ -13,7 +13,7 @@ import {
   type SkillPlace,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  frozenDescription,
+  frozenLockTooltip,
   reachesWholeEnvironment,
   skillModeLabel,
   sourceUpdateName,
@@ -131,14 +131,14 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
         </span>
         {row.skill !== null && row.mode === "frozen" ? (
           <TooltipWrapper
-            label={`Frozen. ${frozenDescription(skillSourceOf(row.skill))}`}
+            label={frozenLockTooltip(skillSourceOf(row.skill))}
             side="top"
             sideOffset={undefined}
             align="center"
           >
             <Lock
               role="img"
-              aria-label={skillModeLabel("frozen", null)}
+              aria-label={skillModeLabel("frozen")}
               className="size-3 shrink-0 text-muted-foreground"
             />
           </TooltipWrapper>
@@ -280,7 +280,10 @@ function DiffersOn(props: {
   );
 }
 
-/** The "not in use" mark: another skill of this name wins for every agent this one reaches. */
+/**
+ * The "not in use" mark: another skill of this name wins for every agent this
+ * one reaches, or for the bot the list was opened for.
+ */
 function NotInUse(props: {
   readonly row: ListRow;
   readonly usedInstead: ListedSkill | null;

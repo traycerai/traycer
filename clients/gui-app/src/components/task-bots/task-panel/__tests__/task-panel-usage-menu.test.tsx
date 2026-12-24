@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -43,6 +44,7 @@ import {
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -55,6 +57,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import {
   clearSandboxUsage,
   openSandboxUsage,
+  openSandboxUsageFromCard,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
@@ -106,6 +109,23 @@ const hostClient = {
   request: vi.fn((method: string) => {
     if (method === "epic.listTaskHosts")
       return Promise.resolve({ hosts: taskSandboxFixture.hosts });
+    // Every listed sandbox was charged in the period.
+    if (
+      method === "host.usage.sandboxSummary" &&
+      taskSandboxFixture.sandboxes.length > 0
+    )
+      return Promise.resolve({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage: "complete",
+        sandboxes: taskSandboxFixture.sandboxes.map((sandbox) => ({
+          sandboxId: sandbox.id,
+          settledAmountMc: 1250,
+          awakeMinutes: 1,
+          suspendedMinutes: 0,
+          lifetimeAwakeMinutes: 1,
+          days: [],
+        })),
+      });
     if (method === "epic.listTasks")
       return Promise.resolve({ tasks: [], hasMore: false });
     return Promise.reject(
@@ -152,8 +172,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   }),
 }));
 
+// A host answers the dialog only where a case lists sandboxes to report on.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+  useHostClientForHostId: () =>
+    taskSandboxFixture.sandboxes.length > 0 ? hostClient : null,
 }));
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
@@ -460,11 +482,7 @@ describe("the task panel's More menu, Usage", () => {
     ];
     await openUsageFromMenu();
 
-    expect(
-      screen
-        .getByRole("button", { name: /^Overview$/ })
-        .getAttribute("aria-current"),
-    ).toBe("page");
+    expect(screen.queryByRole("button", { name: "All usage" })).toBeNull();
     expect(usageDialogs()).toHaveLength(1);
     expect(useSandboxUsageNavigation.getState().request).toBeNull();
 
@@ -479,7 +497,20 @@ describe("the task panel's More menu, Usage", () => {
     });
   });
 
-  it("shows a picked sandbox in the menu's Usage dialog: one dialog, and Overview returns to the overview", async () => {
+  it("keeps a sandbox open until the last Usage surface leaves the task", () => {
+    const tile = renderHook(() => useTaskUsageNavigation(EPIC_ID, true));
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    const dialog = renderHook(
+      (active: boolean) => useTaskUsageNavigation(EPIC_ID, active),
+      { initialProps: true },
+    );
+    dialog.rerender(false);
+    expect(tile.result.current.selectedSandboxId).toBe("sandbox-2");
+    tile.unmount();
+    expect(useSandboxUsageNavigation.getState().request).toBeNull();
+  });
+
+  it("shows a picked sandbox in the menu's Usage dialog: one dialog, and All usage returns to the overview", async () => {
     await openUsageFromMenu();
 
     act(() => {
@@ -494,7 +525,7 @@ describe("the task panel's More menu, Usage", () => {
     });
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: /^Overview$/ }));
+      .click(screen.getByRole("button", { name: "All usage" }));
     await waitFor(() => {
       expect(useSandboxUsageNavigation.getState().request).toBeNull();
     });
@@ -569,7 +600,7 @@ describe("the task panel's More menu, its groups", () => {
       "host.factory.metrics",
     ]);
     await openMenu(true);
-    expect(screen.getByTestId("epic-usage-menu-item")).toBeDefined();
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
     await userEvent
       .setup()
       .click(screen.getByRole("menuitem", { name: "Dashboard" }));
@@ -579,7 +610,47 @@ describe("the task panel's More menu, its groups", () => {
     expect(usageDialogs()).toHaveLength(0);
   }
 
-  it("opens Dashboard independently of Usage and places it in the current task tab", async () => {
+  it("switches between dashboard and usage with the same period and keeps work filters local", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("usage-window-30"));
+    await user.type(
+      screen.getByTestId("factory-label-filter-input"),
+      "area=alerts{Enter}",
+    );
+    await user.click(screen.getByRole("tab", { name: "Usage" }));
+    expect(await screen.findByText("View full usage →")).toBeDefined();
+    expect(
+      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen.queryByRole("textbox", { name: "Filter work by label" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    expect(screen.getByText("area=alerts")).toBeDefined();
+  });
+
+  it("keeps a sandbox across tab switches without intercepting the next card request", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    const switchTo = (name: string) =>
+      user.click(screen.getByRole("tab", { name }));
+    await switchTo("Usage");
+    act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
+    await screen.findByRole("heading", { name: "Second box" });
+    await switchTo("Work");
+    expect(usageDialogs()).toHaveLength(0);
+    await switchTo("Usage");
+    await screen.findByRole("heading", { name: "Second box" });
+    await switchTo("Work");
+    act(() => openSandboxUsageFromCard(EPIC_ID, "sandbox-3", "Third box"));
+    await waitFor(() => expect(usageDialogs()).toHaveLength(1));
+    expect(useSandboxUsageNavigation.getState().request?.sandboxId).toBe(
+      "sandbox-3",
+    );
+  });
+
+  it("places the tabbed dashboard in the current task tab", async () => {
     await openDashboard();
     await userEvent
       .setup()
@@ -595,10 +666,12 @@ describe("the task panel's More menu, its groups", () => {
     expect(tile.textContent).toContain("Daily deliveries");
     const user = userEvent.setup();
     const tool = within(tile).getByRole("button", {
-      name: "Comment on the dashboard or a widget",
+      name: "Ask a bot to change this",
     });
     await user.click(tool);
-    await user.click(within(tile).getByRole("heading", { name: "Dashboard" }));
+    await user.click(
+      within(tile).getByRole("tablist", { name: "Task reports" }),
+    );
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(tool);
     expect(tool.getAttribute("aria-pressed")).toBe("false");
@@ -642,7 +715,7 @@ describe("the task panel's More menu, its groups", () => {
     await openDashboard();
     const user = userEvent.setup();
     const tool = screen.getByRole("button", {
-      name: "Comment on the dashboard or a widget",
+      name: "Ask a bot to change this",
     });
     expect(
       screen.queryByRole("button", { name: "Comment on Daily deliveries" }),
@@ -685,6 +758,30 @@ describe("the task panel's More menu, its groups", () => {
       },
       { type: "paragraph", content: [{ text: "Only show reviews" }] },
     ]);
+  });
+
+  it("starts widget selection from the slot after the widgets", async () => {
+    await openDashboard();
+    const user = userEvent.setup();
+    const tool = screen.getByRole("button", {
+      name: "Ask a bot to change this",
+    });
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    await user.click(
+      within(screen.getByTestId("factory-dashboard-ask-slot")).getByRole(
+        "button",
+        { name: "Ask a bot" },
+      ),
+    );
+    expect(tool.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(tool);
+    expect(screen.queryByTestId("factory-dashboard-ask-slot")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Whole dashboard" }),
+    ).toBeDefined();
+    await user.click(tool);
+    expect(tool.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("factory-dashboard-ask-slot")).toBeDefined();
   });
 
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {

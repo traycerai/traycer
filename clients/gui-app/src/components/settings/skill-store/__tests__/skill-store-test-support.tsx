@@ -141,30 +141,52 @@ export type SkillMode =
 /** The modes an environment can start its new skills on. */
 export type NewSkillsMode = "self_evolving" | "supervised";
 
+/** What a skill's dropdown sets: a mode, or Auto-update with agents proposing. */
+export type SkillSetting = SkillMode | "auto_update_proposing";
+
+/** Where a skill from a repository is changed: here (imported) or there (followed). */
+export type SkillHome = "traycer" | "git";
+
 export type SkillSourceRef = {
   readonly label: string;
+  /** A server from before it was sent leaves it out, which reads as imported. */
+  readonly home?: SkillHome;
   readonly refKind: "branch" | "pinned";
   readonly ref: string;
   readonly commitSha: string;
   readonly subpath: string;
   readonly settled: string;
-  readonly home?: "git" | "traycer";
 };
 
 export type SkillSource =
   | {
       readonly kind: "repo";
       readonly label: string;
+      readonly home?: SkillHome;
       readonly customized?: boolean;
-      /** "git" for a followed repository, "traycer" for an imported one; a server from before it was sent leaves it out. */
-      readonly home?: "git" | "traycer";
     }
   | SkillSourceRef;
+
+/** A pull request still open on a followed skill, as the list sends it. */
+export type PullRequest = {
+  readonly number: number;
+  readonly url: string;
+  readonly by: Author;
+  readonly at: number;
+};
+
+/** A row of `repository/list`, as far as the app reads it. */
+export type RepositoryRow = {
+  readonly mayPropose?: boolean;
+  readonly skills: readonly { readonly skillId: string }[];
+};
 
 export type ListedSkill = {
   readonly skillId: string;
   readonly owner: Owner;
   readonly mode: SkillMode;
+  readonly agentsPropose?: boolean;
+  readonly pullRequests?: readonly PullRequest[];
   readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
   readonly source?: SkillSource | null;
@@ -651,6 +673,8 @@ export class SkillStoreShell {
   newSkillsMode: NewSkillsMode = "self_evolving";
   /** The followed repository new skills are raised in; null while they are made in Traycer. */
   newSkillsIn: { readonly sourceId: string } | null = null;
+  /** What `repository/list` answers. */
+  repositories: RepositoryRow[] = [];
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
   /**
@@ -856,11 +880,9 @@ export class SkillStoreShell {
     }
     if (route === "repository/import") return this.onRepositoryImport(body);
     if (route === "repository/check") return this.onRepositoryCheck(body);
-    if (
-      route === "repository/list" ||
-      route === "repository/follow" ||
-      route === "repository/stop"
-    )
+    if (route === "repository/list")
+      return answered({ repositories: this.repositories });
+    if (route === "repository/follow" || route === "repository/stop")
       throw new Error(`No screen sends ${route}.`);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
@@ -1525,7 +1547,7 @@ export function closeModeSelect(): void {
 }
 
 /** Opens the skill's setting dropdown and commits `mode` via keyboard. */
-export function chooseSkillMode(dialog: HTMLElement, mode: SkillMode): void {
+export function chooseSkillMode(dialog: HTMLElement, mode: SkillSetting): void {
   const listbox = openModeSelect(dialog);
   const option = within(listbox).getByTestId(`skill-mode-option-${mode}`);
   fireEvent.focus(option);

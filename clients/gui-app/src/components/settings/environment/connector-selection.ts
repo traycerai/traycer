@@ -3,10 +3,11 @@ import {
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
-import type {
-  ConnectorServiceActionSnapshot,
-  EnvironmentConnectorSummary,
-  GithubConnectorSummary,
+import {
+  connectorServiceConnection,
+  type ConnectorServiceActionSnapshot,
+  type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   canContinueToEvents,
@@ -24,7 +25,6 @@ import {
   listConfigurationMcpServers,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import { connectorServiceConnected } from "@/hooks/environment/use-connector-services";
 
 type DirectProvider = DirectStartProvider | "sentry";
 
@@ -89,7 +89,7 @@ export function unifiedConnectStep(
     return { kind: "unavailable" };
   }
   if (
-    connectorServiceConnected(service) &&
+    connectorServiceConnection(service) === "connected" &&
     (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
   ) {
     return { kind: "done" };

@@ -173,10 +173,11 @@ export interface TableContents {
   readonly values: Readonly<Record<ValueColumn, readonly TableValue[]>>;
 }
 
+/** `openedFor` is offered though no skill may be set on it or on its task: the bot the list was opened for. */
 export function tableContents(
   environment: SkillsPickEnvironment,
   rows: readonly ListRow[],
-  offered: SkillListView["offered"],
+  openedFor: BotPlace | null,
 ): TableContents {
   return {
     environment,
@@ -184,7 +185,7 @@ export function tableContents(
     values: {
       who: whoValues(environment, [
         ...rows.flatMap((row) => row.places),
-        ...offered,
+        ...(openedFor === null ? [] : [openedFor]),
       ]),
       source: sourceValues(environment, rows),
     },
@@ -329,8 +330,17 @@ export function rowsWith(
   value: TableValue,
   rows: readonly ListRow[],
 ): readonly ListRow[] {
+  return rowsWithAny(table, column, new Set(value.keys), rows);
+}
+
+function rowsWithAny(
+  table: TableContents,
+  column: ValueColumn,
+  keys: ReadonlySet<string>,
+  rows: readonly ListRow[],
+): readonly ListRow[] {
   return rows.filter((row) =>
-    keysIn(table, column, row).some((key) => value.keys.includes(key)),
+    keysIn(table, column, row).some((key) => keys.has(key)),
   );
 }
 
@@ -449,8 +459,8 @@ export interface RowGroup {
 
 /**
  * The headings with rows, in their column's order; under "Who gets it",
- * Everywhere comes last. While the column has ticks, only ticked values are
- * headings: the other places of a skill are not what was asked for.
+ * Everywhere comes last. While the column has ticks, a row stands only under
+ * what is ticked: its other places are not what was asked for.
  */
 export function groupedRows(
   table: TableContents,
@@ -458,16 +468,18 @@ export function groupedRows(
   column: ValueColumn,
   ticks: SkillTicks,
 ): readonly RowGroup[] {
+  const values = table.values[column];
   const ticked = ticks[column];
-  const values = table.values[column].filter(
-    (value) => ticked.size === 0 || tickState(value, ticked) !== false,
-  );
   const everywhere = (value: TableValue) => value.mark?.kind === "everywhere";
   return [
     ...values.filter((value) => !everywhere(value)),
     ...values.filter(everywhere),
   ].flatMap((value) => {
-    const under = rowsWith(table, column, value, rows);
+    const keys =
+      ticked.size === 0
+        ? value.keys
+        : value.keys.filter((key) => ticked.has(key));
+    const under = rowsWithAny(table, column, new Set(keys), rows);
     return under.length === 0
       ? []
       : [{ value, rows: under, how: howItComes(table, value) }];
@@ -497,52 +509,49 @@ export function isFolded(
 /** The list filtered to what reaches a bot: the whole environment's skills, Everywhere's, its task's and its own. */
 export function viewForBot(bot: BotPick): SkillListView {
   const place = botPlaceOf(bot);
-  const offered = [taskOf(place), place];
-  const who = new Set(
-    [
-      { kind: "environment" } as const,
-      { kind: "all_users" } as const,
-      ...offered,
-    ].map(placeKey),
-  );
+  const reachedBy: readonly SkillPlace[] = [
+    { kind: "environment" },
+    { kind: "all_users" },
+    taskOf(place),
+    place,
+  ];
+  const who = new Set(reachedBy.map(placeKey));
   return {
     ...OPENING_VIEW,
     ticks: { ...OPENING_VIEW.ticks, who },
-    offered,
     openedFor: { bot: place, who },
   };
 }
 
 /**
- * The rows with "not in use" as this bot has it. Of several skills with one
- * name it gets the nearest: its own, its task's, the environment's, Traycer's,
- * then Everywhere's. Two equally near keep the service's mark, which settles
- * those. Rows that do not reach the bot stay as they are.
+ * The rows with "not in use" as this bot has it: of several skills with one
+ * name it gets the nearest, and of two equally near the lower id. The order is
+ * the store's own (`skill-precedence.ts` in the services' repository).
  */
 export function markedForBot(
   bot: BotPlace,
   rows: readonly ListRow[],
 ): readonly ListRow[] {
-  const nearest = new Map<string, ListRow>();
-  for (const row of rows) {
-    const held = nearest.get(row.name);
-    const ahead =
-      held === undefined ? -1 : distanceTo(bot, row) - distanceTo(bot, held);
-    if (ahead < 0 || (ahead === 0 && row.notInUse === null))
-      nearest.set(row.name, row);
-  }
+  const reaches = (row: ListRow) =>
+    distanceTo(bot, row) !== Number.POSITIVE_INFINITY;
+  const used = new Map<string, ListRow>();
+  for (const row of rows
+    .filter(reaches)
+    .sort(
+      (a, b) =>
+        distanceTo(bot, a) - distanceTo(bot, b) || (a.key < b.key ? -1 : 1),
+    ))
+    if (!used.has(row.name)) used.set(row.name, row);
   return rows.map((row) => {
-    const used = nearest.get(row.name) ?? row;
-    const distance = distanceTo(bot, row);
-    return row.notInUse === null &&
-      distance !== Number.POSITIVE_INFINITY &&
-      distance > distanceTo(bot, used)
-      ? { ...row, notInUse: { usedInstead: used.skill } }
-      : row;
+    const winner = used.get(row.name);
+    return winner === undefined || winner === row || !reaches(row)
+      ? row
+      : { ...row, notInUse: { usedInstead: winner.skill } };
   });
 }
 
 function distanceTo(bot: BotPlace, row: ListRow): number {
+  if (row.skill === null) return 5;
   return Math.min(
     ...row.places.map((place) => {
       switch (place.kind) {

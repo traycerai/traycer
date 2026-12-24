@@ -10,10 +10,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  EnvironmentConnectorSummary,
-  EnvironmentConnectorsResponse,
-} from "@traycer/protocol/environment/connector-installs";
+import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
@@ -555,16 +552,6 @@ function connectorServicesKey(identity: {
     identity.authzEpoch,
     identity.authorized,
   ] as const;
-}
-
-/** Every offered part must be connected; a null part is unavailable. */
-export function connectorServiceConnected(
-  connector: EnvironmentConnectorSummary,
-): boolean {
-  return (
-    (connector.tools === null || connector.tools.status === "connected") &&
-    (connector.events === null || connector.events.status === "connected")
-  );
 }
 
 function renderedServicesAnswer(input: {

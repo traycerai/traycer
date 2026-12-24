@@ -280,10 +280,11 @@ function ActivityToolbar(props: {
   );
 }
 
-// What happened, when and View have room for the longest words they hold, so a
-// row is one line; the names, a repository's too, share the rest and are cut.
+// What happened, when and View have room for the words they mostly hold, and a
+// row is one line: longer words give up their lead or are cut, and the names
+// share the rest. The skill's has more of it than who did it.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(11rem,0.8fr)_minmax(0,1.1fr)_minmax(2.5rem,0.2fr)_minmax(4rem,0.3fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.25fr)_minmax(8.25rem,1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
   count: 5,
 };
 
@@ -303,7 +304,7 @@ function ActivityTable(props: {
     );
   return (
     <TableBox label="Activity" rowCount={props.rows.length + 1}>
-      <div className="@max-xl/skills:hidden">
+      <div className="@max-xl/skills:sr-only">
         <TableHeads columns={COLUMNS}>
           <span role="columnheader" className="ps-3">
             Skill
@@ -340,7 +341,7 @@ function ChangeRow(props: {
       name={skill.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={runWords(run)}
+      happened={<Words text={runWords(run)} />}
       who={<Who author={by} lead={null} hover={null} />}
       at={at}
     >
@@ -380,7 +381,7 @@ function DecisionRow(props: {
       name={decision.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={decisionWords(decision)}
+      happened={<Words text={decisionWords(decision)} />}
       who={<Who author={decidedBy(decision)} lead={null} hover={said} />}
       at={decision.at}
     >
@@ -429,7 +430,12 @@ function PullRequestRow(props: {
       name={event.name}
       opens={props.opens}
       onOpen={props.onOpen}
-      happened={`Pull request #${String(event.number)} ${event.kind}`}
+      happened={
+        <GivingWay
+          lead="Pull request"
+          text={`#${String(event.number)} ${event.kind}`}
+        />
+      }
       who={<Who author={event.by} lead="Proposed by" hover={null} />}
       at={event.at}
     >
@@ -459,7 +465,7 @@ function ActivityRow(props: {
   readonly name: string;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
-  readonly happened: string;
+  readonly happened: ReactNode;
   readonly who: ReactNode;
   readonly at: number;
   readonly children: ReactNode;
@@ -471,7 +477,7 @@ function ActivityRow(props: {
       aria-rowindex={props.rowIndex}
       className={cn(
         "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm",
-        // Narrow, the heads are hidden, so the first row draws no line under the box's own.
+        // Narrow, only a screen reader has the heads, so the first row draws no line under the box's own.
         props.rowIndex === FIRST_ROW_INDEX && "@max-xl/skills:border-t-0",
         COLUMNS.grid,
       )}
@@ -506,10 +512,7 @@ function ActivityRow(props: {
         role="cell"
         className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
       >
-        <TruncatedTextWithTooltip
-          text={props.happened}
-          className="block wrap-anywhere @xl/skills:truncate"
-        />
+        {props.happened}
       </div>
       <div
         role="cell"
@@ -557,14 +560,40 @@ export function ActivityTabDot(props: {
   return <NewDot words="New changes since you last looked" />;
 }
 
+/** What happened, whole on hover where it is cut. */
+function Words(props: { readonly text: string }): ReactNode {
+  return (
+    <TruncatedTextWithTooltip
+      text={props.text}
+      className="block wrap-anywhere @xl/skills:truncate"
+    />
+  );
+}
+
+/**
+ * Words after a lead, on one line. When both do not fit beside each other, the
+ * words wrap under the lead and only their line shows; words too long for that
+ * line are cut.
+ */
+function GivingWay(props: {
+  readonly lead: string | null;
+  readonly text: string;
+}): ReactNode {
+  return (
+    <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
+      {props.lead === null ? null : <span>{props.lead} </span>}
+      <span className="max-w-full truncate">{props.text}</span>
+    </span>
+  );
+}
+
 /**
  * Who did it on one line. On hover it says `hover`, or for null the whole name
- * and where they did it. When `lead` and the name do not fit beside each other,
- * the name wraps under it and only the name's line shows; a name too long for
- * that line is cut.
+ * and where they did it.
  */
 function Who(props: {
   readonly author: Author;
+  /** Words before the name, which give way to it; null for none. */
   readonly lead: string | null;
   readonly hover: string | null;
 }): ReactNode {
@@ -581,10 +610,7 @@ function Who(props: {
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <AuthorPicture author={author} />
-        <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
-          {lead === null ? null : <span>{lead} </span>}
-          <span className="max-w-full truncate">{name}</span>
-        </span>
+        <GivingWay lead={lead} text={name} />
       </span>
     </TooltipWrapper>
   );

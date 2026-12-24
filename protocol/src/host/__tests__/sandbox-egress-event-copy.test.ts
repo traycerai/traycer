@@ -13,13 +13,27 @@ const SUBJECT: SandboxEgressRefusalSubject = {
 };
 
 describe("sandboxEgressEventCopyFor", () => {
-  it("does not call an allowed connection a refusal", () => {
-    expect(sandboxEgressEventCopyFor("egress_unlisted", SUBJECT)).toEqual({
-      headline: "Not on your allowed list",
-      description: "A connection to example.com was allowed.",
-      failed: false,
-    });
-  });
+  it.each([
+    [
+      "egress_unlisted",
+      "Not on your allowed list",
+      "A connection to example.com was allowed.",
+    ],
+    [
+      "key_not_filled_in",
+      "Key not filled in",
+      "A connection to example.com went out without your saved key.",
+    ],
+  ])(
+    "does not call a connection that went out a refusal: %s",
+    (code, headline, description) => {
+      expect(sandboxEgressEventCopyFor(code, SUBJECT)).toEqual({
+        headline,
+        description,
+        failed: false,
+      });
+    },
+  );
 
   it.each([
     [

@@ -385,4 +385,135 @@ describe("SandboxUsageSummary", () => {
     ).toBeDefined();
     expect(screen.queryByText("$1.25")).toBeNull();
   });
+
+  it("keeps a task's report-only rows in order while the report reloads, then drops a sandbox the new answer lacks", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+      sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
+    ];
+    const smaller = { ...row, sandboxId: "sandbox-b", settledAmountMc: 500 };
+    const { rerender } = render(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={summary({ sandboxes: [smaller, row] })}
+        onSelect={null}
+      />,
+    );
+    const bodyRows = (): (string | null)[][] =>
+      within(screen.getByTestId("task-sandbox-usage"))
+        .getAllByRole("row")
+        .slice(1)
+        .map((tableRow) =>
+          within(tableRow)
+            .getAllByRole("cell")
+            .map((cell) => cell.textContent),
+        );
+    expect(bodyRows().map((cells) => cells[0])).toEqual(["Alpha", "Beta"]);
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading
+        summary={null}
+        onSelect={null}
+      />,
+    );
+    expect(bodyRows()).toEqual([
+      ["Alpha", "Loading…", "Loading…", "Loading…"],
+      ["Beta", "Loading…", "Loading…", "Loading…"],
+    ]);
+    expect(screen.getByText("Loading sandbox usage…")).toBeDefined();
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={summary({ sandboxes: [smaller] })}
+        onSelect={null}
+      />,
+    );
+    expect(bodyRows().map((cells) => cells[0])).toEqual(["Beta"]);
+  });
+
+  it("says a task's charges are catching up before any has settled, and draws nothing once a complete report has none", () => {
+    const uncharged = { ...row, settledAmountMc: 0 };
+    const { rerender } = render(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={summary({ coverage: "partial", sandboxes: [uncharged] })}
+        onSelect={null}
+      />,
+    );
+    const section = screen.getByTestId("task-sandbox-usage");
+    expect(
+      within(section).getByRole("heading", { name: "Sandboxes" }),
+    ).toBeDefined();
+    expect(
+      within(section).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
+    expect(screen.queryByRole("table")).toBeNull();
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={summary({ coverage: "complete", sandboxes: [uncharged] })}
+        onSelect={null}
+      />,
+    );
+    expect(screen.queryByTestId("task-sandbox-usage")).toBeNull();
+  });
+
+  it("keeps a renamed sandbox's new name while the report reloads", () => {
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
+    ];
+    const answered = summary({ sandboxes: [row] });
+    const { rerender } = render(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={answered}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByRole("row", { name: /Alpha/ })).toBeDefined();
+    data.sandboxes = [
+      sandboxSummaryFixture({ id: "sandbox-a", displayName: "Beta" }),
+    ];
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading={false}
+        summary={answered}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByRole("row", { name: /Beta/ })).toBeDefined();
+    rerender(
+      <SandboxUsageSummary
+        scope="task"
+        expanded={false}
+        onExpand={() => undefined}
+        loading
+        summary={null}
+        onSelect={null}
+      />,
+    );
+    expect(screen.getByRole("row", { name: /Beta/ })).toBeDefined();
+    expect(screen.queryByText("Alpha")).toBeNull();
+  });
 });
