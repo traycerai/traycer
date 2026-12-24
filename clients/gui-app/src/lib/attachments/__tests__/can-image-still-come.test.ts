@@ -65,6 +65,17 @@ describe("canImageStillCome", () => {
       new HostTransportFailureError(failure("request-1", REFUSED_CONNECTION)),
     ],
     [
+      "the computer can't tell because its own read failed",
+      new HostRpcError(failure("request-1", null)),
+    ],
+    [
+      "the computer turns the person away at the door",
+      new HostRpcError({
+        ...failure("request-1", { ...REFUSED_CONNECTION, code: "FORBIDDEN" }),
+        code: "FORBIDDEN",
+      }),
+    ],
+    [
       "the computer refuses the connection of a running read",
       new HostRpcError(failure("request-1", REFUSED_CONNECTION)),
     ],
@@ -73,12 +84,12 @@ describe("canImageStillCome", () => {
   });
 
   it.each([
+    ["it isn't there", new Error("Image attachment abc unavailable")],
     [
-      "the computer answers the read with an error",
-      new HostRpcError(failure("request-1", null)),
+      "the person may not read it",
+      new HostRpcError({ ...failure("request-1", null), code: "FORBIDDEN" }),
     ],
-    ["the image isn't there", new Error("Image attachment abc unavailable")],
-  ])("is false once %s", (_name, error) => {
+  ])("is false once the computer has answered that %s", (_name, error) => {
     expect(canImageStillCome(error)).toBe(false);
   });
 });
