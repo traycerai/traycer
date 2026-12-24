@@ -2059,7 +2059,7 @@ describe("<WindowsBridgeProvider />", () => {
       section: "host",
       open: (): void => {
         modalActions.current?.openSettings({
-          section: "worktrees",
+          section: "diagnostics",
           resetToGeneral: false,
           tab: null,
           draft: null,
@@ -2104,7 +2104,7 @@ describe("<WindowsBridgeProvider />", () => {
         if (section === "host") {
           expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
             section: "host",
-            tab: "worktrees",
+            tab: "diagnostics",
           });
         }
       } finally {

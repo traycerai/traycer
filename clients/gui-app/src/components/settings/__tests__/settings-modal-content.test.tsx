@@ -36,6 +36,10 @@ vi.mock("@/components/settings/panels/general-settings-panel", () => ({
   GeneralSettingsPanel: () => <div data-testid="general-page-probe" />,
 }));
 
+vi.mock("@/components/settings/panels/worktrees-settings-panel", () => ({
+  WorktreesSettingsPanel: () => <div data-testid="worktrees-page-probe" />,
+}));
+
 vi.mock("@/components/settings/hosts/hosts-page", async () => {
   const React = await import("react");
   const { SettingsRetiredHostTabContext } =
@@ -180,7 +184,6 @@ describe("<SettingsModalContent />", () => {
   });
 
   it.each([
-    ["/settings/worktrees", "worktrees"],
     ["/settings/diagnostics", "diagnostics"],
     ["/settings/host", ""],
   ] as const)(
@@ -203,6 +206,25 @@ describe("<SettingsModalContent />", () => {
       ).toBe(tab);
     },
   );
+
+  it("selects Worktrees, a page of its own, from /settings/worktrees", () => {
+    prepareSystemPageModal({
+      pathname: "/settings/worktrees",
+      search: undefined,
+      state: null,
+    });
+    render(
+      <SettingsModalContent
+        section={useSettingsSectionStore.getState().section}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("settings-sidebar-probe").dataset.activeSection,
+    ).toBe("worktrees");
+    expect(screen.getByTestId("worktrees-page-probe")).toBeTruthy();
+    expect(screen.queryByTestId("hosts-page-probe")).toBeNull();
+  });
 
   it("keeps the general visibility fallback for a section unavailable in the installed mobile app", () => {
     setMobileApp(true);

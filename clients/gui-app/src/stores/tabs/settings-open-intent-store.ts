@@ -52,8 +52,8 @@ export interface SettingsOpenIntent {
 /**
  * A place in an environment's Skills page: Activity, for the bell's
  * changed-without-approval line; the Needs approval list, for the bell's row
- * of several skills waiting there; and the list of what reaches a bot, for
- * Browse in the bot's settings.
+ * of several skills waiting there; and a bot's own skills, for Browse in the
+ * bot's settings and Skills in its menu.
  */
 export interface SkillPageAsked {
   readonly environmentId: string;
