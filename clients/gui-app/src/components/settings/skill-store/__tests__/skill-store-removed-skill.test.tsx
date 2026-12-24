@@ -182,3 +182,62 @@ describe("a removed skill opened from a chat's skill card", () => {
     expect(within(dialog).queryByText("Current")).toBeNull();
   });
 });
+
+const NAME_HERE_AGAIN = [
+  {
+    cause: "another skill here has the name",
+    details: { name: "notes" },
+    line: "notes is already here. Remove it first to restore this one.",
+  },
+  {
+    cause: "a followed repository's skill has the name",
+    details: { name: "notes", repository: "acme/skills" },
+    line: "notes already comes from acme/skills.",
+  },
+];
+
+describe("restoring a removed skill whose name is here again", () => {
+  function shellRefusingRestore(details: object): SkillStoreShell {
+    const shell = shellWithNotesRemoved("v1");
+    shell.onWrite = () => ({
+      status: 409,
+      body: { code: "skill_name_taken", details },
+    });
+    return shell;
+  }
+
+  it.each(NAME_HERE_AGAIN)(
+    "says so from its Deleted row and keeps the row, when $cause",
+    async ({ details, line }) => {
+      mountSkillsPage(shellRefusingRestore(details), "team", "admin");
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+
+      await user.click(await screen.findByRole("button", { name: "Restore" }));
+
+      const notice = await findNotice("Couldn't restore notes.");
+      expect(within(notice).getByText(line)).toBeTruthy();
+      const list = screen.getByLabelText("Deleted skills");
+      expect(within(list).getByText("notes")).toBeTruthy();
+      expect(
+        within(list).getByRole("button", { name: "Restore" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each(NAME_HERE_AGAIN)(
+    "says so from the opened skill and keeps its Restore, when $cause",
+    async ({ details, line }) => {
+      const user = userEvent.setup();
+      const dialog = await openRemovedNotes(shellRefusingRestore(details));
+
+      await user.click(within(dialog).getByRole("button", { name: "Restore" }));
+
+      const notice = await findNotice("Couldn't restore notes.");
+      expect(within(notice).getByText(line)).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", { name: "Restore", hidden: true }),
+      ).toBeTruthy();
+    },
+  );
+});
