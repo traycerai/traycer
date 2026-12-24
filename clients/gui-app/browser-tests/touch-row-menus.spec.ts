@@ -57,7 +57,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     rowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     otherRowTestId: "task-panel-thread-menu-host-task-panel-tabs-thread",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-bot",
-    entries: ["Edit bot", "New thread", "Archive", "Delete"],
+    entries: ["Edit bot", "Skills", "New thread", "Archive", "Delete"],
     openedId: "task-panel-tabs-bot",
   },
   {

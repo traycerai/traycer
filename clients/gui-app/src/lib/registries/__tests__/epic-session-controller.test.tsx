@@ -18561,7 +18561,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await vi.advanceTimersByTimeAsync(0);
       expect(sentWith).toEqual([1, 2]);
       expect(calls.releases).toEqual([]);
-      expect(await bridge.ownership.snapshot()).toEqual([
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
         { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
       ]);
 
@@ -18573,7 +18573,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(sentWith).toEqual([1, 2, 3]);
       });
       expect(calls.releases).toEqual([TAB_ID]);
-      expect(await bridge.ownership.snapshot()).toEqual([]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([]);
     } finally {
       vi.useRealTimers();
       clearDesktopTabsPersistence();
@@ -18632,7 +18632,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await waitFor(() => {
         expect(calls.releases).toEqual([TAB_ID]);
       });
-      expect(await bridge.ownership.snapshot()).toEqual([]);
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([]);
     } finally {
       vi.useRealTimers();
       clearDesktopTabsPersistence();
@@ -18695,7 +18695,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(sentWith).toEqual([1]);
       });
       expect(calls.releases).toEqual([]);
-      expect(await bridge.ownership.snapshot()).toEqual([
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
         { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
       ]);
 
@@ -18714,7 +18714,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await vi.advanceTimersByTimeAsync(0);
       expect(sentWith).toEqual([1]);
       expect(calls.releases).toEqual([]);
-      expect(await bridge.ownership.snapshot()).toEqual([
+      expect(await bridge.ownership.snapshot(undefined)).toEqual([
         { tabId: TAB_ID, epicId: EPIC_ID, windowId: "window-under-test" },
       ]);
     } finally {

@@ -293,6 +293,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     archiveIsTemporary: true,
     acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
+    executableSha256: "c".repeat(64),
     version,
     runtimeVersion: null,
     source: { kind: "registry", value: version },

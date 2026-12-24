@@ -118,10 +118,12 @@ const draftDocumentCommonFields = {
    * Host-authored echo of `DraftWrite.supersedes`, also set by a host
    * re-mint: the ancestor draft id this row replaces. A client that still
    * has the ancestor open re-keys that tab onto this row in place (the
-   * upsert precedes the ancestor's delete frame). Cleared to `null`
-   * once the supersession debt is paid, so a cold `drafts.list` never
-   * re-keys on a stale pointer. Defaulted on the wire, not required: a host
-   * that predates supersession still lists and echoes its rows.
+   * upsert precedes the ancestor's delete frame). The host clears it to
+   * `null` once the supersession debt is paid, so a cold `drafts.list` never
+   * re-keys on a stale pointer. A draft saved straight to Traycer cloud keeps
+   * its pointer in the head instead (`DraftHostLocal.supersedes`). Defaulted
+   * on the wire, not required: a host that predates supersession still lists
+   * and echoes its rows.
    */
   supersedes: lazySchema(() => z.string().min(1).nullable().default(null)),
 } as const;
@@ -139,10 +141,9 @@ const draftWriteCommonFields = {
   /**
    * Write-plane only. An ancestor draft id whose cloud row this host
    * retracts once the written draft is first published or deleted. Sent on
-   * the fork's FIRST upsert and `null` on every other write. Never enters
-   * the `draft/v1` head; the dialect and its `{1,0}` pin do not change.
-   * Defaulted on the wire, like the document's echo: a write that omits it
-   * owes nothing.
+   * the fork's FIRST upsert and `null` on every other write. A host never
+   * puts it in the `draft/v1` head it publishes. Defaulted on the wire, like
+   * the document's echo: a write that omits it owes nothing.
    */
   supersedes: lazySchema(() => z.string().min(1).nullable().default(null)),
 } as const;

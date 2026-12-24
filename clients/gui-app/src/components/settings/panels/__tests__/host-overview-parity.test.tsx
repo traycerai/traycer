@@ -313,7 +313,7 @@ async function renderOverviewSnapshot(options: {
             kind: "remote",
             websocketUrl: "wss://relay.traycer.ai/rpc/abc123",
             // The scope row's own version: at or above what this app reads,
-            // or the Worktrees and Diagnostics tabs draw the update notice
+            // or the Diagnostics tab draws the update notice
             // for it, which the local computer's row never gets.
             version: MINIMUM_HOST_VERSION,
             transportDialability: "dialable",

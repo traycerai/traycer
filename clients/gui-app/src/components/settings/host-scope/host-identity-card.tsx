@@ -50,8 +50,6 @@ export function HostIdentityCard(props: {
   readonly costLine?: ReactNode;
   /** True when mounted inside a two-pane shell that already draws the outer card border. */
   readonly embedded?: boolean;
-  /** True when the active tab takes the pane's full height on desktop. */
-  readonly fillsPane?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { host } = props;
@@ -62,7 +60,6 @@ export function HostIdentityCard(props: {
         props.embedded === true
           ? "flex-1"
           : "rounded-xl border border-border/60 bg-card/40",
-        props.fillsPane === true && "md:flex-1",
       )}
       data-testid="host-identity-card"
       aria-label={`${props.displayName} overview`}
