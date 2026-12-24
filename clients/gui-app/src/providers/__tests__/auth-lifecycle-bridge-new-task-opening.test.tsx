@@ -11,7 +11,15 @@ import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
-import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+  useOpeningSendStore,
+} from "@/stores/sandboxes/opening-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -65,6 +73,7 @@ describe("a just-sent task's opening preview across an account switch", () => {
 
   afterEach(() => {
     cleanup();
+    clearOpeningSends();
     __getOpenEpicRegistryForTests().disposeAll();
     __getChatSessionRegistryForTests().disposeAll();
     useInitialChatHandoffStore.getState().resetForTests();
@@ -129,5 +138,29 @@ describe("a just-sent task's opening preview across an account switch", () => {
             useEpicCanvasStore.getState().tabsById[tabId]?.epicId === EPIC_ID,
         ),
     ).toBe(true);
+  });
+
+  it("forgets what the outgoing person typed for a chat that is still opening", () => {
+    recordOpeningSend({
+      sendId: "send-opening-account-switch",
+      epicId: EPIC_ID,
+      instanceId: "opening-tile",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      createdAt: 1,
+      typed: MESSAGE_CONTENT,
+      selection: null,
+    });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    act(() => {
+      signInAs(BOB);
+    });
+
+    expect(useOpeningSendStore.getState().byChatId).toEqual({});
   });
 });

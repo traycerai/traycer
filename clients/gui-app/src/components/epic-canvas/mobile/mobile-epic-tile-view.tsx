@@ -33,10 +33,8 @@ import {
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
-import {
-  isEpicArtifactKind,
-  isMarkdownArtifactKind,
-} from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -492,9 +490,7 @@ function MobileTilePane(props: {
       ) : null}
       <div
         className="relative min-h-0 flex-1"
-        inert={
-          readOnly ? !isMarkdownArtifactKind(selection.ref.type) : undefined
-        }
+        inert={readOnly ? !holdsItselfReadOnly(selection.ref.type) : undefined}
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
         <TabBodySelectedContext.Provider value>

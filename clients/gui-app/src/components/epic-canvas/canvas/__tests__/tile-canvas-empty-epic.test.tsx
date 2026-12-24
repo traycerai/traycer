@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { appLogger, type AppLogFields } from "@/lib/logger";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { installOpenSelection } from "@/lib/perf/open-selection";
@@ -15,6 +16,14 @@ import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
@@ -154,6 +163,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearOpeningSends();
 });
 
 describe("<TileCanvas /> with no layout", () => {
@@ -207,6 +217,43 @@ describe("<TileCanvas /> with no layout", () => {
       log.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it("draws the pane of a chat that is opening before the snapshot, with no handoff", () => {
+    canvasTestSnapshot.loaded = false;
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [TAB_ID]: {
+          root: pane("opening-pane", ["opening-tile"]),
+          activePaneId: "opening-pane",
+          tilesByInstanceId: {
+            "opening-tile": {
+              type: "chat-opening",
+              id: "opening-chat",
+              instanceId: "opening-tile",
+              name: "New chat",
+              hostId: UNKNOWN_HOST_PLACEHOLDER,
+            },
+          },
+          sizesByGroupId: {},
+        },
+      },
+    });
+    recordOpeningSend({
+      sendId: "send-opening",
+      epicId: EPIC_ID,
+      instanceId: "opening-tile",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      createdAt: 1_000,
+      typed: null,
+      selection: null,
+    });
+
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(screen.getByTestId("split-container")).not.toBeNull();
+    expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
   });
 
   it("finishes a focused empty split before a later placement takes its own start", async () => {

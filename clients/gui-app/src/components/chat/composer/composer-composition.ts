@@ -68,6 +68,25 @@ export function useChatTileComposing(instanceId: string): boolean {
   );
 }
 
+/**
+ * Runs `then` once no word is being composed in that tile's box: at once, or
+ * when the word is in its text. Several wait in the order they asked.
+ */
+export function afterChatTileComposing(
+  instanceId: string,
+  then: () => void,
+): void {
+  if (!composingChatTiles.has(instanceId)) {
+    then();
+    return;
+  }
+  const unsubscribe = subscribeComposingChatTiles(() => {
+    if (composingChatTiles.has(instanceId)) return;
+    unsubscribe();
+    then();
+  });
+}
+
 function subscribeComposingChatTiles(listener: () => void): () => void {
   composingChatTileListeners.add(listener);
   return () => {

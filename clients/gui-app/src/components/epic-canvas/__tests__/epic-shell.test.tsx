@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
   DEFAULT_ARRANGEMENT,
   type EdgeSide,
@@ -32,6 +33,14 @@ import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import {
   answeringWorkspaceContext,
@@ -391,6 +400,52 @@ describe("<EpicShell />", () => {
     expect(canvas.className).not.toMatch(/\bborder\b/);
     expect(screen.queryByTestId("epic-session-loading")).toBeNull();
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
+  });
+
+  it.each([
+    ["draws its canvas for the opening this window holds", true],
+    ["stays on the loading view for an opening it has no record of", false],
+  ])("before the session is ready, %s", (_name, recorded) => {
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [TAB_ID]: {
+          root: pane("opening-pane", ["opening-tile"]),
+          activePaneId: "opening-pane",
+          tilesByInstanceId: {
+            "opening-tile": {
+              type: "chat-opening",
+              id: "opening-chat",
+              instanceId: "opening-tile",
+              name: "New chat",
+              hostId: UNKNOWN_HOST_PLACEHOLDER,
+            },
+          },
+          sizesByGroupId: {},
+        },
+      },
+    });
+    if (recorded)
+      recordOpeningSend({
+        sendId: "send-opening",
+        epicId: EPIC_ID,
+        instanceId: "opening-tile",
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        createdAt: 1_000,
+        typed: null,
+        selection: null,
+      });
+    try {
+      render(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
+
+      expect(screen.queryByTestId("tile-canvas-stub") !== null).toBe(recorded);
+      expect(screen.queryByTestId("tile-canvas-loading") !== null).toBe(
+        !recorded,
+      );
+    } finally {
+      clearOpeningSends();
+      useEpicCanvasStore.setState({ canvasByTabId: {} });
+    }
   });
 
   it("starts the canvas at the top of its column, with no row above it", () => {

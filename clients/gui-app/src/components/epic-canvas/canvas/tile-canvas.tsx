@@ -29,6 +29,7 @@ import { EpicCanvasDragInteractionShield } from "@/components/epic-canvas/dnd/dr
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
+import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
@@ -65,10 +66,12 @@ export function TileCanvas(props: TileCanvasProps) {
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
   // Only the window that just sent a new task can show its first chat before
-  // the snapshot. A saved delivery in a reopened tab or a second window
-  // leaves the canvas on its ordinary loading path. Adding a chat to an
-  // existing task still uses its active handoff.
-  const renderLive = snapshotLoaded || hasActiveHandoff;
+  // the snapshot, also while that chat waits for its computer. A saved
+  // delivery in a reopened tab or a second window leaves the canvas on its
+  // ordinary loading path. Adding a chat to an existing task still uses its
+  // active handoff.
+  const holdsOpening = useTabOpeningSendIds(tabId).length > 0;
+  const renderLive = snapshotLoaded || hasActiveHandoff || holdsOpening;
   // Once the task's records are in, its canvas is drawn from them alone: a
   // first chat the person closed leaves the task's own empty canvas.
   const newTaskSent = useNewTaskHandoff(epicId) !== null;

@@ -92,10 +92,18 @@ import {
   PendingSandboxMessage,
   SandboxReadyLine,
   SandboxSetupLine,
+  SandboxStartUnknownLine,
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
+import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
+import {
+  afterOpeningComposed,
+  deliverOpeningSend,
+  followOpeningSends,
+} from "@/lib/sandboxes/opening-send-delivery";
+import { readOpeningSend } from "@/stores/sandboxes/opening-send-store";
 import {
   queueOwnerBlobClient,
   useEarlyImageUpload,
@@ -588,6 +596,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
         .map((send) => send.id),
     ),
   );
+  useEffect(followOpeningSends, []);
   return (
     <>
       <StoppedSandboxSendReceipts />
@@ -4148,28 +4157,41 @@ function registerDispatchHandoff(
   if (send.request.kind !== "chat") return;
   const { initialMessage } = dispatch.input;
   if (initialMessage === undefined || initialMessage === null) return;
-  // The host accepted the create: the send's own record keeps the message,
-  // so a handoff that was not saved only loses the eager tile open.
-  registerInitialChatHandoff({
-    hostId: dispatch.input.hostId,
-    userId: send.userId,
-    epicId: send.epicId,
-    chatId: dispatch.input.chatId,
-    content: initialMessage.content,
-    browserAnnotations: initialMessage.browserAnnotations,
-    accountContext: initialMessage.accountContext,
-    settings: dispatch.input.settings,
-    worktreeIntent: null,
-    placement: send.request.placement,
-    opensNewTask: false,
-    ...(send.draftDeliveries === undefined
-      ? {}
-      : { draftDeliveries: send.draftDeliveries }),
-    messageId: initialMessage.messageId,
-    clientActionId: initialMessage.clientActionId,
-    createdAt: Date.now(),
+  const { chatId, hostId } = dispatch.input;
+  const { placement } = send.request;
+  // The chat's opening tile leaves its box to the chat's own, never in the
+  // middle of a word. A handoff registered before that would open the chat a
+  // second time.
+  afterOpeningComposed(chatId, () => {
+    try {
+      // The host accepted the create: the send's own record keeps the message,
+      // so a handoff that was not saved only loses the eager tile open.
+      registerInitialChatHandoff({
+        hostId,
+        userId: send.userId,
+        epicId: send.epicId,
+        chatId,
+        content: initialMessage.content,
+        browserAnnotations: initialMessage.browserAnnotations,
+        accountContext: initialMessage.accountContext,
+        settings: dispatch.input.settings,
+        worktreeIntent: null,
+        placement,
+        // The window that shows the opening draws the chat from its first
+        // message, as a new task's.
+        opensNewTask: readOpeningSend(chatId) !== null,
+        ...(send.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: send.draftDeliveries }),
+        messageId: initialMessage.messageId,
+        clientActionId: initialMessage.clientActionId,
+        createdAt: Date.now(),
+      });
+    } finally {
+      deliverOpeningSend({ chatId, hostId, userId: send.userId });
+    }
+    useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
   });
-  useEpicCanvasStore.getState().markChatTitlePending(dispatch.input.chatId, "");
 }
 
 function refusePendingDispatch(
@@ -4221,13 +4243,14 @@ function finishDispatchUi(
 ): void {
   if (send.request.kind === "chat") {
     if (response.initialTurnStarted === true) {
-      useInitialChatHandoffStore.getState().markInitialTurnStarted(
-        {
-          hostId: dispatch.input.hostId,
-          userId: send.userId,
-          epicId: send.epicId,
-        },
-        dispatch.input.chatId,
+      const { chatId, hostId } = dispatch.input;
+      afterOpeningComposed(chatId, () =>
+        useInitialChatHandoffStore
+          .getState()
+          .markInitialTurnStarted(
+            { hostId, userId: send.userId, epicId: send.epicId },
+            chatId,
+          ),
       );
     }
     return;
@@ -4311,6 +4334,7 @@ function PendingDispatchItem(props: {
   readonly userId: string | null;
   readonly dispatch: PendingSandboxSendDispatch;
   readonly tabId: string;
+  readonly startUnknown: ReactNode;
 }): ReactNode {
   const row = usePendingSandboxRowFacts(
     props.dispatch.delivery.sandboxId,
@@ -4345,11 +4369,16 @@ function PendingDispatchItem(props: {
       <PendingDispatchCapacityWait
         displayName={row.row?.displayName ?? null}
         summary={capacityWaitSummary}
-        send={send}
       />
     );
   if (stage !== null && (line === "waiting" || line === "creating"))
-    return <PendingStagedSendItem send={send} tabId={props.tabId} />;
+    return (
+      <PendingStagedSendItem
+        send={send}
+        tabId={props.tabId}
+        startUnknown={props.startUnknown}
+      />
+    );
   return (
     <PendingDispatchStatus
       id={props.id}
@@ -4371,37 +4400,30 @@ function PendingDispatchItem(props: {
 function PendingDispatchCapacityWait(props: {
   readonly displayName: string | null;
   readonly summary: SandboxSummary;
-  readonly send: PendingSandboxSend;
 }): ReactNode {
   return (
-    <div
-      className="flex w-full flex-col gap-2"
-      data-testid="pending-sandbox-send"
-    >
-      <div className="flex w-full min-w-0 flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-3">
-          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
-          <div
-            role="status"
-            className="flex items-center gap-2 text-ui-xs text-muted-foreground"
-          >
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-            {props.displayName === null ? null : (
-              <span className="text-foreground/85">{props.displayName}</span>
-            )}
-          </div>
-          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+    <div className="flex w-full min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-3">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div
+          role="status"
+          className="flex items-center gap-2 text-ui-xs text-muted-foreground"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+          {props.displayName === null ? null : (
+            <span className="text-foreground/85">{props.displayName}</span>
+          )}
         </div>
-        {/* muted-fill-ok: the line renders on the chat canvas, not a raised surface */}
-        <div className="mx-auto w-full min-w-0 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-          <SandboxCapacityWait summary={props.summary} />
-        </div>
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       </div>
-      <PendingSendMessage send={props.send} />
+      {/* muted-fill-ok: the line renders on the chat canvas, not a raised surface */}
+      <div className="mx-auto w-full min-w-0 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
+        <SandboxCapacityWait summary={props.summary} />
+      </div>
     </div>
   );
 }
@@ -4436,38 +4458,32 @@ function PendingDispatchStatus(props: {
   const hasDrawer = hasSettingsDetail || hasRemedy || retryable;
   return (
     <div
-      className="flex w-full flex-col gap-2"
-      data-testid="pending-sandbox-send"
+      className="flex w-full min-w-0 flex-col gap-1 text-ui-xs"
+      data-testid="pending-sandbox-dispatch"
     >
-      <div
-        className="flex w-full min-w-0 flex-col gap-1 text-ui-xs"
-        data-testid="pending-sandbox-dispatch"
-      >
-        <div className="flex min-w-0 items-center gap-3">
-          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
-          <div
-            role="status"
-            className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-ui-xs text-muted-foreground wrap-anywhere"
-          >
-            {pendingDispatchMarkerIcon(line)}
-            <span className="text-foreground/85">{title}</span>
-          </div>
-          <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      <div className="flex min-w-0 items-center gap-3">
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+        <div
+          role="status"
+          className="flex min-w-0 flex-wrap items-center justify-center gap-2 text-ui-xs text-muted-foreground wrap-anywhere"
+        >
+          {pendingDispatchMarkerIcon(line)}
+          <span className="text-foreground/85">{title}</span>
         </div>
-        {hasDrawer ? (
-          <PendingDispatchDrawer
-            id={props.id}
-            userId={props.userId}
-            sandboxId={props.sandboxId}
-            line={line}
-            retryable={retryable}
-            row={row}
-            principal={principal}
-            settingsFailure={settingsFailure}
-          />
-        ) : null}
+        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
       </div>
-      <PendingSendMessage send={send} />
+      {hasDrawer ? (
+        <PendingDispatchDrawer
+          id={props.id}
+          userId={props.userId}
+          sandboxId={props.sandboxId}
+          line={line}
+          retryable={retryable}
+          row={row}
+          principal={principal}
+          settingsFailure={settingsFailure}
+        />
+      ) : null}
     </div>
   );
 }
@@ -4750,7 +4766,8 @@ function PendingDispatchRemedy(props: {
  * The task's pending sends: each message
  * the person sent to a staged sandbox, with the setup line above it, until it
  * is handed to the agent there. A refusal or a failure is said on the line in
- * place, with its remedies; the message is kept on every branch.
+ * place, with its remedies; the message is kept on every branch. A send whose
+ * opening tile is in the tab is drawn there and not here.
  */
 export function PendingSandboxSendStrip(props: {
   readonly epicId: string;
@@ -4772,6 +4789,8 @@ export function PendingSandboxSendStrip(props: {
         .map((send) => send.id),
     ),
   );
+  const drawnInTiles = useTabOpeningSendIds(props.tabId);
+  const drawnHere = ids.filter((id) => !drawnInTiles.includes(id));
   return (
     <>
       <StoppedSandboxSendReceiptStrip
@@ -4780,7 +4799,8 @@ export function PendingSandboxSendStrip(props: {
       />
       {ids.length === 0 ? (
         <RestedTaskMessageLine epicId={props.epicId} tabId={props.tabId} />
-      ) : (
+      ) : null}
+      {drawnHere.length === 0 ? null : (
         <div
           className={cn(
             CHAT_TRANSCRIPT_COLUMN_CLASS,
@@ -4790,7 +4810,7 @@ export function PendingSandboxSendStrip(props: {
           style={{ maxWidth: readingWidth.maxWidth }}
           data-testid="pending-sandbox-sends"
         >
-          {ids.map((id) => (
+          {drawnHere.map((id) => (
             <PendingSendItem key={id} id={id} tabId={props.tabId} />
           ))}
         </div>
@@ -5082,32 +5102,90 @@ function PendingSendItem(props: {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
   );
-  const landing = useSyncExternalStore(subscribePendingSandboxLandings, () =>
-    pendingSandboxLandingInFlight(props.id),
+  const unconfirmed = useUnconfirmedMarkedSend(send);
+  if (send === null || unconfirmed) return null;
+  return (
+    <div
+      className="flex w-full flex-col gap-2"
+      data-testid="pending-sandbox-send"
+    >
+      <PendingSendState send={send} tabId={props.tabId} startUnknown={null} />
+      <PendingSendMessage send={send} />
+    </div>
   );
+}
+
+/**
+ * A held send's state and its buttons without its message, for the chat that
+ * draws the message itself. A state the strip says nothing of says here that
+ * the sandbox is starting.
+ */
+export function PendingSendStatus(props: {
+  readonly id: string;
+  readonly tabId: string;
+}): ReactNode {
+  const send = usePendingSandboxSendStore(
+    (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
+  );
+  const unconfirmed = useUnconfirmedMarkedSend(send);
+  const stage = useStagedSandbox(pendingSendSurfaceKey(props.id));
   if (send === null) return null;
-  // An unconfirmed marked send its landing left is settled by its task
-  // lookup alone: its task may hold the message already, so it offers no
-  // give-back, Stop or change here.
-  if (
+  const notBegun = stage?.phase === "staged" && stage.failure === null;
+  if (unconfirmed || notBegun) return <SandboxStartUnknownLine />;
+  return (
+    <PendingSendState
+      send={send}
+      tabId={props.tabId}
+      startUnknown={<SandboxStartUnknownLine />}
+    />
+  );
+}
+
+/**
+ * An unconfirmed marked send its landing left is settled by its task lookup
+ * alone: its task may hold the message already, so it offers no give-back,
+ * Stop or change.
+ */
+function useUnconfirmedMarkedSend(send: PendingSandboxSend | null): boolean {
+  const landing = useSyncExternalStore(
+    subscribePendingSandboxLandings,
+    () => send !== null && pendingSandboxLandingInFlight(send.id),
+  );
+  return (
+    send !== null &&
     !landing &&
     Object.hasOwn(send, "landingSource") &&
     !send.epicConfirmed &&
     (send.dispatch ?? null) === null &&
     send.returnRequested === undefined
-  )
-    return null;
+  );
+}
+
+function PendingSendState(props: {
+  readonly send: PendingSandboxSend;
+  readonly tabId: string;
+  /** What to draw before the sandbox's start is known. */
+  readonly startUnknown: ReactNode;
+}): ReactNode {
+  const { send, tabId, startUnknown } = props;
   if (send.returnRequested !== undefined)
     return <PendingMessageReturnItem send={send} />;
   const dispatch = send.dispatch ?? null;
   if (dispatch === null)
-    return <PendingStagedSendItem send={send} tabId={props.tabId} />;
+    return (
+      <PendingStagedSendItem
+        send={send}
+        tabId={tabId}
+        startUnknown={startUnknown}
+      />
+    );
   return (
     <PendingDispatchItem
       id={send.id}
       userId={send.userId}
       dispatch={dispatch}
-      tabId={props.tabId}
+      tabId={tabId}
+      startUnknown={startUnknown}
     />
   );
 }
@@ -5142,47 +5220,41 @@ function PendingMessageReturnItem(props: {
     };
   }, [attempt, giveBack, send.id]);
   return (
-    <div
-      className="flex w-full flex-col gap-2"
-      data-testid="pending-sandbox-send"
-    >
-      <div className="flex w-full min-w-0 items-center gap-3 text-ui-xs text-muted-foreground">
-        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
-        <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 wrap-anywhere">
-          {failed ? (
-            <AlertCircle
-              aria-hidden
-              className="size-3.5 shrink-0 text-destructive"
-            />
-          ) : (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          )}
-          <p role="status" className="m-0 text-foreground/85">
-            {failed
-              ? "Couldn't return your message. It is still kept here."
-              : "Returning your message…"}
-          </p>
-          <Button
-            type="button"
-            variant="link"
-            size="inline-xs"
-            aria-busy={!failed}
-            disabled={!failed}
-            onClick={() => {
-              setFailed(false);
-              setAttempt((value) => value + 1);
-            }}
-          >
-            Cancel the message
-          </Button>
-        </div>
-        <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+    <div className="flex w-full min-w-0 items-center gap-3 text-ui-xs text-muted-foreground">
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
+      <div className="flex min-w-0 flex-wrap items-center justify-center gap-2 wrap-anywhere">
+        {failed ? (
+          <AlertCircle
+            aria-hidden
+            className="size-3.5 shrink-0 text-destructive"
+          />
+        ) : (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        )}
+        <p role="status" className="m-0 text-foreground/85">
+          {failed
+            ? "Couldn't return your message. It is still kept here."
+            : "Returning your message…"}
+        </p>
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          aria-busy={!failed}
+          disabled={!failed}
+          onClick={() => {
+            setFailed(false);
+            setAttempt((value) => value + 1);
+          }}
+        >
+          Cancel the message
+        </Button>
       </div>
-      <PendingSendMessage send={send} />
+      <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
     </div>
   );
 }
@@ -5641,6 +5713,8 @@ function pendingSandboxModelRecovery(input: {
 function PendingStagedSendItem(props: {
   readonly send: PendingSandboxSend;
   readonly tabId: string;
+  /** What to draw before the sandbox's start is known. */
+  readonly startUnknown: ReactNode;
 }): ReactNode {
   const { send } = props;
   const withdrawal = usePendingSendWithdrawal(send.id);
@@ -5745,9 +5819,7 @@ function PendingStagedSendItem(props: {
     run,
   );
   useOpenTerminalWhenUp(send, stage, props.tabId, newHost.onOpenTerminal);
-  if (stage === null || facts === null) {
-    return <PendingSendMessage send={send} />;
-  }
+  if (stage === null || facts === null) return props.startUnknown;
   const rowState =
     sandboxList.data?.sandboxes.find((row) => row.id === stage.createdSandboxId)
       ?.state ?? null;
@@ -5824,64 +5896,58 @@ function PendingStagedSendItem(props: {
       recordCancelledSandboxSend(send, completed),
     );
   };
+  if (pendingSendState(send, stageBlocker(stage)).blocker === "stop")
+    return (
+      <PendingStopLine
+        name={name}
+        sandboxId={sandboxId}
+        configuration={stage.target.configuration}
+        costLine={facts.costLine}
+        pending={verb.isPending || activeVerbs > 0}
+        failed={verb.error !== null || isStopFailure(stage.failure)}
+        canWithdraw={giveBacks.canWithdraw}
+        stop={stop}
+      />
+    );
   return (
-    <div
-      className="flex w-full flex-col gap-2"
-      data-testid="pending-sandbox-send"
-    >
-      {pendingSendState(send, stageBlocker(stage)).blocker === "stop" ? (
-        <PendingStopLine
-          name={name}
-          sandboxId={sandboxId}
-          configuration={stage.target.configuration}
-          costLine={facts.costLine}
-          pending={verb.isPending || activeVerbs > 0}
-          failed={verb.error !== null || isStopFailure(stage.failure)}
-          canWithdraw={giveBacks.canWithdraw}
-          stop={stop}
-        />
-      ) : (
-        <PendingSendSetupLine
-          request={send.request}
-          harnessId={send.settings.harnessId}
-          withdrawalAllowed={giveBacks.canWithdraw}
-          stage={stage}
-          name={name}
-          facts={facts}
-          actions={{
-            onKeepWaiting: () => retrySend("keep-waiting"),
-            onCancel: cancelSend,
-            onWaitCancelled: stagedWaitWithdrawal(
-              surfaceKey,
-              stage,
-              facts.capacityWaitSummary,
-              () => {
-                if (mounted()) cancelSend();
-              },
-            ),
-            onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
-            chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
-            onRetryCreation: () => retrySend("retry-creation"),
-            onRetry: () => retrySend("retry-stage"),
-            onSendAgain: () => retrySend("send-again"),
-            onChangeShape: giveBacks.onChangeShape,
-            onRetryApplying: newHost.onRetryApplying,
-            onRepairSetup: newHost.onRepairSetup,
-            repairSetupPending: newHost.repairSetupPending,
-            applyingPending: newHost.applyingPending,
-            applyingError: newHost.applyingError,
-            onStop: stop,
-            onOpenTerminal: pendingTerminalButtonAction(
-              send,
-              stage,
-              newHost.onOpenTerminal,
-            ),
-            onChooseModel: lineRemedies.onChooseModel,
-          }}
-        />
-      )}
-      <PendingSendMessage send={send} />
-    </div>
+    <PendingSendSetupLine
+      request={send.request}
+      harnessId={send.settings.harnessId}
+      withdrawalAllowed={giveBacks.canWithdraw}
+      stage={stage}
+      name={name}
+      facts={facts}
+      actions={{
+        onKeepWaiting: () => retrySend("keep-waiting"),
+        onCancel: cancelSend,
+        onWaitCancelled: stagedWaitWithdrawal(
+          surfaceKey,
+          stage,
+          facts.capacityWaitSummary,
+          () => {
+            if (mounted()) cancelSend();
+          },
+        ),
+        onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
+        chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
+        onRetryCreation: () => retrySend("retry-creation"),
+        onRetry: () => retrySend("retry-stage"),
+        onSendAgain: () => retrySend("send-again"),
+        onChangeShape: giveBacks.onChangeShape,
+        onRetryApplying: newHost.onRetryApplying,
+        onRepairSetup: newHost.onRepairSetup,
+        repairSetupPending: newHost.repairSetupPending,
+        applyingPending: newHost.applyingPending,
+        applyingError: newHost.applyingError,
+        onStop: stop,
+        onOpenTerminal: pendingTerminalButtonAction(
+          send,
+          stage,
+          newHost.onOpenTerminal,
+        ),
+        onChooseModel: lineRemedies.onChooseModel,
+      }}
+    />
   );
 }
 

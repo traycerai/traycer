@@ -10,6 +10,7 @@ import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import { tabRemoval, useArtifactTabAnswer } from "./use-artifact-tab-answer";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -679,9 +680,7 @@ export const TabGroupView = memo(function TabGroupView(
                         )}
                         aria-hidden={selected ? undefined : true}
                         inert={
-                          readOnly
-                            ? !isMarkdownArtifactKind(tab.type)
-                            : undefined
+                          readOnly ? !holdsItselfReadOnly(tab.type) : undefined
                         }
                       >
                         <TabBodySelectedContext.Provider value={selected}>
@@ -3026,7 +3025,11 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     poolIdentityMismatch,
     tagged: activeTab.type === "chat" && activeTab.ownerUserId !== undefined,
   });
-  const isActive = role !== null && props.selected && props.globallyActive;
+  // An opening chat's box needs no role: what is typed in it is this window's.
+  const isActive =
+    (role !== null || activeTab.type === "chat-opening") &&
+    props.selected &&
+    props.globallyActive;
 
   // Reports the SAME isRemoteDeleted value this render already uses for the
   // inline DeletedArtifactBody branch below, into the outside-React registry

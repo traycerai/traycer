@@ -981,7 +981,7 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const detail = mountSettings(false, ACTIONS);
 
     expect(
-      screen.getByText(
+      within(screen.getByTestId("sandbox-setup-line-toggle")).getByText(
         "api-refactor is awake, but Personal's settings didn't apply",
       ),
     ).toBeTruthy();
