@@ -23,12 +23,12 @@ import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   factoryWidgetTitle,
-  formatCount,
   mergeWorkLabels,
   workLabelDisplay,
   workLabelTitle,
   type FactoryItemsWidget,
 } from "@/lib/factory-dashboard/factory-dashboard-model";
+import { formatCount } from "@/lib/factory-dashboard/factory-metric-value";
 import {
   recentWorkCountLabel,
   workItemQualityBadge,

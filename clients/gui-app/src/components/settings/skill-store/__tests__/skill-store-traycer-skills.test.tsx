@@ -20,6 +20,7 @@ import {
   mountSkillsPage,
   mountSkillsPageWithHandlers,
   openMoreMenu,
+  rowUnderDeleted,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
@@ -72,14 +73,6 @@ async function removeOpenSkill(
 /** The bodies of the calls that turned one of Traycer's skills on or off. */
 function switched(shell: SkillStoreShell): unknown[] {
   return shell.callsTo("traycer-skill").map((call) => call.body);
-}
-
-function rowUnderDeleted(name: string): HTMLElement {
-  const row = within(screen.getByLabelText("Deleted skills"))
-    .getByText(name)
-    .closest("div.grid");
-  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
-  return row;
 }
 
 describe("Traycer's skills on the Skills page", () => {
@@ -202,7 +195,7 @@ describe("Traycer's skills on the Skills page", () => {
 
     const erased = rowUnderDeleted("traycer-erased");
     expect(await tooltipOf(within(erased).getByText("Someone"))).toBe(
-      "Removed by Someone, 1h ago. A deleted account.",
+      "Removed by someone, 1h ago. A deleted account.",
     );
     // Nobody removed the one that arrived off, so it names nobody.
     const arrived = rowUnderDeleted("traycer-arrived");

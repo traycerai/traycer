@@ -1,6 +1,9 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
+import { skillRepositoriesReadFailed } from "@/components/settings/environment/mcp-skills-copy";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
@@ -23,6 +26,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { AdminOnly } from "./admin-only";
+import { focusOpenTab } from "./focus-open-tab";
 import { NewSkillsSettings } from "./new-skills-settings";
 import { SkillListRead } from "./skill-list-read";
 import { SkillRepositoriesSettings } from "./skill-repositories-settings";
@@ -46,21 +50,56 @@ export function SkillsSettingsTab(
   return (
     <SkillListRead
       environmentName={environment.name}
-      failed={failed || repositories.isError}
+      failed={failed}
       onRetry={() => {
         onRetry();
         void repositories.refetch();
       }}
     >
       {list === null || !repositories.isFetched ? null : (
-        <SkillsSettings
-          {...actions}
-          environmentId={environment.environmentId}
-          list={list}
-          repositories={repositories.data ?? null}
-        />
+        <>
+          {failed ? null : (
+            <RepositoriesRead
+              environmentName={environment.name}
+              repositories={repositories}
+            />
+          )}
+          <SkillsSettings
+            {...actions}
+            environmentId={environment.environmentId}
+            list={list}
+            repositories={repositories.data ?? null}
+          />
+        </>
       )}
     </SkillListRead>
+  );
+}
+
+/** Says that the repositories cannot be read, until they are. Without any read before, "New skills" and "Repositories" are missing below. */
+function RepositoriesRead(props: {
+  readonly environmentName: string;
+  readonly repositories: UseQueryResult<readonly SkillRepository[]>;
+}): ReactNode {
+  const { data, isError, isFetching, refetch } = props.repositories;
+  const line = useRef<HTMLDivElement>(null);
+  if (!isError && data !== undefined) return null;
+  return (
+    <div
+      ref={line}
+      aria-busy={isFetching}
+      className="flex flex-wrap items-center gap-x-1.5"
+    >
+      <TeamReadFailed
+        message={skillRepositoriesReadFailed(props.environmentName)}
+        onRetry={() => {
+          void refetch({ cancelRefetch: false });
+          // This line goes once they are read.
+          focusOpenTab(line.current);
+        }}
+      />
+      {isFetching ? <MutedAgentSpinner /> : null}
+    </div>
   );
 }
 
@@ -68,7 +107,7 @@ export function SkillsSettingsTab(
 interface SkillsSettingsActions {
   readonly onShowTraycerSkills: () => void;
   /** Opens Add skill on a repository, by its link. */
-  readonly onImportMore: (repositoryLink: string) => void;
+  readonly onImportMore: ((repositoryLink: string) => void) | null;
 }
 
 function SkillsSettings(

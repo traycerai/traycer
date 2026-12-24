@@ -2,7 +2,11 @@ import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
-import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  authorNameInLine,
+  authorWhere,
+} from "@/lib/skill-store/skill-store-words";
 import { AuthorChatMark } from "./author-chat-mark";
 import { AuthorPicture } from "./author-picture";
 
@@ -73,7 +77,7 @@ function whoDidIt(
   age: string,
 ): string {
   const where = authorWhere(by);
-  return `${event} by ${authorName(by)}, ${ageInSentence(age)}.${where === null ? "" : ` ${where}`}`;
+  return `${event} by ${authorNameInLine(by)}, ${ageInSentence(age)}.${where === null ? "" : ` ${where}`}`;
 }
 
 /** "4h ago"; a change old enough to be told by its date keeps the date. */

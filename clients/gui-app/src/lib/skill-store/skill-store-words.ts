@@ -96,10 +96,19 @@ export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
  * erased account.
  */
 export function authorName(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "A bot" : "Someone");
+}
+
+/** The same after other words, as in "Proposed by a bot". */
+export function authorNameInLine(author: Author): string {
+  return givenName(author) ?? (authorIsAgent(author) ? "a bot" : "someone");
+}
+
+function givenName(author: Author): string | null {
   if (author.source !== null) return author.source;
-  if (author.agent !== null) return author.agent.name ?? "A bot";
-  if (author.bot !== null) return author.bot.name ?? "A bot";
-  return author.person ?? "Someone";
+  if (author.agent !== null) return author.agent.name;
+  if (author.bot !== null) return author.bot.name;
+  return author.person;
 }
 
 /** An agent made it, so its name carries the bot mark. */
@@ -247,7 +256,7 @@ export function competingChangePhrase(
 ): string {
   const source = sourceUpdateName(change);
   if (source !== null) return `${possessive(source)} update`;
-  const who = possessive(authorName(change.by));
+  const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
   if (change.gone) return `${who} removal`;
   return `${who} change`;

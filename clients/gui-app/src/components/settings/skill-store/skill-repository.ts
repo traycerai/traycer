@@ -15,6 +15,20 @@ export function repositoryNameWithFolder(repository: SkillRepository): string {
     .join("/");
 }
 
+/** Its name and folder, and its branch where another of `repositories` has them on a different one: for a button or a sentence with no row beside it to say which. */
+export function repositoryNameAmong(
+  repositories: readonly SkillRepository[],
+  repository: SkillRepository,
+): string {
+  const name = repositoryNameWithFolder(repository);
+  return repositories.some(
+    (other) =>
+      repositoryNameWithFolder(other) === name && other.ref !== repository.ref,
+  )
+    ? `${name} · ${repositoryRef(repository)}`
+    : name;
+}
+
 /** Whether the environment follows this branch, and this folder in it. */
 export function isFollowed(
   source: Pick<

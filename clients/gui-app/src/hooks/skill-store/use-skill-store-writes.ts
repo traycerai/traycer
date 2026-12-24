@@ -945,20 +945,32 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: (result) => {
-      const count = result.skills.length;
+    onSuccess: ({ skills, tooLarge }) => {
+      const leftOut = {
+        description:
+          tooLarge.length === 0
+            ? undefined
+            : `Not added, too large for a skill: ${tooLarge.join(", ")}.`,
+      };
+      const count = skills.length;
       if (count === 0) {
-        toast.info("All selected skills are already here.");
+        toast.info(
+          tooLarge.length === 0
+            ? "All selected skills are already here."
+            : "No skills were added.",
+          leftOut,
+        );
         return;
       }
-      const anyWaiting = result.skills.some((s) => s.status === "waiting");
+      const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
-        toast.success("Sent for approval");
+        toast.success("Sent for approval", leftOut);
       } else {
         toast.success(
           count === 1
             ? "Imported 1 skill."
             : `Imported ${String(count)} skills.`,
+          leftOut,
         );
       }
     },
@@ -1062,6 +1074,17 @@ export function useSkillRepositoryFollow(
       );
       if (newSkillsFailed)
         toast.error("Couldn't set where new skills go. Set it in Settings.");
+      if (added === 0)
+        for (const seconds of SKILLS_ARRIVE_AFTER_SECONDS)
+          window.setTimeout(
+            () =>
+              void rereadAfterRepositoryWrite(
+                queryClient,
+                userId,
+                environmentId,
+              ),
+            seconds * 1000,
+          );
     },
     onError: (error, { source }) => {
       if (error instanceof SupersededAuthEraError) return;
@@ -1071,6 +1094,9 @@ export function useSkillRepositoryFollow(
       rereadAfterRepositoryWrite(queryClient, userId, environmentId),
   });
 }
+
+/** When to look for the skills that come with a followed repository's first check, which nothing tells the page of. */
+const SKILLS_ARRIVE_AFTER_SECONDS = [10, 20, 40, 60];
 
 /** Everything a write about a repository changes is read again, and with it the bell's rounds. */
 export async function rereadAfterRepositoryWrite(
