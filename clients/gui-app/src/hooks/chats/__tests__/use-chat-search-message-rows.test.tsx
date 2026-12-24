@@ -77,6 +77,7 @@ function group(
     title: `title-${chatId}`,
     lifecycleState: "active",
     updatedAt: 1,
+    mark: null,
     matchCount,
     best: hit(`${chatId}-best`),
     messages: [hit(`${chatId}-m1`), hit(`${chatId}-m2`)],

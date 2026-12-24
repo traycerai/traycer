@@ -10,8 +10,8 @@ import {
   chatSearchHitJumpTarget,
   chatSearchUnfinishedCursor,
   chatSearchGroupKey,
-  chatSearchTaskTitleIndex,
-  type ChatSearchTitledTask,
+  chatSearchTaskIndex,
+  type ChatSearchListedTask,
   highlightSegments,
   mergeChatSearchExpansionPages,
   mergeChatSearchPages,
@@ -31,6 +31,7 @@ function chatMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: 1_000,
+    mark: null,
     titleHighlights: [],
     messageMatchCount: input.messageMatchCount ?? 0,
   };
@@ -66,6 +67,7 @@ function messageMatch(input: {
     title: input.title ?? `title-${input.chatId}`,
     lifecycleState: "active",
     updatedAt: 1_000,
+    mark: null,
     matchCount: input.matchCount ?? 1,
     best: input.best ?? messageHit({ messageId: `${input.chatId}-m1` }),
     messages: [...(input.messages ?? [])],
@@ -361,25 +363,47 @@ describe("chatSearchDateRange", () => {
   });
 });
 
-describe("chatSearchTaskTitleIndex", () => {
+describe("chatSearchTaskIndex", () => {
   function task(epic: {
     readonly id: string;
     readonly title: string;
     readonly initialUserPrompt: string;
-  }): ChatSearchTitledTask {
+  }): ChatSearchListedTask {
     return { epic: { light: { ...epic } } };
   }
 
   it("indexes each listed epic's display title by id and skips epic-less rows", () => {
-    const index = chatSearchTaskTitleIndex([
+    const index = chatSearchTaskIndex([
       task({ id: "e1", title: "First task", initialUserPrompt: "" }),
       { epic: null },
       task({ id: "e2", title: "", initialUserPrompt: "" }),
     ]);
 
-    expect(index.get("e1")).toBe("First task");
-    expect(index.get("e2")).toBe("Untitled task");
+    expect(index.get("e1")?.title).toBe("First task");
+    expect(index.get("e2")?.title).toBe("Untitled task");
     expect(index.size).toBe(2);
+  });
+
+  it("carries a row's kind and appearance, null when the row names none", () => {
+    const index = chatSearchTaskIndex([
+      {
+        ...task({ id: "f1", title: "Line", initialUserPrompt: "" }),
+        kind: "factory",
+        appearance: { color: "green" },
+      },
+      task({ id: "e1", title: "First task", initialUserPrompt: "" }),
+    ]);
+
+    expect(index.get("f1")).toEqual({
+      title: "Line",
+      kind: "factory",
+      appearance: { color: "green" },
+    });
+    expect(index.get("e1")).toEqual({
+      title: "First task",
+      kind: null,
+      appearance: null,
+    });
   });
 });
 
