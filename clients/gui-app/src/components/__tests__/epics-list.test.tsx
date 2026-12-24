@@ -495,10 +495,12 @@ describe("<EpicsList />", () => {
     expect(await screen.findByTestId("epics-list-rows")).not.toBeNull();
     expect(screen.queryByTestId("epics-list-loading")).toBeNull();
     expect(screen.getByText("Legacy Phase")).not.toBeNull();
-    expect(screen.getByText("activity 1 minute ago")).not.toBeNull();
     expect(screen.getByText("First Epic")).not.toBeNull();
-    expect(screen.getByText("activity 2 minutes ago")).not.toBeNull();
-    expect(screen.getAllByTestId("epics-list-row")).toHaveLength(2);
+    expect(
+      screen
+        .getAllByTestId("epics-list-row")
+        .map((row) => row.querySelector("time")?.getAttribute("datetime")),
+    ).toEqual(["2026-04-22T11:58:00.000Z", "2026-04-22T11:59:00.000Z"]);
     expect(listTasksRequests).toEqual([
       expectedDefaultHistoryRequest(undefined),
     ]);
@@ -692,7 +694,7 @@ describe("<EpicsList />", () => {
         listTasksRequests.some((request) => request.filters?.query === "beta"),
       ).toBe(true);
     });
-    await screen.findByText("Beta Epic");
+    await screen.findByRole("link", { name: "Open task Beta Epic" });
 
     act(() => {
       resolveOldPage({
@@ -710,7 +712,9 @@ describe("<EpicsList />", () => {
     await waitFor(() => {
       expect(screen.queryByText("Stale Page Two Epic")).toBeNull();
     });
-    expect(screen.getByText("Beta Epic")).not.toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Open task Beta Epic" }),
+    ).not.toBeNull();
     result.cleanupOnly();
   });
 

@@ -659,6 +659,7 @@ function DrawerTaskList(props: DrawerTaskListProps): ReactNode {
                 className="text-muted-foreground"
                 defaultIcon={null}
                 withPills={item.taskType === "epic"}
+                presentation="glyph"
               />
               {item.taskType === "epic" && item.kind === "factory" ? (
                 <FactoryBadge

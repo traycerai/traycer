@@ -309,8 +309,8 @@ describe("History routes its loader, hook, and retained pages through one answer
       expect(findBatchDeleteMutation(queryClient)?.state.status).toBe("error");
       expect(pageReads).toBeGreaterThan(1);
       expect(
-        screen.getByRole("checkbox", {
-          name: "Select pool-delete-rpc-error-row",
+        screen.getByRole("link", {
+          name: "Open task pool-delete-rpc-error-row",
         }),
       ).toBeTruthy();
       expect(

@@ -55,6 +55,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
+import { customTaskLabel } from "@/__tests__/organization-label-fixtures";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
@@ -70,9 +71,16 @@ import "@/index.css";
  * gives every eighth task a working agent, `worktrees=<n>` gives the first
  * tasks one worktree each, and `refuse=<n>` keeps the last tasks of a delete.
  * Any `history*` parameter of an `/epics` link sets the search it opens with.
+ *
+ * `rows=1` adds what History's rows draw: two pinned tasks, labels on tasks, a
+ * branch and a pull request, and an agent working on the third task.
+ * `status=idle` or `status=needs-you` puts that task in another state.
  */
 const params = new URLSearchParams(window.location.search);
 const USER_ID = FIXTURE_ORGANIZATION_OWNER_ID;
+const WITH_ROW_DATA = params.get("rows") === "1";
+const STATUS = WITH_ROW_DATA ? (params.get("status") ?? "working") : "idle";
+const BRANCH = "release/desktop-train";
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 
@@ -157,6 +165,17 @@ function taskId(task: FixtureTask): string {
   return `fixture-${task.title}`;
 }
 
+const PINNED = new Set<string>(
+  WITH_ROW_DATA ? TASKS.slice(0, 2).map(taskId) : [],
+);
+const WORKTREE_TASK = WITH_ROW_DATA ? TASKS.at(0) : undefined;
+const STATUS_TASK = WITH_ROW_DATA ? TASKS.at(2) : undefined;
+const WORKING_TASKS = TASKS.filter(
+  (task, index) =>
+    (params.get("working") === "1" && index % 8 === 0) ||
+    (STATUS === "working" && task === STATUS_TASK),
+);
+
 function wireRow(task: FixtureTask): ListTaskLight {
   const updatedAt = NOW - task.ageDays * DAY_MS;
   const row = poolListedTaskAt17({
@@ -169,7 +188,7 @@ function wireRow(task: FixtureTask): ListTaskLight {
       grantedBy: task.mine ? USER_ID : "fixture-teammate",
       grantedAt: 1,
     },
-    pinned: false,
+    pinned: PINNED.has(taskId(task)),
     recentAt: updatedAt,
     updatedAt,
   });
@@ -218,7 +237,8 @@ function matching(
   const query = (filters.query ?? "").toLowerCase();
   return tasks.filter(
     (task) =>
-      task.title.toLowerCase().includes(query) &&
+      (task.title.toLowerCase().includes(query) ||
+        (task === WORKTREE_TASK && query !== "" && BRANCH.includes(query))) &&
       includesAny(filters.taskKinds, [task.kind]) &&
       includesAny(filters.labelNames, task.labels) &&
       includesAny(filters.ownershipScopes, [task.mine ? "mine" : "shared"]) &&
@@ -399,7 +419,7 @@ useHistorySearchStore.setState({
   search: parseHistorySearch(Object.fromEntries(params)),
 });
 
-if (params.get("working") === "1") {
+if (WORKING_TASKS.length > 0) {
   useAgentActivityStore.setState({
     byHost: new Map([
       [
@@ -409,7 +429,7 @@ if (params.get("working") === "1") {
           connectionStatus: "open",
           cloudSyncStatus: null,
           byEpic: new Map(
-            TASKS.filter((_, index) => index % 8 === 0).map((task) => {
+            WORKING_TASKS.map((task) => {
               const agents = new Set([`${taskId(task)}-agent`]);
               return [
                 taskId(task),
@@ -469,12 +489,29 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         recordsHub: false,
       }),
       "host.notifications.indicatorState": () => ({
-        epics: {},
+        epics:
+          STATUS === "needs-you" && STATUS_TASK !== undefined
+            ? {
+                [taskId(STATUS_TASK)]: {
+                  unreadFailure: false,
+                  pendingFork: false,
+                  pendingApproval: true,
+                  pendingInterview: false,
+                  unreadDone: false,
+                  unreadCount: 1,
+                },
+              }
+            : {},
         chats: {},
         complete: true,
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.setPinned": (request) => {
+        if (request.pinned) PINNED.add(request.epicId);
+        else PINNED.delete(request.epicId);
+        return { pinned: request.pinned, home: "cloud" };
+      },
       "epic.localHistory.read": () => ({
         complete: true,
         willComplete: false,
@@ -486,9 +523,20 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "epic.listTasks": (request) => historyPage(request),
       "epic.batchDelete": (request) => deleteTasks(request.ids),
       "worktree.listAllForHost": () => ({
-        worktrees: TASKS.slice(0, Number(params.get("worktrees") ?? "0")).map(
-          worktreeOf,
-        ),
+        worktrees:
+          WORKTREE_TASK === undefined
+            ? TASKS.slice(0, Number(params.get("worktrees") ?? "0")).map(
+                worktreeOf,
+              )
+            : [
+                {
+                  ...worktreeOf(WORKTREE_TASK, 0),
+                  branch: BRANCH,
+                  prState: "open" as const,
+                  prNumber: 412,
+                  prUrl: "https://github.com/traycerai/traycer/pull/412",
+                },
+              ],
         nextCursor: null,
       }),
       "organization.history": (request) => historyPage(request),
@@ -508,7 +556,26 @@ const LABEL_VIEW = organizationViewSource({
   catalog: [...CATALOG],
   groups: { version: "1", groups: [], memberships: [] },
   appearances: [],
-  taskLabels: {},
+  taskLabels: WITH_ROW_DATA
+    ? Object.fromEntries(
+        TASKS.map((task, index) => [
+          taskId(task),
+          {
+            labels: (index === 0
+              ? ["Infra", "Release", "Security"]
+              : task.labels
+            ).map((name) =>
+              customTaskLabel({
+                ownerId: USER_ID,
+                name,
+                color: LABEL_COLORS[LABEL_NAMES.indexOf(name)] ?? null,
+              }),
+            ),
+            removed: [],
+          },
+        ]),
+      )
+    : {},
   ready: true,
   authenticationRequired: false,
   pending: [],

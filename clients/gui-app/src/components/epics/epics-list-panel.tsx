@@ -1,17 +1,12 @@
-import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
-import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
-import { historyCoverageIsReduced } from "@/lib/history-composition/compose-history-page";
 import {
   historyRowEvidence,
   historyRowPeerId,
   type HistoryActionScope,
 } from "@/lib/history-composition/history-row-peer";
 import { useHostBinding } from "@/lib/host/runtime";
-import { HistoryTaskOrganizationMenu } from "@/components/organization/task-organization-menu";
 import {
-  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -19,38 +14,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
-import { Check, Paintbrush, Pencil, Trash2 } from "lucide-react";
-import { ContextMenuItem } from "@/components/ui/context-menu";
-import {
-  HistoryOpenInBackgroundMenuItem,
-  HistoryOpenInNewWindowMenuItem,
-} from "@/components/epics/history-row-open-menu-items";
-import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
-import {
-  useHistoryOpenInNewWindowFlow,
-  type HistoryNewWindowFlow,
-} from "@/components/epics/use-history-open-in-new-window";
+import { useHistoryOpenInNewWindowFlow } from "@/components/epics/use-history-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
-import { Button } from "@/components/ui/button";
 import { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
-import { namesHostOutsideSurface } from "@/components/epics/sweep-host-model";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { useIsEpicDeleteInFlight } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { historyRowDeletingLinkProps } from "@/components/epics/history-row-deleting-attributes";
-import { DELETE_IN_FLIGHT_TOOLTIP } from "@/components/epics/history-row-deleting-indicator";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { resolveHistoryTitleRequester } from "@/lib/epic-title-requester";
-import {
-  HistoryTitleRenameContext,
-  useHistoryTitleRename,
-} from "@/components/epics/history-title-rename";
+import { HistoryTitleRenameContext } from "@/components/epics/history-title-rename";
 import {
   useEpicSetPinned,
   usePendingSetPinnedEpicIds,
@@ -59,28 +30,10 @@ import { cn } from "@/lib/utils";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
 import type {
   HistoryItem,
-  HistorySortOption,
   HistoryWorkspaceRef,
 } from "@/components/home/data/home-page.data";
 import type { ListTasksCompleteness } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  canDeleteHistoryItem,
-  canEditHistoryItemTitle,
-  historyRowTimeLabel,
-} from "@/components/home/data/home-page.data";
-import {
-  EpicsListChatHostFilterUnsupported,
-  EpicsListError,
-  EpicsListFilterUnsupported,
-  EpicsListHostRequiresCloudToList,
-  EpicsListLoading,
-  EpicsListNoRows,
-  EpicsListReducedCoverage,
-  EpicsListShowMore,
-} from "@/components/epics/epics-list-shared";
 import type { UnsupportedHistoryFilterReason } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
-import { HistoryTaskRow } from "@/components/epics/history-task-row";
-import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import { MobileHistoryList } from "@/components/epics/mobile/mobile-history-list";
 import { useHistoryOpenItem } from "@/components/epics/use-history-open-item";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
@@ -96,7 +49,6 @@ import {
   type HistoryTaskControlsProps,
 } from "@/components/epics/history-task-controls";
 import { useHistoryListKeyboardNav } from "@/components/epics/use-history-list-keyboard-nav";
-import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import {
   useHistoryQuery,
@@ -111,10 +63,6 @@ import {
 } from "@/hooks/home/use-history-search-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
-import {
   clearableHistoryFilterCount,
   DEFAULT_HISTORY_SEARCH,
   hasActiveHistoryFilters,
@@ -123,28 +71,19 @@ import {
   type HistorySearchState,
 } from "@/lib/history-search";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
+import {
+  EpicsListBody,
+  type EpicsListBodyProps,
+} from "@/components/epics/history-list-body";
 import { useHistorySelection } from "@/components/epics/use-history-selection";
 
 const EMPTY_REPOS: ReadonlyArray<string> = [];
 const EMPTY_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
 const EMPTY_ITEMS: ReadonlyArray<HistoryItem> = [];
-const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
 const EMPTY_WORKTREES_BY_EPIC: ReadonlyMap<
   string,
   readonly WorktreeHostEntryV12[]
 > = new Map();
-const NO_DELETE_PERMISSION_TOOLTIP =
-  "You don't have permission to delete this task.";
-const PRESERVED_ORPHAN_DELETE_TOOLTIP =
-  "This task was already deleted. Only its unsynced edits remain, so there is nothing left to delete.";
-// States the CONDITION rather than predicting a reconnect, for the same reason
-// the pin tooltip does: the session may be unverified because authn refused the
-// credential, which no amount of waiting fixes - only signing in again does.
-// "Once it is" covers both the transient recovery and the re-sign-in without
-// promising either.
-const UNVERIFIED_SESSION_DELETE_TOOLTIP =
-  "Your sign-in couldn't be confirmed. Deleting this task will work again once it is.";
-
 export type EpicsListPanelVariant = "page" | "picker";
 
 interface EpicsListPanelProps {
@@ -582,6 +521,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             searchBox={searchBox}
             controls={controls}
             variant={variant}
+            search={search}
             error={error}
             isPending={isPending}
             isFetching={isFetching}
@@ -592,7 +532,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             items={items}
             onRetry={handleRetry}
             selectionMode={selectionMode}
-            selectionEnabled={selectionEnabled}
             selectedIds={selectedIds}
             onToggleSelection={toggleSelection}
             onRequestDelete={requestDelete}
@@ -650,7 +589,6 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
   readonly className: string | undefined;
   readonly searchBox: HistorySearchBoxProps;
   readonly controls: HistoryTaskControlsProps;
-  readonly variant: EpicsListPanelVariant;
   /**
    * The DESKTOP scroll container's ref, and only it. Arrow traversal reads
    * every `[data-history-row-target]` under this node, so it has to be the
@@ -738,6 +676,8 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   const { messageHits, rowsScopeRef } = props;
   const taskList = (
     <EpicsListBody
+      variant={props.variant}
+      search={props.search}
       sort={props.sort}
       error={props.error}
       isPending={props.isPending}
@@ -749,7 +689,6 @@ function HistoryListBody(props: HistoryListBodyProps): ReactNode {
       items={props.items}
       onRetry={props.onRetry}
       selectionMode={props.selectionMode}
-      selectionEnabled={props.selectionEnabled}
       selectedIds={props.selectedIds}
       onToggleSelection={props.onToggleSelection}
       onRequestDelete={props.onRequestDelete}
@@ -829,832 +768,4 @@ function historyTaskCount(props: HistoryListBodyProps): string | null {
   const count = props.items.length;
   if (props.hasNextPage) return `${count}+ tasks`;
   return count === 1 ? "1 task" : `${count} tasks`;
-}
-
-interface EpicsListBodyProps {
-  readonly sort: HistorySortOption;
-  readonly error: Error | null;
-  readonly isPending: boolean;
-  readonly isFetching: boolean;
-  readonly hasActiveFilters: boolean;
-  readonly chatHostFilterUnsupported: boolean;
-  readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
-  /**
-   * Nothing was asked for: no cloud verdict, and a host that cannot list
-   * locally. Rendered ahead of every other empty branch - see
-   * `EpicsListHostRequiresCloudToList` for why each alternative is a lie.
-   */
-  readonly hostRequiresCloudToList: boolean;
-  readonly items: ReadonlyArray<HistoryItem>;
-  readonly onRetry: () => void;
-  readonly selectionMode: boolean;
-  readonly selectionEnabled: boolean;
-  readonly selectedIds: ReadonlySet<string>;
-  readonly onToggleSelection: (id: string) => void;
-  readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
-  readonly onRequestSweep: (epicId: string) => void;
-  readonly onSetPinned: (epicId: string, pinned: boolean) => void;
-  readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
-  readonly hasNextPage: boolean;
-  readonly isFetchingNextPage: boolean;
-  readonly isBulkSelectionPending: boolean;
-  readonly onLoadMore: () => void;
-  readonly onSelectEpic: ((epicId: string) => void) | null;
-  readonly onOpenItem: ((item: HistoryItem) => void) | null;
-  readonly onOpenInNewWindow: HistoryNewWindowFlow["requestOpen"];
-  readonly openInNewWindowAvailable: boolean;
-  readonly worktreesByEpicId: ReadonlyMap<
-    string,
-    readonly WorktreeHostEntryV12[]
-  >;
-  /**
-   * The host this list is reading from - the one whose worktree listing
-   * `worktreesByEpicId` is. A row compares its own provenance against it to
-   * decide whether the Task reaches past this machine.
-   */
-  readonly surfaceHostId: string | null;
-  readonly openEpicIds: ReadonlySet<string>;
-  readonly completeness: ListTasksCompleteness | null;
-  /** Local-first cloud revalidation for the first page is still outstanding. */
-  readonly cloudPagePending: boolean;
-  /** Anchors the arrow-key traversal: DOM order inside it is row order. */
-  readonly onRowKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
-}
-
-function EpicsListBody(props: EpicsListBodyProps): ReactNode {
-  const {
-    sort,
-    error,
-    isPending,
-    isFetching,
-    hasActiveFilters,
-    chatHostFilterUnsupported,
-    filterUnsupported,
-    hostRequiresCloudToList,
-    items,
-    onRetry,
-    selectionMode,
-    selectionEnabled,
-    selectedIds,
-    onToggleSelection,
-    onRequestDelete,
-    onRequestSweep,
-    onSetPinned,
-    pendingSetPinnedEpicIds,
-    hasNextPage,
-    isFetchingNextPage,
-    isBulkSelectionPending,
-    onLoadMore,
-    onSelectEpic,
-    onOpenItem,
-    onOpenInNewWindow,
-    openInNewWindowAvailable,
-    worktreesByEpicId,
-    surfaceHostId,
-    openEpicIds,
-    completeness,
-    cloudPagePending,
-    onRowKeyDown,
-  } = props;
-
-  // Partitioned, not sorted into place. A preserved orphan is not a task with
-  // an unusual status - the server has deleted it and only the serving host's
-  // never-uploaded edits remain - so mixing it into the ordinary list under
-  // whatever sort happens to be active is how it stayed effectively invisible
-  // even once it was listable. The heading says the task was deleted and its
-  // edits kept; it does not say which side deleted it or which side kept them.
-  const preservedItems = items.filter(
-    (item) => item.isPreservedOrphan === true,
-  );
-  const ordinaryItems =
-    preservedItems.length === 0
-      ? items
-      : items.filter((item) => item.isPreservedOrphan !== true);
-
-  if (error !== null) {
-    return <EpicsListError error={error} onRetry={onRetry} />;
-  }
-  // Ahead of the spinner, because this state IS the spinner's false positive:
-  // the underlying query never ran, so it reports `pending` forever and every
-  // downstream branch below would describe a load that is not happening.
-  if (hostRequiresCloudToList) {
-    return <EpicsListHostRequiresCloudToList />;
-  }
-  if (isPending) {
-    return <EpicsListLoading />;
-  }
-  // Ahead of every other empty state: the rows were WITHHELD, not absent, and
-  // "No tasks yet" would be an outright false statement about the account.
-  if (chatHostFilterUnsupported) {
-    return <EpicsListChatHostFilterUnsupported />;
-  }
-  if (filterUnsupported !== null) {
-    return <EpicsListFilterUnsupported reason={filterUnsupported} />;
-  }
-  // Every "there are no rows" reading, decided once for both responsive bodies
-  // in `EpicsListNoRows` - the ordering there is load-bearing.
-  if (items.length === 0) {
-    return (
-      <EpicsListNoRows
-        cloudPagePending={cloudPagePending}
-        cloudPageUnavailable={completeness?.cloudPage === "unavailable"}
-        hasActiveFilters={hasActiveFilters}
-        isFetching={isFetching}
-        onRetry={onRetry}
-        hasNextPage={hasNextPage}
-        isFetchingNextPage={isFetchingNextPage}
-        isBulkSelectionPending={isBulkSelectionPending}
-        onLoadMore={onLoadMore}
-      />
-    );
-  }
-  const rowProps = {
-    sort,
-    selectionMode,
-    selectionEnabled,
-    selectedIds,
-    onToggleSelection,
-    onRequestDelete,
-    onRequestSweep,
-    onSetPinned,
-    pendingSetPinnedEpicIds,
-    onSelectEpic,
-    onOpenItem,
-    onOpenInNewWindow,
-    openInNewWindowAvailable,
-    worktreesByEpicId,
-    openEpicIds,
-  };
-  return (
-    <>
-      {historyCoverageIsReduced(completeness) ? (
-        <EpicsListReducedCoverage />
-      ) : null}
-      {preservedItems.length > 0 ? (
-        <section
-          className="mb-3 flex flex-col gap-2"
-          data-testid="epics-list-preserved-section"
-        >
-          <h2 className="text-ui-xs font-medium text-destructive">
-            Deleted &mdash; unsynced edits kept
-          </h2>
-          <ul className="flex flex-col gap-2">
-            {preservedItems.map((item) => (
-              <EpicsListRow
-                key={item.id}
-                item={item}
-                {...rowProps}
-                surfaceHostId={surfaceHostId}
-                onRowKeyDown={onRowKeyDown}
-                isSelected={selectedIds.has(item.epicId)}
-                isPinPending={pendingSetPinnedEpicIds.has(item.epicId)}
-                worktrees={
-                  worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES
-                }
-                isOpen={openEpicIds.has(item.epicId)}
-              />
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      {ordinaryItems.length > 0 ? (
-        <ul className="flex flex-col gap-2" data-testid="epics-list-rows">
-          {ordinaryItems.map((item) => (
-            <EpicsListRow
-              key={item.id}
-              item={item}
-              sort={sort}
-              selectionMode={selectionMode}
-              selectionEnabled={selectionEnabled}
-              isSelected={selectedIds.has(item.epicId)}
-              onToggleSelection={onToggleSelection}
-              onRequestDelete={onRequestDelete}
-              onRequestSweep={onRequestSweep}
-              onSetPinned={onSetPinned}
-              isPinPending={pendingSetPinnedEpicIds.has(item.epicId)}
-              onSelectEpic={onSelectEpic}
-              onOpenItem={onOpenItem}
-              onOpenInNewWindow={onOpenInNewWindow}
-              openInNewWindowAvailable={openInNewWindowAvailable}
-              worktrees={worktreesByEpicId.get(item.epicId) ?? EMPTY_WORKTREES}
-              surfaceHostId={surfaceHostId}
-              isOpen={openEpicIds.has(item.epicId)}
-              onRowKeyDown={onRowKeyDown}
-            />
-          ))}
-        </ul>
-      ) : null}
-      {/*
-        No "no tasks match" here: zero rows returned above through
-        `EpicsListNoRows`, and a page whose only rows are preserved orphans is
-        not an empty filter result - telling the person "no tasks match" over a
-        section they can see would be the same untruth from the other direction.
-      */}
-      <EpicsListShowMore
-        hasNextPage={hasNextPage}
-        isFetchingNextPage={isFetchingNextPage}
-        isBulkSelectionPending={isBulkSelectionPending}
-        onLoadMore={onLoadMore}
-      />
-    </>
-  );
-}
-
-interface EpicsListRowProps {
-  readonly item: HistoryItem;
-  readonly sort: HistorySortOption;
-  readonly selectionMode: boolean;
-  /** False for the read-only `variant="picker"` embed - disables the sweep
-   * affordance instead of leaving it live-looking but inert. */
-  readonly selectionEnabled: boolean;
-  readonly isSelected: boolean;
-  readonly onToggleSelection: (id: string) => void;
-  readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
-  readonly onRequestSweep: (epicId: string) => void;
-  readonly onSetPinned: (epicId: string, pinned: boolean) => void;
-  readonly isPinPending: boolean;
-  readonly onSelectEpic: ((epicId: string) => void) | null;
-  readonly onOpenItem: ((item: HistoryItem) => void) | null;
-  readonly onOpenInNewWindow: HistoryNewWindowFlow["requestOpen"];
-  readonly openInNewWindowAvailable: boolean;
-  readonly worktrees: readonly WorktreeHostEntryV12[];
-  /** See `EpicsListBodyProps.surfaceHostId`. */
-  readonly surfaceHostId: string | null;
-  readonly isOpen: boolean;
-  /** Arrow-key traversal, bound to whichever control covers the whole card. */
-  readonly onRowKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
-}
-
-/**
- * Marks a row activation target that opens a tooltip of its own on focus (the
- * selection-mode toggle of a row that cannot be selected). `onRowFocus` does
- * not hold a status mark's tooltip open beside it - see `HistoryRowStatusSlot`.
- */
-const ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE = "data-history-row-target-own-tooltip";
-
-const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
-  const {
-    item,
-    sort,
-    selectionMode,
-    selectionEnabled,
-    isSelected,
-    onToggleSelection,
-    onRequestDelete,
-    onRequestSweep,
-    onSetPinned,
-    isPinPending,
-    onSelectEpic,
-    onOpenItem,
-    onOpenInNewWindow,
-    openInNewWindowAvailable,
-    worktrees,
-    surfaceHostId,
-    isOpen,
-    onRowKeyDown,
-  } = props;
-  const isPhase = item.taskType === "phase";
-  const rowSweep = useHistoryRowSweep({
-    item,
-    worktrees,
-    surfaceHostId,
-    selectionMode,
-    selectionEnabled,
-    onRequestSweep,
-  });
-  const displayTitle = historyItemDisplayTitle(item);
-  // The same verdict the panel gates selection on, read here too rather than
-  // threaded down as a prop: this row renders for a picker variant that never
-  // computes the panel's copy, and a control that admits on a rule its own
-  // panel does not is how the class reopens at a second surface.
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  // A moving task's title and labels wait for the move to end.
-  const moving = useTaskMoveFreeze(item.epicId) !== null;
-  const canEditTitle =
-    canEditHistoryItemTitle(item, cloudAuthorized) && !moving;
-  const { isDeleteInFlight, canDeleteItem, deleteDisabledTooltip } =
-    useHistoryRowDeleteGate(item, cloudAuthorized, moving);
-  const selectionDisabled = historySelectionDisabled(
-    selectionMode,
-    canDeleteItem,
-  );
-  const openHistoryItem = useHistoryOpenItem({ onSelectEpic, onOpenItem });
-  const linkTabId = useEpicCanvasStore(
-    (s) => s.resolveTabIdForEpic(item.epicId) ?? item.epicId,
-  );
-  const openInNewWindow = useCallback(() => {
-    if (isDeleteInFlight) return;
-    onOpenInNewWindow(item);
-  }, [isDeleteInFlight, onOpenInNewWindow, item]);
-  const {
-    isEditing: isRenaming,
-    startEditing: startRenaming,
-    inputProps: renameInputProps,
-    titleBusy,
-  } = useHistoryTitleRename(item, canEditTitle);
-  const openEpic = useCallback(() => {
-    openHistoryItem(item);
-  }, [item, openHistoryItem]);
-  const toggleEpicSelection = () => {
-    if (!canDeleteItem) return;
-    onToggleSelection(item.epicId);
-  };
-  const openEpicRow = (event: React.MouseEvent<HTMLAnchorElement>) => {
-    event.preventDefault();
-    if (event.ctrlKey || event.metaKey) {
-      toggleEpicSelection();
-      return;
-    }
-    openEpic();
-  };
-  // A middle button arrives as `auxclick`, never `click` (`on-middle-click.ts`),
-  // and the app's convention for it is a background open (`tile-open/intent.ts`
-  // maps `button === 1` to `background`). Without this the anchor's own
-  // default ran instead - a window open the desktop shell denies. A phase has
-  // no background open (see `backgroundMenuItem`) and opens in place.
-  const openEpicRowInBackground = (
-    event: React.MouseEvent<HTMLAnchorElement>,
-  ) => {
-    event.preventDefault();
-    if (isPhase) {
-      openEpic();
-      return;
-    }
-    // `openEpic` is gated in `useHistoryOpenItem`; the background open is not.
-    if (isDeleteInFlight) return;
-    openHistoryItemInBackground(item, isOpen);
-  };
-  const blockUnavailableDeleteAction = useCallback(
-    (event: React.MouseEvent<HTMLElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-    },
-    [],
-  );
-  const checkboxChecked = historyCheckboxChecked(isSelected, canDeleteItem);
-  const checkboxVisibilityClass = historySelectionCheckboxVisibility({
-    selectionMode,
-    isSelected,
-    canDeleteItem,
-  });
-  const selectionCheckbox = (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={checkboxChecked}
-      aria-disabled={!canDeleteItem}
-      aria-label={`Select ${displayTitle}`}
-      data-testid="epics-list-row-select"
-      className={cn(
-        "flex size-4 items-center justify-center rounded-sm border transition-[border-color,background-color,color,opacity] outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50",
-        checkboxVisibilityClass,
-        canDeleteItem ? "cursor-pointer" : "cursor-not-allowed",
-        isSelected && canDeleteItem
-          ? "border-primary bg-primary text-primary-foreground"
-          : "border-border bg-background text-transparent hover:border-foreground active:border-foreground active:press-scrim",
-      )}
-      onClick={
-        canDeleteItem ? toggleEpicSelection : blockUnavailableDeleteAction
-      }
-    >
-      <Check className="size-3" />
-    </button>
-  );
-  const selectionControl = canDeleteItem ? (
-    selectionCheckbox
-  ) : (
-    <Tooltip>
-      <TooltipTrigger asChild>{selectionCheckbox}</TooltipTrigger>
-      <TooltipContent>{deleteDisabledTooltip}</TooltipContent>
-    </Tooltip>
-  );
-  const deleteControl = selectionMode ? null : (
-    <HistoryRowDeleteControl
-      item={item}
-      canDeleteItem={canDeleteItem}
-      deleteDisabledTooltip={deleteDisabledTooltip}
-      onRequestDelete={onRequestDelete}
-      onBlockUnavailableDelete={blockUnavailableDeleteAction}
-    />
-  );
-  return (
-    <HistoryTaskRow
-      item={item}
-      timeLabel={historyRowTimeLabel(item, sort)}
-      selectionMode={selectionMode}
-      selectionDisabled={selectionDisabled}
-      selectedForDelete={historySelectedForDelete({
-        selectionMode,
-        isSelected,
-        canDeleteItem,
-      })}
-      selectionControl={selectionControl}
-      renderInteractionTarget={(describedBy) =>
-        selectionMode ? (
-          <HistorySelectionOverlay
-            item={item}
-            canDeleteItem={canDeleteItem}
-            deleteDisabledTooltip={deleteDisabledTooltip}
-            describedById={describedBy}
-            onToggleSelection={toggleEpicSelection}
-            onBlockUnavailableDelete={blockUnavailableDeleteAction}
-            onRowKeyDown={onRowKeyDown}
-          />
-        ) : (
-          <Link
-            aria-describedby={describedBy}
-            to="/epics/$epicId/$tabId"
-            params={{ epicId: item.epicId, tabId: linkTabId }}
-            search={{
-              focusedAt: undefined,
-              focusArtifactId: undefined,
-              focusAgentPublicId: undefined,
-              focusThreadId: undefined,
-              migrationSource: isPhase ? "phase" : undefined,
-              focusPaneId: undefined,
-              focusTileInstanceId: undefined,
-            }}
-            onClick={openEpicRow}
-            onAuxClick={onMiddleClick(openEpicRowInBackground)}
-            onKeyDown={onRowKeyDown}
-            aria-label={`Open task ${displayTitle}`}
-            {...historyRowDeletingLinkProps(isDeleteInFlight)}
-            data-history-row-target=""
-            className={cn(
-              "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-              isDeleteInFlight && "cursor-not-allowed",
-            )}
-          />
-        )
-      }
-      renameEditor={
-        isRenaming ? (
-          <input
-            {...renameInputProps}
-            type="text"
-            aria-label={`Rename ${displayTitle}`}
-            data-testid="epics-list-row-title-input"
-            className="pointer-events-auto w-full min-w-0 flex-1 rounded border border-input bg-background/90 px-1.5 py-0.5 font-medium text-foreground outline-none focus:border-ring/70 focus-visible:ring-0"
-          />
-        ) : null
-      }
-      deleteControl={deleteControl}
-      sweepControl={
-        <HistoryRowSweepControl sweep={rowSweep} displayTitle={displayTitle} />
-      }
-      sweepMenuItem={
-        rowSweep.canSweep ? <HistorySweepMenuItem sweep={rowSweep} /> : null
-      }
-      hasSweepControl={rowSweep.isVisible}
-      contextMenuItems={
-        isPhase ? null : (
-          <>
-            {selectionMode ? null : (
-              <ContextMenuItem
-                disabled={!canEditTitle || titleBusy}
-                onSelect={startRenaming}
-                data-testid="epics-list-row-rename-menu"
-              >
-                <Pencil />
-                Rename
-              </ContextMenuItem>
-            )}
-            <HistoryTaskOrganizationMenu item={item} canEdit={canEditTitle} />
-            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
-          </>
-        )
-      }
-      organization={{ canEdit: canEditTitle }}
-      openInNewWindowControl={
-        openInNewWindowAvailable ? (
-          <HistoryOpenInNewWindowMenuItem onSelect={openInNewWindow} />
-        ) : null
-      }
-      onSetPinned={onSetPinned}
-      isPinPending={isPinPending}
-      pinAlwaysVisible={false}
-      showOpenBadge
-      isOpen={isOpen}
-      worktrees={worktrees}
-      isDeleting={isDeleteInFlight}
-    />
-  );
-});
-
-function historySelectionDisabled(
-  selectionMode: boolean,
-  canDeleteItem: boolean,
-): boolean {
-  return selectionMode && !canDeleteItem;
-}
-
-/**
- * The row's delete admission plus the reason shown when it is refused. The
- * in-flight arm sits ahead of the static verdict: deletion runs in the
- * background and the dialog closes at kickoff, so this row is back on screen
- * before the host has answered, and a second `epic.batchDelete` for the same
- * id is not deduplicated anywhere on the wire.
- */
-function useHistoryRowDeleteGate(
-  item: HistoryItem,
-  cloudAuthorized: boolean,
-  moving: boolean,
-): {
-  readonly isDeleteInFlight: boolean;
-  readonly canDeleteItem: boolean;
-  readonly deleteDisabledTooltip: string;
-} {
-  const isDeleteInFlight = useIsEpicDeleteInFlight(item.epicId);
-  if (isDeleteInFlight) {
-    return {
-      isDeleteInFlight,
-      canDeleteItem: false,
-      deleteDisabledTooltip: DELETE_IN_FLIGHT_TOOLTIP,
-    };
-  }
-  if (moving) {
-    return {
-      isDeleteInFlight,
-      canDeleteItem: false,
-      deleteDisabledTooltip: TASK_MOVING_REASON,
-    };
-  }
-  return {
-    isDeleteInFlight,
-    canDeleteItem: canDeleteHistoryItem(item, cloudAuthorized),
-    deleteDisabledTooltip: historyDeleteDisabledTooltip(item, cloudAuthorized),
-  };
-}
-
-function historyDeleteDisabledTooltip(
-  item: HistoryItem,
-  cloudAuthorized: boolean,
-): string {
-  // Ahead of the role arms: a preserved orphan can carry an `owner` role and
-  // still be undeletable, so a role-derived reason would read as a permissions
-  // problem the user could fix by asking someone.
-  if (item.isPreservedOrphan === true) return PRESERVED_ORPHAN_DELETE_TOOLTIP;
-  // Also ahead of them, and for the sharper version of that reason: an
-  // unverified session leaves every role on screen exactly as it was, so a
-  // withdrawn verdict reported as "you don't have permission" sends the user to
-  // ask a collaborator for access they already hold. Behind the orphan arm
-  // though - that row could never be deleted, verdict or not, and naming the
-  // recoverable condition for it would be the same misdirection in reverse.
-  if (!cloudAuthorized && item.isLocalHome !== true) {
-    return UNVERIFIED_SESSION_DELETE_TOOLTIP;
-  }
-  return NO_DELETE_PERMISSION_TOOLTIP;
-}
-
-function historyCheckboxChecked(
-  isSelected: boolean,
-  canDeleteItem: boolean,
-): boolean {
-  return isSelected && canDeleteItem;
-}
-
-function historySelectedForDelete(args: {
-  readonly selectionMode: boolean;
-  readonly isSelected: boolean;
-  readonly canDeleteItem: boolean;
-}): boolean {
-  return args.selectionMode && args.isSelected && args.canDeleteItem;
-}
-
-interface HistoryRowSweepState {
-  /** The control renders at all (hidden for phases / during selection). */
-  readonly isVisible: boolean;
-  /** There is something to open the dialog for. */
-  readonly canSweep: boolean;
-  readonly requestSweep: () => void;
-}
-
-/**
- * Sweep is offered whenever the task owns worktrees on this host, eligible or
- * not: the dialog lists every worktree with its proof state and pre-checks
- * only the safe ones, so the affordance no longer pre-judges eligibility.
- * Cheap and reactive - derived from the same enriched listing the PR pills
- * already join, with no extra host call to render the affordance.
- *
- * ...OR the Task's own provenance names a machine other than this one. That
- * second clause is the multi-host half, and it is not a nicety: the listing
- * above is THIS host's, so without it the host picker behind this control is
- * unreachable for precisely the Tasks it exists for. Still zero-RPC -
- * `chatHostIds` is already on the row - and still a hint, with the dialog's
- * own act-time proof as the judge. See `namesHostOutsideSurface` for what the
- * hint under- and over-claims.
- */
-function useHistoryRowSweep(args: {
-  readonly item: HistoryItem;
-  readonly worktrees: readonly WorktreeHostEntryV12[];
-  /** The host `worktrees` was listed from — see `EpicsListBodyProps`. */
-  readonly surfaceHostId: string | null;
-  readonly selectionMode: boolean;
-  readonly selectionEnabled: boolean;
-  readonly onRequestSweep: (epicId: string) => void;
-}): HistoryRowSweepState {
-  const {
-    item,
-    worktrees,
-    surfaceHostId,
-    selectionMode,
-    selectionEnabled,
-    onRequestSweep,
-  } = args;
-  const requestSweep = useCallback(() => {
-    onRequestSweep(item.epicId);
-  }, [item.epicId, onRequestSweep]);
-  // Visible-but-disabled when the Task owns no worktrees, matching how the
-  // delete control and the bulk Sweep button behave: the affordance keeps its
-  // place in the row instead of appearing and disappearing per row. Phases are
-  // still skipped entirely - they never have worktrees, so a permanently dead
-  // control there would be noise rather than consistency. The read-only picker
-  // embed (`selectionEnabled=false`) uses the same disabled treatment rather
-  // than a live-looking button whose click is silently neutered upstream.
-  const hasSweepTarget =
-    worktrees.length > 0 ||
-    namesHostOutsideSurface({ hostIds: item.chatHostIds, surfaceHostId });
-  return {
-    isVisible: !selectionMode && item.taskType !== "phase",
-    canSweep:
-      selectionEnabled &&
-      !selectionMode &&
-      item.taskType !== "phase" &&
-      hasSweepTarget,
-    requestSweep,
-  };
-}
-
-function HistoryRowSweepControl(props: {
-  readonly sweep: HistoryRowSweepState;
-  readonly displayTitle: string;
-}): ReactNode {
-  if (!props.sweep.isVisible) return null;
-  if (props.sweep.canSweep) {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Sweep worktrees for ${props.displayTitle}`}
-            aria-haspopup="dialog"
-            data-testid="epics-list-row-sweep"
-            className="absolute right-11 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
-            onClick={props.sweep.requestSweep}
-          >
-            <Paintbrush />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Sweep this task's worktrees</TooltipContent>
-      </Tooltip>
-    );
-  }
-  // `aria-disabled` rather than `disabled`, matching the delete control: a
-  // truly disabled button swallows pointer events, and the tooltip is the only
-  // place the reason is stated.
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-disabled="true"
-          aria-label={`No worktrees to sweep for ${props.displayTitle}`}
-          data-testid="epics-list-row-sweep-disabled"
-          className="absolute right-11 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-        >
-          <Paintbrush className="size-4" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>This task has no worktrees on this host</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function HistorySweepMenuItem(props: {
-  readonly sweep: HistoryRowSweepState;
-}): ReactNode {
-  if (!props.sweep.canSweep) return null;
-  return (
-    <ContextMenuItem
-      onSelect={props.sweep.requestSweep}
-      data-testid="epics-list-row-sweep-menu"
-    >
-      <Paintbrush />
-      Sweep Worktrees…
-    </ContextMenuItem>
-  );
-}
-
-function historySelectionCheckboxVisibility(args: {
-  readonly selectionMode: boolean;
-  readonly isSelected: boolean;
-  readonly canDeleteItem: boolean;
-}): string {
-  if (args.selectionMode || (args.isSelected && args.canDeleteItem)) {
-    return args.canDeleteItem ? "opacity-100" : "opacity-50";
-  }
-  if (args.canDeleteItem) {
-    return "opacity-0 group-hover/list-row:opacity-100";
-  }
-  return "opacity-0 group-hover/list-row:opacity-50 focus-visible:opacity-50";
-}
-
-function HistorySelectionOverlay(props: {
-  readonly item: HistoryItem;
-  readonly canDeleteItem: boolean;
-  readonly deleteDisabledTooltip: string;
-  /** The row's status slot, so the toggle is described by the same sentence
-   * the overlay link is - see `HistoryRowStatusSlot`. */
-  readonly describedById: string;
-  readonly onToggleSelection: () => void;
-  readonly onBlockUnavailableDelete: (
-    event: React.MouseEvent<HTMLElement>,
-  ) => void;
-  readonly onRowKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
-}): ReactNode {
-  if (props.canDeleteItem) {
-    return (
-      <button
-        type="button"
-        aria-label={`Toggle selection for ${historyItemDisplayTitle(props.item)}`}
-        aria-describedby={props.describedById}
-        data-history-row-target=""
-        className="absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        onClick={props.onToggleSelection}
-        onKeyDown={props.onRowKeyDown}
-      />
-    );
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-disabled="true"
-          aria-label={`Cannot select ${historyItemDisplayTitle(props.item)}`}
-          aria-describedby={props.describedById}
-          data-history-row-target=""
-          {...{ [ROW_TARGET_OWN_TOOLTIP_ATTRIBUTE]: "" }}
-          className="absolute inset-0 cursor-not-allowed rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-          onClick={props.onBlockUnavailableDelete}
-          onKeyDown={props.onRowKeyDown}
-        />
-      </TooltipTrigger>
-      <TooltipContent>{props.deleteDisabledTooltip}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function HistoryRowDeleteControl(props: {
-  readonly item: HistoryItem;
-  readonly canDeleteItem: boolean;
-  readonly deleteDisabledTooltip: string;
-  readonly onRequestDelete: (ids: ReadonlyArray<string>) => void;
-  readonly onBlockUnavailableDelete: (
-    event: React.MouseEvent<HTMLElement>,
-  ) => void;
-}): ReactNode {
-  if (props.canDeleteItem) {
-    return (
-      <Button
-        type="button"
-        variant="muted-destructive"
-        size="icon-sm"
-        aria-label={`Delete ${historyItemDisplayTitle(props.item)}`}
-        aria-haspopup="dialog"
-        data-testid="epics-list-row-delete"
-        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
-        onClick={() => {
-          props.onRequestDelete([props.item.epicId]);
-        }}
-      >
-        <Trash2 />
-      </Button>
-    );
-  }
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-disabled="true"
-          aria-label={`Cannot delete ${historyItemDisplayTitle(props.item)}`}
-          data-testid="epics-list-row-delete-disabled"
-          className="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-not-allowed items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 group-hover:opacity-100"
-          onClick={props.onBlockUnavailableDelete}
-        >
-          <Trash2 className="size-4" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent>{props.deleteDisabledTooltip}</TooltipContent>
-    </Tooltip>
-  );
 }

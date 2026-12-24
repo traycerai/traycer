@@ -77,6 +77,8 @@ export function HistoryRowStatusIcon(props: {
    * a waiting request and an unread failure to them.
    */
   readonly withPills: boolean;
+  /** `words` after the title of a row whose own icon never changes. */
+  readonly presentation: "glyph" | "words";
 }): ReactNode {
   const activityStatus = useEpicActivityStatus(
     props.item.taskType === "epic" ? props.item.epicId : null,
@@ -115,7 +117,7 @@ export function HistoryRowStatusIcon(props: {
         )
       }
       agentSurface="gui"
-      presentation="glyph"
+      presentation={props.presentation}
     />
   );
 }
@@ -182,6 +184,23 @@ function HistoryRowProvenanceGlyph(props: {
   );
 }
 
+/** What kind of task a row is: the layers icon, or a factory's coloured badge. */
+export function HistoryRowKindIcon(props: {
+  readonly item: HistoryItem;
+}): ReactNode {
+  if (props.item.taskType === "epic" && props.item.kind === "factory") {
+    return (
+      <FactoryBadge
+        color={props.item.badgeColor ?? null}
+        className={undefined}
+      />
+    );
+  }
+  return (
+    <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
+  );
+}
+
 /**
  * The history row's leading glyph: an ordinary task or phase shows its status,
  * or a plain layers icon when idle; a factory always shows its coloured badge,
@@ -201,11 +220,9 @@ export function HistoryRowLeadingIcon(props: {
           className="text-muted-foreground group-hover/list-row:text-foreground"
           defaultIcon={null}
           withPills={false}
+          presentation="glyph"
         />
-        <FactoryBadge
-          color={props.item.badgeColor ?? null}
-          className={undefined}
-        />
+        <HistoryRowKindIcon item={props.item} />
       </span>
     );
   }
@@ -214,10 +231,9 @@ export function HistoryRowLeadingIcon(props: {
       item={props.item}
       testIdPrefix="epics-list-row"
       className="text-muted-foreground group-hover/list-row:text-foreground"
-      defaultIcon={
-        <Layers className="size-4 shrink-0 text-muted-foreground group-hover/list-row:text-foreground" />
-      }
+      defaultIcon={<HistoryRowKindIcon item={props.item} />}
       withPills={false}
+      presentation="glyph"
     />
   );
 }
@@ -355,7 +371,7 @@ export function EpicsListReducedCoverage(): ReactNode {
   );
   if (remedies === null) return line;
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 px-3">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
       {line}
       {remedies.onRetry === null ? null : (
         <Button
