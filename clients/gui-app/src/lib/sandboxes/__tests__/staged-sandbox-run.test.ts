@@ -111,7 +111,6 @@ import {
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
   authQueryKeys,
-  hostQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
@@ -1627,16 +1626,7 @@ describe("runStagedSandbox settling", () => {
       .report(surfaceKey, { draftStart: true, ownerId: "draft-1" });
     onTestFinished(holdHandoffOwner(surfaceKey, "draft-1", ownerGoneOnUnmount));
     const { deps } = harness({}, true);
-    const read = vi.fn(() => Promise.resolve("settings"));
-    const mounted = new QueryObserver(deps.queryClient, {
-      queryKey: [
-        ...hostQueryKeys.methodScope(NEW_HOST_ID, "environment.status"),
-        {},
-      ],
-      queryFn: read,
-    });
-    onTestFinished(mounted.subscribe(() => undefined));
-    await deps.queryClient.ensureQueryData(mounted.options);
+    const reread = vi.spyOn(deps.queryClient, "cancelQueries");
 
     await runStagedSandbox(
       surfaceKey,
@@ -1657,7 +1647,7 @@ describe("runStagedSandbox settling", () => {
       NEW_HOST_ID,
     );
     // No held message waits on the settings, so nothing asks for them again.
-    expect(read).toHaveBeenCalledOnce();
+    expect(reread).not.toHaveBeenCalled();
   });
 
   it("keeps a draft's restarted settings budget for a reload during its recovery", async () => {

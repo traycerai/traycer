@@ -49,7 +49,7 @@ import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-te
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { appLogger } from "@/lib/logger";
-import { sandboxDeliveryClock } from "@/lib/sandboxes/sandbox-delivery-timing";
+import { setSandboxDeliveryClockForTests } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   GuiHarnessOption,
   HostRpcRegistry,
@@ -1593,12 +1593,10 @@ export function deliveryLines(): {
   readonly spend: (ms: number) => void;
 } {
   let now = 0;
-  const clock = vi
-    .spyOn(sandboxDeliveryClock, "now")
-    .mockImplementation(() => ++now);
+  setSandboxDeliveryClockForTests(() => ++now);
   const info = vi.spyOn(appLogger, "info");
   onTestFinished(() => {
-    clock.mockRestore();
+    setSandboxDeliveryClockForTests(null);
     info.mockRestore();
   });
   return {

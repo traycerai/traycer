@@ -660,8 +660,10 @@ function useDeliveryTimingEnd(id: string, uncertain: boolean): void {
   }, [id, outcome]);
   useEffect(
     () => () => {
-      if (readPendingSandboxSend(id) === null)
-        finishSandboxDelivery(id, "withdrawn");
+      const send = readPendingSandboxSend(id);
+      if (send === null) finishSandboxDelivery(id, "withdrawn");
+      // A recorded delivery writes its own line.
+      else if (send.delivery === null) finishSandboxDelivery(id, "interrupted");
     },
     [id],
   );
