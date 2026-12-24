@@ -1595,6 +1595,7 @@ export function createEpicReplicaRuntime(
       mode !== null &&
       !taskFenced &&
       !transportDetached &&
+      !laneRefused &&
       !controlState.accessLost &&
       controlState.epicDeleted === null
         ? { ...mode, replicaGeneration: replicaGenerationCounter }
@@ -2470,6 +2471,8 @@ export function createEpicReplicaRuntime(
     laneRefused = true;
     awaitingFreshLaneSupport = !servesConnectionLanes();
     delivery.batch(() => {
+      // Subscribers may act on the index before the deferred close runs.
+      publishArtifactRecordMode(null);
       applyLaneTransportStatus({
         kind: "transport-status",
         status: "closed",

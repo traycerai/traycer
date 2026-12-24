@@ -389,6 +389,31 @@ describe("a task-selected worker through a held connection and a refused line", 
     },
   );
 
+  it("withdraws the indexed mode in the first status capability refusal projection", async () => {
+    const { worker, support } = await openTaskWorker();
+    attest(worker, EPOCH, "state2Index1");
+    await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
+    const records = worker.latest(RECORDS);
+    openOn(records, 2, 0);
+    records.emitFrame(stateSnapshot(EPOCH, "Held title"), null);
+    await worker.settle();
+    expect(worker.view().artifactRecordMode).toMatchObject({
+      pair: "state2Index1",
+      authorityEpoch: EPOCH,
+    });
+
+    const before = worker.applied.length;
+    support.set(STATUS, "unsupported");
+    await worker.settle();
+
+    const refused = worker.applied
+      .slice(before)
+      .find((patch) => patch.snapshotFetchError?.code === "INCOMPATIBLE");
+    expect(refused).toMatchObject({ artifactRecordMode: null });
+    expect(worker.view().epic?.title).toBe("Held title");
+    expect(records.closeCount()).toBe(1);
+  });
+
   it("opens state@2 for a new authorized epoch after a state@1 line was refused at the old one, on the same status session", async () => {
     const { worker } = await openTaskWorker();
     attest(worker, EPOCH, "state1");
