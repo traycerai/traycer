@@ -374,7 +374,10 @@ function NewSkillsFolder(props: {
 }
 
 /** The folder being typed: Enter or leaving the field saves it, Escape does not. */
-function FolderField(props: {
+function FolderField({
+  ref,
+  ...props
+}: {
   readonly ref: RefObject<HTMLInputElement | null>;
   readonly followedFolder: string;
   readonly value: string;
@@ -385,20 +388,19 @@ function FolderField(props: {
   readonly onSave: () => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const field = props.ref;
   const followedFolderId = useId();
   const cancel = useEffectEvent(props.onCancel);
   useEffect(() => {
-    field.current?.focus();
-  }, [field]);
+    ref.current?.focus();
+  }, [ref]);
   useEffect(
     () =>
       registerSettingsEscapeConsumer(() => {
-        if (document.activeElement !== field.current) return false;
+        if (document.activeElement !== ref.current) return false;
         cancel();
         return true;
       }),
-    [field],
+    [ref],
   );
   return (
     <InputGroup className="w-[min(60vw,18rem)] max-md:min-w-0 max-md:flex-1">
@@ -412,7 +414,7 @@ function FolderField(props: {
         </span>
       </InputGroupAddon>
       <InputGroupInput
-        ref={field}
+        ref={ref}
         font="mono"
         aria-label={SKILLS.definitions.newSkillsFolder.label}
         aria-invalid={props.errorId !== null}
