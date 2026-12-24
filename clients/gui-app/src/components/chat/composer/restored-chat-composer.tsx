@@ -144,6 +144,7 @@ function pendingComposerInput(
     isActive: true,
     sendDisabled: true,
     sendDisabledHint: null,
+    sendDisabledNotice: "toast",
     restoredDraft: binding,
     mentionRoots: null,
     runWorkingDirectory: null,

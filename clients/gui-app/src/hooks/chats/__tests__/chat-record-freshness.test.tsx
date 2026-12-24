@@ -31,7 +31,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 // makes the next field added to this response fail HERE, at compile time, instead
 // of silently leaving the mock a shape no host can produce - which is exactly how
 // `docResident` slipped past this file.
-import type { ChatRecordSummaryV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -108,20 +108,22 @@ interface Fixture {
   readonly listFailureCode: {
     value: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null;
   };
-  readonly records: ChatRecordSummaryV113[];
+  readonly records: ChatRecordSummaryV116[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV113>,
-): ChatRecordSummaryV113 {
+  overrides: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const parentChatId = overrides.parentChatId ?? null;
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
     originHostId: HOST_ID,
     title: "",
     isTitleEditedByUser: false,
-    parentChatId: null,
+    parentChatId,
+    parentKind: parentChatId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 2,
     archived: false,
@@ -170,7 +172,7 @@ function newSession(): OpenedStoreForTest {
 function createFixture(
   initialListFailureCode: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null,
 ): Fixture {
-  const records: ChatRecordSummaryV113[] = [];
+  const records: ChatRecordSummaryV116[] = [];
   const listCalls = { value: 0 };
   const listFailureCode = { value: initialListFailureCode };
   const requestSeq = { value: 0 };

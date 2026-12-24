@@ -66,6 +66,7 @@ function ownBotRow(): TaskChatRow {
     id: OWN_BOT_ID,
     title: "Release helper",
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -142,7 +143,11 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
     threadOf: THEIR_BOT_ID,
   }),
 ];
-const TEAMMATES = teammateTaskBots(CLOUD_ROWS, { artifactIds: [] }, new Set());
+const TEAMMATES = teammateTaskBots(
+  CLOUD_ROWS,
+  { heldParentKind: () => null },
+  new Set(),
+);
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();

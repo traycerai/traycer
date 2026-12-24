@@ -6,6 +6,7 @@ import {
   type SandboxSetupProposalRead,
   type SandboxSetupRepository,
   type SandboxSetupVersion,
+  type SandboxSetupVersionStatus,
 } from "./sandbox-setup-account";
 
 type SetupContent = SandboxSetupVersion["content"];
@@ -43,12 +44,161 @@ function repositoryNames(
   );
 }
 
-/** `among` is every repository of the setup, where they are known. */
+/** `version` is the setup they are of, or `null` where it is not known. */
 export function sandboxSetupRepositoryWords(
   repositories: readonly SandboxSetupRepository[],
-  among: readonly SandboxSetupRepository[],
+  version: SandboxSetupVersion | null,
 ): string {
-  return listWords(repositoryNames(repositories, among));
+  return listWords(
+    repositoryNames(repositories, version?.content.repositories ?? []),
+  );
+}
+
+/** "v4", or `null` for a proposal written before versions were counted. */
+export function sandboxSetupVersionName(
+  versionNumber: number | undefined,
+): string | null {
+  return versionNumber === undefined ? null : `v${versionNumber}`;
+}
+
+/** What a version adds to the one before it, or else what it holds. */
+export function sandboxSetupAbout(version: SandboxSetupVersion): string {
+  const { changeSummary, summary } = version.content.card;
+  const previous = sandboxSetupVersionName(
+    version.previousVersion?.versionNumber,
+  );
+  return changeSummary === undefined || previous === null
+    ? summary
+    : `Since ${previous}: ${changeSummary}`;
+}
+
+/** "Setup v4 ·", for a line to go on from. */
+function lineStart(version: SandboxSetupVersionStatus): string {
+  const name = sandboxSetupVersionName(version.versionNumber);
+  return name === null ? "Setup" : `Setup ${name} ·`;
+}
+
+/** The repositories a line is about, set off from a verdict that is numbered. */
+export function sandboxSetupLineRepositories(
+  version: SandboxSetupVersionStatus,
+  repositories: string,
+): string {
+  return version.versionNumber === undefined && version.replacedBy === undefined
+    ? repositories
+    : `· ${repositories}`;
+}
+
+/** Who saved a version, as the start of its line. */
+export function sandboxSetupSavedVerdict(
+  version: SandboxSetupVersionStatus,
+  /** Whether the viewer is who saved it. */
+  mine: boolean,
+): string {
+  const who = mine ? "you" : (version.approver?.displayName ?? null);
+  return `${lineStart(version)} saved${who === null ? "" : ` by ${who}`}`;
+}
+
+interface PastSandboxSetupWords {
+  /** `closed` where the account service does not say what became of it. */
+  readonly look: "closed" | "discarded" | "replaced";
+  readonly verdict: string;
+  readonly subject: string;
+  readonly badge: string;
+  readonly note: string | null;
+}
+
+interface PastSandboxSetup {
+  readonly version: SandboxSetupVersionStatus;
+  /** `null` where the viewer cannot read what it holds. */
+  readonly evidence: SandboxSetupVersion | null;
+  /** The repositories it is for, said where nothing more is known of it. */
+  readonly repositories: string;
+  /** Whether the viewer is who saved or discarded it. */
+  readonly mine: boolean;
+  /** When it was saved or discarded; `null` where that is not known. */
+  readonly when: string | null;
+}
+
+/** What the line, and the card it opens to, say of a version past deciding. */
+export function sandboxSetupPastWords(
+  input: PastSandboxSetup,
+): PastSandboxSetupWords {
+  const { version, mine, when } = input;
+  if (version.replaced || version.replacedBy !== undefined)
+    return replacedWords(input);
+  const setup = lineStart(version);
+  if (when === null)
+    return {
+      look: "closed",
+      verdict: `${setup} discarded`,
+      subject: sandboxSetupLineRepositories(version, input.repositories),
+      badge: "Discarded",
+      note: null,
+    };
+  return {
+    look: "discarded",
+    verdict: `${setup} discarded${mine ? " by you" : ""}`,
+    subject: dated(mine ? null : version.discarder, when),
+    badge: "Discarded",
+    note: null,
+  };
+}
+
+function replacedWords({
+  version,
+  evidence,
+  repositories,
+  mine,
+  when,
+}: PastSandboxSetup): PastSandboxSetupWords {
+  const setup = lineStart(version);
+  const about = sandboxSetupLineRepositories(version, repositories);
+  const newer = sandboxSetupVersionName(version.replacedBy?.versionNumber);
+  const by = newer === null ? "" : ` by ${newer}`;
+  const badge = `Replaced${by}`;
+  if (version.state === "approved")
+    return {
+      look: "replaced",
+      verdict: `${setup} saved${mine ? " by you" : ""}, then replaced${by}`,
+      subject:
+        when === null ? about : dated(mine ? null : version.approver, when),
+      badge,
+      note: null,
+    };
+  const known = when !== null || version.replacedBy !== undefined;
+  const card = known ? evidence?.content.card : undefined;
+  return {
+    look: known ? "replaced" : "closed",
+    verdict: `${setup} replaced${by}`,
+    subject:
+      card === undefined ? about : `· ${card.changeSummary ?? card.summary}`,
+    badge,
+    note: `${newer ?? "A newer version"} took its place, so it can no longer be saved.`,
+  };
+}
+
+function dated(
+  who: SandboxSetupVersionStatus["discarder"],
+  when: string,
+): string {
+  const name = who?.displayName ?? null;
+  return name === null ? `· ${when}` : `· ${name} · ${when}`;
+}
+
+/** Why a proposal is stale, where the setup saved meanwhile is known. */
+export function sandboxSetupStaleNote(input: {
+  readonly name: string;
+  readonly savedBy: string;
+  readonly when: string;
+  /** Whether it was written against a saved setup, which its rows show. */
+  readonly compares: boolean;
+}): string {
+  const { name, savedBy, when, compares } = input;
+  return [
+    `${savedBy} saved a different setup ${when}.`,
+    `${name} was written before that, so it cannot be saved as it is.`,
+    ...(compares ? ["The rows still compare with the older setup."] : []),
+  ].join(" ");
 }
 
 function repositoryOf(fullName: string): SandboxSetupRepository {

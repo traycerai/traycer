@@ -117,11 +117,23 @@ export interface HostOverviewUpdatesTabProps {
 export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
+  const summary = props.sandbox?.summary ?? null;
   return (
     <HostOverviewTabSections>
       {props.isLocalSettingsHost && props.sandbox === null ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
+
+      {props.sandbox === null ? null : (
+        <HostOverviewSandboxFacts sandbox={props.sandbox} />
+      )}
+      {props.sessions === null ? null : (
+        <HostOverviewRunningGroup
+          hostId={props.hostId}
+          sessions={props.sessions}
+        />
+      )}
+      {summary === null ? null : <SandboxActivityGroup summary={summary} />}
 
       <HostOverviewCoreCard
         duplicateNameCount={props.duplicateNameCount}
@@ -149,14 +161,6 @@ export function HostOverviewMainTab(
 
       <HostOverviewInventoryGroup
         sandbox={props.sandbox}
-        running={
-          props.sessions === null ? null : (
-            <HostOverviewRunningGroup
-              hostId={props.hostId}
-              sessions={props.sessions}
-            />
-          )
-        }
         hostHealthState={props.hostHealthState}
         inventoryBinding={props.inventoryBinding}
       />
@@ -393,30 +397,32 @@ function HostOverviewRunningGroup(props: {
   );
 }
 
+function HostOverviewSandboxFacts(props: {
+  readonly sandbox: HostScopeSandbox;
+}): ReactNode {
+  return (
+    <SettingsGroup
+      group={HOST_OVERVIEW.definitions.sandboxFacts}
+      showTitle
+      tone="default"
+      dataTestId="host-overview-sandbox-facts"
+      fill={false}
+    >
+      <div className="flex min-w-0 flex-col gap-3 px-5 py-4">
+        <SandboxInstallationGroup sandbox={props.sandbox} />
+      </div>
+    </SettingsGroup>
+  );
+}
+
 function HostOverviewInventoryGroup(props: {
   readonly sandbox: HostScopeSandbox | null;
-  readonly running: ReactNode;
   readonly hostHealthState: HostHealthState;
   readonly inventoryBinding: EnvironmentHostBinding | null;
 }): ReactNode {
   if (props.sandbox !== null) {
     return (
       <>
-        <SettingsGroup
-          group={HOST_OVERVIEW.definitions.sandboxFacts}
-          showTitle
-          tone="default"
-          dataTestId="host-overview-sandbox-facts"
-          fill={false}
-        >
-          <div className="flex min-w-0 flex-col gap-3 px-5 py-4">
-            <SandboxInstallationGroup sandbox={props.sandbox} />
-          </div>
-        </SettingsGroup>
-        {props.running}
-        {props.sandbox.summary === null ? null : (
-          <SandboxActivityGroup summary={props.sandbox.summary} />
-        )}
         <SandboxCostsPanel sandbox={props.sandbox} />
         <SandboxSecretsPanel
           hostState={props.hostHealthState}
@@ -425,13 +431,8 @@ function HostOverviewInventoryGroup(props: {
       </>
     );
   }
-  return (
-    <>
-      {props.running}
-      {props.inventoryBinding === null ? null : (
-        <HostOverviewComputerInventory binding={props.inventoryBinding} />
-      )}
-    </>
+  return props.inventoryBinding === null ? null : (
+    <HostOverviewComputerInventory binding={props.inventoryBinding} />
   );
 }
 

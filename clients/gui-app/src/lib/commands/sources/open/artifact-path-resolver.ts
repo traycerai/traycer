@@ -1,6 +1,6 @@
 /**
  * Resolve a text-search result's LOGICAL artifact path back to the authoritative
- * artifact identity in live Yjs Epic state.
+ * artifact identity for a task that holds its own artifacts.
  *
  * `workspace.searchText` `{ kind: "epic-artifacts" }` returns matches keyed by a
  * logical artifact path (the on-disk `<chain>/index.md` mirror projected to its
@@ -14,6 +14,7 @@
  */
 import { useCallback, useMemo } from "react";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
 import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
 import type { ArtifactsSlice, TreeSlice } from "@/stores/epics/open-epic/types";
@@ -22,6 +23,13 @@ export interface ResolvedArtifact {
   readonly id: string;
   readonly kind: EpicArtifactKind;
   readonly title: string;
+}
+
+export function resolvedArtifactFromIndex(
+  path: EpicIndexResolvedPath | null | undefined,
+): ResolvedArtifact | null {
+  if (path?.result !== "artifact") return null;
+  return { id: path.artifactId, kind: path.artifactKind, title: path.title };
 }
 
 /**

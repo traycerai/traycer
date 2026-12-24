@@ -156,6 +156,11 @@ interface KnownInsertedId extends InsertedId {
    * another was served this one, so only a newer one lets it go.
    */
   readonly textAfter: string | null;
+  /**
+   * What `textAfter` was derived under (`canvasSourceAuthority`). It is handed
+   * out only under that authority.
+   */
+  readonly authority: number | null;
 }
 
 /** What this app writes, by file and by the hash each was written on. */
@@ -188,7 +193,10 @@ export function showBoardFiles(artifactId: string): () => void {
 export function recordInsertedId(
   file: BoardFile,
   sha256Before: string,
-  inserted: InsertedId & { readonly textAfter: string },
+  inserted: InsertedId & {
+    readonly textAfter: string;
+    readonly authority: number | null;
+  },
 ): void {
   const key = fileKey(file);
   const known = insertedIds.get(key) ?? new Map<string, KnownInsertedId>();
@@ -243,11 +251,29 @@ export function isBehindFile(file: BoardFile, sha256: string): boolean {
   return insertedIds.get(fileKey(file))?.get(sha256)?.served === false;
 }
 
-/** The file's text at a revision this app made, while a view may need it. */
-export function insertedText(file: BoardFile, sha256: string): string | null {
+/**
+ * The file's text at a revision this app made, while a view may need it and
+ * only under the authority it was derived under.
+ */
+export function insertedText(
+  file: BoardFile,
+  sha256: string,
+  authority: number | null,
+): string | null {
   for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
-    if (inserted.sha256After === sha256) return inserted.textAfter;
+    if (inserted.sha256After === sha256)
+      return inserted.authority === authority ? inserted.textAfter : null;
   return null;
+}
+
+/**
+ * Whether this app knows the file's text at a revision it made, whatever it was
+ * read under: the live page took that revision in. Hands out no text.
+ */
+export function hasInsertedText(file: BoardFile, sha256: string): boolean {
+  for (const inserted of insertedIds.get(fileKey(file))?.values() ?? [])
+    if (inserted.sha256After === sha256) return inserted.textAfter !== null;
+  return false;
 }
 
 function markerAfter(

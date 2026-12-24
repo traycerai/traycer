@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,12 @@ import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const fake = vi.hoisted(() => ({
   getSandboxCosts: vi.fn<() => Promise<SandboxCostsFetchResult>>(),
@@ -161,6 +167,34 @@ describe("<LiveSandboxStatusRow /> a pod's Retry where the row offers its action
       expect(fake.destroySandbox).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("<LiveSandboxStatusRow /> a failure's Details", () => {
+  beforeEach(() => {
+    offer.override = { open: true, rest: "stop", wake: null, destroy: true };
+  });
+  afterEach(() => {
+    clearSandboxPageRequest();
+    act(() => setSystemTabModalApi(null));
+  });
+
+  it("asks for a pod's page, and is gone while Settings cannot open", async () => {
+    const client = new QueryClient();
+    await leaveFailedSandboxOperation(client, "sbx-live", "stop", VIEWER);
+    renderRow(client, "automation");
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).queryByRole("button", { name: "Details" })).toBeNull();
+
+    act(() => setSystemTabModalApi(systemTabModalApiFixture(() => undefined)));
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-live",
+      created: null,
+      returnTo: null,
+    });
+  });
 });
 
 describe("<LiveSandboxStatusRow /> a confirmation across a read-only spell", () => {

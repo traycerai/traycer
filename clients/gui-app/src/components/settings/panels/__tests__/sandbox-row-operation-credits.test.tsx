@@ -1,6 +1,6 @@
 import {
   CASES,
-  chooseInRow,
+  failureOnPage,
   menuButton,
   mocks,
   openMenuIn,
@@ -10,6 +10,7 @@ import {
   statusLines,
   waitForEnvironmentList,
 } from "./sandbox-row-operation-fixture";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
 import { StoppedSandboxSendReceiptStrip } from "@/components/sandboxes/stopped-sandbox-send-receipts";
 import {
   stoppedReceiptPicks,
@@ -53,11 +54,6 @@ describe("sandbox row operations", () => {
     "—",
     "Destroy",
   ];
-
-  async function historyOf(row: HTMLElement): Promise<HTMLElement> {
-    await chooseInRow(row, "Details");
-    return screen.findByRole("region", { name: "History" });
-  }
 
   async function rowMenu(row: HTMLElement): Promise<readonly string[]> {
     const lines = menuLines(await openMenuIn(row));
@@ -166,7 +162,7 @@ describe("sandbox row operations", () => {
       mocks.environmentListFailed = list === "error";
       const resume = CASES.find((entry) => entry.verb === "resume");
       if (resume === undefined) throw new Error("Expected the Resume case");
-      const { answer, client } = setup(resume, null);
+      const { answer, client, main } = setup(resume, null);
       const row = await press(resume);
       await act(async () => {
         answer.resolve(refusal(402, "sandbox_frozen"));
@@ -175,7 +171,7 @@ describe("sandbox row operations", () => {
 
       await within(row).findByRole("alert");
       expect(statusLines(row)).toEqual(["Couldn't resume", resume.reference]);
-      const history = await historyOf(row);
+      const history = await failureOnPage(main, client);
       if (list !== null) {
         await waitForEnvironmentList(client, list === "loading" ? null : list);
       }
@@ -202,7 +198,7 @@ describe("sandbox row operations", () => {
       mocks.offersAddCredits = buysTeamCredits;
       const resume = CASES.find((entry) => entry.verb === "resume");
       if (resume === undefined) throw new Error("Expected the Resume case");
-      const { answer, client } = setup(resume, null);
+      const { answer, client, main } = setup(resume, null);
       const row = await press(resume);
       await act(async () => {
         answer.resolve({
@@ -222,9 +218,9 @@ describe("sandbox row operations", () => {
         ...(buysTeamCredits ? ["Add credits ↗"] : []),
         ...SUSPENDED_AFTER_RESUME,
       ]);
-      await historyOf(row);
+      const history = await failureOnPage(main, client);
       await waitForEnvironmentList(client, "success");
-      expect(await screen.findByText(expected)).toBeTruthy();
+      expect(await within(history).findByText(expected)).toBeTruthy();
     },
   );
 
@@ -232,7 +228,7 @@ describe("sandbox row operations", () => {
     mocks.configuration = null;
     const resume = CASES.find((entry) => entry.verb === "resume");
     if (resume === undefined) throw new Error("Expected the Resume case");
-    const { answer } = setup(resume, null);
+    const { answer, client, main } = setup(resume, null);
     const row = await press(resume);
     await act(async () => {
       answer.resolve({
@@ -252,7 +248,7 @@ describe("sandbox row operations", () => {
       "Retry resume",
       ...SUSPENDED_AFTER_RESUME,
     ]);
-    const history = await historyOf(row);
+    const history = await failureOnPage(main, client);
     expect(history.textContent).toContain("Couldn't resume build-box");
     expect(history.textContent).not.toContain("your credits");
     expect(history.textContent).not.toContain("short $0.21");
@@ -329,6 +325,14 @@ describe("sandbox row operations", () => {
         "receipt-epic"
       ]?.draftId,
     ).toBe(draftId);
+    await userEvent.click(
+      within(alert).getByRole("button", { name: "Details" }),
+    );
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: main.id,
+      created: null,
+      returnTo: null,
+    });
     binding.auth.runSandboxVerb.mockResolvedValue({
       kind: "ok",
       settled: true,
@@ -363,7 +367,7 @@ describe("sandbox row operations", () => {
       mocks.offersAddCredits = true;
       const testCase = CASES.find((entry) => entry.verb === "resume");
       if (testCase === undefined) throw new Error("Expected the Resume case");
-      const { answer, client } = setup(testCase, null);
+      const { answer, client, main } = setup(testCase, null);
       const row = await press(testCase);
       await act(async () => {
         answer.resolve({
@@ -395,7 +399,7 @@ describe("sandbox row operations", () => {
         "account",
         null,
       );
-      const history = await historyOf(row);
+      const history = await failureOnPage(main, client);
       if (mocks.configuration.kind === "team") {
         await waitForEnvironmentList(client, "success");
       }
@@ -418,7 +422,7 @@ describe("sandbox row operations", () => {
     const testCase = CASES.find((entry) => entry.verb === "resume");
     if (testCase === undefined) throw new Error("Expected the Resume case");
     mocks.offersAddCredits = true;
-    const { answer, client } = setup(testCase, null);
+    const { answer, client, main } = setup(testCase, null);
     const row = await press(testCase);
     await act(async () => {
       answer.resolve({
@@ -435,7 +439,7 @@ describe("sandbox row operations", () => {
       "Add credits ↗",
       ...SUSPENDED_AFTER_RESUME,
     ]);
-    const history = await historyOf(row);
+    const history = await failureOnPage(main, client);
     await waitForEnvironmentList(client, "success");
     expect(history.textContent).toContain("Couldn't resume build-box");
     expect(history.textContent).not.toContain("Add $");

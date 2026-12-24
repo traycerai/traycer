@@ -425,9 +425,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const setText = (params: Record<string, unknown>) => {
     const { index, before, after, tid, shifts } = params;
     const element = locate(params);
-    const node = Array.from(element?.childNodes ?? [])
-      .filter((child) => child.nodeType === Node.TEXT_NODE)
-      .find((_child, place) => place === index);
+    // An emptied element gets its text back in a node of its own.
+    const isEmptied = before === "" && element?.childNodes.length === 0;
+    const node = isEmptied
+      ? document.createTextNode("")
+      : Array.from(element?.childNodes ?? [])
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .find((_child, place) => place === index);
     if (
       node === undefined ||
       node.textContent !== before ||
@@ -439,6 +443,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     // The file has no text node where there is no text.
     if (after === "") node.remove();
     else node.textContent = after;
+    if (isEmptied) element.append(node);
     element?.setAttribute("data-tid", tid);
     shifts.filter(record).forEach(shiftMarkers);
     return { changed: true };

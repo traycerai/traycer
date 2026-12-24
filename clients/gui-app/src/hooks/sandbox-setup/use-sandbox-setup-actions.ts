@@ -51,7 +51,16 @@ export function useDeclineSandboxSetup(environmentId: string) {
 }
 
 const versionActionOutcomeSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.enum(["approved", "sent", "discarded"]) }),
+  z.object({
+    kind: z.enum([
+      "approved",
+      "sent",
+      "discarded",
+      "restored",
+      // An account service with no such action.
+      "unsupported",
+    ]),
+  }),
   z.object({
     kind: z.literal("wrong-state"),
     version: sandboxSetupVersionStatusSchema,
@@ -67,10 +76,11 @@ const versionActionOutcomes = {
   approve: "approved",
   send: "sent",
   discard: "discarded",
+  restore: "restored",
 } as const;
 
 const versionActionPressSchema = z.object({
-  action: z.enum(["approve", "send", "discard"]),
+  action: z.enum(["approve", "send", "discard", "restore"]),
 });
 export type SandboxSetupVersionIntent = z.infer<
   typeof versionActionPressSchema
@@ -123,6 +133,12 @@ export function useSandboxSetupVersionAction(
             : { kind: "wrong-state", version };
         } catch (error) {
           if (!(error instanceof SandboxSetupAccountError)) throw error;
+          if (
+            input.action === "restore" &&
+            error.status === 404 &&
+            error.code === null
+          )
+            return { kind: "unsupported" };
           if (
             error.code !== "setup_waiting" &&
             error.code !== "setup_out_of_date"

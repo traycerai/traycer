@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronState = vi.hoisted(() => ({
@@ -176,6 +177,7 @@ vi.mock("../../../config", async (importActual) => {
 
 import { installAppIconBadgeOutput } from "../../app/app-icon-badge";
 import { appIconBadgeWindows } from "../app-icon-badge-windows";
+import { holdBackgroundRendering } from "../background-rendering";
 import {
   createMainWindow,
   loadMainWindow,
@@ -230,7 +232,7 @@ describe("loadMainWindow", () => {
 
   it("loads the shipped renderer shell root", async () => {
     configState.isDevBuild = false;
-    const target = createLoadTarget();
+    const target = createLoadTarget(loads);
 
     await loadMainWindow(target);
 
@@ -648,7 +650,7 @@ describe("loadMainWindow", () => {
   it("can load the built renderer in a dev build for resolution screenshots", async () => {
     configState.isDevBuild = true;
     process.env.TRAYCER_RESOLUTION_TEST_USE_BUILT_RENDERER = "1";
-    const target = createLoadTarget();
+    const target = createLoadTarget(loads);
 
     await loadMainWindow(target);
 
@@ -657,7 +659,7 @@ describe("loadMainWindow", () => {
 
   it("loads the Vite dev renderer shell on the dev slot without auto-opening DevTools", async () => {
     configState.isDevBuild = true;
-    const target = createLoadTarget();
+    const target = createLoadTarget(loads);
 
     await loadMainWindow(target);
 
@@ -670,34 +672,251 @@ describe("loadMainWindow", () => {
   it("loads the dynamic Vite dev renderer URL when provided", async () => {
     configState.isDevBuild = true;
     process.env.TRAYCER_DESKTOP_DEV_URL = "http://localhost:21005";
-    const target = createLoadTarget();
+    const target = createLoadTarget(loads);
 
     await loadMainWindow(target);
 
     expect(target.loadedUrls).toEqual(["http://localhost:21005"]);
   });
 
+  it("keeps a loading window's process out of the background, and lets it go back once loaded", async () => {
+    configState.isDevBuild = false;
+    const target = createLoadTarget(loads);
+
+    await loadMainWindow(target);
+
+    expect(target.backgroundDuringLoad).toEqual([false]);
+    target.hide();
+    expect(target.isBackground()).toBe(true);
+  });
+
+  it("lets a window hidden after its page arrived go to the background while the load still runs", async () => {
+    configState.isDevBuild = false;
+    const target = createLoadTarget((_url, window) => {
+      window.arrive();
+      window.hide();
+      window.backgroundDuringLoad.push(window.isBackground());
+      return Promise.resolve();
+    });
+
+    await loadMainWindow(target);
+
+    expect(target.backgroundDuringLoad).toEqual([false, true]);
+  });
+
+  it("leaves nothing held when the page is reloaded after it arrived but before its load ended", async () => {
+    configState.isDevBuild = false;
+    const target = createLoadTarget((_url, window) => {
+      window.arrive();
+      window.beginReload();
+      return Promise.reject(new Error("ERR_ABORTED (-3)"));
+    });
+
+    await expect(loadMainWindow(target)).rejects.toThrow("ERR_ABORTED (-3)");
+    target.arrive();
+    target.hide();
+
+    expect(target.backgroundDuringLoad).toEqual([false]);
+    expect(target.isBackground()).toBe(true);
+  });
+
+  it("lets a window whose load failed go back to the background", async () => {
+    configState.isDevBuild = false;
+    const target = createLoadTarget(() =>
+      Promise.reject(new Error("ERR_FAILED (-2) loading 'app://renderer/'")),
+    );
+
+    await expect(loadMainWindow(target)).rejects.toThrow("ERR_FAILED (-2)");
+    target.hide();
+
+    expect(target.backgroundDuringLoad).toEqual([false]);
+    expect(target.isBackground()).toBe(true);
+  });
+
+  it("reports the load's own error when a closing window's page goes before the window", async () => {
+    configState.isDevBuild = false;
+    const target = createLoadTarget((_url, window) => {
+      window.destroyPage();
+      return Promise.reject(new Error("ERR_FAILED (-2) window closed"));
+    });
+
+    await expect(loadMainWindow(target)).rejects.toThrow("window closed");
+
+    expect(target.backgroundDuringLoad).toEqual([false]);
+  });
+
+  it("leaves a window that another reader still holds drawing after its load", async () => {
+    configState.isDevBuild = false;
+    const readers: { release(): void }[] = [];
+    const target = createLoadTarget((_url, window) => {
+      readers.push(holdBackgroundRendering(window.webContents));
+      window.arrive();
+      return Promise.resolve();
+    });
+
+    await loadMainWindow(target);
+
+    target.hide();
+    expect(target.isBackground()).toBe(false);
+    readers.forEach((reader) => reader.release());
+    expect(target.isBackground()).toBe(true);
+  });
+
+  it("leaves nothing held when the dev server does not answer and the built renderer loads", async () => {
+    configState.isDevBuild = true;
+    const target = createLoadTarget((url, window) => {
+      if (url.startsWith("http:")) {
+        window.arriveAsErrorPage();
+        return Promise.reject(new Error("ERR_CONNECTION_REFUSED (-102)"));
+      }
+      window.arrive();
+      return Promise.resolve();
+    });
+
+    await loadMainWindow(target);
+    target.hide();
+
+    expect(target.loadedUrls).toEqual([
+      "http://localhost:5173",
+      "app://renderer/",
+    ]);
+    expect(target.backgroundDuringLoad[0]).toBe(false);
+    expect(target.isBackground()).toBe(true);
+    expect(target.webContents.getBackgroundThrottling()).toBe(true);
+  });
+
   it("rejects non-loopback dev renderer URLs", async () => {
     configState.isDevBuild = true;
     process.env.TRAYCER_DESKTOP_DEV_URL = "http://example.com:21005";
-    const target = createLoadTarget();
+    const target = createLoadTarget(loads);
 
     await expect(loadMainWindow(target)).rejects.toThrow(/loopback/);
     expect(target.loadedUrls).toEqual([]);
   });
 });
 
-function createLoadTarget(): MainWindowLoadTarget & {
+interface FakeLoadTarget extends MainWindowLoadTarget {
   readonly loadedUrls: string[];
-} {
-  const loadedUrls: string[] = [];
-  return {
-    loadedUrls,
-    loadURL: (url) => {
-      loadedUrls.push(url);
-      return Promise.resolve();
+  /** Whether the page's process is a background one, as each load began. */
+  readonly backgroundDuringLoad: boolean[];
+  readonly webContents: FakePage;
+  /** The page being loaded arrives: Chromium shows it, even in a window that was never shown. */
+  arrive(): void;
+  /** Chromium's error page arrives in its place, which is no navigation. */
+  arriveAsErrorPage(): void;
+  /** A reload gets a page host of its own, which takes over when it arrives. */
+  beginReload(): void;
+  hide(): void;
+  /** On an ordinary close the page is destroyed first, the window after it. */
+  destroyPage(): void;
+  isBackground(): boolean;
+}
+
+/** One of a page's hosts: what Chromium shows or hides, and Electron pins. */
+interface FakePageHost {
+  neverHide: boolean;
+  shown: boolean;
+}
+
+/**
+ * The page of a hidden window as Electron 45 treats it. It has no host until
+ * its first load is asked for, so a throttling call made before that shows
+ * nothing. A new host starts hidden, takes "never hide" from the throttling
+ * setting as it is made, and is shown when its page arrives. Every load after
+ * the first gets a host of its own, which takes over only then. Allowing
+ * throttling again hides the current host of a hidden window, and no other.
+ */
+class FakePage extends EventEmitter {
+  current: FakePageHost | null = null;
+  pending: FakePageHost | null = null;
+  private windowHidden = false;
+  private throttlingAllowed = true;
+  private destroyed = false;
+
+  beginLoad(): void {
+    const host = { neverHide: !this.throttlingAllowed, shown: false };
+    if (this.current === null) this.current = host;
+    else this.pending = host;
+  }
+
+  getBackgroundThrottling(): boolean {
+    this.assertAlive();
+    return this.throttlingAllowed;
+  }
+
+  setBackgroundThrottling(allowed: boolean): void {
+    this.assertAlive();
+    this.throttlingAllowed = allowed;
+    if (this.current === null) return;
+    this.current.neverHide = !allowed;
+    if (!allowed) this.current.shown = true;
+    this.hideCurrent();
+  }
+
+  arrive(): void {
+    this.showArrived();
+    this.emit("did-navigate");
+  }
+
+  showArrived(): void {
+    this.current = this.pending ?? this.current;
+    this.pending = null;
+    if (this.current !== null) this.current.shown = true;
+    this.hideCurrent();
+  }
+
+  hideWindow(): void {
+    this.windowHidden = true;
+    this.hideCurrent();
+  }
+
+  private hideCurrent(): void {
+    if (this.current === null || this.current.neverHide) return;
+    if (this.windowHidden) this.current.shown = false;
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+  }
+
+  private assertAlive(): void {
+    if (this.destroyed) throw new Error("Object has been destroyed");
+  }
+}
+
+function createLoadTarget(
+  load: (url: string, target: FakeLoadTarget) => Promise<void>,
+): FakeLoadTarget {
+  const page = new FakePage();
+  const target: FakeLoadTarget = {
+    loadedUrls: [],
+    backgroundDuringLoad: [],
+    webContents: page,
+    arrive: () => page.arrive(),
+    arriveAsErrorPage: () => page.showArrived(),
+    beginReload: () => page.beginLoad(),
+    hide: () => page.hideWindow(),
+    destroyPage: () => page.destroy(),
+    isBackground: () => page.current?.shown !== true,
+    loadURL: async (url) => {
+      target.loadedUrls.push(url);
+      page.beginLoad();
+      // The caller has its turn before the page starts to load.
+      await Promise.resolve();
+      target.backgroundDuringLoad.push(target.isBackground());
+      await load(url, target);
     },
   };
+  return target;
+}
+
+function loads(_url: string, target: FakeLoadTarget): Promise<void> {
+  target.arrive();
+  return Promise.resolve();
 }
 
 function restoreProcessProperty(

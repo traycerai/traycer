@@ -124,6 +124,7 @@ import {
 } from "../host/pid-metadata";
 import { isReadablePid } from "../host/pid-value";
 import { isPackagedRun } from "../store/well-known-cli";
+import { restoreInstallOfCutOffUpdate } from "../host/cut-off-update";
 import {
   canStartInterruptedMacUpdate,
   continueMacUpdateAfterStart,
@@ -431,9 +432,11 @@ const FORWARDED_SHUTDOWN_SIGNALS = [
  * install nothing else would ever end them, because the reconciler that would
  * is inside the host this exit keeps down.
  *
- * What still exits 0 is `applying` and the pre-placement phases, and for
- * those "cannot clear" is literal: `applying` may be mid-swap, and starting a
- * host from a directory a live segment is about to rename is not a recovery.
+ * What still exits 0 is `applying` and the pre-placement phases of this boot,
+ * and for those "cannot clear" is literal: `applying` may be mid-swap, and
+ * starting a host from a directory a live segment is about to rename is not a
+ * recovery. A record of another boot has no live segment, so it is admitted in
+ * every phase once the installed executable is whole.
  *
  * The value only has to be non-zero and unambiguous: launchd assigns no meaning
  * to particular codes, and with `KeepAlive.SuccessfulExit = false` any non-zero
@@ -736,6 +739,9 @@ export interface RunHostStartDeps extends ResolveHostStartTargetDeps {
   readonly rotateLog: (
     environment: Environment,
   ) => Promise<"rotated" | "skipped">;
+  // Puts the previous install back after a boot that cut an update's swap off.
+  // The default moves real install directories.
+  readonly restoreInstallOfCutOffUpdate: typeof restoreInstallOfCutOffUpdate;
   readonly readEnvOverrides: () => Promise<Record<string, EnvOverrideValue>>;
   readonly writeMarker: typeof writeBootstrapMarker;
   readonly writeTerminalMarker: typeof writeBootstrapTerminalMarker;
@@ -1054,6 +1060,7 @@ const defaultRunDeps: RunHostStartDeps = {
     }
     return outcome;
   },
+  restoreInstallOfCutOffUpdate,
   spawn: (cmd, args, options) => nodeSpawn(cmd, args.slice(), options),
   findIncumbentHost: findLiveIncumbentHost,
   openLogFd: openBootstrapLogFd,
@@ -1959,6 +1966,16 @@ export async function runHostStart(
     // launchd/systemd-spawned supervisor re-resolves, and the loop has to keep
     // that property.
     let target: HostStartTarget;
+    // Its failure decides nothing: the resolution and the admission below judge
+    // whatever install there is.
+    await deps
+      .restoreInstallOfCutOffUpdate(opts.environment, logger)
+      .catch((cause: unknown) =>
+        logger.warn("Could not check the install an update was replacing", {
+          environment: opts.environment,
+          error: errorFromUnknown(cause).message,
+        }),
+      );
     try {
       target = await resolveHostStartTarget(opts, deps);
     } catch (err) {
@@ -2678,8 +2695,9 @@ export async function runHostStart(
         // case (`ThrottleInterval: 10` in the same plist paces the retries),
         // and removes it for the parked shapes and for the interrupted ones
         // whose next act is the start. What remains is `applying` and the
-        // pre-placement phases, where a relaunch is not a continuation of
-        // anything and refusing is the correct answer rather than a residue.
+        // pre-placement phases of this boot, where a relaunch is not a
+        // continuation of anything and refusing is the correct answer rather
+        // than a residue.
         const retryableServiceRefusal =
           serviceStarted && admission.kind === "busy";
         if (retryableServiceRefusal) {

@@ -30,7 +30,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -74,7 +75,11 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
+import {
+  followPressedWake,
+  readListedRow,
+  toastWakeFailed,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useStagedSandboxStore,
@@ -368,16 +373,31 @@ function StartSandbox(props: {
 
       await finishPoolSandboxStart({
         accepted: result.accepted,
+        readRow: () =>
+          readListedRow(auth, result.accepted.hostId, {
+            client: queryClient,
+            userId,
+            current,
+          }),
+        onCreated: (row) => {
+          followPressedWake({
+            client: queryClient,
+            binding: { auth, directory },
+            row,
+          });
+        },
         current,
         directory,
         openTransport,
         onReady: () => {
           if (guard.destination?.canPlace() === false) return;
           if (placement === null) {
-            openSandboxDetails({
-              summary: result.accepted.sandbox,
-              listBoundary,
-            });
+            // The tour goes on by itself: Settings cannot open over it.
+            if (getSystemTabModalApi() === null) return;
+            requestSandboxPage(
+              { summary: result.accepted.sandbox, listBoundary },
+              null,
+            );
             return;
           }
           placement.place(result.accepted.hostId);

@@ -29,11 +29,17 @@ import type {
 import type { SandboxRowPod } from "@/lib/sandboxes/sandbox-row-lines";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import {
+  RETURN_TO_SANDBOXES,
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import {
   chooseInRowMenu,
   menuLines,
   openRowMenu,
 } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
 import {
   SandboxCreateError,
   type SandboxCreateSubmit,
@@ -370,7 +376,8 @@ beforeEach(() => {
   });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -385,7 +392,8 @@ afterEach(() => {
   });
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
@@ -1780,7 +1788,11 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         await userEvent.click(
           within(menu).getByRole("menuitem", { name: "Details" }),
         );
-        expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx-failed");
+        expect(useSandboxPageRequestStore.getState().request).toEqual({
+          sandboxId: "sbx-failed",
+          created: null,
+          returnTo: RETURN_TO_SANDBOXES,
+        });
       },
     );
 
@@ -1903,6 +1915,18 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         ]);
       },
     );
+
+    it("asks for a failed sandbox's page from its row", async () => {
+      renderFailed({ state: "failed", guestConfigured: true }, false);
+
+      await chooseInRowMenu("build-box", "Details");
+
+      expect(useSandboxPageRequestStore.getState().request).toEqual({
+        sandboxId: "sbx-failed",
+        created: null,
+        returnTo: RETURN_TO_SANDBOXES,
+      });
+    });
 
     it("opens the Destroy confirmation from a failed ordinary sandbox row", async () => {
       renderFailed({ state: "failed", guestConfigured: true }, false);

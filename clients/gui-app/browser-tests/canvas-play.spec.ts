@@ -2020,6 +2020,80 @@ test.describe("a retyped text", () => {
   });
 });
 
+/** Drags board B down by its title, and returns where its page is drawn. */
+async function dragBoardB(
+  page: Page,
+): Promise<{ readonly from: number; readonly to: number }> {
+  const frame = page.locator('iframe[title="B"]');
+  const from = (await boxOf(frame)).y;
+  const title = await boxOf(
+    page.locator("[data-canvas-board-handle]").getByText("B", { exact: true }),
+  );
+  const x = title.x + title.width / 2;
+  const y = title.y + title.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 150, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => (await boxOf(frame)).y).toBeGreaterThan(from);
+  return { from, to: (await boxOf(frame)).y };
+}
+
+async function topOfBoardB(page: Page): Promise<number> {
+  return (await boxOf(page.locator('iframe[title="B"]'))).y;
+}
+
+test.describe("undo of a retyped text", () => {
+  test("Ctrl+Z takes back a later move first, then the text, on the same page, and Redo brings the text back", async ({
+    page,
+  }) => {
+    await open(page);
+    const token = await tokenOf(page, "A");
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const name = board(page, "A").locator('[data-tid="name"]');
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.fill("Renamed");
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    const moved = await dragBoardB(page);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+    await expect(name).toHaveText("Renamed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(name).toHaveText("A");
+    expect(await tokenOf(page, "A")).toBe(token);
+
+    await page.getByRole("button", { name: /, zoom$/ }).click();
+    await page.getByRole("menuitem", { name: /^Redo/ }).click();
+    await expect(name).toHaveText("Renamed");
+    expect(await tokenOf(page, "A")).toBe(token);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+  });
+
+  test("Ctrl+Z in the open text field leaves the canvas's last step", async ({
+    page,
+  }) => {
+    await open(page);
+    const field = page.getByRole("textbox", { name: "Edit element text" });
+    const moved = await dragBoardB(page);
+    await doubleClickOnBoardA(page, '[data-tid="name"]');
+    await expect(field).toHaveValue("A");
+    await field.pressSequentially("Typed");
+
+    await page.keyboard.press("ControlOrMeta+z");
+    // Closing the field comes after the press, so the press has been handled.
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    expect(await topOfBoardB(page)).toBeCloseTo(moved.to, 0);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => topOfBoardB(page)).toBeCloseTo(moved.from, 0);
+  });
+});
+
 test.describe("the C keyboard shortcut toggles comment mode", () => {
   test("a second C exits comment mode, and another tool key cannot steal it first", async ({
     page,

@@ -176,9 +176,9 @@ export function chatProjectionsEq(
 }
 
 /**
- * The mascot and the description change on a live row, so they are in the
- * gate; the thread facts are fixed at creation but arrive with the first row
- * that states them, which may follow one that did not.
+ * The mascot, the description and the parent's kind change on a live row, so
+ * they are in the gate; the thread facts are fixed at creation but arrive with
+ * the first row that states them, which may follow one that did not.
  */
 function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (
@@ -190,6 +190,7 @@ function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
     a.anchorMessageId === b.anchorMessageId &&
     a.anchorAt === b.anchorAt &&
     a.chatKind === b.chatKind &&
+    a.parentKind === b.parentKind &&
     externalFactsEq(a.external, b.external) &&
     chatOldHistoryKey(a.oldHistory) === chatOldHistoryKey(b.oldHistory) &&
     a.description === b.description &&
@@ -464,6 +465,7 @@ export function chatProjectionFromRecord(
     anchorMessageId: record.anchorMessageId,
     anchorAt: record.anchorAt,
     chatKind: record.chatKind,
+    parentKind: record.parentKind,
     oldHistory: record.oldHistory,
     description: record.description,
     firstMessageAt:
@@ -590,11 +592,9 @@ function collectRawTreeRecords(
   chats: ChatsSlice,
 ): ReadonlyArray<RawTreeRecord> {
   const out: RawTreeRecord[] = [];
-  // Read as the task panel reads a chat; a chat on a deleted artifact, which
-  // these slices do not name, is unsettled here as there, so it keeps "chat".
+  // Read as the task panel reads a chat, by the parent kind its row states.
   const census = censusOf({
     chatIds: chats.allIds,
-    artifactIds: artifacts.allIds,
     // The worker holds no chat update answer: an unchecked chat with no title
     // keeps the name of a chat whose parent has not arrived.
     uncheckedChatIds: [],

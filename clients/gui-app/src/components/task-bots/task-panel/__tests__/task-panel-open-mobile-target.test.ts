@@ -68,6 +68,7 @@ const botRow = {
   id: PICKED_BOT_ID,
   title: "Picked bot",
   parentId: null,
+  parentKind: "none" as const,
   threadOf: null,
   chatKind: "bot" as const,
   appearance: undefined,

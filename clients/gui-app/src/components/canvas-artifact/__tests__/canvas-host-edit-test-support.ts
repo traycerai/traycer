@@ -44,7 +44,7 @@ export function splicedText(
 
 function refused(
   board: HostBoard,
-  reason: "stale" | "not-found",
+  reason: "stale" | "not-found" | "text-mismatch" | "text-node-not-found",
 ): { board: HostBoard; response: EpicEditArtboardResponse } {
   return {
     board,
@@ -78,10 +78,14 @@ export async function answerTextEdit(
   const node = located.element.children
     .filter((child) => child.kind === "text")
     .at(edit.index);
-  if (node?.value !== edit.expectedText) return refused(board, "stale");
+  if (node === undefined) return refused(board, "text-node-not-found");
+  // A file that has the new text already is no mismatch, and stays as it is.
+  const isWritten = node.value === edit.text;
+  if (!isWritten && node.value !== edit.expectedText)
+    return refused(board, "text-mismatch");
   const changed = setTextNode(board.text, locator, edit.index, edit.text);
   if (!changed.ok) return refused(board, "not-found");
-  const splices: SourceSplice[] = [...changed.splices];
+  const splices: SourceSplice[] = isWritten ? [] : [...changed.splices];
   const tid = located.element.effectiveTid ?? newTid;
   if (located.element.effectiveTid === null) {
     const inserted = insertTid(board.text, locator, newTid);

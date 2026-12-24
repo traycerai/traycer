@@ -15,6 +15,13 @@ export const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
   "outcome-unknown",
 ]);
 
+/** The refusals of an edit that can go through a moment later, as it is. */
+export const PASSES_LATER: ReadonlySet<string> = new Set([
+  "stale",
+  "unavailable",
+  "write-failed",
+]);
+
 /** The refusals of an edit that can be in the file all the same. */
 export const MAY_BE_IN_FILE: ReadonlySet<string> = new Set([
   "outcome-unknown",

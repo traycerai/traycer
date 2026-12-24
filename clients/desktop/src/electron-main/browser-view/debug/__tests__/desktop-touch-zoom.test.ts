@@ -616,13 +616,14 @@ function makeZoomPort(): {
       bindingListeners.add(listener);
       return () => bindingListeners.delete(listener);
     },
-    cancelTouch: async () => {
+    cancelTouch: async (sessionId) => {
       await port.sendCommand(
         "Input.dispatchTouchEvent",
         { type: "touchCancel", touchPoints: [] },
-        undefined,
+        sessionId,
       );
     },
+    isEmbedPinchFree: () => true,
     onRenewed: () => () => undefined,
     now: () => 1000,
   };
@@ -2425,5 +2426,247 @@ describe("a gesture on a tab that meets a page load", () => {
     // The two taps after it are a double tap.
     await tab.tap(1.2);
     expect(tab.harness.scaleCommandsSent()).not.toEqual([]);
+  });
+});
+
+describe("DesktopTouchZoom on an embedded page", () => {
+  const SESSION = "session-embed";
+  const ON_EMBED: DesktopTouchPlan = {
+    ...SECOND_FINGER_PLAN,
+    recipient: {
+      kind: "oopif",
+      session: { sessionId: SESSION, isLive: () => true },
+    },
+    sessionId: SESSION,
+    // Read from the fake page at each step, which the zoom moves.
+    viewport: null,
+  };
+
+  /** One step of fingers at `xs`, as the debug session gives it to the zoom. */
+  async function step(
+    zoom: DesktopTouchZoom,
+    plan: DesktopTouchPlan,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    xs: readonly number[],
+    counts: readonly [number, number],
+    atSeconds: number,
+  ) {
+    const input = {
+      type,
+      touchPoints: xs.map((x, index) => ({ id: index + 1, x, y: 400 })),
+    };
+    const stepPlan = {
+      ...plan,
+      previousContactCount: counts[0],
+      nextContactCount: counts[1],
+    };
+    const { suppressRawTouch } = await zoom.beforeTouchDispatch(
+      input,
+      stepPlan,
+    );
+    // The fake page scrolls by a wheel's delta over 0.4, the guest's scale.
+    const outcome = await zoom.afterTouchDispatched(
+      input,
+      stepPlan,
+      atSeconds,
+      0.4,
+      1,
+      false,
+    );
+    return { suppressRawTouch, outcome };
+  }
+
+  /** Two fingers land 100 apart; `spread` puts them 200 apart. */
+  async function fingersDown(zoom: DesktopTouchZoom) {
+    await step(zoom, ON_EMBED, "touchStart", [150, 250], [0, 2], 1);
+    return () => step(zoom, ON_EMBED, "touchMove", [100, 300], [2, 2], 1.01);
+  }
+
+  const cancelSessions = (commands: readonly RecordedCommand[]) =>
+    commands
+      .filter(({ params }) => params["type"] === "touchCancel")
+      .map(({ sessionId }) => sessionId);
+
+  it("zooms once the embedded page lets go, cancels there, and keeps the rest of the gesture from it", async () => {
+    const { commands, port } = makeZoomPort();
+    let isFree = false;
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      isEmbedPinchFree: () => isFree,
+    });
+    const spread = await fingersDown(zoom);
+
+    await expect(spread()).resolves.toEqual({
+      suppressRawTouch: false,
+      outcome: {},
+    });
+    expect(appliedScales(commands)).toEqual([]);
+    expect(cancelSessions(commands)).toEqual([]);
+
+    isFree = true;
+    await expect(spread()).resolves.toMatchObject({
+      outcome: { pageScaleFactor: 2 },
+    });
+    expect(cancelSessions(commands)).toEqual([SESSION]);
+    // The tab's page is told that it heard no finger.
+    expect(
+      commands
+        .map(({ params }) => String(params["expression"]))
+        .find((expression) => expression.includes("?.pinchPolicy(")),
+    ).toContain(", true) ?? null");
+    await expect(spread()).resolves.toMatchObject({ suppressRawTouch: true });
+    await expect(
+      step(zoom, ON_EMBED, "touchEnd", [], [2, 0], 1.05),
+    ).resolves.toMatchObject({ suppressRawTouch: true });
+    zoom.dispose();
+  });
+
+  it("does not zoom when the tab's own page refuses", async () => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      sendCommand: async (method, params, sessionId) => {
+        const sent = await port.sendCommand(method, params, sessionId);
+        return String(params["expression"]).includes("?.pinchPolicy(")
+          ? { result: { value: { allowed: false, minScale: 1, maxScale: 5 } } }
+          : sent;
+      },
+    });
+    const spread = await fingersDown(zoom);
+
+    await spread();
+
+    expect(appliedScales(commands)).toEqual([]);
+    expect(cancelSessions(commands)).toEqual([]);
+    zoom.dispose();
+  });
+
+  it.each([
+    { pinch: "on the tab's page", isEmbedded: false, allowed: false },
+    { pinch: "on an embedded page", isEmbedded: true, allowed: true },
+  ])(
+    "counts the tab page's refused two-finger moves only for a pinch $pinch",
+    async ({ isEmbedded, allowed }) => {
+      const body = makeElement({ localName: "body" });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: "width=device-width, initial-scale=1",
+        elementAt: () => body,
+        onTouchEvent: (_type, count) => count >= 2,
+      });
+      const release = await harness.ready();
+      const fingers = [
+        { id: 1, x: 100, y: 200 },
+        { id: 2, x: 200, y: 200 },
+      ];
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        fingers.slice(0, 1),
+        1,
+        1,
+      );
+      await dispatchTouch(harness.session, "touchStart", fingers, 1.01, 1);
+      await dispatchTouch(harness.session, "touchMove", fingers, 1.02, 1);
+
+      const answer = await harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        {
+          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(100, 200, 200, 200, false, ${isEmbedded})`,
+        },
+        undefined,
+      );
+
+      // The fake page answers with the script's own promise.
+      const value = Reflect.get(
+        Object(Reflect.get(Object(answer), "result")),
+        "value",
+      );
+      await expect(value).resolves.toMatchObject({ allowed });
+      release();
+    },
+  );
+
+  it("zooms without the answer to its cancel in the embedded page", async () => {
+    const { port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      cancelTouch: () => new Promise<void>(() => undefined),
+    });
+    const spread = await fingersDown(zoom);
+
+    await expect(spread()).resolves.toMatchObject({
+      outcome: { pageScaleFactor: 2 },
+    });
+    zoom.dispose();
+  });
+
+  it("moves the page under the one finger a pinch leaves", async () => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    await (
+      await fingersDown(zoom)
+    )();
+    await step(zoom, ON_EMBED, "touchEnd", [300], [2, 1], 1.02);
+    await step(zoom, ON_EMBED, "touchMove", [100], [1, 1], 1.03);
+    commands.length = 0;
+
+    await step(zoom, ON_EMBED, "touchMove", [60], [1, 1], 1.04);
+
+    expect(commands.map(({ params }) => params["type"])).toContain(
+      "mouseWheel",
+    );
+    zoom.dispose();
+  });
+
+  it("takes no tap of its own from a finger on an embedded page after one whose lift never came", async () => {
+    vi.useFakeTimers();
+    const { port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    let settled = 0;
+    zoom.subscribe({
+      pageScale: () => undefined,
+      tapSettled: () => {
+        settled += 1;
+      },
+    });
+    // A long press took the lift of this finger on the tab's page.
+    await step(zoom, SECOND_FINGER_PLAN, "touchStart", [100], [0, 1], 1);
+
+    await step(zoom, ON_EMBED, "touchStart", [100], [0, 1], 2);
+    const lift = await step(zoom, ON_EMBED, "touchEnd", [], [1, 0], 2.03);
+    await vi.runAllTimersAsync();
+
+    expect(lift.outcome).toEqual({});
+    expect(settled).toBe(0);
+    zoom.dispose();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { taps: "two on the embedded page", on: [ON_EMBED, ON_EMBED] },
+    {
+      taps: "one on the embedded page between two on the tab's",
+      on: [SECOND_FINGER_PLAN, ON_EMBED, SECOND_FINGER_PLAN],
+    },
+  ])("takes no double tap from quick taps: $taps", async ({ on }) => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    let atSeconds = 1;
+
+    for (const plan of on) {
+      await step(zoom, plan, "touchStart", [100], [0, 1], atSeconds);
+      await step(zoom, plan, "touchEnd", [], [1, 0], atSeconds + 0.03);
+      atSeconds += 0.08;
+    }
+
+    expect(
+      commands.filter(({ params }) => isDoubleTapPolicyCall(params)),
+    ).toEqual([]);
+    expect(appliedScales(commands)).toEqual([]);
+    zoom.dispose();
   });
 });

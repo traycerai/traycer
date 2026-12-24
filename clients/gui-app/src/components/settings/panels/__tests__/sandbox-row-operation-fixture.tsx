@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -21,7 +20,7 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
 import { DrawnSandboxRow } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import {
@@ -34,7 +33,10 @@ import { useSampledNow } from "@/lib/relative-time";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -62,10 +64,12 @@ const mocks = vi.hoisted(() => ({
 }));
 export { mocks };
 /**
- * Whether the rows are drawn, as one on another page is not, and what they
- * publish for the list around them.
+ * Whether the rows are mounted, as none is while Settings is closed, whether
+ * they are drawn, as one on another page is not, and what they publish for the
+ * list around them.
  */
 export const useRowDrawingStore = create(() => ({
+  mounted: true,
   drawn: true,
   facts: createSandboxRowFactsStore(),
 }));
@@ -74,6 +78,7 @@ export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
@@ -130,9 +135,16 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
-  useSandboxCosts: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-costs-query")
+    >();
+  return {
+    ...actual,
+    useSandboxCosts: () => ({ data: undefined }),
+  };
+});
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
@@ -190,14 +202,17 @@ beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
   useRowDrawingStore.setState({
+    mounted: true,
     drawn: true,
     facts: createSandboxRowFactsStore(),
   });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
+  resetSandboxesPage();
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
   mocks.environmentListFailed = false;
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   mocks.offersAddCredits = false;
   mocks.openLink.mockReset();
   useAuthStore.setState({
@@ -210,7 +225,8 @@ afterEach(() => {
   cleanup();
   resetHostDirectoryRows();
   environmentListClientHosts.length = 0;
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -288,6 +304,8 @@ function Rows(): ReactNode {
   const now = useSampledNow();
   const facts = useRowDrawingStore((state) => state.facts);
   const drawn = useRowDrawingStore((state) => state.drawn);
+  const mounted = useRowDrawingStore((state) => state.mounted);
+  if (!mounted) return null;
   return list.data?.sandboxes.map((summary) => {
     const row = {
       pod: null,
@@ -338,6 +356,18 @@ export async function renderWithRunnerHost(
       </HostRuntimeContext.Provider>
     </RunnerHostProvider>,
   );
+}
+
+/** The last operation's failure, as the sandbox's own page tells it. */
+export async function failureOnPage(
+  summary: SandboxSummary,
+  client: QueryClient,
+): Promise<HTMLElement> {
+  await renderWithRunnerHost(
+    <SandboxActivityGroup summary={summary} />,
+    client,
+  );
+  return screen.getByTestId("sandbox-activity-operation-failure");
 }
 
 export function setup(
@@ -422,7 +452,6 @@ export function setup(
       }}
     >
       <Rows />
-      <SandboxDetailsDrawerHost />
     </SandboxBillingRuntime>,
   );
   return { answer, binding, client, main, other };
@@ -508,6 +537,15 @@ export function statusLines(
 
 export async function press(testCase: VerbCase): Promise<HTMLElement> {
   const row = await screen.findByRole("region", { name: "build-box" });
+  await pressIn(row, testCase);
+  return row;
+}
+
+/** Presses the case's action from the "⋯" in `row`, through its confirmation. */
+export async function pressIn(
+  row: HTMLElement,
+  testCase: VerbCase,
+): Promise<void> {
   await chooseInRow(row, testCase.label);
   if (
     testCase.verb === "suspend" ||
@@ -528,23 +566,4 @@ export async function press(testCase: VerbCase): Promise<HTMLElement> {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   }
-  return row;
-}
-
-/** Presses Copy diagnostics in the open Details and answers what it copied. */
-export async function copiedDiagnostics(): Promise<string> {
-  const writeText = vi.fn((_text: string) => Promise.resolve());
-  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  try {
-    fireEvent.click(screen.getByTestId("sandbox-details-export"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-  } finally {
-    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
-    else Object.defineProperty(navigator, "clipboard", original);
-  }
-  return writeText.mock.calls[0]?.[0] ?? "";
 }

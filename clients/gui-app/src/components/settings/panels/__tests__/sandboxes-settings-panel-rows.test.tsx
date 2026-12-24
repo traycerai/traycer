@@ -24,6 +24,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   createFakeSandboxBinding,
+  refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import {
@@ -43,6 +44,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestPrimaryFocus,
+  resetPrimaryFocusCoordinatorForTests,
+} from "@/lib/focus/primary-focus-coordinator";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { menuLines } from "./sandbox-row-menu-fixture";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -504,14 +509,60 @@ function listAllAs(w: World, state: SandboxSummary["state"]): void {
   w.state.rows = w.state.rows.map((row) => ({ ...row, state }));
 }
 
+function listRowWith(
+  w: World,
+  index: number,
+  change: Partial<SandboxSummary>,
+): void {
+  w.state.rows = w.state.rows.map((row) =>
+    row.id === rowId(index) ? { ...row, ...change } : row,
+  );
+}
+
 function listRowAs(
   w: World,
   index: number,
   state: SandboxSummary["state"],
 ): void {
-  w.state.rows = w.state.rows.map((row) =>
-    row.id === rowId(index) ? { ...row, state } : row,
-  );
+  listRowWith(w, index, { state });
+}
+
+/** Has the row's Suspend refused as busy, which offers "Suspend anyway". */
+async function refuseSuspendAsBusy(w: World, index: number): Promise<void> {
+  w.binding.auth.runSandboxVerb.mockResolvedValue({
+    ...refusal(409, "sandbox_busy"),
+    forceSuspendSupported: true,
+  });
+  await suspendRow(w, index);
+  await advanceUntil(() => stateOf(index) === "Couldn't suspend");
+}
+
+/** Lets a closed menu or dialog hand focus back, which it does a tick later. */
+async function focusReturned(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+}
+
+/** Opens a dialog from the row's menu, once the menu is done with focus. */
+async function chooseFromMenu(
+  index: number,
+  name: string,
+): Promise<HTMLElement> {
+  const item = within(openMenu(index)).getByRole("menuitem", { name });
+  act(() => {
+    fireEvent.click(item);
+  });
+  await focusReturned();
+  return screen.queryByRole("alertdialog") ?? screen.getByRole("dialog");
+}
+
+async function closeWithEscape(dialog: HTMLElement): Promise<void> {
+  act(() => {
+    fireEvent.keyDown(dialog, { key: "Escape" });
+  });
+  await advanceUntil(() => !dialog.isConnected);
+  await focusReturned();
 }
 
 /** Wait for the list's queued observer notifications before counting renders. */
@@ -550,6 +601,8 @@ describe("Settings › Sandboxes with a long list", () => {
     mocks.rowRenders.clear();
     mocks.toastSuccess.mockClear();
     useSettingsSearchStore.getState().clearReveal();
+    resetPrimaryFocusCoordinatorForTests();
+    resetSandboxesPage();
     vi.useRealTimers();
   });
 
@@ -864,6 +917,91 @@ describe("Settings › Sandboxes with a long list", () => {
       expect(drawnRows()).toEqual(held);
     },
   );
+
+  it.each<{
+    readonly item: string;
+    readonly listed: Partial<SandboxSummary>;
+    readonly refused: boolean;
+  }>([
+    { item: "Stop", listed: {}, refused: false },
+    { item: "Destroy", listed: {}, refused: false },
+    { item: "Idle settings…", listed: {}, refused: false },
+    { item: "Keep this sandbox", listed: { burst: true }, refused: false },
+    { item: "Suspend anyway", listed: {}, refused: true },
+    { item: "Destroy", listed: { state: "failed" }, refused: false },
+  ])(
+    "puts focus back on the row's menu button when $item is closed ($listed)",
+    async ({ item, listed, refused }) => {
+      const w = world(0);
+      listRowWith(w, 0, listed);
+      await mountPanel(w);
+      // A row that is not awake sorts behind the awake ones.
+      if (queryRow(0) === null) goToPage(LAST_PAGE);
+      if (refused) await refuseSuspendAsBusy(w, 0);
+      const trigger = within(rowOf(0)).getByRole("button", {
+        name: "Actions for box-0",
+      });
+
+      await closeWithEscape(await chooseFromMenu(0, item));
+
+      expect(document.activeElement).toBe(trigger);
+    },
+  );
+
+  it("leaves focus off the menu button when another part of the app has asked for it", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    const trigger = within(rowOf(0)).getByRole("button", {
+      name: "Actions for box-0",
+    });
+    const dialog = await chooseFromMenu(0, "Stop");
+
+    act(() => {
+      requestPrimaryFocus({ kind: "composer", surfaceId: "elsewhere" });
+    });
+    await closeWithEscape(dialog);
+
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it("keeps a failed row whose menu is open on the page until the menu is closed", async () => {
+    const w = world(0);
+    listAllAs(w, "failed");
+    await mountPanel(w);
+    const last = PAGE_ROWS - 1;
+    const menu = openMenu(last);
+
+    const created = joinNewest(w);
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId),
+    ]);
+
+    act(() => {
+      fireEvent.keyDown(menu, { key: "Escape" });
+    });
+    await advanceUntil(() => queryRow(last) === null);
+  });
+
+  it("keeps a row on the page while its Suspend anyway confirmation is open", async () => {
+    const w = world(0);
+    await mountPanel(w);
+    await everyRowRead(w);
+    const last = PAGE_ROWS - 1;
+    await refuseSuspendAsBusy(w, last);
+    const dialog = await chooseFromMenu(last, "Suspend anyway");
+
+    const created = joinNewest(w);
+    await readList(w);
+    expect(drawnRows()).toEqual([
+      created,
+      ...[0, 1, 2, 3, 4, 5, 6, 7, last].map(rowId),
+    ]);
+
+    await closeWithEscape(dialog);
+    await advanceUntil(() => queryRow(last) === null);
+  });
 
   it("keeps a row under Awake until its own Suspend settles", async () => {
     const w = world(0);

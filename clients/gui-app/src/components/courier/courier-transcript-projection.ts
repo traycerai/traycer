@@ -1,5 +1,6 @@
 import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { singleSpecialSegment } from "@/components/chat/chat-special-segment";
 import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   isSendToPerson,
@@ -97,6 +98,11 @@ export interface CourierTranscriptInput {
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
  * - the host's unchecked-command warning;
+ * - the live worktree setup line while the latest outcome of a repository's
+ *   setup is a failure, whole: its reason and Retry, then the retry's progress
+ *   (a setup that finished or was cancelled is settled and not drawn, nor is a
+ *   first run or one after that; the line above the message box names its
+ *   step);
  * - a decided approval, as its own segment, for its settled card, except a
  *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
@@ -698,7 +704,7 @@ function projectRow(
           },
         );
   }
-  if (row.role !== "assistant") return null;
+  if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
   const segments = joinedExchangeLines(
     documentLines(
       row.segments.flatMap((segment) =>
@@ -719,6 +725,22 @@ function projectRow(
     segments.length === row.segments.length &&
     segments.every((segment, index) => segment === row.segments[index]);
   return unchanged ? row : { ...row, segments, runState };
+}
+
+/**
+ * The live worktree setup line with a repository whose setup failed and has
+ * not settled since: the reason and Retry are the person's to act on, and the
+ * retry they started is theirs to follow. A closed window keeps its last
+ * state, so a failure there is history. A change here is a change in the
+ * protocol's `focused-classes.ts`.
+ */
+function isUnsettledSetupLine(row: ChatMessage): boolean {
+  const segment = singleSpecialSegment(row.segments);
+  return (
+    segment?.kind === "setup-card" &&
+    segment.model.isActive &&
+    segment.model.workspaces.some((workspace) => workspace.failureUnsettled)
+  );
 }
 
 /**

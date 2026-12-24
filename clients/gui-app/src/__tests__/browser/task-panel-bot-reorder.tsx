@@ -136,6 +136,7 @@ function taskChat(
     id,
     title,
     parentId: threadOf,
+    parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: threadOf === null ? "bot" : "thread",
     appearance: undefined,
@@ -274,7 +275,7 @@ const TEAMMATE_ROW: CloudChatSummaryV13 = {
 };
 const TEAMMATES = teammateTaskBots(
   [TEAMMATE_ROW],
-  { artifactIds: [] },
+  { heldParentKind: () => null },
   new Set(),
 );
 

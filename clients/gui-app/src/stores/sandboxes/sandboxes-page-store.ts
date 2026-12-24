@@ -57,17 +57,23 @@ interface SandboxesPageStore {
   readonly requestedAct: number;
   /** By configuration, for this session only. */
   readonly views: ReadonlyMap<string, SandboxesPageView>;
+  /**
+   * By sandbox, the order of the newest failed action its row has dropped:
+   * neither that failure nor an older one returns to the row.
+   */
+  readonly droppedFailures: ReadonlyMap<string, number>;
 }
 
 const INITIAL: SandboxesPageStore = {
   requestedConfiguration: null,
   requestedAct: 0,
   views: new Map(),
+  droppedFailures: new Map(),
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
 
-/** Nothing requested and no view kept: the account changed. */
+/** Nothing requested, kept or dropped: the account changed. */
 export function resetSandboxesPage(): void {
   useSandboxesPageStore.setState(INITIAL);
 }
@@ -87,6 +93,18 @@ export function requestSandboxesPageConfiguration(
 
 export function clearRequestedSandboxesConfiguration(): void {
   useSandboxesPageStore.setState({ requestedConfiguration: null });
+}
+
+export function useDroppedSandboxRowFailure(sandboxId: string): number | null {
+  return useSandboxesPageStore(
+    (state) => state.droppedFailures.get(sandboxId) ?? null,
+  );
+}
+
+export function dropSandboxRowFailure(sandboxId: string, order: number): void {
+  useSandboxesPageStore.setState(({ droppedFailures }) => ({
+    droppedFailures: new Map(droppedFailures).set(sandboxId, order),
+  }));
 }
 
 export function useSandboxesPageView(

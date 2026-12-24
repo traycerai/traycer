@@ -38,7 +38,7 @@ import {
 import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 
 function failedRowRetryScope(
@@ -189,7 +189,7 @@ function FailedRowDetailsButton(props: {
       type="button"
       variant="outline"
       size="sm"
-      onClick={() => openSandboxDetails(props.sandboxId)}
+      onClick={() => requestSandboxPage(props.sandboxId, null)}
     >
       Details
     </Button>
@@ -241,6 +241,7 @@ export function SandboxFailedRowActions(
             configuration={credits ?? undefined}
             operation={operation}
             busy={busy}
+            onDetails={() => requestSandboxPage(summary.id, null)}
             onRetry={row.retryDestroy}
           />
         </div>

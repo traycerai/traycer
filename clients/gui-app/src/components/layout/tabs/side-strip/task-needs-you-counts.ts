@@ -272,8 +272,7 @@ function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
 /**
  * The bot or thread a chat belongs to, by the panel's own classification:
  * an agent's chat answers to its parent, up to the first chat that is not an
- * agent. Where an agent's parent is a chat, the census decides it, so its
- * artifacts are not needed.
+ * agent.
  */
 function conversationOf(
   chatId: string,

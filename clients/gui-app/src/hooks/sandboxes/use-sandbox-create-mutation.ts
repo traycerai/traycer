@@ -11,6 +11,7 @@ import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
   type SandboxCreateAccepted,
   type SandboxCreateRequest,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useHostBinding, type HostDirectoryService } from "@/lib/host";
@@ -27,6 +28,17 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+import { watchCreatedRow } from "@/lib/sandboxes/created-sandbox-row";
+import { sandboxFailedChatLine } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  alreadyDestroyedLine,
+  STARTING_SANDBOX,
+} from "@/lib/sandboxes/sandbox-strings";
+import {
+  followPressedWake,
+  readListedRow,
+  wakeBudgetMs,
+} from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
@@ -76,13 +88,36 @@ interface SandboxCreateContext {
  */
 export type SandboxCreateRefusals = "toast" | "inline";
 
+/** A repeated request can answer with a sandbox in any state. */
+function sayCreateAnswer(sandbox: SandboxSummary): void {
+  switch (sandbox.state) {
+    case "failed":
+      // Each press follows the same sandbox to its end: one id, one toast.
+      toast.error(sandboxFailedChatLine(sandbox), {
+        id: `sandbox-create-failed:${sandbox.id}`,
+      });
+      return;
+    case "creating":
+    case "starting":
+    case "resuming":
+      toast.success(`${STARTING_SANDBOX} · ${sandbox.displayName}`);
+      return;
+    case "destroyed":
+      toast.info(alreadyDestroyedLine(sandbox.displayName));
+      return;
+    case "destroying":
+      return;
+    default:
+      toast.success(`Created ${sandbox.displayName}`);
+  }
+}
+
 /**
- * `POST /api/sandboxes` for a failed row's Retry and a team's Enable cloud.
- * The server answers `202` once the sandbox is created and its host is
- * enrolling (the request can take minutes: provider capacity, boot,
- * boot-token delivery); the sandbox then appears in the host list and the
- * sandbox list, so the end of the request refreshes both (one prefix covers
- * both, see `sandboxQueryKeys.list`) and the directory.
+ * `POST /api/sandboxes` for a failed row's Retry. The server can answer `202`
+ * while the sandbox is still being created: its row says how that ends. The
+ * sandbox then appears in the host list and the sandbox list, so the end of
+ * the request refreshes both (one prefix covers both, see
+ * `sandboxQueryKeys.list`) and the directory.
  */
 export function useSandboxCreate(
   refusals: SandboxCreateRefusals,
@@ -142,9 +177,33 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: (_accepted, { request }, context) => {
+    onSuccess: ({ hostId, sandbox }, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      toast.success(`Created ${request.displayName}`);
+      sayCreateAnswer(sandbox);
+      const { directory, userId: startedBy } = context;
+      if (sandbox.state !== "creating" || binding === null || !directory)
+        return;
+      const { auth } = binding;
+      const current = (): boolean => settledForStartingAccount(context);
+      const created = watchCreatedRow(sandbox, () =>
+        readListedRow(auth, hostId, {
+          client: queryClient,
+          userId: startedBy,
+          current,
+        }),
+      );
+      // The server's own recovery ends an abandoned create at about twice its
+      // budget. A row that no list ever holds stops being read here too.
+      window.setTimeout(created.stop, 2 * wakeBudgetMs(sandbox));
+      void created.answer.then((row) => {
+        if (row?.state === "failed") sayCreateAnswer(row);
+        else if (row?.state === "awake")
+          followPressedWake({
+            client: queryClient,
+            binding: { auth, directory },
+            row,
+          });
+      });
     },
     // Settled, not only success: a `502 provider_failed` leaves a `failed`
     // row behind, which the lists must show so it can be destroyed.
