@@ -16,6 +16,7 @@ import {
 import { armLayoutDrag } from "@/components/layout-editor/canvas/drag-engine";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RowAvailabilityLine } from "@/components/layout-editor/inspector/rows/row-availability-line";
+import { RowFieldset } from "@/components/layout-editor/inspector/rows/row-fieldset";
 import {
   rowAvailabilityText,
   type ShownRowAvailability,
@@ -726,12 +727,12 @@ function SortableRowControls<Id extends string>(props: {
   const onRemove = item.onRemove;
   const onStack = item.onStack;
   return (
-    <fieldset
+    <RowFieldset
       disabled={item.availability.kind === "disabled"}
       aria-label={availabilityId === null ? undefined : item.label}
       aria-describedby={availabilityId ?? undefined}
       className={cn(
-        "m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0",
+        "flex shrink-0 items-center gap-1",
         page && "max-md:ml-auto @max-xs/section:ml-auto",
       )}
     >
@@ -767,7 +768,7 @@ function SortableRowControls<Id extends string>(props: {
           <X />
         </Button>
       )}
-    </fieldset>
+    </RowFieldset>
   );
 }
 

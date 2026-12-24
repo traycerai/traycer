@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import { RowOffContext } from "@/components/layout-editor/inspector/layout-form-host";
 import { cn } from "@/lib/utils";
 
 export interface PicturedOption {
@@ -31,6 +32,7 @@ export function PicturedOptions(props: {
 }): ReactNode {
   const { label, options, value, onChange, disabled } = props;
   const above = props.labelPlacement === "above";
+  const off = use(RowOffContext) || disabled;
   return (
     <>
       <span className="mb-1.5 block text-micro text-muted-foreground uppercase">
@@ -42,7 +44,7 @@ export function PicturedOptions(props: {
         aria-label={label}
         value={value ?? ""}
         onValueChange={onChange}
-        disabled={disabled}
+        disabled={off}
         className={cn(
           "gap-1.5",
           above ? "flex flex-col" : "grid grid-cols-[auto_minmax(0,1fr)_auto]",

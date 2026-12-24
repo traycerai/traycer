@@ -29,6 +29,7 @@ import {
   PositionHostRow,
   PositionSideRow,
 } from "@/components/layout-editor/inspector/rows/position-row";
+import { RowFieldset } from "@/components/layout-editor/inspector/rows/row-fieldset";
 import { StyleRow } from "@/components/layout-editor/inspector/rows/style-row";
 import { SurfaceAreaRows } from "@/components/layout-editor/inspector/rows/surface-placement-rows";
 import { SortableList } from "@/components/layout-editor/inspector/sortable-list";
@@ -416,11 +417,10 @@ function RegionRowDetail(props: {
       {rows.map((ordered) => {
         const gated = gates.length > 0 && !outlivesGate(ordered.availability);
         return (
-          <fieldset
+          <RowFieldset
             key={ordered.row.id}
             disabled={gated}
             aria-describedby={gated ? gates.join(" ") : undefined}
-            className="m-0 min-w-0 border-0 p-0"
           >
             <DetailRowView
               ordered={ordered}
@@ -428,7 +428,7 @@ function RegionRowDetail(props: {
               snapshot={snapshot}
               context={context}
             />
-          </fieldset>
+          </RowFieldset>
         );
       })}
     </div>

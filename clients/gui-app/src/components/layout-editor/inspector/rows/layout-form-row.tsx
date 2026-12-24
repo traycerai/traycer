@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RowAvailabilityLine } from "@/components/layout-editor/inspector/rows/row-availability-line";
+import { RowFieldset } from "@/components/layout-editor/inspector/rows/row-fieldset";
 import { useSortableRowPadding } from "@/components/layout-editor/inspector/sortable-row-padding";
 import {
   rowAvailabilityText,
@@ -100,10 +101,10 @@ export function LayoutFormRow(props: {
           page={page}
         />
       </div>
-      <RowControlGroup
+      <RowFieldset
         disabled={disabled}
-        labelId={described ? labelId : null}
-        lineId={described ? lineId : null}
+        aria-labelledby={described ? labelId : undefined}
+        aria-describedby={described ? lineId : undefined}
         className={
           stacked
             ? cn("basis-full", depth === 1 ? "pl-16" : "pl-11")
@@ -114,7 +115,7 @@ export function LayoutFormRow(props: {
         }
       >
         {control}
-      </RowControlGroup>
+      </RowFieldset>
       {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
     </div>
   );
@@ -176,29 +177,5 @@ function RowLabelColumn(props: {
         layoutClassName={null}
       />
     </div>
-  );
-}
-
-/**
- * The control's group: disabled with the row, named by its label and
- * described by its reason while it has one. The four utilities undo the UA's
- * own fieldset box, which Tailwind's preflight does not reset.
- */
-function RowControlGroup(props: {
-  readonly disabled: boolean;
-  readonly labelId: string | null;
-  readonly lineId: string | null;
-  readonly className: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <fieldset
-      disabled={props.disabled}
-      aria-labelledby={props.labelId ?? undefined}
-      aria-describedby={props.lineId ?? undefined}
-      className={cn("m-0 min-w-0 border-0 p-0", props.className)}
-    >
-      {props.children}
-    </fieldset>
   );
 }

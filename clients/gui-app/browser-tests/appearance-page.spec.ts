@@ -1328,6 +1328,55 @@ test.describe("landing, focus and fit", () => {
     ).toBeFocused();
   });
 
+  test("Tab passes the option groups of rows that are off", async () => {
+    const page = dialog();
+    await setWindow(page, 1280, 800, 15);
+    await page.evaluate(`(async () => {
+      const { useLayoutStore } = await import("/src/stores/layout/layout-store.ts");
+      useLayoutStore.getState().setRegionValues("usageLimits", { shown: "hidden" });
+    })()`);
+    for (const { section, off, on } of [
+      // The shipped tabs stand at a side, where Tab overflow does nothing.
+      { section: "topBar", off: ["Tab overflow"], on: "Tab placement" },
+      // Voice input ships off.
+      {
+        section: "composer",
+        off: ["Microphone display"],
+        on: "Attach display",
+      },
+      // Everything under a hidden reading waits for its Show switch.
+      {
+        section: "statusBar",
+        off: ["Usage limits location", "Reading style"],
+        on: "Resource monitor location",
+      },
+    ] as const) {
+      await openSection(page, section);
+      const form = page.locator(`[data-layout-area-form="${section}"]`);
+      for (const name of off) {
+        await expect(
+          form.getByRole("radiogroup", { name, exact: true }),
+        ).toBeAttached();
+      }
+      const stops: string[] = [];
+      await form.locator("xpath=ancestor::*[@role='tabpanel'][1]").focus();
+      await page.keyboard.press("Tab");
+      for (;;) {
+        const stop = await form.evaluate((node) => {
+          const active = document.activeElement;
+          if (!node.contains(active)) return null;
+          const group = active?.closest('[role="radiogroup"]');
+          return group?.getAttribute("aria-label") ?? "";
+        });
+        if (stop === null) break;
+        stops.push(stop);
+        await page.keyboard.press("Tab");
+      }
+      expect.soft(stops, section).toContain(on);
+      for (const name of off) expect.soft(stops, section).not.toContain(name);
+    }
+  });
+
   test("a see-through light picture matches in either window", async () => {
     const page = dialog();
     await setWindow(page, 1280, 800, 15);
