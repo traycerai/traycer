@@ -8,7 +8,6 @@ import {
   sandboxSupportReference,
   type SandboxKind,
   type SandboxLifecycleVerb,
-  type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -26,17 +25,20 @@ import {
   type SandboxIdleKind,
   sandboxFailedToStart,
   sandboxFrozenClock,
+  sandboxKeepOffered,
   sandboxPeriodLabel,
   sandboxRestingUnreported,
   sandboxRetentionIsWithdrawn,
   sandboxWakeCancelled,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
+  KEPT_UNTIL_YOU_DESTROY_IT,
   NODE_DELETED_STOPPED_LINE,
   PROVIDER_LOST_STOPPED_LINE,
   SANDBOX_NODE_DELETED_CODE,
   SETUP_BUILD_REMOVAL_LINE,
   sandboxStoppedUnexpectedly,
+  sentenceCase,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
 
@@ -199,20 +201,6 @@ export function sandboxWithdrawalLine(
     : `This sandbox stops running and ${rebuilt}`;
 }
 
-/**
- * Who made a team sandbox, as the words that follow "Created by", or `null`
- * when the server does not say (a personal sandbox, or a server before the
- * field).
- */
-export function sandboxCreatorName(
-  summary: SandboxSummary,
-  viewerUserId: string | null,
-): string | null {
-  const creator = summary.createdBy;
-  if (creator === null) return null;
-  return memberWords(creator, viewerUserId, CREATOR_WORDS);
-}
-
 /** A frozen team sandbox: the team's bundle ran out, whoever woke it last. */
 export function sandboxTeamFrozenLine(teamName: string): string {
   return `${HOST_FROZEN_WORD}: ${teamPossessive(teamName)} bundle is out.`;
@@ -241,32 +229,6 @@ export function sandboxPodRoomLine(
  */
 export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
-}
-
-/** How a line names a member: the viewer, a named member, an unnamed one. */
-interface MemberWords {
-  readonly viewer: string;
-  readonly named: (displayName: string) => string;
-  readonly unnamed: string;
-}
-
-const CREATOR_WORDS: MemberWords = {
-  viewer: "you",
-  named: (displayName) => displayName,
-  unnamed: "a team member",
-};
-
-function memberWords(
-  member: SandboxMember,
-  viewerUserId: string | null,
-  words: MemberWords,
-): string {
-  if (viewerUserId !== null && member.userId === viewerUserId) {
-    return words.viewer;
-  }
-  return member.displayName === null
-    ? words.unnamed
-    : words.named(member.displayName);
 }
 
 /** The control plane's code for a host that refused a newer `chat.db`. */
@@ -367,30 +329,58 @@ export function sandboxCardIdleKind(
   );
 }
 
-export function sandboxCardRestingRetentionLine(
+/**
+ * How long the sandbox is kept once suspended or stopped, as a rule. `null`
+ * where something else decides: an Automations row is never suspended, a failed
+ * agent's sandbox and a setup build's end by their idle rule, a withdrawn one on
+ * its announced day; and where the server does not report the rule.
+ */
+export function sandboxAsleepLine(
   summary: SandboxSummary,
   state: HostSandboxState | null,
-  frozen: boolean,
-  summaryStale: boolean,
 ): string | null {
-  // After a failed refresh the cached deadline may belong to an earlier rest.
-  if (summaryStale || frozen || summary.frozen) return null;
-  const effectiveState = state ?? summary.state;
-  if (effectiveState !== "suspended" && effectiveState !== "stopped")
-    return null;
   if (
     summary.kind === "automation" ||
     sandboxCardIdleKind(summary, state) !== "suspends" ||
-    sandboxRetentionIsWithdrawn(summary)
+    sandboxRetentionIsWithdrawn(summary) ||
+    sandboxRestingUnreported(summary)
   )
     return null;
-  if (summary.destroyAt !== null) {
-    return `Will be removed on ${formatSandboxDate(summary.destroyAt, true)}`;
-  }
-  if (sandboxRestingUnreported(summary)) return null;
   const period = summary.destroyAfterRestingMinutes;
-  if (period === null || period === 0) return "Kept until you destroy it";
-  return `Destroyed after ${sandboxPeriodLabel(period)} suspended or stopped`;
+  // `0` is never, as the server spells it.
+  return period === null || period === 0
+    ? sentenceCase(KEPT_UNTIL_YOU_DESTROY_IT)
+    : `Destroyed after ${sandboxPeriodLabel(period)}`;
+}
+
+/** Whether the idle settings can be changed: on a sandbox that suspends when idle, once it is awake or at rest. */
+export function sandboxCardIdleSettingsOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    summary.kind !== "automation" &&
+    !frozen &&
+    sandboxCardIdleKind(summary, state) === "suspends" &&
+    (state === "awake" || state === "suspended" || state === "stopped")
+  );
+}
+
+/** Keep claims an agent's sandbox that can still be used, so not one out of credits, failed or ending. */
+export function sandboxCardKeepOffered(
+  summary: SandboxSummary,
+  state: HostSandboxState | null,
+  frozen: boolean,
+): boolean {
+  return (
+    sandboxKeepOffered(summary) &&
+    !frozen &&
+    state !== null &&
+    state !== "failed" &&
+    state !== "destroying" &&
+    state !== "destroyed"
+  );
 }
 
 /**

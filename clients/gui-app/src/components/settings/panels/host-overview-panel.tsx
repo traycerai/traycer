@@ -291,8 +291,14 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  // Another host the list shows offline is not asked for its held plan: the read
+  // needs only an address, which an offline host keeps, so it would dial it.
+  const listedOffline =
+    host !== null && !host.isLocalMachine && host.health.state === "offline";
   // Only the owner or a team Admin or Editor can read a held plan.
-  const previousAccount = useHostPreviousAccount(scope.hostId);
+  const previousAccount = useHostPreviousAccount(
+    listedOffline ? null : scope.hostId,
+  );
   const localDoor = useHostDoorState(
     host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,
   );
@@ -2112,6 +2118,11 @@ export function HostOverviewPanel(props: {
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
+      sessions={
+        usable && !statusQuery.isError
+          ? (statusQuery.data?.sessions ?? null)
+          : null
+      }
       inventoryBinding={inventoryBinding}
       about={
         registryItem === null

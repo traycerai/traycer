@@ -2426,6 +2426,7 @@ describe("Hosts overview settings links", () => {
         isLocalSettingsHost={false}
         retryInventory={null}
         sandbox={null}
+        sessions={null}
         inventoryBinding={null}
         about={null}
         installInfoDegrade={null}

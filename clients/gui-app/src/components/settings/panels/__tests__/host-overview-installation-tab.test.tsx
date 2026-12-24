@@ -61,8 +61,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { HELD_PREVIOUS_ACCOUNT } from "../../../../../../shared/test-fixtures/previous-account";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostGetInstallationInfoResponseV11 } from "@traycer/protocol/host/maintenance/index";
@@ -76,7 +78,19 @@ import type {
   IHostManagement,
 } from "@traycer-clients/shared/platform/runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
+import {
+  deriveHostScopeStatus,
+  hostReadsAway,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -197,6 +211,8 @@ function managed(
 
 interface Mounted {
   readonly queryClient: QueryClient;
+  /** Draws the page again, for a scope that changed under it. */
+  readonly rerender: () => void;
 }
 
 /** Mounts the page against whatever `scopeOverrides` / `hostBindingMock` say. */
@@ -214,14 +230,15 @@ function mount(management: IHostManagement | null): Mounted {
     traycerCli: undefined,
     ...(management === null ? {} : { hostManagement: management }),
   });
-  render(
+  const page = (): ReactElement => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostSettingsPanel />
       </RunnerHostProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { queryClient };
+  const { rerender } = render(page());
+  return { queryClient, rerender: () => rerender(page()) };
 }
 
 function bindingWith(fixture: OverviewHostFixture): HostBindingMock {
@@ -682,7 +699,9 @@ describe("Overview ▸ Installation — account facts", () => {
     expect(
       within(facts).getByTestId("sandbox-card-last-active").textContent,
     ).toBe("No activity reported yet");
-    expect(within(facts).getByText("An agent, for one task")).toBeTruthy();
+    expect(
+      within(facts).getByTestId("sandbox-card-started-by").textContent,
+    ).toBe("An agent");
     expect(within(pane).getByTestId("host-overview-about-added")).toBeTruthy();
     expect(
       within(pane).queryByTestId("host-overview-install-record"),
@@ -702,6 +721,162 @@ describe("Overview ▸ Installation — account facts", () => {
     expect(screen.getByTestId("host-overview-about")).toBeTruthy();
     expect(screen.queryByTestId("host-overview-install-record")).toBeNull();
     expect(screen.queryByText("from this host now")).toBeNull();
+  });
+});
+
+describe("Overview of a host the list shows offline", () => {
+  const ASKED_ONLINE = ["host.status", "host.previousAccount.read"];
+
+  interface OfflineCase {
+    readonly kind: string;
+    readonly scopeOf: (up: boolean) => {
+      readonly item: HostListItem;
+      readonly sandboxes: readonly SandboxSummary[];
+    };
+    /** Asked by Settings while offline, not by this page. */
+    readonly askedAnyway: readonly string[];
+    readonly asked: readonly string[];
+  }
+
+  function offlineFixture(): OverviewHostFixture {
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...OVERVIEW_METHODS,
+      ...SERVICE_METHODS,
+      "environment.status",
+      "host.previousAccount.read",
+    ]);
+    return fixtureFor(
+      false,
+      {
+        "environment.status": () => environmentStatusFixture({}),
+        "host.previousAccount.read": () => HELD_PREVIOUS_ACCOUNT,
+      },
+      undefined,
+    );
+  }
+
+  /** The scope the app derives for `item`, from the same lists it reads. */
+  function scopeListed(options: {
+    readonly item: HostListItem;
+    readonly sandboxes: readonly SandboxSummary[];
+    readonly isLocalMachine: boolean;
+    readonly fixture: OverviewHostFixture;
+  }): void {
+    const { item, fixture } = options;
+    const [host] = buildHostScopeOptions({
+      leases: [],
+      authorityAttached: false,
+      directory: [
+        hostListItemToDirectoryEntry(item, "wss://relay.example.test"),
+      ],
+      registry: [item],
+      localHostId: options.isLocalMachine ? HOST_ID : null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: options.sandboxes,
+      sandboxListFailed: false,
+      nowMs: Date.now(),
+    });
+    const status = deriveHostScopeStatus({
+      isFollowing: false,
+      host,
+      vanishedHostId: null,
+      overrideClient: fixture.client,
+      hasRequestAuthority: true,
+      listsResolved: true,
+      listedOffline: hostReadsAway(host, null),
+    });
+    // The page can reach the host through the binding whatever the list says.
+    hostBindingMock.current = bindingWith(fixture);
+    scopeOverrides.current = {
+      host,
+      status,
+      client: isHostScopeUsable(status) ? fixture.client : null,
+      nowMs: NOW_MS,
+    };
+  }
+
+  /**
+   * `item` as the list has it. Seen moments ago, so an offline one is inside
+   * the hours in which the transport would still dial it.
+   */
+  function listed(item: HostListItem, up: boolean): HostListItem {
+    return {
+      ...item,
+      status: {
+        ...item.status,
+        connectivity: up ? "connectable" : "offline",
+        appVersion: MINIMUM_HOST_VERSION,
+        lastSeenAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  it.each<OfflineCase>([
+    {
+      kind: "sandbox",
+      scopeOf: (up: boolean) => {
+        const state = up ? "awake" : "suspended";
+        return {
+          item: listed(sandboxHostListItemFixture(HOST_ID, state, false), up),
+          sandboxes: [sandboxSummaryFixture({ hostId: HOST_ID, state })],
+        };
+      },
+      askedAnyway: [],
+      asked: [...ASKED_ONLINE, "environment.status"],
+    },
+    {
+      kind: "computer",
+      scopeOf: (up: boolean) => ({
+        item: listed(registryItem({}), up),
+        sandboxes: [],
+      }),
+      // Every Settings page asks each computer which environment it is in.
+      askedAnyway: ["environment.status"],
+      asked: ASKED_ONLINE,
+    },
+  ])(
+    "asks a $kind only once it is online, with the page still open",
+    async ({ scopeOf, askedAnyway, asked }) => {
+      const fixture = offlineFixture();
+      scopeListed({ ...scopeOf(false), isLocalMachine: false, fixture });
+      const { rerender } = mount(null);
+      await selectHostOverviewTab("overview");
+      expect(
+        fixture
+          .requestedMethods()
+          .filter((method) => !askedAnyway.includes(method)),
+      ).toEqual([]);
+
+      scopeListed({ ...scopeOf(true), isLocalMachine: false, fixture });
+      rerender();
+      expect(
+        await screen.findByText(/^Previous account's settings are still on/),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(fixture.requestedMethods()).toEqual(
+          expect.arrayContaining([...asked]),
+        );
+      });
+    },
+  );
+
+  it("still asks this computer's own host", async () => {
+    const fixture = offlineFixture();
+    scopeListed({
+      item: listed(registryItem({}), false),
+      sandboxes: [],
+      isLocalMachine: true,
+      fixture,
+    });
+    mount(null);
+    expect(
+      await screen.findByText(/^Previous account's settings are still on/),
+    ).toBeTruthy();
   });
 });
 

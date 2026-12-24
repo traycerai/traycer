@@ -206,6 +206,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
     await import("@/lib/home-focus/build-focus-model");
   return { useFocusModel: () => EMPTY_FOCUS_MODEL };
 });
+// The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined, isLoading: false }),
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => mocks.warning,
 }));
@@ -605,7 +612,7 @@ describe("per state", () => {
     expect(actionTestIds()).toEqual(["sandbox-card-destroy"]);
   });
 
-  it("shows its shape, region, rate and idle rule, and the Created-by line only for a burst row", () => {
+  it("shows its shape, region, rate and idle rule, and who started it", () => {
     renderCard(
       sandboxOf("awake", false, {
         burst: true,
@@ -625,11 +632,14 @@ describe("per state", () => {
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
       "Suspends after 2 h idle",
     );
-    expect(screen.getByText("An agent, for one task")).toBeDefined();
+    expect(screen.getByTestId("sandbox-card-started-by").textContent).toBe(
+      "An agent",
+    );
     cleanup();
 
     renderCard(sandboxOf("awake", false, { burst: false }));
-    expect(screen.queryByText("An agent, for one task")).toBeNull();
+    // No `createdBy`, and the teams are not read: it may be a team's.
+    expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
     expect(screen.getByTestId("sandbox-card-idle").textContent).toBe(
       "Suspends after 10 min idle",
     );
@@ -677,203 +687,53 @@ describe("per state", () => {
   );
 
   const removalDate = Date.UTC(2027, 0, 15, 12);
-  const removalLine = `Will be removed on ${formatSandboxDate(removalDate, true)}`;
-
-  /** Renders the card with its header `More` menu closed, as in the live app, so `MenuOpenMarker` does not suppress hover tooltips. */
-  function renderCardWithMenuClosed(sandbox: HostScopeSandbox): void {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        mutations: { retry: false },
-        queries: { retry: false },
-      },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <SandboxHeaderActions
-          hostName="Host name"
-          sandbox={sandbox}
-          onDestroyed={null}
-          renderActions={(primary, menuItems) => (
-            <>
-              {primary}
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <button type="button" aria-label="More actions for Host name">
-                    More
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent>{menuItems}</DropdownMenuContent>
-              </DropdownMenu>
-            </>
-          )}
-        />
-        <div data-testid="sandbox-header-cost">
-          <SandboxHeaderCost sandbox={sandbox} />
-        </div>
-        <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
-        <SandboxInstallationGroup sandbox={sandbox} />
-      </QueryClientProvider>,
-    );
-  }
+  const removalDay = formatSandboxDate(removalDate, true);
 
   it.each([
-    { frozen: true, destroyAt: null, period: null },
-    { frozen: false, destroyAt: removalDate - 86_400_000, period: 10_080 },
-  ])(
-    "hides removal policy after a failed sandbox refresh (frozen $frozen)",
-    ({ frozen, destroyAt, period }) => {
-      const sandbox = resolvedSandbox({
-        listed: { state: "suspended", frozen },
-        sandboxListFailed: true,
-        summary: {
-          state: "awake",
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        },
-      });
-      expect(sandbox).toMatchObject({
-        state: "suspended",
-        frozen,
-        lifecycleFromRegistry: true,
-        summary: {
-          state: "awake",
-          frozen: false,
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        },
-      });
-      renderCardWithMenuClosed(sandbox);
-      expect(
-        screen.queryByRole("button", { name: "Removal policy" }),
-      ).toBeNull();
-    },
-  );
-
-  it("hides removal policy after a failed sandbox refresh with only a cached summary", () => {
-    const destroyAt = removalDate - 86_400_000;
-    const sandbox = resolvedSandbox({
-      listed: "absent",
-      sandboxListFailed: true,
-      summary: {
-        destroyAt,
-        destroyAfterRestingMinutes: 10_080,
-      },
-    });
-    expect(sandbox.lifecycleFromRegistry).not.toBe(true);
-    expect(sandbox).toMatchObject({
-      state: "suspended",
-      frozen: false,
-      summary: { state: "suspended", destroyAt },
-    });
-    renderCardWithMenuClosed(sandbox);
-    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
-  });
-
-  it("shows the current removal deadline after a successful sandbox refresh", async () => {
-    renderCardWithMenuClosed(
-      resolvedSandbox({
-        listed: { state: "suspended", frozen: false },
-        sandboxListFailed: false,
-        summary: {
-          destroyAt: removalDate,
-          destroyAfterRestingMinutes: 10_080,
-        },
-      }),
-    );
-    const trigger = screen.getByRole("button", { name: "Removal policy" });
-    fireEvent.keyDown(document.body, { key: "Tab" });
-    fireEvent.focus(trigger);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
-  });
-
-  it.each(["suspended", "stopped"] as const)(
-    "shows the %s card's removal deadline on hover",
-    (state) => {
-      vi.useFakeTimers();
-      try {
-        renderCardWithMenuClosed(
-          sandboxOf(state, false, { destroyAt: removalDate }),
-        );
-        const trigger = screen.getByRole("button", { name: "Removal policy" });
-        const idle = screen.getByTestId("sandbox-card-idle");
-        const inline = idle.textContent;
-        expect(inline).toMatch(/^Suspends after 10 min idle/);
-        fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
-        fireEvent.mouseEnter(trigger);
-        act(() => {
-          vi.advanceTimersByTime(500);
-        });
-        expect(screen.getByRole("tooltip").textContent).toBe(removalLine);
-        expect(idle.textContent).toBe(inline);
-        expect(inline).not.toContain(removalLine);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("shows the removal deadline on keyboard focus and dismisses it on Escape", async () => {
-    renderCardWithMenuClosed(
-      sandboxOf("suspended", false, { destroyAt: removalDate }),
-    );
-    const trigger = screen.getByRole("button", { name: "Removal policy" });
-    fireEvent.keyDown(document.body, { key: "Tab" });
-    fireEvent.focus(trigger);
-    expect((await screen.findByRole("tooltip")).textContent).toBe(removalLine);
-    fireEvent.keyDown(trigger, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-  });
-
-  it.each([
-    { destroyAt: removalDate, period: 10_080, line: removalLine },
-    { destroyAt: null, period: 0, line: "Kept until you destroy it" },
-    {
-      destroyAt: null,
-      period: 10_080,
-      line: "Destroyed after 7 days suspended or stopped",
-    },
-  ])(
-    "opens one removal policy on tap ($line)",
-    async ({ destroyAt, period, line }) => {
-      renderCardWithMenuClosed(
-        sandboxOf("stopped", false, {
-          destroyAt,
-          destroyAfterRestingMinutes: period,
-        }),
+    [0, "Kept until you destroy it"],
+    [null, "Kept until you destroy it"],
+    [10_080, "Destroyed after 7 days"],
+  ] as const)(
+    "says how long a sandbox is kept asleep (resting period %s)",
+    (period, line) => {
+      renderCard(
+        sandboxOf("suspended", false, { destroyAfterRestingMinutes: period }),
       );
-      const trigger = screen.getByRole("button", { name: "Removal policy" });
-      fireEvent.pointerDown(trigger, { pointerType: "touch" });
-      fireEvent.pointerUp(trigger, { pointerType: "touch" });
-      fireEvent.click(trigger);
-      const popover = await screen.findByRole("dialog");
-      expect(popover.textContent).toBe(line);
-      expect(screen.queryByRole("tooltip")).toBeNull();
-      expect(screen.getByTestId("sandbox-card-idle").textContent).not.toContain(
-        line,
-      );
-    },
-  );
-
-  it.each(["awake", "suspending", "stopping", "destroying"] as const)(
-    "has no removal policy while %s",
-    (state) => {
-      renderCard(sandboxOf(state, false, { destroyAt: removalDate }));
-      expect(
-        screen.queryByRole("button", { name: "Removal policy" }),
-      ).toBeNull();
+      expect(screen.getByTestId("sandbox-card-asleep").textContent).toBe(line);
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
     },
   );
 
   it.each([
-    { frozen: true },
-    { withdrawalEndsAt: removalDate },
     { kind: "automation" },
     { burst: true, setupBuild: true },
+    { withdrawalEndsAt: removalDate },
     { burst: true, destroyAfterRestingMinutes: null },
-  ] as const)("has no removal policy for %o", (overrides) => {
-    renderCard(sandboxOf("stopped", false, { destroyAt: null, ...overrides }));
-    expect(screen.queryByRole("button", { name: "Removal policy" })).toBeNull();
+  ] as const)("says nothing about sleep for %o", (overrides) => {
+    renderCard(sandboxOf("stopped", false, overrides));
+    expect(screen.queryByTestId("sandbox-card-asleep")).toBeNull();
   });
+
+  it.each([
+    [false, `${removalDay} unless used`],
+    [true, removalDay],
+  ])("names the day it is destroyed (frozen: %s)", (frozen, line) => {
+    renderCard(sandboxOf("suspended", frozen, { destroyAt: removalDate }));
+    expect(screen.getByTestId("sandbox-card-destroyed-on").textContent).toBe(
+      line,
+    );
+  });
+
+  it.each([{ lifecycleFromRegistry: true }, { cachedListOnly: true }] as const)(
+    "names no destroy day after a failed list refresh (%o)",
+    (stale) => {
+      renderCard({
+        ...sandboxOf("suspended", false, { destroyAt: removalDate }),
+        ...stale,
+      });
+      expect(screen.queryByTestId("sandbox-card-destroyed-on")).toBeNull();
+    },
+  );
 
   it("shows no keeps suffix on an agent's sandbox when the provider's suspend fidelity is unknown", () => {
     mocks.catalogue = {

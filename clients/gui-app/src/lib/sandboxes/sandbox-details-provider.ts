@@ -123,7 +123,9 @@ const SEGMENT_LABEL: Record<SandboxCostSegment["state"], string> = {
 };
 
 /** Who created the sandbox, or `null` when the row does not say. */
-function creatorName(input: SandboxDetailsInput): string | null {
+function creatorName(
+  input: Pick<SandboxDetailsInput, "summary" | "viewerUserId" | "personal">,
+): string | null {
   const { summary } = input;
   if (summary.createdBy !== null) {
     return sandboxMemberName(summary.createdBy, input.viewerUserId);
@@ -134,7 +136,10 @@ function creatorName(input: SandboxDetailsInput): string | null {
 /** What starts Automations: its row is made by the first shell opened on it. */
 const AUTOMATIONS_STARTER = "the first shell";
 
-function starter(input: SandboxDetailsInput): string | null {
+/** Who or what started it, inside a line; `null` when the row does not say. */
+export function sandboxStarter(
+  input: Pick<SandboxDetailsInput, "summary" | "viewerUserId" | "personal">,
+): string | null {
   if (input.summary.kind === "automation") return AUTOMATIONS_STARTER;
   if (input.summary.burst) return "An agent";
   return creatorName(input);
@@ -184,6 +189,45 @@ function idleRows(summary: SandboxSummary): SandboxDetailsRow[] {
   ];
 }
 
+/**
+ * The day the server destroys this sandbox, or `null` while none is set.
+ *
+ * `destroyAt` wins wherever the server sends one, because it is the day the
+ * server will actually act on. A withdrawal does not suppress every
+ * `destroyAt`: a FROZEN row keeps its day-30 deadline, which is its own
+ * approved policy and is decided before the withdrawal is consulted
+ * (`destroyAtOf`), so a frozen withdrawn row carries both. Reading the
+ * withdrawal first there would name the later day while the Frozen row
+ * just below named the earlier one, and the server destroyed on the
+ * earlier one.
+ *
+ * The announced day answers only when there is no `destroyAt` to state,
+ * which is the ordinary withdrawn row: unfrozen, its resting deadline
+ * held.
+ *
+ * `unless used` belongs to ONE of these days: the resting deadline, which
+ * a wake really does reset — landing awake clears `restingSince`, so the
+ * clock starts over. It is false on the other two, for different reasons.
+ *
+ * Nothing the person does postpones a withdrawal. And a frozen row's
+ * day-30 day belongs to the freeze EPISODE, counted from its `frozenAt`:
+ * nothing moves that day later. What can remove it — a top-up, or, on a
+ * team row, a wake its payer's gate admits (`thawForWake`) — ENDS the
+ * episode and the deadline with it rather than deferring the day. So
+ * there is no postponement to offer: use either leaves this date exactly
+ * where it is or clears it outright, and the row states the bare day here
+ * exactly as the Frozen row below states it.
+ */
+export function sandboxDestroyedOn(summary: SandboxSummary): string | null {
+  if (summary.destroyAt !== null) {
+    const day = formatSandboxDate(summary.destroyAt, true);
+    return summary.frozen ? day : `${day} unless used`;
+  }
+  return summary.withdrawalEndsAt === null
+    ? null
+    : formatSandboxUtcDay(summary.withdrawalEndsAt);
+}
+
 function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   const { summary, now, viewerUserId } = input;
   const reportedAt = sandboxReportedAt(summary.lastActivityAt);
@@ -211,7 +255,7 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   if (input.wakeString !== null) {
     rows.push({ label: "Suspend", value: input.wakeString });
   }
-  const startedBy = starter(input);
+  const startedBy = sandboxStarter(input);
   if (startedBy !== null) rows.push({ label: "Started by", value: startedBy });
   if (summary.keptBy !== null) {
     rows.push({
@@ -220,42 +264,9 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
     });
   }
   rows.push(...idleRows(summary));
-  // `destroyAt` wins wherever the server sends one, because it is the day the
-  // server will actually act on. A withdrawal does not suppress every
-  // `destroyAt`: a FROZEN row keeps its day-30 deadline, which is its own
-  // approved policy and is decided before the withdrawal is consulted
-  // (`destroyAtOf`), so a frozen withdrawn row carries both. Reading the
-  // withdrawal first there would name the later day while the Frozen row
-  // just below named the earlier one, and the server destroyed on the
-  // earlier one.
-  //
-  // The announced day answers only when there is no `destroyAt` to state,
-  // which is the ordinary withdrawn row: unfrozen, its resting deadline
-  // held.
-  //
-  // `unless used` belongs to ONE of these days: the resting deadline, which
-  // a wake really does reset — landing awake clears `restingSince`, so the
-  // clock starts over. It is false on the other two, for different reasons.
-  //
-  // Nothing the person does postpones a withdrawal. And a frozen row's
-  // day-30 day belongs to the freeze EPISODE, counted from its `frozenAt`:
-  // nothing moves that day later. What can remove it — a top-up, or, on a
-  // team row, a wake its payer's gate admits (`thawForWake`) — ENDS the
-  // episode and the deadline with it rather than deferring the day. So
-  // there is no postponement to offer: use either leaves this date exactly
-  // where it is or clears it outright, and the row states the bare day here
-  // exactly as the Frozen row below states it.
-  if (summary.destroyAt !== null) {
-    const day = formatSandboxDate(summary.destroyAt, true);
-    rows.push({
-      label: "Destroyed on",
-      value: summary.frozen ? day : `${day} unless used`,
-    });
-  } else if (summary.withdrawalEndsAt !== null) {
-    rows.push({
-      label: "Destroyed on",
-      value: formatSandboxUtcDay(summary.withdrawalEndsAt),
-    });
+  const destroyedOn = sandboxDestroyedOn(summary);
+  if (destroyedOn !== null) {
+    rows.push({ label: "Destroyed on", value: destroyedOn });
   }
   if (summary.frozen && summary.frozenAt !== null) {
     rows.push({

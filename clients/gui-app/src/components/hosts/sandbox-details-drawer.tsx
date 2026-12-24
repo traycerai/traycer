@@ -3,7 +3,6 @@ import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import {
-  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   sandboxSupportReference,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
@@ -20,38 +19,15 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import {
-  sandboxConfigurationOf,
-  useSandboxConfigurations,
-  useSandboxWakeString,
-} from "@/hooks/sandboxes/use-sandbox-configurations";
-import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
-import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import {
   sandboxListReadSequence,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import {
-  SandboxOperationError,
-  sandboxFailureMessageFor,
-  type SandboxFailureReader,
-} from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
-import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { useSampledNow } from "@/lib/relative-time";
-import {
-  sandboxDetailsEntry,
-  type SandboxDetailsExport,
-} from "@/lib/sandboxes/sandbox-details-provider";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
-import {
-  SANDBOX_LIST_FAILED,
-  sandboxCreditShortLine,
-  sandboxVerbFailureLine,
-} from "@/lib/sandboxes/sandbox-strings";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { SANDBOX_LIST_FAILED } from "@/lib/sandboxes/sandbox-strings";
 import {
   closeSandboxDetails,
   useSandboxDetailsStore,
@@ -137,80 +113,12 @@ function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   return <SandboxDetailsSections summary={summary} listFailed={list.isError} />;
 }
 
-/**
- * The export with this view's last failed operation's raw code: Details
- * shows only its support reference, and the raw code goes here.
- */
-function withOperationFailure(
-  exported: SandboxDetailsExport,
-  code: string | null,
-): SandboxDetailsExport {
-  if (code === null) return exported;
-  return {
-    ...exported,
-    status: { ...exported.status, "Operation failure code": code },
-  };
-}
-
-/**
- * While ownership is unknown, a credits refusal from any pot but the team's reads
- * as it does for that reader, with no amount told as the person's own.
- */
-function operationFailureMessage(
-  error: Error,
-  reader: SandboxFailureReader,
-  ownerKnown: boolean,
-): string {
-  if (!(error instanceof SandboxOperationError)) return error.message;
-  const { failure } = error;
-  if (
-    !ownerKnown &&
-    failure.kind === "refused" &&
-    failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
-    failure.reason !== "unverified" &&
-    failure.reason !== "unsupported-subscription" &&
-    failure.creditSource !== "team"
-  ) {
-    return sandboxCreditShortLine(
-      null,
-      failure.creditSource ?? null,
-      failure.shortfallMc,
-      { waking: true, context: "sentence" },
-    );
-  }
-  return sandboxFailureMessageFor(failure, error.message, reader);
-}
-
 function SandboxDetailsSections(props: {
   readonly listFailed: boolean;
   readonly summary: SandboxSummary;
 }): ReactNode {
   const { summary, setup } = useSetupSummary(props.summary, props.listFailed);
-  const operation = useSandboxOperation(summary.id);
-  const listCost =
-    useSandboxCosts().data?.sandboxes.find(
-      (cost) => cost.sandboxId === summary.id,
-    ) ?? null;
-  const detailCost = useSandboxCost(
-    summary,
-    (listCost?.currentRateMillicreditsPerHour ?? 0) > 0,
-  );
-  const wake = useSandboxWakeString(summary);
-  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const configurations = useSandboxConfigurations();
-  const configuration = sandboxConfigurationOf(summary, configurations);
-  const buysTeamCredits = useOffersAddCredits(configuration);
-  const now = useSampledNow();
-  const entry = sandboxDetailsEntry({
-    summary,
-    cost: detailCost.data ?? listCost,
-    wakeString: wake,
-    viewerUserId,
-    // Personal only once every team answered: a team row from a server
-    // that names no creator is never the viewer's.
-    personal: configurations.complete && configuration?.kind === "personal",
-    now,
-  });
+  const { entry, failure, diagnostics } = useSandboxDetails(summary);
   const clipboard = useClipboardCopy({
     resetMs: 2000,
     onSuccess: null,
@@ -246,30 +154,16 @@ function SandboxDetailsSections(props: {
       >
         <h3 className="text-ui-sm font-medium">History</h3>
         <ol className="flex list-none flex-col gap-1 p-0 text-ui-xs">
-          {operation?.kind === "failed" ? (
+          {failure === null ? null : (
             <li
               className="space-y-1 wrap-anywhere"
               data-testid="sandbox-details-operation-failure"
             >
-              <p>
-                {sandboxVerbFailureLine(operation.verb, summary.displayName)}
-              </p>
-              <p>
-                {operationFailureMessage(
-                  operation.error,
-                  {
-                    buysTeamCredits,
-                    teamName:
-                      configuration?.kind === "team"
-                        ? configuration.teamName
-                        : null,
-                  },
-                  configuration !== null,
-                )}
-              </p>
-              <p>{`Support reference: ${operation.reference}`}</p>
+              {failure.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
             </li>
-          ) : null}
+          )}
           {entry.history.map((event) => (
             <li
               key={`${event.at}:${event.label}:${event.value}`}
@@ -303,18 +197,7 @@ function SandboxDetailsSections(props: {
           variant="outline"
           size="sm"
           data-testid="sandbox-details-export"
-          onClick={() =>
-            clipboard.copy(
-              JSON.stringify(
-                withOperationFailure(
-                  entry.export(),
-                  operation?.kind === "failed" ? operation.code : null,
-                ),
-                null,
-                2,
-              ),
-            )
-          }
+          onClick={() => clipboard.copy(diagnostics())}
         >
           {clipboard.copied ? "Copied" : "Copy diagnostics"}
         </Button>
