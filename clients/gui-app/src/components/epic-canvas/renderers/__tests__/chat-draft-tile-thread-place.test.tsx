@@ -427,6 +427,9 @@ describe("ChatDraftTile thread computer and folders", () => {
     const { draft, messenger, created } = await mountThread(unchanged, {});
     await modelIsRead();
     expect(controls().folderless).toBe(true);
+    expect(bodySeam.latestProps?.placeholder).toMatchObject({
+      wide: "Ask anything, or use / to show available commands",
+    });
     await send();
 
     const request = await created;

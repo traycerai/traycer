@@ -33,6 +33,7 @@ import { useComposerPickerItems } from "@/components/chat/composer/picker/use-co
 import {
   CHAT_EDITOR_CLASS,
   CHAT_PLACEHOLDER,
+  FOLDERLESS_CHAT_PLACEHOLDER,
 } from "@/components/chat/composer/composer-frame";
 import {
   NARROW_BOT_PLACEHOLDER,
@@ -2049,9 +2050,10 @@ function finishWorkspaceSend(input: {
 }
 
 function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
+  const placeholder = useDraftPlaceholder(draft);
   const isMobile = useIsMobileViewport();
   const queryClient = useQueryClient();
-  const { epicId, userId, thread } = draft;
+  const { epicId, userId } = draft;
   const [pickerStore] = useState(createComposerPickerStore);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const [initial] = useState(draft);
@@ -2446,7 +2448,7 @@ function DraftEditor({ draft, active }: { draft: ChatDraft; active: boolean }) {
         editorReadOnly={false}
         attachmentPending={held}
         workspaceDisabledHint={workspaceDisabledHint}
-        placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
+        placeholder={placeholder}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
@@ -2522,14 +2524,20 @@ function editorStart(
 }
 
 const NO_CAPTURES: ChatDraft["browserAnnotations"] = [];
-const BOT_PLACEHOLDER = {
-  wide: CHAT_PLACEHOLDER,
-  narrow: NARROW_BOT_PLACEHOLDER,
-};
-const THREAD_PLACEHOLDER = {
-  wide: CHAT_PLACEHOLDER,
-  narrow: NARROW_THREAD_PLACEHOLDER,
-};
+
+function useDraftPlaceholder(draft: ChatDraft): {
+  readonly wide: string;
+  readonly narrow: string;
+} {
+  const assistantTask = useIsAssistantTask(draft.epicId);
+  return {
+    wide: assistantTask ? FOLDERLESS_CHAT_PLACEHOLDER : CHAT_PLACEHOLDER,
+    narrow:
+      draft.thread === null
+        ? NARROW_BOT_PLACEHOLDER
+        : NARROW_THREAD_PLACEHOLDER,
+  };
+}
 
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {

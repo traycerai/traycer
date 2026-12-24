@@ -1574,6 +1574,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     <ComposerStartupTextContext value={startupText}>
                       <ChatComposerEditorSlot
                         ref={editorRef}
+                        epicId={currentEpicId}
                         chatId={taskId}
                         pickerStore={pickerStore}
                         initialContent={editorStart}
