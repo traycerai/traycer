@@ -1095,19 +1095,20 @@ edit survive a look at another tab. On **Defaults**, editors see the **Size**,
 defaults**; viewers see the same rows read-only. Viewers see the named editors
 and admins, with loading, failure and retry states, plus **Members**.
 
-Above the list, unless it is empty, a strip answers what is awake and what it
-costs: **Awake now**; **Costing**, the awake rows' price ranges added up, over
-**{cost} today** and, on a team, **Team usage and credits**; and **Awake with
-nothing running**, whose **Review** filters the list to those rows. **Costing**
-reads **from {sum}** when an awake row has no known price, and **—** over
-**Billed by the hour while awake** when none has one. Awake means one thing on the
-page (`sandboxRowAwake`): awake, resuming or starting, not out of credits and
-not waiting for a machine. The strip, the **Awake** segment and the order all
-use it, and **Asleep** is every other row. The counts cover the whole list
-whatever the filter hides, so a hidden row still reads its host and publishes
-what it found (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started
-by are behind the Filter button. **Destroy all idle** is offered on **Asleep**
-and takes the suspended and stopped sandboxes shown.
+Above the list, a strip answers what is awake and what it costs (an empty
+Personal list that cost nothing today has none): **Awake now**; **Costing**, the
+awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
+usage and credits**; and **Awake with nothing running**, whose **Review**
+filters the list to those rows. **Costing** reads **from {sum}** when an awake
+row has no known price, and **—** over **Billed by the hour while awake** when
+none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
+resuming or starting, not out of credits and not waiting for a machine. The
+strip, the **Awake** segment and the order all use it, and **Asleep** is every
+other row. The counts cover the whole list whatever the filter hides, so a
+hidden row still reads its host and publishes what it found
+(`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
+the Filter button. **Destroy all idle** is offered on **Asleep** and takes the
+suspended and stopped sandboxes shown.
 
 Each row gives the full name its own wrapping line, then starter and keeper. The
 next line is **{Linux|Windows} · {n} vCPU · {memory}**, then **{rate} an hour

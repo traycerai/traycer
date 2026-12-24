@@ -716,32 +716,35 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
   const unstartedShown =
     unstartedAutomations && unstartedAutomationsMatches(filter);
   const awake = rows.filter(sandboxRowAwake).length;
+  const todayMc = todayTotalMc({
+    configuration,
+    rows,
+    costs: costs.data ?? null,
+    teamEnvironmentIds: configurations.teamEnvironmentIds,
+  });
   return (
     <section
       aria-label="Sandboxes"
       className="flex flex-col gap-5"
       data-testid="sandboxes-list"
     >
+      {stripHasContent(configuration, total, todayMc) ? (
+        <SandboxesSummaryStrip
+          awake={awake}
+          total={total}
+          price={sandboxesAwakePrice(rows)}
+          todayMc={todayMc}
+          onOpenTeamUsage={onOpenTeamUsage}
+          nothingRunning={nothingRunningIds.size}
+          onReview={() =>
+            setFilter({ ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true })
+          }
+        />
+      ) : null}
       {total === 0 ? (
         <SandboxesEmpty configuration={configuration} />
       ) : (
         <>
-          <SandboxesSummaryStrip
-            awake={awake}
-            total={total}
-            price={sandboxesAwakePrice(rows)}
-            todayMc={todayTotalMc({
-              configuration,
-              rows,
-              costs: costs.data ?? null,
-              teamEnvironmentIds: configurations.teamEnvironmentIds,
-            })}
-            onOpenTeamUsage={onOpenTeamUsage}
-            nothingRunning={nothingRunningIds.size}
-            onReview={() =>
-              setFilter({ ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true })
-            }
-          />
           <SandboxListToolbar
             filter={filter}
             onChange={setFilter}
@@ -809,6 +812,16 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       />
     </section>
   );
+}
+
+/** An empty list still has today's cost to show, and a team its usage link. */
+function stripHasContent(
+  configuration: SandboxPageConfiguration,
+  total: number,
+  todayMc: number | null,
+): boolean {
+  if (total > 0 || configuration.kind === "team") return true;
+  return todayMc !== null && todayMc > 0;
 }
 
 /** Opens the team's usage on the platform; `null` on Personal. */

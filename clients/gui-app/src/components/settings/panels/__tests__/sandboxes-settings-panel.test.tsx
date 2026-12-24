@@ -2857,14 +2857,6 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(names()).toEqual(["acme-box"]);
   });
 
-  it("says No sandboxes yet. when the configuration has none", () => {
-    renderPanel([]);
-    expect(screen.getByTestId("sandboxes-empty").textContent).toContain(
-      "No sandboxes yet.",
-    );
-    expect(screen.queryByTestId("sandboxes-summary")).toBeNull();
-  });
-
   it("stages this configuration's New sandbox row on a new task's tab from New task, creating nothing", async () => {
     useStagedSandboxStore.setState({ bySurface: {} });
     mocks.catalogue = CATALOGUE;
@@ -3421,6 +3413,37 @@ describe("<SandboxesSettingsPanel />", () => {
       renderPanel([row("sbx-a", {})]);
 
       expect(strip().textContent).toContain("$0.02 today");
+    });
+
+    it("says No sandboxes yet. on an empty Personal list, with the strip only once something was spent today", () => {
+      function spentToday(todayMillicredits: number): UserSandboxCost {
+        return costsOf(
+          [
+            {
+              environmentId: "env-personal",
+              todayMillicredits,
+              todayYoursMillicredits: todayMillicredits,
+            },
+          ],
+          0,
+        );
+      }
+      mocks.costs = spentToday(0);
+      renderPanel([]);
+
+      expect(screen.getByTestId("sandboxes-empty").textContent).toContain(
+        "No sandboxes yet.",
+      );
+      expect(screen.queryByTestId("sandboxes-summary")).toBeNull();
+
+      cleanup();
+      mocks.costs = spentToday(300);
+      renderPanel([]);
+
+      expect(screen.getByTestId("sandboxes-empty").textContent).toContain(
+        "No sandboxes yet.",
+      );
+      expect(strip().textContent).toContain("$0.30 today");
     });
   });
 
@@ -4686,7 +4709,7 @@ describe("<SandboxesSettingsPanel />", () => {
   });
 
   describe("a team's usage link", () => {
-    it("opens the team's usage under its environment", async () => {
+    function pickAcmeTeam(): void {
       mocks.configurations = [
         { kind: "personal" },
         {
@@ -4703,6 +4726,10 @@ describe("<SandboxesSettingsPanel />", () => {
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "team", environmentId: TEAM_ENV },
       });
+    }
+
+    it("opens the team's usage under its environment", async () => {
+      pickAcmeTeam();
       renderPanel([row("team-box", { environmentId: TEAM_ENV })]);
 
       fireEvent.click(await screen.findByTestId("sandboxes-team-usage"));
@@ -4712,6 +4739,20 @@ describe("<SandboxesSettingsPanel />", () => {
         "account",
         null,
       );
+    });
+
+    it("keeps the strip and the usage link for a team with no sandboxes", async () => {
+      pickAcmeTeam();
+      renderPanel([]);
+
+      expect(
+        (await screen.findByTestId("sandboxes-empty")).textContent,
+      ).toContain("No sandboxes yet.");
+      expect(
+        within(screen.getByTestId("sandboxes-summary")).getByRole("button", {
+          name: "Team usage and credits",
+        }),
+      ).toBeTruthy();
     });
   });
 
