@@ -667,13 +667,13 @@ export class SkillStoreShell {
   skillsIn = new Map<string, ListedSkill[]>();
   reviewer = true;
   newSkillsMode: NewSkillsMode = "self_evolving";
-  /** What `repository/list` answers. */
-  repositories: RepositoryRow[] = [];
-  /** The followed repository new skills are raised in as pull requests; null while they are made in Traycer. */
+  /** The followed repository new skills are raised in; null while they are made in Traycer. */
   newSkillsIn: {
     readonly sourceId: string;
     readonly folder?: string | null;
   } | null = null;
+  /** What `repository/list` answers. */
+  repositories: RepositoryRow[] = [];
   followedSkillsPropose = false;
   /** Off, the environment's agents have no skill tools. */
   skillsOn = true;
