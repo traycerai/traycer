@@ -1507,4 +1507,26 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     },
     required: ["kind", "environmentId", "os", "versionNumber", "origin"],
   },
+  setup_proposal_sent: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "setup_proposal_sent" },
+      environmentId: { type: "string", minLength: 1 },
+      versionId: { type: "string", minLength: 1 },
+      actorName: {
+        anyOf: [
+          { type: "string", minLength: 1, maxLength: 200 },
+          { type: "null" },
+        ],
+      },
+      repositories: { type: "array", items: { type: "string", minLength: 1 } },
+    },
+    required: [
+      "kind",
+      "environmentId",
+      "versionId",
+      "actorName",
+      "repositories",
+    ],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

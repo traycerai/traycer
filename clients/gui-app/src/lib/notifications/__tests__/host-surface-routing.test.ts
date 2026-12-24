@@ -48,7 +48,11 @@ import {
   buildNotificationActivationEnvelope,
   parseNotificationActivationPayload,
 } from "@/lib/notifications/notification-activation-envelope";
-import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-image-failed-row";
+import {
+  setupImageFailedRow,
+  setupProposalSentRow,
+} from "@/lib/notifications/__tests__/setup-notification-rows";
+import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 
 /** A wide window opens the Settings modal on `section` over the current page. */
@@ -112,6 +116,37 @@ describe("host surface notification routing", () => {
       kind: "setup",
       environmentId: "env-1",
       anchor: "sandbox-setup-build-windows",
+    });
+  });
+
+  it("opens Settings → Sandboxes on the review of a setup sent to be saved", () => {
+    const row = setupProposalSentRow(null);
+    expect(row).toMatchObject({
+      title: "Ada sent you a setup to save",
+      body: "For web",
+      category: "collaboration",
+    });
+    expect(classifyNotificationLifecycle(row)).toEqual({
+      section: "attention",
+      tier: "invitation",
+    });
+    expect(classifyNotificationLifecycle(setupProposalSentRow(2))).toEqual({
+      section: "recent",
+    });
+    if (row.payload === null) throw new Error("expected a routable payload");
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, row.payload, 1_000, {
+      originHostId: row.originHostId,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "sandboxes");
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toEqual({
+      kind: "setup",
+      environmentId: "env-1",
+      anchor: "sandbox-setup-review-version-1",
     });
   });
 

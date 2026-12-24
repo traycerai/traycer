@@ -21,6 +21,7 @@ import {
   MessageSquarePlus,
   MessageSquareX,
   Move,
+  Package,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -858,6 +859,8 @@ const HOST_KIND_GLYPHS: Record<
   "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
   "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
   "setup.image.failed": FAILED_CHAT,
+  // Waits for the reader to save it, as an invitation waits for an answer.
+  "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

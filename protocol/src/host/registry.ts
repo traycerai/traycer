@@ -16564,7 +16564,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         12: { contract: hostNotificationsCloudFeedSubscribeV112 },
         // `@1.13`: `task.move.requested` and `task.move.ended`.
         13: { contract: hostNotificationsCloudFeedSubscribeV113 },
-        // `@1.14`: `setup.image.failed`.
+        // `@1.14`: `setup.image.failed` and `setup.proposal.sent`.
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
       },
     },

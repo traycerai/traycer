@@ -78,6 +78,7 @@ export const hostNotificationKindSchema = lazySchema(() =>
     "task.move.requested",
     "task.move.ended",
     "setup.image.failed",
+    "setup.proposal.sent",
   ]),
 );
 export type HostNotificationKind = z.infer<typeof hostNotificationKindSchema>;
@@ -878,12 +879,26 @@ const setupImageFailedEntryArm = lazySchema(() =>
   }),
 );
 
-/** Latest cloud entry union: cloudFeed `@1.13`'s arms plus
- * `setup.image.failed`; cloudFeed `@1.14`. */
+/**
+ * A sandbox setup was sent to the person, who can save it. Cleared once it no
+ * longer waits. Server-written, cloud feed only.
+ */
+const setupProposalSentEntryArm = lazySchema(() =>
+  z.object({
+    ...hostNotificationEntryBaseFields,
+    kind: z.literal("setup.proposal.sent"),
+    outcome: z.literal("completed"),
+    payload: hostNotificationPayloadSchema,
+  }),
+);
+
+/** Latest cloud entry union: cloudFeed `@1.13`'s arms plus the two sandbox
+ * setup kinds; cloudFeed `@1.14`. */
 export const hostNotificationCloudEntrySchemaV214 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationCloudEntrySchemaV213.options,
     setupImageFailedEntryArm,
+    setupProposalSentEntryArm,
   ]),
 );
 export type HostNotificationCloudEntryV214 = z.infer<
@@ -1070,6 +1085,7 @@ export const V213_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
 export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V213_CLOUD_NOTIFICATION_KINDS,
   "setup.image.failed",
+  "setup.proposal.sent",
 ];
 
 /**
@@ -4114,7 +4130,7 @@ export type HostNotificationsCloudFeedSubscribeServerFrameV114 = z.infer<
 >;
 
 /** Additive minor: `@1.13`'s open request and client frames; the entry union
- * widens by `setup.image.failed`. */
+ * widens by `setup.image.failed` and `setup.proposal.sent`. */
 export const hostNotificationsCloudFeedSubscribeV114 = defineStreamRpcContract({
   method: "host.notifications.cloudFeed.subscribe",
   schemaVersion: { major: 1, minor: 14 } as const,

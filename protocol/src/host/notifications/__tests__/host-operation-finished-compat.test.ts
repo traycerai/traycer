@@ -632,6 +632,7 @@ describe("negotiated-version visibility projection", () => {
           "task.move.requested",
           "task.move.ended",
           "setup.image.failed",
+          "setup.proposal.sent",
         ]);
       }
     }

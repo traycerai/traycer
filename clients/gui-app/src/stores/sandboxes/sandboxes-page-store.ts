@@ -35,6 +35,17 @@ export function sandboxSetupBuildAnchor(os: SandboxOs): string {
   return `sandbox-setup-build-${os}`;
 }
 
+const SANDBOX_SETUP_REVIEW_ANCHOR = "sandbox-setup-review-";
+
+/** The row of a version waiting to be saved. Revealing it opens its review. */
+export function sandboxSetupReviewAnchor(versionId: string): string {
+  return `${SANDBOX_SETUP_REVIEW_ANCHOR}${versionId}`;
+}
+
+export function isSandboxSetupReviewAnchor(anchor: string): boolean {
+  return anchor.startsWith(SANDBOX_SETUP_REVIEW_ANCHOR);
+}
+
 export function sandboxSettingsRowAnchor(sandboxId: string): string {
   return `sandbox-row-${sandboxId}`;
 }

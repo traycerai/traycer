@@ -22,7 +22,7 @@ import {
   rowFromHostEntry,
 } from "@/stores/notifications/merged-notifications";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
-import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-image-failed-row";
+import { setupImageFailedRow } from "@/lib/notifications/__tests__/setup-notification-rows";
 import type {
   NotificationPayload,
   TerminalNotificationPayload,

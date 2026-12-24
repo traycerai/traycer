@@ -35,3 +35,31 @@ export function setupImageFailedRow(
     presentation: { epicTitle, chatTitle: null },
   });
 }
+
+/** The cloud feed row of Ada sending `env-1`'s version `version-1` to be saved. */
+export function setupProposalSentRow(readAt: number | null) {
+  return rowFromCloudFeedRow({
+    entryId: "setup-sent-1",
+    originHostId: "00000000-0000-0000-0000-000000000000",
+    coalesceKey: "setup-proposal-sent:version-1",
+    entry: {
+      id: "setup-sent-1",
+      updatedAt: 1,
+      readAt,
+      kind: "setup.proposal.sent",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "setup_proposal_sent",
+        environmentId: "env-1",
+        versionId: "version-1",
+        actorName: "Ada",
+        repositories: ["web"],
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  });
+}

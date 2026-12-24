@@ -1558,6 +1558,28 @@ export type HostNotificationSetupImageFailedPayload = z.infer<
   typeof hostNotificationSetupImageFailedPayloadSchema
 >;
 
+/**
+ * Version `versionId` of `environmentId`'s setup was sent to the reader, who
+ * can save it. `actorName` is who sent it, null when they have no name to
+ * show. `repositories` are the names to show, a name two owners share as
+ * `owner/repo`. Strict: the sender's note stays on the version, and no account
+ * id rides.
+ */
+export const hostNotificationSetupProposalSentPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("setup_proposal_sent"),
+      environmentId: idSchema,
+      versionId: idSchema,
+      actorName: z.string().min(1).max(200).nullable(),
+      repositories: z.array(z.string().min(1)),
+    })
+    .strict(),
+);
+export type HostNotificationSetupProposalSentPayload = z.infer<
+  typeof hostNotificationSetupProposalSentPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1605,6 +1627,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationTaskMoveRequestedPayloadSchema,
     hostNotificationTaskMoveEndedPayloadSchema,
     hostNotificationSetupImageFailedPayloadSchema,
+    hostNotificationSetupProposalSentPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1740,5 +1763,7 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "task_move_ended";
     case "setup.image.failed":
       return payloadKind === "setup_image_failed";
+    case "setup.proposal.sent":
+      return payloadKind === "setup_proposal_sent";
   }
 }

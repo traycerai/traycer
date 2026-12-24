@@ -5,9 +5,10 @@ import type {
 import type { MergedNotificationSource } from "@/stores/notifications/merged-notifications";
 
 /**
- * Attention's classes, in order: prompts that block, failures, then a task
- * another person shared with them or a team asks them to take. An invitation is attention-grade without
- * an agent waiting behind it, which is why it is not `blocking`: the
+ * Attention's classes, in order: prompts that block, failures, then what
+ * another person asks of them: a task shared with them, a team's task to take
+ * or a sandbox setup to save. An invitation is attention-grade without an
+ * agent waiting behind it, which is why it is not `blocking`: the
  * surfaces that say "an agent is waiting" read that tier alone.
  */
 export type NotificationAttentionTier = "blocking" | "failure" | "invitation";
@@ -23,12 +24,17 @@ export type NotificationLifecycleClassification =
   | { readonly section: "attention"; readonly tier: NotificationAttentionTier }
   | { readonly section: "recent" };
 
+/** What another person asks of the reader, with no agent waiting on it. */
+const INVITATION_KINDS: ReadonlySet<NotificationLifecycleInput["hostKind"]> =
+  new Set(["collab.invited", "task.move.requested", "setup.proposal.sent"]);
+
 /**
  * The single lifecycle classifier: every feed row belongs to Attention or
  * Recent, never both. Attention membership is unread host prompts,
  * unread host failures, unread app-local failures and unread bot answers, as
- * the hosts’ summaries count them, unread invitations to a task and requests to
- * take a team's task (`task.move.requested`).
+ * the hosts’ summaries count them, unread invitations to a task, requests to
+ * take a team's task (`task.move.requested`) and setups sent to be saved
+ * (`setup.proposal.sent`).
  * Other collaboration rows stay in Recent.
  */
 export function classifyNotificationLifecycle(
@@ -38,11 +44,7 @@ export function classifyNotificationLifecycle(
     if (row.readAt !== null) return { section: "recent" };
     return {
       section: "attention",
-      tier:
-        row.hostKind === "collab.invited" ||
-        row.hostKind === "task.move.requested"
-          ? "invitation"
-          : "blocking",
+      tier: INVITATION_KINDS.has(row.hostKind) ? "invitation" : "blocking",
     };
   }
   if (row.severity === "failure") {

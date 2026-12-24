@@ -536,6 +536,20 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       },
     },
   },
+  "setup.proposal.sent": {
+    ...ENTRY_BASE,
+    kind: "setup.proposal.sent",
+    chatId: null,
+    severity: "needs_action",
+    outcome: "completed",
+    payload: {
+      kind: "setup_proposal_sent",
+      environmentId: "environment-1",
+      versionId: "version-1",
+      actorName: "Ada",
+      repositories: ["web"],
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

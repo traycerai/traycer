@@ -108,7 +108,10 @@ import {
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  sandboxSetupBuildAnchor,
+  sandboxSetupReviewAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
 import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
@@ -3445,6 +3448,7 @@ const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "a2a_review_decided",
   "a2a_review_pending",
   "setup_image_failed",
+  "setup_proposal_sent",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type CloudNoticePayload = Extract<
@@ -3475,6 +3479,7 @@ function isCloudNoticePayload(
  *
  * A failed setup image opens the chat the setup was proposed in, as a review
  * decision opens its sender, or the setup itself when the row names no chat.
+ * A setup sent to the reader opens its review.
  */
 function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
@@ -3498,6 +3503,12 @@ function navigationPayloadForCloudNotice(
             anchor: sandboxSetupBuildAnchor(known.os),
           }
         : { kind: "chat", ...known.origin };
+    case "setup_proposal_sent":
+      return {
+        kind: "sandboxSetup",
+        environmentId: known.environmentId,
+        anchor: sandboxSetupReviewAnchor(known.versionId),
+      };
   }
 }
 
