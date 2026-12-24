@@ -63,6 +63,7 @@ import {
   registerTabStructuralLockPredicate,
   resetTabStructuralLockForTesting,
 } from "@/stores/tabs/tab-structural-lock";
+import { executeTabSplitCommand } from "@/stores/tabs/tab-split-commands";
 import { setTabSplitCompatibility } from "@/stores/tabs/tab-split-compatibility";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -166,6 +167,70 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetTabStructuralLockForTesting();
   setTabSplitCompatibility(true);
+});
+
+describe("Escape in the split chooser", () => {
+  /** Two tasks side by side in the strip, the first of them in front. */
+  function seedFlatLayout(): void {
+    const { openEpicTabWithId } = useEpicCanvasStore.getState();
+    openEpicTabWithId(PARTNER.id, "partner-epic", "Partner");
+    openEpicTabWithId(REUSABLE.id, "reusable-epic", "Reusable Epic");
+    useTabsStore.setState({
+      version: 2,
+      items: [
+        { kind: "tab", id: "tab:epic:partner", ref: PARTNER },
+        { kind: "tab", id: "tab:epic:reusable", ref: REUSABLE },
+      ],
+      activeItemId: "tab:epic:partner",
+      stripOrder: [PARTNER, REUSABLE],
+      systemTabs: { history: null, settings: null },
+    });
+  }
+
+  function layout() {
+    const { items, activeItemId, stripOrder } = useTabsStore.getState();
+    return { items, activeItemId, stripOrder };
+  }
+
+  it("puts the tabs back exactly as they were before Split with…", async () => {
+    seedFlatLayout();
+    const before = layout();
+    expect(executeTabSplitCommand("add", PARTNER)).toBe(true);
+    const split = useTabsStore.getState().items[0];
+    await renderChooser({
+      splitId: split.id,
+      side: "right",
+      slot: { kind: "empty" },
+      dropActive: false,
+      historyAvailable: true,
+    });
+
+    const newTask = screen.getByRole("button", { name: "New task" });
+    fireEvent.keyDown(newTask, { key: "Escape", isComposing: true });
+    expect(layout()).not.toEqual(before);
+    fireEvent.keyDown(newTask, { key: "Escape" });
+    expect(layout()).toEqual(before);
+  });
+
+  it("leaves a half that held a view it cannot show", async () => {
+    seedSplitLayout(false);
+    const before = layout();
+    await renderChooser({
+      splitId: "split-a",
+      side: "left",
+      slot: {
+        kind: "unavailable",
+        previousRef: REUSABLE,
+        label: "Unavailable view",
+      },
+      dropActive: false,
+      historyAvailable: true,
+    });
+    fireEvent.keyDown(screen.getByRole("button", { name: "New task" }), {
+      key: "Escape",
+    });
+    expect(layout()).toEqual(before);
+  });
 });
 
 describe("SplitSlotChooserContent grouped destinations", () => {

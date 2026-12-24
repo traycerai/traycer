@@ -407,9 +407,9 @@ describe("<HostSettingsPanel /> Overview arm-time capture", () => {
 });
 
 describe("<HostSettingsPanel /> Overview restart outcomes", () => {
-  it("a busy restart with NO force route reports the verdict without promising a Force button", async () => {
+  it("a busy restart with NO force route keeps the window as Host is busy, with Try again and no Force", async () => {
     // `makeRunnerHost()` has no CLI bridge, so there is no respawn to offer
-    // and nothing to put a force/defer decision to. The verdict is reported in
+    // and no force decision to offer. The verdict is reported in
     // the same "deliberately not restarted, clears on its own" register a
     // declined respawn uses — never an error — and the sentence must STOP
     // before "Force restart ends them immediately.", which would name a
@@ -452,16 +452,14 @@ describe("<HostSettingsPanel /> Overview restart outcomes", () => {
       await screen.findByRole("button", { name: "Restart host" }),
     );
 
-    await waitFor(() => {
-      expect(toast.info).toHaveBeenCalledWith(
-        "Host not restarted",
-        expect.objectContaining({
-          description:
-            "2 sessions are still keeping this host busy. Nothing was interrupted; try again when the work finishes.",
-        }),
-      );
-    });
-    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    await screen.findByRole("button", { name: "Try again" });
+    const busyWindow = screen.getByTestId("confirm-destructive-dialog");
+    expect(busyWindow.textContent).toContain(
+      "2 sessions are still keeping this host busy. Nothing was interrupted; try again when the work finishes.",
+    );
+    expect(busyWindow.textContent).not.toContain("Force restart");
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    expect(toast.info).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -569,14 +567,8 @@ describe("<HostSettingsPanel /> Overview restart outcomes", () => {
     await waitFor(() => expect(transitionIds).toHaveLength(1));
 
     // Busy is a DEFINITIVE answer - the host refused the claim outright - so
-    // the retry is a NEW action and must not adopt the spent id. Reached from
-    // the `⋯` menu now that the busy band with its own Try again is gone;
-    // re-asking a host that may have drained since is the honest retry.
-    await openHostOverviewMenu();
-    fireEvent.click(await screen.findByTestId("host-overview-restart"));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Restart host" }),
-    );
+    // the retry is a NEW action and must not adopt the spent id.
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 
     await waitFor(() => {
       expect(transitionIds.length).toBe(2);
@@ -588,8 +580,8 @@ describe("<HostSettingsPanel /> Overview restart outcomes", () => {
 });
 
 describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", () => {
-  // The busy verdict's ONLY affordance is `HostBusyForceDeferDialog`, the same
-  // second modal the menu/tray restart flow shows for the same answer. The amber
+  // The busy verdict's ONLY affordance is `RestartHostConfirmDialog`, the same
+  // window the menu/tray restart flow shows for the same answer. The amber
   // band that used to carry an inline, one-press Force restart is deleted: the
   // identical verdict must not be more destructive answered from Settings than
   // from the Help menu.
@@ -642,17 +634,64 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
       await screen.findByRole("button", { name: "Restart host" }),
     );
 
-    await waitFor(() => {
-      expect(toast.info).toHaveBeenCalledWith(
-        "Host not restarted",
-        expect.anything(),
-      );
-    });
-    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    await screen.findByRole("button", { name: "Try again" });
+    expect(
+      screen.getByTestId("confirm-destructive-dialog").textContent,
+    ).toContain("Host is busy");
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
     // Absence pinned by ACCESSIBLE ROLE, not the testid — a
     // future markup change that drops the testid but leaves a real "Force
     // restart" button behind must still fail this.
     expect(screen.queryByRole("button", { name: "Force restart" })).toBeNull();
+  });
+
+  it("closes a busy window with no force route once the host stops being usable", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      overrideHandlers: {
+        "host.restart": () =>
+          Promise.resolve({
+            outcome: "busy" as const,
+            verdict: {
+              busySessionCount: 1,
+              blockers: null,
+              busyBreakdown: null,
+            },
+          }),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const makeUi = () => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={makeRunnerHost()}>
+          <HostSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
+    const view = render(makeUi());
+    await openHostOverviewMenu();
+    fireEvent.click(await screen.findByTestId("host-overview-restart"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restart host" }),
+    );
+    await screen.findByRole("button", { name: "Try again" });
+
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      status: "unreachable",
+    };
+    view.rerender(makeUi());
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    });
   });
 
   it("a busy restart on a LOCAL host with no CLI bridge offers no Force restart either", async () => {
@@ -697,20 +736,19 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
       await screen.findByRole("button", { name: "Restart host" }),
     );
 
-    await waitFor(() => {
-      expect(toast.info).toHaveBeenCalledWith(
-        "Host not restarted",
-        expect.anything(),
-      );
-    });
-    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    await screen.findByRole("button", { name: "Try again" });
+    expect(
+      screen.getByTestId("confirm-destructive-dialog").textContent,
+    ).toContain("Host is busy");
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
     // Absence pinned by ACCESSIBLE ROLE, not the testid — a
     // future markup change that drops the testid but leaves a real "Force
     // restart" button behind must still fail this.
     expect(screen.queryByRole("button", { name: "Force restart" })).toBeNull();
   });
 
-  it("a LOCAL host with a CLI bridge puts the verdict in the force/defer modal, and Force respawns", async () => {
+  it("a LOCAL host with a CLI bridge puts the verdict in the restart window, and Force respawns", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
       isLocalMachine: true,
@@ -760,9 +798,8 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
       await screen.findByRole("button", { name: "Restart host" }),
     );
 
-    const busyDialog = await screen.findByTestId(
-      "host-busy-force-defer-dialog",
-    );
+    await screen.findByTestId("host-busy-force");
+    const busyDialog = screen.getByTestId("confirm-destructive-dialog");
     // The count the force is sized from is stated where the decision is made,
     // in the same words the Help-menu flow uses for the same verdict.
     expect(busyDialog.textContent).toContain(
@@ -771,7 +808,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     // Nothing has been killed yet: reaching the dialog is not consenting to it.
     expect(restartHostIfIdle).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(restartHostIfIdle).toHaveBeenCalledWith({
@@ -780,7 +817,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     });
     expect(management.restartHost).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     // Wording unified across every restart surface (`host-restart-toast.ts`) -
     // the host name doesn't earn its place here since the surface the click
@@ -845,13 +882,13 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
     localHostIdMock.current = "host-replacement";
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     // The whole point: nothing was killed. Not the old host, and above all not
     // the new one, which this page never asked and never counted.
@@ -913,7 +950,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
     scopeOverrides.current = scopeFromWithLocality(
       "host-local",
@@ -923,16 +960,14 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     view.rerender(makeUi());
 
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(restartHostIfIdle).not.toHaveBeenCalled();
   });
 
-  it("Defer answers the offer without respawning, and Restart re-asks the host", async () => {
-    // The other half of the second modal, and the reason it exists: the
-    // destructive choice must be declinable. Deferring dispatches nothing and
-    // closes the offer - `⋯ → Restart` is the retry, which re-asks a host that
-    // may have drained since rather than replaying a stale verdict.
+  it("Try again re-asks the host in the same window, and Cancel closes it without respawning", async () => {
+    // The destructive choice must be declinable, and the retry re-asks a host
+    // that may have drained since rather than replaying a stale verdict.
     let attempt = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-local",
@@ -979,25 +1014,82 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
-    fireEvent.click(screen.getByTestId("host-busy-defer"));
+    // The second ask carries the SECOND verdict, so the window is describing
+    // the host as it is now.
+    const busyWindow = screen.getByTestId("confirm-destructive-dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(busyWindow.textContent).toContain(
+        "2 sessions are still keeping this host busy",
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(restartHostIfIdle).not.toHaveBeenCalled();
+  });
 
-    // The second ask carries the SECOND verdict, so the dialog is describing
-    // the host as it is now rather than replaying the answer just declined.
+  it("an accepted Try again closes the window without respawning", async () => {
+    let attempt = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-local",
+      isLocalMachine: true,
+      overrideHandlers: {
+        "host.restart": () => {
+          attempt += 1;
+          return Promise.resolve(
+            attempt === 1
+              ? {
+                  outcome: "busy" as const,
+                  verdict: {
+                    busySessionCount: 1,
+                    blockers: null,
+                    busyBreakdown: null,
+                  },
+                }
+              : { outcome: "accepted" as const },
+          );
+        },
+      },
+    });
+    recordNegotiatedHostMethods("host-local", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFromWithLocality("host-local", fixture, true);
+    const restartHostIfIdle = vi.fn(() =>
+      Promise.resolve({ kind: "restarted" as const }),
+    );
+    const management = buildOverviewManagement({ restartHostIfIdle });
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          })
+        }
+      >
+        <RunnerHostProvider
+          runnerHost={makeRunnerHostWithManagement(management)}
+        >
+          <HostSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+
     await openHostOverviewMenu();
     fireEvent.click(await screen.findByTestId("host-overview-restart"));
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    const reopened = await screen.findByTestId("host-busy-force-defer-dialog");
-    expect(reopened.textContent).toContain(
-      "2 sessions are still keeping this host busy",
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    });
+    expect(attempt).toBe(2);
     expect(restartHostIfIdle).not.toHaveBeenCalled();
   });
 
@@ -1048,9 +1140,9 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
 
     await waitFor(() => {
       expect(restartHostIfIdle).toHaveBeenCalledWith({
@@ -1071,7 +1163,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     // Declined performed nothing, but it ANSWERED - re-offering a decision the
     // user already made would put the same modal back up over its own toast.
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
   });
 
@@ -1148,9 +1240,9 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
     await waitFor(() => {
       expect(restartHostIfIdle).toHaveBeenCalledTimes(1);
     });
@@ -1243,9 +1335,9 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
-    fireEvent.click(screen.getByTestId("host-busy-force"));
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
     await waitFor(() => {
       expect(restartHostIfIdle).toHaveBeenCalledTimes(1);
     });
@@ -1339,7 +1431,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     );
     // OPEN before the unrelated write - so the close below is caused by that
     // write, not by a fixture that never let the offer appear.
-    await screen.findByTestId("host-busy-force-defer-dialog");
+    await screen.findByTestId("host-busy-force");
 
     act(() => {
       useHostServiceWriteLatchStore
@@ -1348,7 +1440,7 @@ describe("<HostSettingsPanel /> Overview restart outcomes — Force restart", ()
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(restartHostIfIdle).not.toHaveBeenCalled();
   });
@@ -1766,13 +1858,11 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Restart host" }),
     );
-    expect(
-      await screen.findByTestId("host-busy-force-defer-dialog"),
-    ).toBeTruthy();
+    expect(await screen.findByTestId("host-busy-force")).toBeTruthy();
 
     view.rerender(tree("viewer"));
     await waitFor(() => {
-      expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(restartCalls).toBe(1);
     expect(restartHostIfIdle).not.toHaveBeenCalled();
@@ -1849,7 +1939,7 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Restart host" })).toBeNull();
     });
-    expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
     const infoCalls = vi.mocked(toast.info).mock.calls;
     expect(infoCalls).toHaveLength(1);
     expect(infoCalls[0][0]).toBe("Host not restarted");

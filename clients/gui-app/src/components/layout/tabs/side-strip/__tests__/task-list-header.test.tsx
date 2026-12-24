@@ -13,10 +13,12 @@ import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
+import { TaskListInDrawerContext } from "../task-list-in-drawer";
 
 import {
   controller,
@@ -152,6 +154,23 @@ function chooseGrouping(name: string): void {
   fireEvent.click(screen.getByRole("menuitemradio", { name }));
 }
 
+/** The drawn rows of open tasks, by their task, top to bottom. */
+function drawnRowIds(): readonly string[] {
+  return drawnRows().map(
+    (row) => row.dataset.stripItemId?.split(":").at(-1) ?? "",
+  );
+}
+
+function drawnLanes(): readonly (string | undefined)[] {
+  return drawnRows().map((row) => row.dataset.stripLane);
+}
+
+function drawnRows(): readonly HTMLElement[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-strip-item-id]"),
+  );
+}
+
 beforeEach(() => {
   resetWorld();
 });
@@ -189,10 +208,21 @@ describe("the Tasks line", () => {
   });
 });
 
+describe("the drafts button", () => {
+  it("opens Drafts", async () => {
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderList();
+    fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+
+    expect(useDesktopDialogStore.getState().activeDialog).toBe("drafts");
+    useDesktopDialogStore.getState().close();
+  });
+});
+
 describe("the view options", () => {
   const OWN_IN_ONE_ENVIRONMENT = [mine("a"), mine("b")];
 
-  it("are drawn with None and the three groupings over one environment of the person's own tasks", async () => {
+  it("are drawn with the groupings and the sorts over one environment of the person's own tasks", async () => {
     useSideTabStripStore.setState({ groupBy: "none" });
     openTabs([epicTab("a"), epicTab("b")], OWN_IN_ONE_ENVIRONMENT, "a");
     await renderList();
@@ -203,8 +233,72 @@ describe("the view options", () => {
 
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(["None", "Task / Factory", "Ownership", "Environment"]);
+    ).toEqual([
+      "None",
+      "Task / Factory",
+      "Ownership",
+      "Environment",
+      "Tab order",
+      "Last activity",
+      "Name",
+    ]);
     expect(screen.queryAllByRole("menuitem")).toEqual([]);
+  });
+
+  it("leave the sorts out of the phone's drawer", async () => {
+    openTabs([epicTab("a")], [mine("a")], "a");
+    render(
+      <TaskListInDrawerContext value>
+        <Mount />
+      </TaskListInDrawerContext>,
+    );
+    await screen.findByRole("tablist", { name: "Open tabs" });
+    openViewOptions();
+
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+    ).toEqual(["None", "Task / Factory", "Ownership", "Environment"]);
+  });
+
+  it("draw every task under no heading when None is chosen", async () => {
+    useSideTabStripStore.setState({ groupBy: "ownership" });
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    await renderList();
+
+    chooseGrouping("None");
+
+    expect(drawnRowIds()).toEqual(["a", "s"]);
+    expect(document.querySelector("[data-section-fold]")).toBeNull();
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
+  });
+
+  it("sort the tasks by last activity or name, and back to the tabs' order", async () => {
+    useSideTabStripStore.setState({ groupBy: "none" });
+    openTabs(
+      [epicTab("b"), epicTab("c"), epicTab("a")],
+      [
+        { ...mine("b"), recentAt: 2 },
+        { ...mine("c"), recentAt: 3 },
+        { ...mine("a"), recentAt: 1 },
+      ],
+      "a",
+    );
+    await renderList();
+    expect(drawnRowIds()).toEqual(["b", "c", "a"]);
+
+    chooseGrouping("Last activity");
+    expect(drawnRowIds()).toEqual(["c", "b", "a"]);
+    // A lane is what a dragged row reorders within: here, itself alone.
+    expect(new Set(drawnLanes()).size).toBe(3);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+
+    chooseGrouping("Name");
+    expect(drawnRowIds()).toEqual(["a", "b", "c"]);
+
+    chooseGrouping("Tab order");
+    expect(drawnRowIds()).toEqual(["b", "c", "a"]);
+    expect(new Set(drawnLanes()).size).toBe(1);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
   });
 
   it("draw one Personal heading when Environment is chosen over those tasks", async () => {
@@ -228,8 +322,13 @@ describe("the view options", () => {
 
     expect(sectionKeys()).toEqual(["mine", "others"]);
     expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+    expect(viewOptions().getAttribute("aria-label")).toBe(
+      "View options, changed",
+    );
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
     openViewOptions();
+    expect(screen.getByRole("group", { name: "Group by" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Sort by" })).toBeTruthy();
     expect(
       screen
         .getByRole("menuitemradio", { name: "Ownership" })

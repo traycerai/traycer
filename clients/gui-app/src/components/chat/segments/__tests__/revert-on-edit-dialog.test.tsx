@@ -182,23 +182,115 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
     },
   );
 
-  it("undoes files on Enter and keeps them on Shift+Enter, as its key hints say", async () => {
+  it("keeps files on Enter and undoes them on Shift+Enter, as its key hints say", async () => {
     const user = userEvent.setup();
     render(<TileQuestion />);
     openQuestion();
     expect(screen.getByTestId("revert-on-edit-confirm").textContent).toBe(
-      "Send and undo files↵",
+      "Send and undo filesShift+Enter",
     );
     expect(screen.getByTestId("revert-on-edit-keep").textContent).toBe(
-      "Send and keep files⇧↵",
+      "Send and keep filesEnter",
+    );
+    expect(document.activeElement).toBe(
+      screen.getByTestId("revert-on-edit-keep"),
     );
     await user.keyboard("{Enter}");
-    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
-    expect(onDontRevert).not.toHaveBeenCalled();
+    expect(onDontRevert).toHaveBeenCalledOnce();
+    expect(onRevert).not.toHaveBeenCalled();
     openQuestion();
     await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(onRevert).toHaveBeenCalledExactlyOnceWith(true);
     expect(onDontRevert).toHaveBeenCalledOnce();
-    expect(onRevert).toHaveBeenCalledOnce();
+  });
+});
+
+describe("<RevertOnEditDialog /> keys, from every place the focus can be", () => {
+  afterEach(() => {
+    cleanup();
+    onRevert.mockClear();
+    onDontRevert.mockClear();
+  });
+
+  const PLACES = {
+    "the dialog itself": () => screen.getByTestId("revert-on-edit-dialog"),
+    "the artifacts tick": checkbox,
+    Cancel: () => screen.getByRole("button", { name: /Cancel/ }),
+    "Send and keep files": () => screen.getByTestId("revert-on-edit-keep"),
+    "Send and undo files": () => screen.getByTestId("revert-on-edit-confirm"),
+  } as const;
+  type Place = keyof typeof PLACES;
+  type Outcome = "keep" | "undo" | "cancel" | "nothing";
+
+  /** What the question did: an answer, a cancel, or nothing at all. */
+  function outcome(): Outcome {
+    const answers = onRevert.mock.calls.length + onDontRevert.mock.calls.length;
+    if (answers === 0) {
+      return screen.queryByRole("dialog") === null ? "cancel" : "nothing";
+    }
+    expect(answers).toBe(1);
+    return onRevert.mock.calls.length === 1 ? "undo" : "keep";
+  }
+
+  it.each<[string, Place, Outcome]>([
+    ["{Enter}", "the dialog itself", "keep"],
+    ["{Enter}", "the artifacts tick", "keep"],
+    ["{Enter}", "Cancel", "cancel"],
+    ["{Enter}", "Send and keep files", "keep"],
+    ["{Enter}", "Send and undo files", "keep"],
+    ["{Shift>}{Enter}{/Shift}", "the dialog itself", "undo"],
+    ["{Shift>}{Enter}{/Shift}", "the artifacts tick", "undo"],
+    ["{Shift>}{Enter}{/Shift}", "Cancel", "cancel"],
+    ["{Shift>}{Enter}{/Shift}", "Send and keep files", "undo"],
+    ["{Shift>}{Enter}{/Shift}", "Send and undo files", "undo"],
+    [
+      "{Control>}{Shift>}{Enter}{/Shift}{/Control}",
+      "Send and undo files",
+      "nothing",
+    ],
+    [" ", "the dialog itself", "nothing"],
+    [" ", "the artifacts tick", "nothing"],
+    [" ", "Cancel", "cancel"],
+    [" ", "Send and keep files", "keep"],
+    [" ", "Send and undo files", "undo"],
+  ])("on '%s' with the focus on %s: %s", async (keys, place, expected) => {
+    const user = userEvent.setup();
+    render(<TileQuestion />);
+    openQuestion();
+    PLACES[place]().focus();
+    expect(document.activeElement).toBe(PLACES[place]());
+    await user.keyboard(keys);
+    expect(outcome()).toBe(expected);
+  });
+
+  const keysThatAnswerNothing: ReadonlyArray<[string, object]> = [
+    ["Enter while composing", { isComposing: true }],
+    ["Shift+Enter while composing", { isComposing: true, shiftKey: true }],
+    ["the Enter Safari ends a composition with", { keyCode: 229 }],
+  ];
+  it.each(
+    keysThatAnswerNothing.flatMap(([name, init]) =>
+      (Object.keys(PLACES) as Place[]).map((place): [string, Place, object] => [
+        name,
+        place,
+        init,
+      ]),
+    ),
+  )("does nothing on %s, on %s", (_name, place, init) => {
+    render(<TileQuestion />);
+    openQuestion();
+    // Not left to the browser either, which would press the button.
+    expect(fireEvent.keyDown(PLACES[place](), { key: "Enter", ...init })).toBe(
+      false,
+    );
+    expect(outcome()).toBe("nothing");
+  });
+
+  it("does nothing on an Enter still held from before it opened", () => {
+    render(<TileQuestion />);
+    openQuestion();
+    fireEvent.keyDown(checkbox(), { key: "Enter", repeat: true });
+    expect(outcome()).toBe("nothing");
   });
 });
 

@@ -1144,18 +1144,57 @@ describe("<TabStrip />", () => {
     const items = screen
       .getAllByRole("menuitem")
       .map((item) => item.textContent);
-    const position = (name: string): number =>
-      items.findIndex((text) => text.startsWith(name));
-    expect(position("Reveal in task panel")).toBeGreaterThanOrEqual(0);
-    expect(position("Copy path")).toBeLessThan(position("Split right"));
-    expect(position("Split right")).toBeLessThan(position("Split down"));
-    expect(position("Split down")).toBeLessThan(position("Split left"));
-    expect(position("Split left")).toBeLessThan(position("Split up"));
-    expect(position("Split up")).toBeLessThan(position("Reveal in task panel"));
-    expect(position("Reveal in task panel")).toBeLessThan(position("Close"));
+    expect(items.slice(0, 6)).toEqual([
+      "Reveal in task panel",
+      "Copy path",
+      "Split right",
+      "Split down",
+      "Split left",
+      "Split up",
+    ]);
+    // Six rows and two lines above Close, however the rows are ordered: fewer
+    // would put it under a click meant for one of them.
+    const parts = Array.from(
+      screen
+        .getByRole("menu")
+        .querySelectorAll('[role="menuitem"], [role="separator"]'),
+    );
+    expect(parts[8].textContent).toMatch(/^Close/);
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy path" }));
 
     expect(writeText).toHaveBeenCalledWith("/repo/a.md");
+  });
+
+  it("draws one line above Close on a chat's tab with no row to reveal, as before the reveal row moved", () => {
+    renderTabStripForTab(
+      CHAT_TAB,
+      {
+        onClose: () => undefined,
+        onPromotePreview: () => undefined,
+        onOpenBlankTab: () => undefined,
+        onSplit: undefined,
+      },
+      [],
+    );
+
+    fireEvent.contextMenu(
+      screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`),
+    );
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Reveal in task panel" }),
+    ).toBeNull();
+    const parts = Array.from(
+      screen
+        .getByRole("menu")
+        .querySelectorAll('[role="menuitem"], [role="separator"]'),
+    );
+    const close = parts.findIndex((part) =>
+      part.textContent.startsWith("Close"),
+    );
+    expect(
+      parts.slice(0, close).filter((part) => part.role === "separator"),
+    ).toHaveLength(1);
   });
 
   it("does not offer the file-path action for non-file tabs", () => {

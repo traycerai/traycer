@@ -6,27 +6,35 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
+import {
+  RestartHostConfirmDialog,
+  type RestartHostAnswer,
+} from "@/components/host/restart-host-confirm-dialog";
+import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 
 /**
  * `HostRestartSessions` pulls in `useFocusModel`, the terminal registry and
- * the epic canvas store - none of which this suite is about. It is replaced
- * with a stand-in that exposes exactly the one prop under test here:
- * `onNavigate`, wired to a button so a click can drive the same
- * navigation-close path a real session link's successful navigation takes.
+ * the epic canvas store - none of which this suite is about. Its stand-in
+ * draws nothing, as the real list does with no session known, so where the
+ * focus starts is the dialog's own doing. The navigation cases ask it for a
+ * link wired to `onNavigate`, the path a real session link's navigation takes.
  */
+const sessionList = vi.hoisted(() => ({ link: false }));
 vi.mock("@/components/host/host-restart-sessions", () => ({
-  HostRestartSessions: (props: { readonly onNavigate: () => void }) => (
-    <button type="button" onClick={props.onNavigate}>
-      Fake session link
-    </button>
-  ),
+  HostRestartSessions: (props: { readonly onNavigate: () => void }) =>
+    sessionList.link ? (
+      <button type="button" onClick={props.onNavigate}>
+        Fake session link
+      </button>
+    ) : null,
 }));
 
 afterEach(() => {
   cleanup();
+  sessionList.link = false;
 });
 
 /**
@@ -44,6 +52,7 @@ function Harness(): ReactNode {
       <RestartHostConfirmDialog
         hostId="host-a"
         open={open}
+        answer={null}
         isPending={false}
         onOpenChange={setOpen}
         onConfirm={() => {
@@ -67,6 +76,7 @@ function Harness(): ReactNode {
  * synchronously, is the only way to observe the settled state.
  */
 async function closeViaNavigationAndFlush(opener: HTMLElement): Promise<void> {
+  sessionList.link = true;
   opener.focus();
   fireEvent.click(opener);
   fireEvent.click(screen.getByRole("button", { name: "Fake session link" }));
@@ -127,5 +137,269 @@ describe("RestartHostConfirmDialog - navigation-close focus suppression", () => 
     await waitFor(() => {
       expect(document.activeElement).toBe(opener);
     });
+  });
+});
+
+interface Handlers {
+  readonly onConfirm: () => void;
+  readonly onForce: () => void;
+  readonly onDontAsk: () => void;
+  readonly onOpenChange: (open: boolean) => void;
+}
+
+function handlers(): Handlers {
+  return {
+    onConfirm: vi.fn(),
+    onForce: vi.fn(),
+    onDontAsk: vi.fn(),
+    onOpenChange: vi.fn(),
+  };
+}
+
+function busyAnswer(on: Handlers, isForcing: boolean): RestartHostAnswer {
+  return {
+    kind: "busy",
+    message: "1 session is busy.",
+    force: { isForcing, onForce: on.onForce },
+  };
+}
+
+function dialogWith(on: Handlers, answer: RestartHostAnswer | null): ReactNode {
+  return (
+    <RestartHostConfirmDialog
+      hostId="host-a"
+      open
+      answer={answer}
+      isPending={false}
+      onOpenChange={on.onOpenChange}
+      onConfirm={on.onConfirm}
+    />
+  );
+}
+
+async function expectFocusOnCancel(): Promise<void> {
+  await waitFor(() => {
+    expect(document.activeElement).toBe(screen.getByTestId("confirm-cancel"));
+  });
+}
+
+describe("RestartHostConfirmDialog - the answers", () => {
+  it("draws no Force restart while idle, and one press confirms", () => {
+    const on = handlers();
+    render(dialogWith(on, null));
+
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
+
+    expect(on.onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the window and the focus when the host answers busy, so Enter only asks again", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const view = render(dialogWith(on, null));
+    const dialog = screen.getByRole("dialog");
+    const action = screen.getByTestId("confirm-action");
+    action.focus();
+
+    view.rerender(dialogWith(on, busyAnswer(on, false)));
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(document.activeElement).toBe(action);
+    expect(action.textContent).toBe("Try again");
+    await user.keyboard("{Enter}");
+    expect(on.onConfirm).toHaveBeenCalledTimes(1);
+    expect(on.onForce).not.toHaveBeenCalled();
+  });
+
+  it("starts on Cancel when it opens busy, so one Enter only cancels", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    await expectFocusOnCancel();
+
+    await user.keyboard("{Enter}");
+
+    expect(on.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    expect(on.onForce).not.toHaveBeenCalled();
+    expect(on.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("starts on Cancel again when a busy window is drawn a second time", async () => {
+    const on = handlers();
+    let paneFocused = true;
+    const tree = (): ReactNode => (
+      <PaneSurfaceActivityContext.Provider
+        value={{ visible: true, focused: paneFocused }}
+      >
+        {dialogWith(on, busyAnswer(on, false))}
+      </PaneSurfaceActivityContext.Provider>
+    );
+    const view = render(tree());
+    await expectFocusOnCancel();
+
+    paneFocused = false;
+    view.rerender(tree());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    paneFocused = true;
+    view.rerender(tree());
+
+    await expectFocusOnCancel();
+  });
+
+  it("forces on one pointer press", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+
+    await user.click(screen.getByTestId("host-busy-force"));
+
+    expect(on.onForce).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Enter", "{Enter}"],
+    ["Space", " "],
+  ])("only arms on one %s, and forces on the next", async (_key, keys) => {
+    const user = userEvent.setup();
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    const force = screen.getByTestId("host-busy-force");
+    await expectFocusOnCancel();
+    act(() => force.focus());
+
+    await user.keyboard(keys);
+    expect(force.textContent).toBe("Press again to force restart");
+    expect(on.onForce).not.toHaveBeenCalled();
+
+    await user.keyboard(keys);
+    expect(on.onForce).toHaveBeenCalledTimes(1);
+  });
+
+  it("disarms on blur, and ignores a held key", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    const force = screen.getByTestId("host-busy-force");
+    await expectFocusOnCancel();
+    act(() => force.focus());
+    await user.keyboard("{Enter}");
+
+    // A prevented keydown is what stops the button's native click.
+    expect(fireEvent.keyDown(force, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+    act(() => screen.getByTestId("confirm-cancel").focus());
+
+    expect(force.textContent).toBe("Force restart");
+    expect(on.onForce).not.toHaveBeenCalled();
+  });
+
+  it("draws Force restart as destructive and apart from the footer", () => {
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, false)));
+    const force = screen.getByTestId("host-busy-force");
+
+    expect(force.getAttribute("data-variant")).toBe("destructive");
+    const footer = screen.getByTestId("confirm-cancel").parentElement;
+    expect(footer?.contains(screen.getByTestId("confirm-action"))).toBe(true);
+    expect(footer?.contains(force)).toBe(false);
+  });
+
+  it("draws no Force restart where nothing here can force the busy host", () => {
+    const on = handlers();
+    render(
+      dialogWith(on, {
+        kind: "busy",
+        message: "1 session is busy.",
+        force: null,
+      }),
+    );
+
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toContain("Host is busy");
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+  });
+
+  it("offers no Force for a host that didn't answer, and goes back to the question with the focus on Cancel", async () => {
+    const user = userEvent.setup();
+    const on = handlers();
+    const view = render(dialogWith(on, null));
+    view.rerender(
+      dialogWith(on, {
+        kind: "unanswered",
+        message: "No answer.",
+        onDontAsk: on.onDontAsk,
+      }),
+    );
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Host didn't answer",
+    );
+    expect(screen.queryByTestId("host-busy-force")).toBeNull();
+
+    await user.click(screen.getByTestId("host-restart-dont-ask"));
+    expect(on.onDontAsk).toHaveBeenCalledTimes(1);
+    view.rerender(dialogWith(on, null));
+
+    expect(screen.getByRole("dialog").textContent).toContain("Restart host?");
+    await expectFocusOnCancel();
+  });
+
+  it("while forcing, ignores Force and Try again and offers Close", () => {
+    const on = handlers();
+    render(dialogWith(on, busyAnswer(on, true)));
+
+    fireEvent.click(screen.getByTestId("host-busy-force"), { detail: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(on.onForce).not.toHaveBeenCalled();
+    expect(on.onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(on.onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("asks nothing more on a late press once it was cancelled", () => {
+    const computed = window.getComputedStyle.bind(window);
+    let animation = "enter";
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) => {
+        const real = computed(element, pseudo);
+        if (element.getAttribute("data-slot") !== "dialog-content") return real;
+        return new Proxy(real, {
+          get: (target, property) => {
+            if (property === "animationName") return animation;
+            const value: unknown = Reflect.get(target, property);
+            if (typeof value !== "function") return value;
+            return (...args: ReadonlyArray<unknown>): unknown =>
+              Reflect.apply(value, target, args);
+          },
+        });
+      },
+    );
+    const onConfirm = vi.fn();
+    function Closing(): ReactNode {
+      const [open, setOpen] = useState(true);
+      return (
+        <RestartHostConfirmDialog
+          hostId="host-a"
+          open={open}
+          answer={null}
+          isPending={false}
+          onOpenChange={(next) => {
+            animation = "exit";
+            setOpen(next);
+          }}
+          onConfirm={onConfirm}
+        />
+      );
+    }
+    render(<Closing />);
+
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    // Still in the document while its exit plays out.
+    fireEvent.click(screen.getByRole("button", { name: "Restart host" }));
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });

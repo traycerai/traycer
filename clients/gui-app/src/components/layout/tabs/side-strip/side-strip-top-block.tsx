@@ -23,6 +23,7 @@ import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
+import { DraftsButton } from "./drafts-button";
 import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
 import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
@@ -76,8 +77,8 @@ export interface SideStripTopBlockProps {
  * lights, whose empty start is where the window is dragged. While Home is on,
  * its fixed row is under that row, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell, History and New
- * task, then, while Home is on, a divider and Home's tile. Task titles are
+ * Collapsed, one centred column: the expand toggle, the bell, History, Drafts
+ * and New task, then, while Home is on, a divider and Home's tile. Task titles are
  * not drawn here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
@@ -186,6 +187,7 @@ function TaskListControls(props: {
         {props.toggle}
         <StripNotifications />
         <HistoryButton />
+        <DraftsButton size="icon-sm" />
         <RailNewTask onNewTab={props.onNewTab} />
       </div>
     );

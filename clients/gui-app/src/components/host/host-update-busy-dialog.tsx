@@ -56,7 +56,6 @@ export function HostUpdateBusyDialog(props: HostUpdateBusyDialogProps) {
   const activatePending = busy?.continuation === "activate";
   return (
     <HostBusyForceDeferDialog
-      purpose="update"
       detail={null}
       open={busy !== null}
       title="Host is busy"

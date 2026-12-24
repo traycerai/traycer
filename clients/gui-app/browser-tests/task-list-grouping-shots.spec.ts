@@ -192,7 +192,7 @@ test("grouped by ownership: Mine and By others, with the people icon on the othe
   await shoot(page, testInfo, "grouped-ownership", null);
 });
 
-test("the view menu offers None, Task / Factory, Ownership and Environment", async ({
+test("the view menu offers the groupings, then the sorts", async ({
   page,
 }, testInfo) => {
   await openList(page, FLAT);
@@ -205,6 +205,9 @@ test("the view menu offers None, Task / Factory, Ownership and Environment", asy
     "Task / Factory",
     "Ownership",
     "Environment",
+    "Tab order",
+    "Last activity",
+    "Name",
   ]);
   await expect(menu.getByRole("menuitem")).toHaveCount(0);
   await nextFrames(page, 4);

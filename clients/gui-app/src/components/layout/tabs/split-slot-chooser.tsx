@@ -12,6 +12,8 @@ import {
 } from "@/components/layout/tabs/fillable-slot";
 import { useHostBinding } from "@/lib/host";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { restoreFocusedSurfaceFocus } from "@/lib/focus/surface-focus-restore";
+import { isInputMethodKey } from "@/lib/keybindings/plain-enter";
 import { cn } from "@/lib/utils";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabResolveIntent, tabSurfaceDescriptor } from "@/stores/tabs/registry";
@@ -20,6 +22,7 @@ import {
   useHeaderStripItems,
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { SplitSide, SplitSideName } from "@/stores/tabs/layout";
 import {
   getTabStructuralLockRevision,
@@ -143,7 +146,21 @@ export function SplitSlotChooserContent(
       data-drop-active={props.dropActive ? "true" : "false"}
       data-testid={`split-slot-chooser-${props.side}`}
     >
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col gap-6 overflow-hidden p-[clamp(1rem,4vw,3rem)]">
+      <div
+        role="presentation"
+        className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col gap-6 overflow-hidden p-[clamp(1rem,4vw,3rem)]"
+        onKeyDown={(event) => {
+          // Escape takes the empty half back, once nothing inside it had a use
+          // for the key: a search with words in it clears them first.
+          if (event.key !== "Escape" || event.defaultPrevented) return;
+          if (isInputMethodKey(event.nativeEvent)) return;
+          if (props.slot.kind !== "empty") return;
+          if (!tabCommandCoordinator.separateSplit(props.splitId)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          requestAnimationFrame(restoreFocusedSurfaceFocus);
+        }}
+      >
         {props.dropActive ? (
           <p
             className="text-center text-ui-sm font-medium text-primary"
@@ -179,7 +196,7 @@ export function SplitSlotChooserContent(
                 className="h-11 w-full justify-start"
                 onClick={() => openDestination(choice.destination)}
               >
-                {choice.label}
+                <span className="min-w-0 truncate">{choice.label}</span>
               </Button>
             ))
           ) : (

@@ -28,6 +28,7 @@ import type {
   ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
+import { SETTINGS_STICKY_TOOLBAR } from "@/components/settings/settings-row-layout";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -1082,12 +1083,14 @@ function ProviderMcpTabBody(props: {
       />
 
       {!projectNeedsWorkspace ? (
-        <ProviderListSearch
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          resultCount={filteredServers.length}
-          resourceLabel="servers"
-        />
+        <div {...SETTINGS_STICKY_TOOLBAR}>
+          <ProviderListSearch
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            resultCount={filteredServers.length}
+            resourceLabel="servers"
+          />
+        </div>
       ) : null}
 
       <McpServerList

@@ -107,6 +107,7 @@ function member(
 const ADMIN = member("u-admin", "Ada", "admin", {});
 const SECOND_ADMIN = member("u-admin2", "Grace", "admin", {});
 const EDITOR = member("u-editor", "Priya", "editor", { linkedPlan: true });
+const VIEWER = member("u-viewer", "Vera", "viewer", {});
 const PENDING = member("u-pending", "", "viewer", {
   inviteState: "pending",
   invitedAddress: "new@acme.test",
@@ -552,15 +553,15 @@ describe("MembersView demotion", () => {
     expect(
       await screen.findByText("Change Grace's role in Acme to editor?"),
     ).toBeTruthy();
-    expect(screen.getByTestId("members-demotion-loss").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-effect").textContent).toBe(
       "Grace can no longer invite people or change roles.",
     );
-    expect(screen.getByTestId("members-demotion-confirm").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-confirm").textContent).toBe(
       "Change to editor",
     );
     expect(onSetRole).not.toHaveBeenCalled();
 
-    await user.click(screen.getByTestId("members-demotion-confirm"));
+    await user.click(screen.getByTestId("members-role-change-confirm"));
     await waitFor(() =>
       expect(onSetRole).toHaveBeenCalledWith({
         userId: "u-admin2",
@@ -582,15 +583,15 @@ describe("MembersView demotion", () => {
     expect(
       await screen.findByText("Change Priya's role in Acme to viewer?"),
     ).toBeTruthy();
-    expect(screen.getByTestId("members-demotion-loss").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-effect").textContent).toBe(
       "Priya can no longer change Acme's settings. They can still see them.",
     );
-    expect(screen.getByTestId("members-demotion-confirm").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-confirm").textContent).toBe(
       "Change to viewer",
     );
     expect(onSetRole).not.toHaveBeenCalled();
 
-    await user.click(screen.getByTestId("members-demotion-confirm"));
+    await user.click(screen.getByTestId("members-role-change-confirm"));
     await waitFor(() =>
       expect(onSetRole).toHaveBeenCalledWith({
         userId: "u-editor",
@@ -599,24 +600,66 @@ describe("MembersView demotion", () => {
     );
   });
 
-  it("writes a promotion straight through, with no confirm", async () => {
+  it("writes viewer to editor straight through, with no confirm", async () => {
     const user = userEvent.setup();
     const { onSetRole } = renderView({
       ...BASE,
       viewerRole: "admin",
-      members: [ADMIN, SECOND_ADMIN, EDITOR],
+      members: [ADMIN, VIEWER],
     });
-    await user.click(screen.getByRole("combobox", { name: "Role for Priya" }));
-    await user.click(await screen.findByRole("option", { name: "Admin" }));
+    await user.click(screen.getByRole("combobox", { name: "Role for Vera" }));
+    await user.click(await screen.findByRole("option", { name: "Editor" }));
 
     await waitFor(() =>
       expect(onSetRole).toHaveBeenCalledWith({
-        userId: "u-editor",
-        role: "admin",
+        userId: "u-viewer",
+        role: "editor",
       }),
     );
-    expect(screen.queryByTestId("members-demotion-preview")).toBeNull();
+    expect(screen.queryByTestId("members-role-change")).toBeNull();
   });
+
+  it.each([EDITOR, VIEWER])(
+    "asks before making a $effectiveRole an admin, with Enter on Cancel writing nothing",
+    async (target) => {
+      const user = userEvent.setup();
+      const { onSetRole } = renderView({
+        ...BASE,
+        viewerRole: "admin",
+        members: [ADMIN, target],
+      });
+      const pickAdmin = async (): Promise<void> => {
+        await user.click(
+          screen.getByRole("combobox", {
+            name: `Role for ${target.displayName}`,
+          }),
+        );
+        await user.click(await screen.findByRole("option", { name: "Admin" }));
+      };
+
+      await pickAdmin();
+      const cancel = within(
+        await screen.findByTestId("members-role-change"),
+      ).getByRole("button", { name: "Cancel" });
+      await waitFor(() => expect(document.activeElement).toBe(cancel));
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(screen.queryByTestId("members-role-change")).toBeNull(),
+      );
+      expect(onSetRole).not.toHaveBeenCalled();
+
+      await pickAdmin();
+      await user.click(
+        await screen.findByTestId("members-role-change-confirm"),
+      );
+      await waitFor(() =>
+        expect(onSetRole).toHaveBeenCalledExactlyOnceWith({
+          userId: target.userId,
+          role: "admin",
+        }),
+      );
+    },
+  );
 });
 
 /**
@@ -635,7 +678,7 @@ function describedAtFirstAppearance(): {
   const read = (): void => {
     if (first !== null) return;
     const dialog = document.querySelector(
-      '[data-testid="members-demotion-preview"]',
+      '[data-testid="members-role-change"]',
     );
     if (dialog === null) return;
     const describedBy = dialog.getAttribute("aria-describedby");
@@ -670,7 +713,7 @@ describe("MembersView demotion announcement", () => {
 
     let described: string | null = null;
     try {
-      await screen.findByTestId("members-demotion-preview");
+      await screen.findByTestId("members-role-change");
       described = appearance.text();
     } finally {
       // Bounded whatever happens above: an observer left on `document.body`
@@ -922,12 +965,78 @@ describe("MembersView pending writes", () => {
     await user.click(screen.getByRole("button", { name: "Send elsewhere" }));
     await user.click(screen.getByRole("combobox", { name: "Role for Grace" }));
     await user.click(await screen.findByRole("option", { name: "Editor" }));
-    await screen.findByTestId("members-demotion-loss");
+    await screen.findByTestId("members-role-change-effect");
     const confirm = screen.getByTestId<HTMLButtonElement>(
-      "members-demotion-confirm",
+      "members-role-change-confirm",
     );
     await waitFor(() => expect(confirm.disabled).toBe(true));
     await host.settle({ outcome: "changed" });
     await waitFor(() => expect(confirm.disabled).toBe(false));
   });
+
+  it.each([
+    {
+      other: { outcome: "changed" },
+      own: { outcome: "last_admin" },
+    },
+    {
+      other: { outcome: "last_admin" },
+      own: { outcome: "changed" },
+    },
+  ] as const)(
+    "keeps the Admin question through another member's $other.outcome write, then holds it while its own is sent and answered $own.outcome",
+    async ({ other, own }) => {
+      const user = userEvent.setup();
+      const host = heldAnswer<EnvironmentMembersSetRoleResponse>();
+      const sent = vi.fn(host.answer);
+      renderWired({
+        members: [ADMIN, EDITOR, VIEWER],
+        handlers: { "environment.members.setRole": sent },
+        send: () => undefined,
+      });
+      await user.click(screen.getByRole("combobox", { name: "Role for Vera" }));
+      await user.click(await screen.findByRole("option", { name: "Editor" }));
+      await user.click(
+        screen.getByRole("combobox", { name: "Role for Priya" }),
+      );
+      await user.click(await screen.findByRole("option", { name: "Admin" }));
+      const dialog = await screen.findByTestId("members-role-change");
+      const confirm = within(dialog).getByTestId<HTMLButtonElement>(
+        "members-role-change-confirm",
+      );
+      const cancel = within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: "Cancel",
+      });
+
+      await host.settle(other);
+      await waitFor(() => expect(confirm.disabled).toBe(false));
+      expect(screen.getByTestId("members-role-change")).toBe(dialog);
+      expect(
+        within(dialog).queryByTestId("members-role-change-refusal"),
+      ).toBeNull();
+
+      await user.click(confirm);
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+      expect(cancel.disabled).toBe(true);
+      await user.keyboard("{Escape}");
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      await user.click(confirm);
+      expect(screen.getByTestId("members-role-change")).toBe(dialog);
+      expect(sent).toHaveBeenCalledTimes(2);
+
+      await host.settle(own);
+      if (own.outcome === "changed") {
+        await waitFor(() =>
+          expect(screen.queryByTestId("members-role-change")).toBeNull(),
+        );
+        return;
+      }
+      await within(dialog).findByTestId("members-role-change-refusal");
+      expect(cancel.disabled).toBe(false);
+      await user.click(cancel);
+      await waitFor(() =>
+        expect(screen.queryByTestId("members-role-change")).toBeNull(),
+      );
+    },
+  );
 });

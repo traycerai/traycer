@@ -70,6 +70,20 @@ function errorIntentField() {
   });
 }
 
+const DIAGNOSTICS_SWITCH =
+  "Diagnostics (crash context, versions, provider info)";
+
+function createPlainHarness() {
+  return createSupportBridgeHarness({
+    snapshot: undefined,
+    submitReport: undefined,
+    buildPublicDraft: undefined,
+    openExternalLink: undefined,
+    frozenDesktopLines: undefined,
+    frozenHostLines: undefined,
+  });
+}
+
 function ideaIntentField() {
   return screen.getByRole("textbox", {
     name: "What's your idea?",
@@ -460,7 +474,6 @@ describe("Report issue capture dialog (deep interactions)", () => {
       fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
       expect(switchState("Include Recent desktop logs")).toBe("unchecked");
       expect(switchState("Include Recent host logs")).toBe("unchecked");
-      expect(switchState("Include browser diagnostics")).toBe("checked");
 
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
       expect(switchState("Include Recent desktop logs")).toBe("checked");
@@ -477,6 +490,78 @@ describe("Report issue capture dialog (deep interactions)", () => {
       fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
       expect(switchState("Include Recent desktop logs")).toBe("unchecked");
     });
+
+    it("turns both diagnostics off for an Idea, on again for Bug, and leaves them on for Something else", async () => {
+      openManualReport();
+      renderReportIssueDialog(createRunnerHost(createPlainHarness()));
+      await flushDialogEffects();
+
+      for (const [type, state] of [
+        ["Idea", "unchecked"],
+        ["Bug", "checked"],
+        ["Something else", "checked"],
+      ] as const) {
+        fireEvent.click(screen.getByRole("radio", { name: type }));
+        expect(switchState("Include browser diagnostics")).toBe(state);
+        expect(switchState(DIAGNOSTICS_SWITCH)).toBe(state);
+      }
+    });
+
+    it.each([
+      { touched: "Include browser diagnostics", other: DIAGNOSTICS_SWITCH },
+      { touched: DIAGNOSTICS_SWITCH, other: "Include browser diagnostics" },
+    ])(
+      "keeps $touched as set by hand while the other diagnostics switch follows the report type",
+      async ({ touched, other }) => {
+        openManualReport();
+        renderReportIssueDialog(createRunnerHost(createPlainHarness()));
+        await flushDialogEffects();
+        fireEvent.click(screen.getByRole("switch", { name: touched }));
+
+        for (const [type, followed] of [
+          ["Idea", "unchecked"],
+          ["Bug", "checked"],
+        ] as const) {
+          fireEvent.click(screen.getByRole("radio", { name: type }));
+          expect(switchState(touched)).toBe("unchecked");
+          expect(switchState(other)).toBe(followed);
+        }
+      },
+    );
+
+    it.each([
+      { byHand: null, browser: false, diagnostics: false },
+      {
+        byHand: "Include browser diagnostics",
+        browser: true,
+        diagnostics: false,
+      },
+      { byHand: DIAGNOSTICS_SWITCH, browser: false, diagnostics: true },
+    ])(
+      "sends an Idea with only the diagnostics switched on by hand ($byHand), and Bug turns the other back on",
+      async ({ byHand, browser, diagnostics }) => {
+        const harness = createPlainHarness();
+        openManualReport();
+        renderReportIssueDialog(createRunnerHost(harness));
+        await flushDialogEffects();
+        fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
+        if (byHand !== null)
+          fireEvent.click(screen.getByRole("switch", { name: byHand }));
+        fireEvent.click(screen.getByRole("radio", { name: "Bug" }));
+        expect(switchState("Include browser diagnostics")).toBe("checked");
+        expect(switchState(DIAGNOSTICS_SWITCH)).toBe("checked");
+        fireEvent.click(screen.getByRole("radio", { name: "Idea" }));
+        fireEvent.change(ideaIntentField(), {
+          target: { value: "An idea for the diagnostics switches" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+
+        await screen.findByRole("heading", { name: "Report sent" });
+        const form = lastSubmittedForm(harness);
+        expect(form.includeBrowserDiagnostics).toBe(browser);
+        expect(form.includeDiagnostics).toBe(diagnostics);
+      },
+    );
 
     it("keeps a browser diagnostics opt-out across a type switch", async () => {
       const harness = createSupportBridgeHarness({

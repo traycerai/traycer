@@ -1,7 +1,8 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled";
 /**
- * Picker popover behind the Terminals panel "+" action. Top section picks
+ * Picker popover of the Terminals panel header, behind the chevron beside
+ * its "+" (behind the "+" itself on the phone). Top section picks
  * the host (machine); below it the shared worktree folder list shows
  * everything already bound to the epic. A default row is auto-selected on
  * open (primary workspace, skipping any the host disabled, falling back to the
@@ -14,8 +15,14 @@ import { useNewTerminalPickerDisabled } from "./use-new-terminal-picker-disabled
  * (explicit row, launch latch) starts fresh every open without an imperative
  * reset. CMD-T uses the inline opener's own fuzzy workspace sub-page.
  */
-import { useCallback, useRef, useState, type RefObject } from "react";
-import { Plus } from "lucide-react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { ChevronDown, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -52,7 +59,8 @@ interface NewTerminalPickerProps {
    * it to close itself so the new terminal lands as the visible tile.
    */
   readonly onLaunched: (() => void) | null;
-  readonly inline?: boolean;
+  /** Beside the "+" that opens a terminal at once, a chevron opens this. */
+  readonly besidePlus?: boolean;
 }
 
 export function NewTerminalPicker(props: NewTerminalPickerProps) {
@@ -66,22 +74,27 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
   const { disabled, readDisabled } = useNewTerminalPickerDisabled(tabId);
   const awaitingSession = opening && !disabled;
   const menuOpen = usePanelHeaderMenuOpen(tabId, "terminals", "create");
-  const [inlineOpen, setInlineOpen] = useState(false);
-  const isOpen = (props.inline ? inlineOpen : menuOpen) && !opening;
+  const isOpen = menuOpen && !opening;
   const geometry = useColumnOverlayGeometry({
     trigger: triggerRef,
     content: contentRef,
-    preferred: props.inline || mobile ? undefined : placement?.side,
+    preferred: mobile ? undefined : placement?.side,
     open: isOpen,
     minimumWidthRem: 28,
   });
+  // The "+" and the empty panel's button open this too, when they find no
+  // place for a terminal, and the focus goes back to the one pressed. Read
+  // before the content mounts and takes it.
+  const openerRef = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (isOpen) openerRef.current = document.activeElement;
+  }, [isOpen]);
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
   const setIsOpen = useCallback(
     (open: boolean) => {
-      if (props.inline) setInlineOpen(open);
-      else setMenuOpen(tabId, "terminals", "create", open);
+      setMenuOpen(tabId, "terminals", "create", open);
     },
-    [props.inline, setMenuOpen, tabId],
+    [setMenuOpen, tabId],
   );
   // The picker's `PopoverContent` (a modal Radix popover) un-presents by
   // unmounting when its pane is backgrounded, which silently resets the cmdk
@@ -131,23 +144,26 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
           ref={triggerRef}
           type="button"
           variant="muted"
-          size={props.inline ? "sm" : "icon-sm"}
+          size={props.besidePlus ? "icon-xs" : "icon-sm"}
           disabled={opening || disabled}
           retainEnabledAppearance={awaitingSession}
-          aria-label="New terminal"
+          aria-label={props.besidePlus ? "New terminal in…" : "New terminal"}
           data-testid={
-            props.inline
-              ? "epic-terminals-empty-add"
+            props.besidePlus
+              ? "epic-terminals-panel-choose"
               : "epic-terminals-panel-add"
           }
         >
-          <Plus className="size-4" />
-          {props.inline ? "New terminal" : null}
+          {props.besidePlus ? (
+            <ChevronDown className="size-3" />
+          ) : (
+            <Plus className="size-4" />
+          )}
         </Button>
       </PopoverTrigger>
       <NewTerminalPickerContent
         contentRef={contentRef}
-        inline={props.inline === true}
+        openerRef={openerRef}
         mobile={mobile}
         geometry={geometry}
         preferredAlign={placement?.align ?? "start"}
@@ -162,7 +178,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
 
 function NewTerminalPickerContent({
   contentRef,
-  inline,
+  openerRef,
   mobile,
   geometry,
   preferredAlign,
@@ -172,7 +188,7 @@ function NewTerminalPickerContent({
   onLaunch,
 }: {
   readonly contentRef: RefObject<HTMLDivElement | null>;
-  readonly inline: boolean;
+  readonly openerRef: RefObject<Element | null>;
   readonly mobile: boolean;
   readonly geometry: {
     readonly side: "left" | "right" | "bottom";
@@ -185,14 +201,13 @@ function NewTerminalPickerContent({
   readonly onLaunch: (target: TerminalLaunchTarget) => void;
 }) {
   let align = preferredAlign;
-  if (inline) align = "start";
-  else if (mobile || geometry.side === "bottom") align = "end";
+  if (mobile || geometry.side === "bottom") align = "end";
   return (
     <PopoverContent
       ref={contentRef}
       sideOffset={geometry.offset}
       layout="bare"
-      side={inline || mobile ? "bottom" : geometry.side}
+      side={mobile ? "bottom" : geometry.side}
       align={align}
       className="w-[min(90vw,28rem)]"
       data-testid="new-terminal-picker-popover"
@@ -204,6 +219,13 @@ function NewTerminalPickerContent({
         if (isHostSwitcherListInteraction(event.target)) {
           event.preventDefault();
         }
+      }}
+      onCloseAutoFocus={(event) => {
+        const opener = openerRef.current;
+        if (!(opener instanceof HTMLButtonElement) || !opener.isConnected)
+          return;
+        event.preventDefault();
+        opener.focus({ preventScroll: true });
       }}
       // The workspace search focuses itself when present. While it is still
       // loading, let Radix put keyboard focus on the first available control.

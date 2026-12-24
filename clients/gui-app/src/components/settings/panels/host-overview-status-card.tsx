@@ -226,17 +226,9 @@ export function HostOverviewNameAction(props: {
 }
 
 /*
- * There is deliberately no busy-restart NOTICE here.
- *
- * A `host.restart` busy verdict used to render as an amber band on this card,
- * with Try again / Force restart / Dismiss inline. Its Force button dispatched
- * the bridge respawn on the FIRST press — so the same verdict was strictly more
- * destructive answered from Settings than from the Help menu, which has always
- * put an explicit force/defer confirm between the offer and the kill. The band
- * is gone rather than fixed in place: one verdict, one affordance, and that
- * affordance is `HostBusyForceDeferDialog` (see `host-overview-panel.tsx` and
- * `local-host-restart-flow.tsx`). Re-adding an inline force control here would
- * put the two surfaces back out of step.
+ * There is deliberately no busy-restart NOTICE here. A `host.restart` busy
+ * verdict is answered in `RestartHostConfirmDialog`, from Settings as from the
+ * menu and tray, so forcing a host is never one press on a card.
  */
 
 /** A quiet, non-blocking explanation under a control that has degraded. */

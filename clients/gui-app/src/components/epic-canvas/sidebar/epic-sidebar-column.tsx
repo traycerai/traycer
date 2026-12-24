@@ -37,15 +37,16 @@ import {
   EpicLeftPanelRail,
   EpicLeftPanelStaticRail,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-rail";
+import {
+  ColumnTaskMenu,
+  type ColumnTaskRename,
+} from "@/components/epic-canvas/sidebar/column-task-menu";
 import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sidebar-keybinding-bridge";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentation";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import {
-  OpeningTaskMore,
-  TaskPanelMoreMenu,
-} from "@/components/task-bots/task-panel/task-panel";
+import { OpeningTaskMore } from "@/components/task-bots/task-panel/task-panel";
 import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
 import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
@@ -174,7 +175,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         >
           {sessionReady ? (
             <SidebarSnapshotScope>
-              <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
+              <ColumnTaskMenu epicId={epicId} tabId={tabId} rename={null} />
             </SidebarSnapshotScope>
           ) : (
             <OpeningTaskMore />
@@ -329,12 +330,15 @@ function ColumnTaskHeader(props: {
   const handoff = useNewTaskHandoff(epicId);
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
-      <div className="min-w-0 flex-1">
-        <PanelTaskHeader epicId={epicId} tabId={tabId} />
-      </div>
-      {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
-      ) : null}
+      <PanelTaskHeader
+        epicId={epicId}
+        tabId={tabId}
+        renderMenu={(rename) =>
+          props.sessionReady ? (
+            <ColumnTaskMenu epicId={epicId} tabId={tabId} rename={rename} />
+          ) : null
+        }
+      />
       {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
     </div>
   );
@@ -343,22 +347,38 @@ function ColumnTaskHeader(props: {
 /**
  * The panel sheet's header: the task's rail tile chip and its title, so
  * the panel says which task it belongs to. The chip is the strip's own, in
- * the tab colour or else the epic's auto tint.
+ * the tab colour or else the epic's auto tint. The menu after it starts the
+ * title's own rename.
  */
 export function PanelTaskHeader(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly renderMenu: (rename: ColumnTaskRename | null) => ReactNode;
 }) {
   const tab = useHeaderTabAppearance(
     useHeaderTabForRef({ kind: "epic", id: props.tabId }),
   );
-  if (tab === null) return null;
-  return <PanelTaskHeaderRow epicId={props.epicId} tab={tab} />;
+  if (tab === null) {
+    return (
+      <>
+        <div className="min-w-0 flex-1" />
+        {props.renderMenu(null)}
+      </>
+    );
+  }
+  return (
+    <PanelTaskHeaderRow
+      epicId={props.epicId}
+      tab={tab}
+      renderMenu={props.renderMenu}
+    />
+  );
 }
 
 function PanelTaskHeaderRow(props: {
   readonly epicId: string;
   readonly tab: HeaderTab;
+  readonly renderMenu: (rename: ColumnTaskRename | null) => ReactNode;
 }) {
   const { resolvedTabName, displayName } = useHeaderTabTitle(props.tab);
   const rename = usePanelTaskTitleRename(props.epicId, resolvedTabName);
@@ -372,7 +392,7 @@ function PanelTaskHeaderRow(props: {
     titleGenerating,
     fallback: Icon === null ? null : <Icon className="size-3.5" />,
   });
-  return (
+  const header = (
     <PanelTaskHeaderBody
       teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
@@ -417,6 +437,16 @@ function PanelTaskHeaderRow(props: {
         </>
       }
     />
+  );
+  return (
+    <>
+      <div className="min-w-0 flex-1">{header}</div>
+      {props.renderMenu(
+        rename.canEdit
+          ? { start: rename.startEditing, busy: rename.titleBusy }
+          : null,
+      )}
+    </>
   );
 }
 

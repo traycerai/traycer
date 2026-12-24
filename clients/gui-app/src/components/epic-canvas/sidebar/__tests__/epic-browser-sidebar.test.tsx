@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -1848,6 +1849,7 @@ describe("BrowsersPanelActions", () => {
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
     const filterMenu = screen.getByTestId("epic-browsers-panel-filter-menu");
     expect(filterMenu.getAttribute("data-side")).toBe("bottom");
+    expect(within(filterMenu).queryAllByRole("menuitem")).toEqual([]);
     await user.click(
       screen.getByRole("menuitemcheckbox", { name: "Show offline hosts" }),
     );
@@ -1868,7 +1870,9 @@ describe("BrowsersPanelActions", () => {
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );
 
-    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(
+      screen.getByRole("button", { name: "More browser actions" }),
+    );
     expect(
       screen.getByRole("menuitem", { name: "Open links on Default" }),
     ).toBeTruthy();
@@ -1877,7 +1881,7 @@ describe("BrowsersPanelActions", () => {
     );
     expect(
       screen
-        .getByTestId("epic-browsers-panel-filter-menu")
+        .getByTestId("epic-browsers-panel-more-menu")
         .getAttribute("data-side"),
     ).toBe("bottom");
     fireEvent.click(screen.getByRole("option", { name: /Work Mac/ }));
@@ -1893,7 +1897,9 @@ describe("BrowsersPanelActions", () => {
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );
 
-    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(
+      screen.getByRole("button", { name: "More browser actions" }),
+    );
     expect(
       screen.getByRole("menuitem", { name: "Open links on Work Mac" }),
     ).toBeTruthy();
@@ -1912,7 +1918,9 @@ describe("BrowsersPanelActions", () => {
     render(
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );
-    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(
+      screen.getByRole("button", { name: "More browser actions" }),
+    );
     expect(
       screen.getByRole("menuitem", {
         name: "Open links on Work Mac unavailable",
@@ -1957,7 +1965,9 @@ describe("BrowsersPanelActions", () => {
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );
 
-    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(
+      screen.getByRole("button", { name: "More browser actions" }),
+    );
     await user.click(
       screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
     );
@@ -1968,7 +1978,7 @@ describe("BrowsersPanelActions", () => {
     await user.click(screen.getByRole("combobox", { name: "Filter by owner" }));
     await user.click(screen.getByRole("option", { name: "Alpha" }));
 
-    expect(screen.getByTestId("epic-browsers-panel-filter-menu")).toBeTruthy();
+    expect(screen.getByTestId("epic-browsers-panel-more-menu")).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Search hosts" })).toBeTruthy();
     expect(
       screen.getByRole("option", { name: /Alpha sandbox/ }).textContent,
@@ -1992,12 +2002,47 @@ describe("BrowsersPanelActions", () => {
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );
 
-    await user.click(screen.getByRole("button", { name: "Filter browsers" }));
+    await user.click(
+      screen.getByRole("button", { name: "More browser actions" }),
+    );
     await user.click(
       screen.getByRole("menuitem", { name: /^Open links on(?: .+)?$/ }),
     );
 
     expect(screen.getByText("Loading hosts…")).toBeTruthy();
+  });
+
+  it("reaches its buttons by arrow while there are no hosts to list, and the search once there are", async () => {
+    const user = userEvent.setup();
+    browserHostOptionsState.hosts = [];
+    browserHostOptionsState.listsFailed = true;
+    const panel = () =>
+      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />);
+    const { rerender } = render(panel());
+    screen.getByRole("button", { name: "More browser actions" }).focus();
+    await user.keyboard("{Enter}{ArrowRight}");
+
+    const follow = screen.getByRole("button", { name: /Follow task host/ });
+    const retry = screen.getByRole("button", { name: "Retry loading hosts" });
+    await waitFor(() => expect(document.activeElement).toBe(follow));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(retry);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(follow);
+
+    browserHostOptionsState.listsFailed = false;
+    browserHostOptionsState.hosts = [
+      hostScopeOptionFixture({
+        hostId: "host-2",
+        name: "Work Mac",
+      }),
+    ];
+    rerender(panel());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("combobox", { name: "Search hosts" }),
+      ),
+    );
   });
 });
 

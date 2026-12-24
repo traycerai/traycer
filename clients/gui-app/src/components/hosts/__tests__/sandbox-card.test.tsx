@@ -2062,6 +2062,21 @@ describe("destroy", () => {
     });
   });
 
+  it.each([
+    ["stopped", "sandbox-confirm-destroy-typed"],
+    ["awake", "confirm-cancel"],
+  ] as const)(
+    "starts a %s sandbox's confirmation focused on %s",
+    async (state, testId) => {
+      renderCard(sandboxOf(state, false, {}));
+      openDestroy();
+      await screen.findByTestId("confirm-destructive-dialog");
+      await waitFor(() => {
+        expect(document.activeElement).toBe(screen.getByTestId(testId));
+      });
+    },
+  );
+
   it("destroys nothing when the confirmation is cancelled", async () => {
     renderCard(sandboxOf("suspended", false, {}));
     openDestroy();

@@ -1140,13 +1140,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     fireEvent.click(
       await screen.findByTestId("host-overview-operation-force-update"),
     );
-    const busyDialog = await screen.findByTestId(
-      "host-busy-force-defer-dialog",
-    );
-    // Force UPDATE, not the header's force restart: this page can open
-    // either verdict in the same dialog, and the purpose attribute is how
-    // a pin on the shared test id tells them apart.
-    expect(busyDialog.dataset.purpose).toBe("update");
+    await screen.findByTestId("host-busy-force-defer-dialog");
     fireEvent.click(screen.getByTestId("host-busy-force"));
 
     await waitFor(() => {
@@ -1215,7 +1209,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     const busyDialog = await screen.findByTestId(
       "host-busy-force-defer-dialog",
     );
-    expect(busyDialog.dataset.purpose).toBe("update");
     // The consent text, as its own paragraph, naming what becomes
     // unavailable; the busy sentence stays the description above it.
     const detail = screen.getByTestId("host-busy-force-defer-detail");

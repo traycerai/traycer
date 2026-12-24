@@ -250,11 +250,14 @@ test("artifact actions open beyond either task panel edge", async ({
     await trigger.click();
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole("menuitem")).toHaveText([
-      "Select artifacts",
-      "Collapse all",
-    ]);
-    await expect(menu.getByRole("separator")).toHaveCount(0);
+    // "Mark all as read" follows these, under a line of its own, while
+    // something is unread.
+    const rows = menu.getByRole("menuitem");
+    await expect(rows.nth(0)).toHaveText("Select artifacts");
+    await expect(rows.nth(1)).toHaveText("Collapse all");
+    await expect(menu.getByRole("separator")).toHaveCount(
+      (await rows.count()) - 2,
+    );
     await nextFrames(page, 2);
     const [panelBox, menuBox] = await Promise.all([
       panel.boundingBox(),

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,6 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { isInputMethodKey } from "@/lib/keybindings/plain-enter";
 import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
@@ -44,10 +46,12 @@ interface RevertOnEditDialogProps {
  * Shown when the owner submits an edit to a previous message that has file
  * edits below it. Both choices send the message and clear later ones; "Send
  * and undo files" also puts those files back to before the edited message.
- * From anywhere in the dialog, Enter sends and undoes files, Shift+Enter
- * sends and keeps them, and Esc cancels - matching the key hints in the
- * footer. Each action closes the dialog synchronously (the composer/message
- * list reflects the result), so there is no in-dialog pending state.
+ * Enter sends and keeps the files, Shift+Enter sends and undoes them, and Esc
+ * cancels - matching the key hints in the footer, wherever the focus is: Enter
+ * on "Send and undo files" keeps them too, and only Space or a click presses
+ * it. Cancel is the exception, and takes both Enters as a cancel. Each action
+ * closes the dialog synchronously (the composer/message list reflects the
+ * result), so there is no in-dialog pending state.
  */
 export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
   const {
@@ -59,6 +63,8 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     queuedCount,
     revertArtifacts,
   } = props;
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
   const whileOpen = (act: () => void): void => {
@@ -72,14 +78,23 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
         style={{ maxWidth: "min(92vw, 34rem)" }}
         showCloseButton={false}
         data-testid="revert-on-edit-dialog"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          keepRef.current?.focus();
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
+          const composing = isInputMethodKey(event.nativeEvent);
+          if (event.target === cancelRef.current && !composing) return;
           event.preventDefault();
+          // A key still held from before the question opened answers nothing.
+          if (composing || event.repeat) return;
           whileOpen(() => {
-            if (event.shiftKey) {
+            if (!event.shiftKey) {
               onDontRevert();
               return;
             }
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
             onRevert(revertArtifacts);
           });
         }}
@@ -108,6 +123,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
 
         <DialogFooter className="mt-2">
           <Button
+            ref={cancelRef}
             type="button"
             variant="ghost"
             size="sm"
@@ -117,12 +133,12 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Cancel
             <ShortcutHint>
-              <Kbd>Esc</Kbd>
+              <Kbd>{formatChordForDisplay("escape")}</Kbd>
             </ShortcutHint>
           </Button>
           <Button
+            ref={keepRef}
             type="button"
-            variant="outline"
             size="sm"
             onClick={() => {
               whileOpen(onDontRevert);
@@ -131,11 +147,12 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and keep files
             <ShortcutHint>
-              <Kbd>⇧↵</Kbd>
+              <Kbd>{formatChordForDisplay("enter")}</Kbd>
             </ShortcutHint>
           </Button>
           <Button
             type="button"
+            variant="destructive"
             size="sm"
             onClick={() => {
               whileOpen(() => {
@@ -146,7 +163,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
           >
             Send and undo files
             <ShortcutHint>
-              <Kbd>↵</Kbd>
+              <Kbd>{formatChordForDisplay("shift+enter")}</Kbd>
             </ShortcutHint>
           </Button>
         </DialogFooter>

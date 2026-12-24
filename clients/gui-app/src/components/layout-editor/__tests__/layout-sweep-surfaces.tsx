@@ -131,7 +131,11 @@ function EpicWindowSurface(props: {
             tabId={EPIC_SURFACE_ID}
             orientation="horizontal"
           />
-          <PanelTaskHeader epicId={EPIC_SURFACE_ID} tabId={EPIC_SURFACE_ID} />
+          <PanelTaskHeader
+            epicId={EPIC_SURFACE_ID}
+            tabId={EPIC_SURFACE_ID}
+            renderMenu={() => null}
+          />
           <AgentRowReadingsSpecimen />
         </>
       )}

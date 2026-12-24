@@ -40,6 +40,7 @@ import {
 } from "@/hooks/notifications/use-notification-host";
 import { notificationsMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   notificationEntityFromHostEntry,
   type NotificationPayload,
@@ -216,6 +217,21 @@ export interface MergedNotificationsActions {
   readonly clearAll: () => void;
   readonly markAllAsRead: () => void;
   /**
+   * These rows and no other, for a gesture made over a filtered list. Resolves
+   * once the last is answered, with how many of the cloud's are still unread.
+   */
+  readonly markRowsAsRead: (
+    rows: readonly MergedNotificationRow[],
+  ) => Promise<number>;
+  /**
+   * These rows and no other, each only while it is still as it was given: one
+   * read or raised again meanwhile is left. Resolves once the last is
+   * answered, with how many were not cleared.
+   */
+  readonly clearRows: (
+    rows: readonly MergedNotificationRow[],
+  ) => Promise<number>;
+  /**
    * View consumption for one entity - the cloud counterpart of the v1
    * `host.notifications.markRead {kind:"entity"}` RPC, which in cloud mode
    * addresses rows the connected host may not even hold.
@@ -383,6 +399,9 @@ function nextCloudEntryReadOverlayToken(): string {
   cloudEntryReadOverlayTokenSequence += 1;
   return `cloud-entry-read-${cloudEntryReadOverlayTokenSequence}`;
 }
+
+/** Cloud rows sent at once by a bulk gesture that names each of its rows. */
+const CLOUD_ROWS_AT_ONCE = 4;
 
 /** The unread cloud rows a mark-all-read covers, split by who can reach them. */
 interface CloudUnreadEntryIds {
@@ -693,8 +712,120 @@ const attentionIds = weakMapMemoize(
   { resultEqualityCheck: sameOrderedItems },
 );
 
-/** Unfiltered loaded host Attention rows (`host:<id>`): Mark all acts on the
- * whole feed whatever the current filter hides. */
+/** What Mark read and Clear can reach among the rows a filter shows. */
+export interface FilteredNotificationTargets {
+  readonly shownCount: number;
+  readonly unread: readonly MergedNotificationRow[];
+  readonly clearable: readonly MergedNotificationRow[];
+}
+
+/**
+ * The rows the current filter shows, as `useAttentionNotificationIds` and
+ * `useRecentNotificationIds` list them, split by what each bulk gesture can
+ * reach. Empty while no filter is on.
+ */
+export function useFilteredNotificationTargets(
+  filterActive: boolean,
+): FilteredNotificationTargets {
+  const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
+  const severities = useNotificationsPopoverStore((state) => state.severities);
+  const categories = useNotificationsPopoverStore((state) => state.categories);
+  const cloudConnected = useCloudNotificationsStore(
+    (state) => state.connectionState === "connected",
+  );
+  // What `cloudAuthorizedNow` asks at each write, as a rendered fact: without
+  // it a row's write is refused, so it is not in a count either.
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const hostConnected = useNotificationResolveHostId() !== null;
+  return useMergedNotificationSelector((rows) =>
+    bulkTargets(
+      filterActive
+        ? filteredRows(rows, severities, categories, unreadOnly)
+        : EMPTY_ROWS,
+      cloudConnected,
+      cloudAuthorized,
+      hostConnected,
+    ),
+  );
+}
+
+const filteredRows = weakMapMemoize(
+  (
+    rows: readonly MergedNotificationRow[],
+    severities: ReadonlySet<HostNotificationSeverity>,
+    categories: ReadonlySet<NotificationCategory>,
+    unreadOnly: boolean,
+  ) =>
+    rows.filter(
+      (row) =>
+        severities.has(row.severity) &&
+        categories.has(row.category) &&
+        (!unreadOnly ||
+          row.readAt === null ||
+          classifyNotificationLifecycle(row).section === "attention"),
+    ),
+  { resultEqualityCheck: sameOrderedItems },
+);
+
+const bulkTargets = weakMapMemoize(
+  (
+    shown: readonly MergedNotificationRow[],
+    cloudConnected: boolean,
+    cloudAuthorized: boolean,
+    hostConnected: boolean,
+  ): FilteredNotificationTargets => {
+    const reachable = shown.filter((row) => {
+      switch (row.source) {
+        case "app-local":
+          return true;
+        case "cloud":
+          return cloudAuthorized && cloudConnected;
+        case "host":
+          return (
+            cloudAuthorized &&
+            (hostConnected || parseFeedId(row.feedId)?.originHostId !== null)
+          );
+      }
+    });
+    return {
+      shownCount: shown.length,
+      unread: reachable.filter((row) => row.readAt === null),
+      clearable: reachable.filter(isRowClearableById),
+    };
+  },
+);
+
+/** Whether two readings of one row are the same occurrence in the same state. */
+export function isSameRowState(
+  left: MergedNotificationRow,
+  right: MergedNotificationRow,
+): boolean {
+  return (
+    left.feedId === right.feedId &&
+    left.createdAt === right.createdAt &&
+    left.readAt === right.readAt &&
+    left.resolvedAt === right.resolvedAt &&
+    left.severity === right.severity
+  );
+}
+
+/**
+ * Whether a clear can name this one row. A host clears its rows only all
+ * together, and only the cloud ends a server-ended row.
+ */
+function isRowClearableById(row: MergedNotificationRow): boolean {
+  if (row.source === "host") return false;
+  return (
+    row.source !== "cloud" ||
+    row.hostKind === null ||
+    !isServerEndedCloudNotificationKind(row.hostKind)
+  );
+}
+
+/** Unfiltered loaded host Attention rows (`host:<id>`): Mark all with no
+ * filter on acts on the whole feed. */
 export function useLoadedHostAttentionCount(): number {
   return useMergedNotificationSelector(loadedHostAttentionCount);
 }
@@ -1382,9 +1513,9 @@ function hostOriginWriteAuthorized(): boolean {
 /**
  * Keeps a read the cloud did not take: the row stays read and the mark goes
  * out when the feed serves this account again. A server-ended row goes back
- * to what the cloud has.
+ * to what the cloud has. Answers whether the read is kept.
  */
-function oweCloudEntryRead(entryId: string, accountId: string | null): void {
+function oweCloudEntryRead(entryId: string, accountId: string | null): boolean {
   const store = useCloudNotificationsStore.getState();
   const row = store.rows[cloudNotificationFeedId(entryId)];
   if (
@@ -1394,8 +1525,9 @@ function oweCloudEntryRead(entryId: string, accountId: string | null): void {
     row === undefined ||
     isServerEndedCloudNotificationKind(row.entry.kind)
   )
-    return;
+    return false;
   store.queueOccurrenceRead(entryId, accountId);
+  return true;
 }
 
 type NotificationReadActions = Pick<
@@ -1757,6 +1889,53 @@ function useNotificationReadDispatch() {
     [markOtherOriginRowRead, client, notificationHostId, markHostReadMutate],
   );
 
+  /**
+   * Shows the row read at once, and answers whether it stays so: a read the
+   * cloud did not take is owed, and only one that can't be is lost.
+   */
+  const markCloudRowRead = useCallback(
+    async (
+      entryId: string,
+      bulkFeed: NotificationFeedDispatchContext | null,
+    ): Promise<boolean> => {
+      if (!canMutateCloudEntry(entryId, originatingAccountId)) {
+        return (
+          liveFeedMode.current === "cloud" &&
+          oweCloudEntryRead(entryId, originatingAccountId)
+        );
+      }
+      const readAt = Date.now();
+      const overlayToken = nextCloudEntryReadOverlayToken();
+      const cloudStore = useCloudNotificationsStore.getState();
+      cloudStore.markReadLocally(entryId, readAt);
+      cloudStore.beginEntryReadOverlay({
+        entryId,
+        readAt,
+        token: overlayToken,
+        accountId: originatingAccountId,
+        overlayEpoch: cloudStore.overlayEpoch,
+      });
+      return cloudMarkRead
+        .mutateAsync({
+          entryId,
+          readAt,
+          overlayToken,
+          bulkFeed,
+          byOccurrence: false,
+          mutationContext: { originatingAccountId, current: null },
+        })
+        .then(
+          (result) => result.status === "applied",
+          () => false,
+        )
+        .then(
+          (applied) =>
+            applied || oweCloudEntryRead(entryId, originatingAccountId),
+        );
+    },
+    [canMutateCloudEntry, cloudMarkRead, originatingAccountId],
+  );
+
   const readActions = useMemo<NotificationReadActions>(
     () => ({
       markAsRead: (target) => {
@@ -1776,40 +1955,8 @@ function useNotificationReadDispatch() {
           return;
         }
         if (parsed.source === "cloud") {
-          if (typeof target === "string") return;
-          if (!canMutateCloudEntry(parsed.sourceId, originatingAccountId)) {
-            if (liveFeedMode.current === "cloud")
-              oweCloudEntryRead(parsed.sourceId, originatingAccountId);
-            return;
-          }
-          const readAt = Date.now();
-          const overlayToken = nextCloudEntryReadOverlayToken();
-          const cloudStore = useCloudNotificationsStore.getState();
-          cloudStore.markReadLocally(target.sourceId, readAt);
-          cloudStore.beginEntryReadOverlay({
-            entryId: target.sourceId,
-            readAt,
-            token: overlayToken,
-            accountId: originatingAccountId,
-            overlayEpoch: cloudStore.overlayEpoch,
-          });
-          void cloudMarkRead
-            .mutateAsync({
-              entryId: target.sourceId,
-              readAt,
-              overlayToken,
-              bulkFeed: null,
-              byOccurrence: false,
-              mutationContext: { originatingAccountId, current: null },
-            })
-            .then(
-              (result) => result.status === "applied",
-              () => false,
-            )
-            .then((applied) => {
-              if (!applied)
-                oweCloudEntryRead(target.sourceId, originatingAccountId);
-            });
+          if (typeof target !== "string")
+            void markCloudRowRead(target.sourceId, null);
           return;
         }
         markHostRowRead(feedId, parsed);
@@ -1907,6 +2054,7 @@ function useNotificationReadDispatch() {
       markHostRowRead,
       captureCurrentFeed,
       isCurrentFeed,
+      markCloudRowRead,
       canMutateCloudEntry,
       originatingAccountId,
       cloudMarkRead,
@@ -1914,6 +2062,7 @@ function useNotificationReadDispatch() {
   );
   return {
     readActions,
+    markCloudRowRead,
     originatingAccountId,
     feedMode,
     feedModeSettling,
@@ -1938,6 +2087,7 @@ function useNotificationReadDispatch() {
 export function useMergedNotificationsActions(): MergedNotificationsActions {
   const {
     readActions,
+    markCloudRowRead,
     originatingAccountId,
     feedMode,
     feedModeSettling,
@@ -1983,6 +2133,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const appLocalMarkAllAsRead = useAppLocalNotificationsStore(
     (state) => state.markAllAsRead,
   );
+  const appLocalClear = useAppLocalNotificationsStore((state) => state.clear);
   const appLocalClearAll = useAppLocalNotificationsStore(
     (state) => state.clearAll,
   );
@@ -2541,6 +2692,65 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   return useMemo(
     () => ({
       ...readActions,
+      markRowsAsRead: async (rows) => {
+        if (!isCurrentFeed(renderedFeed) || liveFeedModeSettling.current)
+          return rows.length;
+        for (const row of rows)
+          if (row.source !== "cloud") readActions.markAsRead(row);
+        const marked = await mapWithConcurrency(
+          rows.filter((row) => row.source === "cloud"),
+          CLOUD_ROWS_AT_ONCE,
+          (row) => markCloudRowRead(row.sourceId, renderedFeed),
+        );
+        return marked.filter((applied) => !applied).length;
+      },
+      clearRows: async (rows) => {
+        if (!isCurrentFeed(renderedFeed) || liveFeedModeSettling.current)
+          return rows.length;
+        const clearable = rows.filter(isRowClearableById);
+        const from = (source: MergedNotificationSource) =>
+          clearable.filter((row) => row.source === source);
+        appLocalClear(
+          new Map(
+            from("app-local").map((row) => [row.sourceId, row.createdAt]),
+          ),
+        );
+        const clearCloudRow = async (
+          row: MergedNotificationRow,
+        ): Promise<boolean> => {
+          const live = rowFromCloudFeedId({
+            feedMode: "cloud",
+            cloudRow: getNotificationHostPlane().copyRows[row.feedId],
+          });
+          // Asked again for each: the last is sent long after the press.
+          if (
+            live === null ||
+            !isSameRowState(live, row) ||
+            !isCurrentFeed(renderedFeed) ||
+            !canMutateCloudEntry(row.sourceId, originatingAccountId)
+          )
+            return false;
+          return cloudClear
+            .mutateAsync({
+              entryId: row.sourceId,
+              mutationContext: { originatingAccountId, current: null },
+            })
+            .then(
+              (result) => result.status === "applied",
+              () => false,
+            );
+        };
+        const cleared = await mapWithConcurrency(
+          from("cloud"),
+          CLOUD_ROWS_AT_ONCE,
+          clearCloudRow,
+        );
+        return (
+          rows.length -
+          from("app-local").length -
+          cleared.filter(Boolean).length
+        );
+      },
       markAllAsRead: () => {
         if (!isCurrentFeed(renderedFeed)) return;
         // A held `cloud` whose host is re-negotiating: the host `markAllRead`
@@ -2700,8 +2910,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         // clear for it.
         if (
           row.source !== "cloud" ||
-          (row.hostKind !== null &&
-            isServerEndedCloudNotificationKind(row.hostKind)) ||
+          !isRowClearableById(row) ||
           !canMutateCloudEntry(row.sourceId, originatingAccountId)
         )
           return;
@@ -2822,8 +3031,10 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     }),
     [
       readActions,
+      markCloudRowRead,
       liveFeedModeSettling,
       appLocalMarkAllAsRead,
+      appLocalClear,
       appLocalClearAll,
       markHostAllRead,
       clearHostAll,

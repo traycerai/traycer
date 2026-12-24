@@ -1061,6 +1061,8 @@ interface StripTopRead {
   readonly bell: Box | null;
   readonly bellMark: Box | null;
   readonly history: Box | null;
+  /** The collapsed rail's; the expanded list draws its own over the tasks. */
+  readonly drafts: Box | null;
   readonly newTask: Box | null;
   /** The rail's divider and Home's tile, drawn while Home is; `null` otherwise. */
   readonly divider: Box | null;
@@ -1144,6 +1146,7 @@ const STRIP_TOP_PROBE = `(() => {
     bell: box(q('[data-testid="notifications-bell"]')),
     bellMark: box(q('[data-testid="notifications-needs-you-badge"]') ?? q('[data-testid="notifications-attention-badge"]') ?? q('[data-testid="notifications-unknown-indicator"]')),
     history: box(q('[data-testid="history-button"]')),
+    drafts: box(q('[data-testid="side-strip-drafts"]')),
     newTask: box(q('[data-testid="side-strip-new-task"]')),
     divider: box(q('[data-testid="side-strip-rail-divider"]')),
     home: box(q('[data-testid="tab-home"]')),
@@ -1189,6 +1192,7 @@ function axisProblems(read: StripTopRead): string[] {
     ["expand", read.toggle],
     ["bell", read.bell],
     ["history", read.history],
+    ["drafts", read.drafts],
     ["new task", read.newTask],
     ["avatar", read.avatar],
     ...read.tiles.flatMap((tile): readonly Named[] => [
@@ -1294,7 +1298,8 @@ function rhythmProblems(read: StripTopRead): string[] {
   const navGaps = [
     gapBetween(read.toggle, read.bell),
     gapBetween(read.bell, read.history),
-    gapBetween(read.history, read.newTask),
+    gapBetween(read.history, read.drafts),
+    gapBetween(read.drafts, read.newTask),
   ].filter((value): value is number => value !== null);
   problems.push(...apartProblems("the rail's controls", navGaps));
   if (read.items.length === 0) problems.push("the rail draws no items");

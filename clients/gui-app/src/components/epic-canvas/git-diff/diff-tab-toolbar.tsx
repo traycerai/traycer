@@ -10,6 +10,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { RefreshIcon } from "@/components/refresh-icon";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import { DiffSplitIcon, DiffUnifiedIcon } from "./diff-mode-icons";
 import type { GitDiffTileViewState } from "@/stores/epics/canvas/types";
@@ -93,7 +94,7 @@ interface DiffTabToolbarProps {
   // `null` hides the refresh control entirely (snapshot diffs are immutable -
   // there is nothing to re-fetch).
   readonly onRefresh: (() => void) | null;
-  // `null` hides the row (e.g. bundle tiles with no single file).
+  // `null` hides the button (e.g. bundle tiles with no single file).
   readonly openFile: DiffTabToolbarOpenFile | null;
 }
 
@@ -106,6 +107,8 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
   // tile cannot show. Width, not the phone-layout policy: an iPad in
   // landscape gets the toggle back.
   const narrowWindow = useIsNarrowWindow();
+  // The phone's toolbar has no room for another button.
+  const mobile = useIsMobileViewport();
 
   const collapseAll = props.collapseAll;
   const settings: ReadonlyArray<{
@@ -196,6 +199,29 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
         </TooltipWrapper>
       )}
 
+      {openFile === null || mobile ? null : (
+        <TooltipWrapper
+          label={openFile.label}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <span className="inline-flex">
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              onClick={openFile.onClick}
+              disabled={openFile.disabled}
+              aria-label={openFile.label}
+              {...paneActivationDeferProps}
+            >
+              <OpenFileIcon pending={openFile.pending} />
+            </Button>
+          </span>
+        </TooltipWrapper>
+      )}
+
       {props.onRefresh !== null ? (
         <TooltipWrapper
           label="Refresh diff"
@@ -264,7 +290,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
                 }
               />
             </div>
-            {openFile !== null ? (
+            {openFile !== null && mobile ? (
               <>
                 <Separator className="my-1" />
                 <Button
@@ -275,16 +301,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
                   disabled={openFile.disabled}
                   className="h-7 w-full justify-start font-normal"
                 >
-                  {openFile.pending ? (
-                    <AgentSpinningDots
-                      className="size-4"
-                      testId="diff-tab-open-editor-spinner"
-                      variant={undefined}
-                      tone="muted"
-                    />
-                  ) : (
-                    <ExternalLink className="size-4 text-muted-foreground" />
-                  )}
+                  <OpenFileIcon pending={openFile.pending} />
                   {openFile.label}
                 </Button>
               </>
@@ -293,6 +310,19 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
         </PopoverContent>
       </Popover>
     </div>
+  );
+}
+
+function OpenFileIcon(props: { readonly pending: boolean }): ReactNode {
+  return props.pending ? (
+    <AgentSpinningDots
+      className="size-4"
+      testId="diff-tab-open-editor-spinner"
+      variant={undefined}
+      tone="muted"
+    />
+  ) : (
+    <ExternalLink className="size-4 text-muted-foreground" />
   );
 }
 

@@ -65,6 +65,8 @@ import {
   changedWithoutApprovalLine,
   waitingSkillRequest,
 } from "./skill-bell-fixtures";
+import type { SkillChangeLine } from "@/stores/notifications/skill-change-lines-store";
+import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
@@ -3010,4 +3012,152 @@ function signInUserA(): void {
     profile: { userId: "user-a", userName: "A", email: "a@example.test" },
     contextMetadata: { userId: "user-a", username: "a" },
   });
+}
+
+describe("skill news under a filter", () => {
+  beforeEach(() => {
+    hostRequestMock.mockReset();
+    hostBindingState.current = null;
+    __resetHostNotificationsStoreForTests();
+    __resetAppLocalNotificationsStoreForTests();
+    resetPopoverFilters();
+    signInUserA();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPopoverFilters();
+    useSkillChangeLinesStore.setState(
+      useSkillChangeLinesStore.getInitialState(),
+      true,
+    );
+    useSkillReviewRequestsStore.setState(
+      useSkillReviewRequestsStore.getInitialState(),
+      true,
+    );
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function teamLine(at: number): SkillChangeLine {
+    return {
+      ...changedWithoutApprovalLine(9, at),
+      configurationId: "env-team",
+      environmentId: "env-team",
+    };
+  }
+
+  /** Renders the center and answers the moves of the seen moment it starts. */
+  function renderForMoves(severity: HostNotificationSeverity): () => unknown[] {
+    useNotificationsPopoverStore.setState({
+      severities: new Set(
+        [...ALL_NOTIFICATION_SEVERITIES].filter((each) => each !== severity),
+      ),
+    });
+    const queryClient = createTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider
+          router={buildRouter(() => (
+            <PopoverShell />
+          ))}
+        />
+      </QueryClientProvider>,
+    );
+    return () =>
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((mutation) => mutation.state.variables)
+        .filter((variables) => isSeenMove(variables));
+  }
+
+  it("leaves a shown line unread when reading it would read a hidden older row", async () => {
+    useSkillReviewRequestsStore.setState({
+      userId: "user-a",
+      requests: [waitingRequestOf("notes", 100)],
+      seenUpTo: new Map(),
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [teamLine(500), changedWithoutApprovalLine(1, 500)],
+    });
+    const moves = renderForMoves("needs_action");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-1", upTo: 500 }]),
+    );
+  });
+
+  it("leaves a shown waiting row unread when reading it would read a hidden older line", async () => {
+    useSkillReviewRequestsStore.setState({
+      userId: "user-a",
+      requests: [
+        waitingRequestOf("notes", 300),
+        personalWaitingRequestOf("journal", 300),
+      ],
+      seenUpTo: new Map(),
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [teamLine(100)],
+    });
+    const moves = renderForMoves("info");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark 1 read" }));
+
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-personal", upTo: 300 }]),
+    );
+  });
+
+  it("leaves skill news out of a filtered Clear, and reads it on an unfiltered one", async () => {
+    useAppLocalNotificationsStore.getState().activateIdentity("user-a");
+    useAppLocalNotificationsStore.getState().upsert({
+      id: "local-row",
+      updatedAt: 50,
+      readAt: null,
+      kind: "stream.transport.error",
+      sourceRef: "local-row",
+      payload: null,
+      message: "Worktree failed",
+      detail: null,
+    });
+    useSkillChangeLinesStore.setState({
+      userId: "user-a",
+      lines: [changedWithoutApprovalLine(1, 500)],
+    });
+    // `done` off: a filter that hides none of the rows here.
+    const moves = renderForMoves("done");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clear 1…" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "1 more shown can't be cleared this way, so it stays too.",
+    );
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]),
+    );
+    expect(moves()).toEqual([]);
+
+    act(() => {
+      resetPopoverFilters();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Clear all…" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await waitFor(() =>
+      expect(moves()).toEqual([{ environmentId: "env-1", upTo: 500 }]),
+    );
+  });
+});
+
+/** A move of the seen moment, among whatever else was written. */
+function isSeenMove(variables: unknown): boolean {
+  return (
+    typeof variables === "object" &&
+    variables !== null &&
+    "environmentId" in variables &&
+    "upTo" in variables
+  );
 }

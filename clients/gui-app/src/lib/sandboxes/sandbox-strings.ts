@@ -596,6 +596,14 @@ export const SANDBOXES_CANT_BE_CREATED =
 /** The sandbox catalogue read failed: the New rows and the Start a sandbox press. */
 export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
 
+/** Under a price that a press on Start a sandbox only brought up. */
+export const SANDBOX_NOT_STARTED_YET =
+  "Nothing has started. Press again to start at this price.";
+
+/** The sizes answered with no price, so a press started nothing. */
+export const SANDBOX_PRICE_NOT_LOADED =
+  "The price couldn't be loaded, so nothing was started.";
+
 // ── Shape sheet ───────────────────────────────────────────────────────────
 
 export const SHAPE_SHEET_DESCRIPTION =

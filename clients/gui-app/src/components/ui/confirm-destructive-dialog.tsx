@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { AlertTriangle } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -69,6 +69,20 @@ export interface ConfirmDestructiveDialogProps {
    */
   dismissableWhilePending?: boolean;
   /**
+   * An action of the children's own is running, which shows its own progress:
+   * the confirm button is inert beside it, and Cancel only closes.
+   */
+  childActionPending?: boolean;
+  /**
+   * Where the focus starts, each time the dialog is drawn: a pane that loses
+   * and regains focus draws it again. "cancel", when omitted, whatever buttons
+   * the children hold. "content" is for a caller whose children hold the field
+   * to type in.
+   */
+  initialFocus?: "cancel" | "content";
+  /** For a caller whose children take away the control that had the focus. */
+  cancelRef?: RefObject<HTMLButtonElement | null>;
+  /**
    * Why this action cannot be performed at all, or `null` when it can.
    *
    * Disables confirm and renders the reason. Deliberately not optional: a
@@ -97,13 +111,46 @@ function asksInTitleAlone(props: ConfirmDestructiveDialogProps): boolean {
   );
 }
 
+/** What the question adds under its title. */
+function ConfirmBody(props: ConfirmDestructiveDialogProps): ReactNode {
+  const { description, cascadeSummary, blockedReason } = props;
+  return (
+    <div className="min-h-0 overflow-y-auto">
+      <div className="space-y-1.5 px-5 pt-1.5 pb-5">
+        <DialogDescription className="wrap-anywhere">
+          {description}
+        </DialogDescription>
+        {cascadeSummary !== null ? (
+          <p
+            className="text-ui-sm leading-relaxed text-muted-foreground"
+            data-testid="confirm-cascade-meta"
+          >
+            This will also delete{" "}
+            <span className="font-medium text-foreground">
+              {cascadeSummary}
+            </span>{" "}
+            nested under {props.cascadeNestedUnder ?? "it"}.
+          </p>
+        ) : null}
+        {blockedReason !== null && blockedReason.length > 0 ? (
+          <p
+            className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
+            data-testid="confirm-blocked-reason"
+          >
+            {blockedReason}
+          </p>
+        ) : null}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
 export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   const {
     open,
     onOpenChange,
     title,
-    description,
-    cascadeSummary,
     actionLabel,
     isPending,
     blockedReason,
@@ -112,6 +159,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   const danger = props.tone !== "neutral";
   const closeLocked = isPending && props.dismissableWhilePending !== true;
   const titleOnly = asksInTitleAlone(props);
+  const acting = isPending || props.childActionPending === true;
 
   /**
    * The control the dialog was opened FROM, so Escape and Cancel have somewhere
@@ -135,6 +183,8 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
    * only after the child scope had already taken it.
    */
   const openerRef = useRef<HTMLElement | null>(null);
+  const ownCancelRef = useRef<HTMLButtonElement | null>(null);
+  const cancelRef = props.cancelRef ?? ownCancelRef;
 
   return (
     <Dialog open={open} onOpenChange={closeLocked ? undefined : onOpenChange}>
@@ -144,7 +194,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
         data-testid="confirm-destructive-dialog"
         returnFocusTo={props.returnFocusTo}
-        onOpenAutoFocus={() => {
+        onOpenAutoFocus={(event) => {
           const active = props.returnFocusTo ?? document.activeElement;
           // `document.body` is what "nothing was focused" looks like, not an
           // opener. Capturing it would make the close handler preventDefault
@@ -155,6 +205,10 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
               ? active
               : null;
           props.onPresent?.();
+          // A locked Cancel takes no focus; the dialog's own first stop does.
+          if (props.initialFocus === "content" || closeLocked) return;
+          event.preventDefault();
+          cancelRef.current?.focus();
         }}
         onFocusReturnComplete={props.onFocusReturnComplete}
         onCloseAutoFocus={(event) => {
@@ -205,39 +259,11 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           ) : null}
           <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>
         </div>
-        {titleOnly ? null : (
-          <div className="min-h-0 overflow-y-auto">
-            <div className="space-y-1.5 px-5 pt-1.5 pb-5">
-              <DialogDescription className="wrap-anywhere">
-                {description}
-              </DialogDescription>
-              {cascadeSummary !== null ? (
-                <p
-                  className="text-ui-sm leading-relaxed text-muted-foreground"
-                  data-testid="confirm-cascade-meta"
-                >
-                  This will also delete{" "}
-                  <span className="font-medium text-foreground">
-                    {cascadeSummary}
-                  </span>{" "}
-                  nested under {props.cascadeNestedUnder ?? "it"}.
-                </p>
-              ) : null}
-              {blockedReason !== null && blockedReason.length > 0 ? (
-                <p
-                  className="text-ui-sm leading-relaxed font-medium text-destructive wrap-anywhere"
-                  data-testid="confirm-blocked-reason"
-                >
-                  {blockedReason}
-                </p>
-              ) : null}
-            </div>
-            {props.children}
-          </div>
-        )}
+        {titleOnly ? null : <ConfirmBody {...props} />}
 
         <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3">
           <Button
+            ref={cancelRef}
             type="button"
             variant="outline"
             size="sm"
@@ -249,18 +275,18 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           >
             {/* Once dispatched there is nothing left to cancel: the action
                 runs regardless and this button only closes the dialog. */}
-            {isPending && !closeLocked ? "Close" : "Cancel"}
+            {acting && !closeLocked ? "Close" : "Cancel"}
           </Button>
           <Button
             type="button"
             variant={danger ? "destructive" : "default"}
             size="sm"
             disabled={blockedReason !== null}
-            aria-disabled={
-              isPending || blockedReason !== null ? true : undefined
-            }
+            aria-disabled={acting || blockedReason !== null ? true : undefined}
             onClick={() => {
-              if (isPending || blockedReason !== null) return;
+              // Still drawn, and still focused, while it fades out: an answer
+              // already given is not followed by another.
+              if (!open || acting || blockedReason !== null) return;
               onConfirm();
             }}
             data-testid="confirm-action"

@@ -315,7 +315,6 @@ describe("<HostBusyForceDeferDialog /> idleAction", () => {
   ): void {
     render(
       <HostBusyForceDeferDialog
-        purpose="update"
         detail={null}
         open
         title="Host is busy"

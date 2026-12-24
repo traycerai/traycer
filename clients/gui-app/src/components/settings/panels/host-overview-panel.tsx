@@ -9,7 +9,6 @@ import { useHostStatusReading } from "@/components/settings/host-scope/use-host-
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import {
   SandboxHeaderActions,
   SandboxHeaderCost,
@@ -540,32 +539,30 @@ export function HostOverviewPanel(props: {
   });
   const { identity, displayName } = view;
 
-  // The busy verdict, as the offer it is: `host.restart` refused, and force is
-  // the explicit consent to end the sessions it refused to interrupt.
+  // The busy verdict: `host.restart` refused, and force, where this machine has
+  // the bridge for it, is the explicit consent to end the sessions it refused
+  // to interrupt. A remote host has none, and is still said to be busy.
   //
-  // It renders through `HostBusyForceDeferDialog` — the SAME second modal the
-  // menu/tray restart flow shows for the same answer (`LocalHostRestartFlow`).
-  // What it replaces was an inline amber band on the card whose Force button
-  // dispatched the respawn on the first press, so the identical verdict was
-  // strictly more destructive answered here than from the Help menu. One
-  // verdict, one affordance, one force/defer decision.
+  // It is answered in the window that asked (`RestartHostConfirmDialog`), as
+  // the menu/tray restart flow answers it (`LocalHostRestartFlow`): one
+  // verdict, one affordance, one decision.
   //
-  // Held as the OFFER rather than a boolean so the count the dialog states is
+  // Held as the ANSWER rather than a boolean so the count the dialog states is
   // the count the force is sized from - captured when the verdict lands, not
   // re-read from whatever the page shows when the button is pressed.
   //
-  // `hostId` is the host that PRODUCED the verdict, and it is carried because
-  // the respawn is not host-scoped: `restartHost()` kills whichever host this
+  // `forceHostId` is the host that PRODUCED the verdict, and it is carried
+  // because the respawn is not host-scoped: `restartHost()` kills whichever host this
   // machine has local at the moment it runs. An offer that outlived a local
   // host identity change would therefore state A's session count above a button
   // that kills B - whose claim was never asked and whose sessions were never
   // counted. Both guards below compare against it, exactly as
   // `LocalHostRestartFlow` does; an id nothing checked would be worse than no
-  // id at all. `null` is "no offer open".
-  const [forceRestartOffer, setForceRestartOffer] = useState<{
-    readonly hostId: string;
-    readonly hostName: string;
+  // id at all.
+  const [busyRestart, setBusyRestart] = useState<{
     readonly verdict: HostRestartBusyVerdict;
+    /** `null` where this page has no bridge to force the host with. */
+    readonly forceHostId: string | null;
   } | null>(null);
   // No variables: the unified toast wording (`toastHostRestartRequested` /
   // `toastHostRestartDeclined`, host-restart-toast.ts) dropped the host name
@@ -605,7 +602,7 @@ export function HostOverviewPanel(props: {
       // Leaving the dialog up would re-offer a decision already made. The
       // fallback confirm (a capability-`false` host's Restart dispatches the
       // respawn from the confirm dialog itself) closes for the same reason.
-      setForceRestartOffer(null);
+      setBusyRestart(null);
       closeRestartConfirm();
       // `declined` survives even a forced respawn (removed-by-user, another
       // process holds the management lock) - informational, not an error.
@@ -616,7 +613,7 @@ export function HostOverviewPanel(props: {
       toastHostRestartRequested();
     },
     onError: (error) => {
-      setForceRestartOffer(null);
+      setBusyRestart(null);
       closeRestartConfirm();
       toastFromRunnerError(error, "Couldn't restart host");
     },
@@ -639,6 +636,24 @@ export function HostOverviewPanel(props: {
     if (binding === null) return null;
     const entry = binding.directory.getLocalEntry();
     return entry === null ? null : entry.hostId;
+  };
+
+  const forceBusyHost = (): void => {
+    if (!canEditNow()) {
+      setBusyRestart(null);
+      return;
+    }
+    // Refuse on a POSITIVE mismatch only. `null` here is "cannot tell" (no
+    // binding, or the local entry went away because the host is down) - not
+    // evidence of a swap, and the state where a respawn is most legitimate -
+    // so it falls through to the dispatch exactly as the menu/tray flow does.
+    const liveHostId = liveLocalHostIdNow();
+    if (liveHostId !== null && liveHostId !== busyRestart?.forceHostId) {
+      setBusyRestart(null);
+      toast.info("Host changed", { description: HOST_CHANGED_DESCRIPTION });
+      return;
+    }
+    forceRestart.mutate();
   };
 
   // Save and Reset are the SAME write with a different argument — `null` clears
@@ -1464,8 +1479,8 @@ export function HostOverviewPanel(props: {
     if (restartConfirm === "bridge" && !restartDialogOwnDispatch) {
       closeRestartConfirm();
     }
-    if (forceRestartOffer !== null && !forceRestartInFlight) {
-      setForceRestartOffer(null);
+    if (busyRestart !== null && !forceRestartInFlight) {
+      setBusyRestart(null);
     }
     if (forceUpdateOffer !== null && !updates.summary.installing) {
       setForceUpdateOffer(null);
@@ -1482,11 +1497,11 @@ export function HostOverviewPanel(props: {
   // the offer itself dispatched (which is what puts `forceRestartInFlight` into
   // `anyPending` to begin with).
   if (
-    forceRestartOffer !== null &&
+    busyRestart !== null &&
     ((anyPending && !restart.isPending) || !canEdit) &&
     !forceRestartInFlight
   ) {
-    setForceRestartOffer(null);
+    setBusyRestart(null);
   }
   // The other way the offer goes stale: the host it describes stopped being the
   // one the respawn would hit. `forceRestartLocalHostId` goes null the moment
@@ -1496,10 +1511,21 @@ export function HostOverviewPanel(props: {
   // rather than leave a kill button over a count that no longer describes its
   // target; `⋯ → Restart` re-asks the new host cooperatively.
   if (
-    forceRestartOffer !== null &&
-    forceRestartOffer.hostId !== forceRestartLocalHostId
+    busyRestart !== null &&
+    busyRestart.forceHostId !== null &&
+    busyRestart.forceHostId !== forceRestartLocalHostId
   ) {
-    setForceRestartOffer(null);
+    setBusyRestart(null);
+  }
+  // With no bridge, all the window can do is ask again, so it goes with the
+  // host's connection and with the method it asks through.
+  if (
+    busyRestart !== null &&
+    busyRestart.forceHostId === null &&
+    !restart.isPending &&
+    (!usable || restartDegrade !== null)
+  ) {
+    setBusyRestart(null);
   }
   // A restart confirm armed for the bridge goes the same way, for the same
   // reason: with no local bridge behind this page's host there is no respawn
@@ -2373,14 +2399,48 @@ export function HostOverviewPanel(props: {
         hostId={
           restartConfirm === "bridge" ? forceRestartLocalHostId : scope.hostId
         }
-        open={restartConfirm !== null}
+        open={restartConfirm !== null || busyRestart !== null}
         onOpenChange={(open) => {
-          if (!open) closeRestartConfirm();
+          if (open) return;
+          closeRestartConfirm();
+          setBusyRestart(null);
         }}
-        isPending={restartDialogOwnDispatch}
+        // The busy verdict stays in this window, which is the SAME one the
+        // menu/tray restart flow shows for the same answer. Closing it ends
+        // the action exactly as it does there.
+        answer={
+          busyRestart === null
+            ? null
+            : {
+                kind: "busy",
+                message: busyRestartMessage(
+                  busyRestart.verdict,
+                  busyRestart.forceHostId !== null,
+                ),
+                force:
+                  busyRestart.forceHostId === null
+                    ? null
+                    : {
+                        // CACHE-derived, matching the menu/tray flow, and for
+                        // its reason rather than the page gate's: menu, tray
+                        // and Settings all submit respawns under ONE mutation
+                        // key against ONE bridge lane, and each surface's own
+                        // observer sees only its own dispatches. So this goes
+                        // inert for ANY respawn in flight, not just the one
+                        // pressed here - deliberately, so a second respawn
+                        // cannot be stacked on the first.
+                        isForcing: forceRestartInFlight,
+                        onForce: forceBusyHost,
+                      },
+              }
+        }
+        isPending={
+          busyRestart === null ? restartDialogOwnDispatch : restart.isPending
+        }
         onConfirm={() => {
           if (!canEditNow()) {
             closeRestartConfirm();
+            setBusyRestart(null);
             return;
           }
           // A host whose handshake refused `host.restart` has no cooperative
@@ -2414,6 +2474,7 @@ export function HostOverviewPanel(props: {
             {
               onSuccess: (response) => {
                 closeRestartConfirm();
+                setBusyRestart(null);
                 // A definitive answer ends this action: accepted means the
                 // claim is spent, busy means it was refused outright. Either
                 // way the next confirm is a NEW action and must not adopt it.
@@ -2422,23 +2483,19 @@ export function HostOverviewPanel(props: {
                   // Not an error: the host closed admission, found work in
                   // flight, and reopened it. Nothing was interrupted.
                   //
-                  // Where a force route exists, the verdict IS the offer, and
-                  // it opens the force/defer dialog below. Where none does —
-                  // a remote host, or this machine with no CLI bridge — there
-                  // is no second choice to put in a modal, so it is REPORTED:
-                  // `toastHostRestartDeclined` is the same "deliberately not
-                  // restarted, this clears on its own" register the declined
-                  // respawn uses, deliberately not an error toast.
-                  if (forceRestartLocalHostId === null || !canEditNow()) {
+                  // The window says it in place of the question, with what is
+                  // running and Force only where this machine has the bridge.
+                  // Someone who can no longer edit has no window to answer in,
+                  // so it is REPORTED to them.
+                  if (!canEditNow()) {
                     toastHostRestartDeclined(
                       busyRestartMessage(response.verdict, false),
                     );
                     return;
                   }
-                  setForceRestartOffer({
-                    hostId: forceRestartLocalHostId,
-                    hostName: displayName,
+                  setBusyRestart({
                     verdict: response.verdict,
+                    forceHostId: forceRestartLocalHostId,
                   });
                   return;
                 }
@@ -2446,6 +2503,7 @@ export function HostOverviewPanel(props: {
               },
               onError: (error) => {
                 closeRestartConfirm();
+                setBusyRestart(null);
                 // Deliberately NOT cleared: a transport failure says nothing
                 // about whether the host granted the claim, so the id stays
                 // armed for the retry that adopts it.
@@ -2455,73 +2513,13 @@ export function HostOverviewPanel(props: {
           );
         }}
       />
-      {/* The busy verdict's whole affordance, and the SAME dialog the menu/tray
-          restart flow shows for the same answer: Defer or Force restart, with
-          the session count stated where the decision is made. Deferring ends
-          the action exactly as it does there — Restart is one menu item away,
-          and re-asking a host that may have drained since is the honest retry.
-          The amber band with an inline one-press Force that used to sit on the
-          card is gone; see `host-overview-status-card.tsx`. */}
-      <HostBusyForceDeferDialog
-        purpose="restart"
-        detail={null}
-        idleAction={null}
-        open={forceRestartOffer !== null}
-        title="Host is busy"
-        message={
-          forceRestartOffer === null
-            ? ""
-            : busyRestartMessage(forceRestartOffer.verdict, true)
-        }
-        // CACHE-derived, matching what the menu/tray flow passes here
-        // (`forceRestart.isPending || respawnInFlight`), and for its reason
-        // rather than the page gate's: menu, tray and Settings all submit
-        // respawns under ONE mutation key against ONE bridge lane, and each
-        // surface's own observer sees only its own dispatches. So this goes
-        // inert for ANY respawn in flight, not just the one pressed here —
-        // deliberately, so a second respawn cannot be stacked on the first.
-        isForcing={forceRestartInFlight}
-        forceLabel="Force restart"
-        forceDestructive
-        onForce={() => {
-          if (forceRestartOffer === null) return;
-          if (!canEditNow()) {
-            setForceRestartOffer(null);
-            return;
-          }
-          // Refuse on a POSITIVE mismatch only. `null` here is "cannot tell"
-          // (no binding, or the local entry went away because the host is
-          // down) - not evidence of a swap, and the state where a respawn is
-          // most legitimate - so it falls through to the dispatch exactly as
-          // the menu/tray flow does.
-          const liveHostId = liveLocalHostIdNow();
-          if (liveHostId !== null && liveHostId !== forceRestartOffer.hostId) {
-            setForceRestartOffer(null);
-            toast.info("Host changed", {
-              description: HOST_CHANGED_DESCRIPTION,
-            });
-            return;
-          }
-          forceRestart.mutate();
-        }}
-        onDefer={() => setForceRestartOffer(null)}
-      >
-        {forceRestartOffer !== null ? (
-          <HostRestartSessions
-            hostId={forceRestartOffer.hostId}
-            disabled={forceRestartInFlight}
-            onNavigate={() => setForceRestartOffer(null)}
-          />
-        ) : null}
-      </HostBusyForceDeferDialog>
       {/* The staged-wait force's confirmation - the same busy/force/defer
           dialog, because the decision is the same shape: live work stands
           between the person and the update, and they choose whether to end
           it. What "force" DOES differs and is named on the button: this one
-          re-runs the updater with `--force` against the kept stage; the one
-          above respawns the host process. */}
+          re-runs the updater with `--force` against the kept stage; the
+          window above respawns the host process. */}
       <HostBusyForceDeferDialog
-        purpose="update"
         detail={forceUpdateOffer?.storeFormatConfirmation ?? null}
         idleAction={null}
         open={forceUpdateOffer !== null}
@@ -2557,19 +2555,17 @@ export function HostOverviewPanel(props: {
         onDefer={() => setForceUpdateOffer(null)}
       />
       {/* The BOUND dispatch's confirmation — the same busy/force/defer dialog
-          the two above use, because the decision is the same shape a third
-          time: live work stands between the person and the update, and they
+          the one above uses, because the decision is the same shape again:
+          live work stands between the person and the update, and they
           choose whether to end it. This is the one that can OPEN BY ITSELF
           (see `deriveActivationAutoOpen`), which is why deferring it is
           recorded: a dialog that reappeared on the next poll would be a modal
           the person cannot dismiss for as long as the park lasts.
 
-          `purpose="update"` because Force here dispatches a bound UPDATE
+          Not the restart window above: Force here dispatches a bound UPDATE
           method on both legs — an activation's restart is the update
-          finishing, not a `host.restart`, which is what the sibling
-          force-restart dialog above marks itself as. */}
+          finishing, not a `host.restart`. */}
       <HostBusyForceDeferDialog
-        purpose="update"
         detail={null}
         idleAction={null}
         open={boundOffer !== null}

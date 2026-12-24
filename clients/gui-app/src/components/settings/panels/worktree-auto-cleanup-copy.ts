@@ -112,6 +112,17 @@ export function autoCleanupRunSummaryLine(counts: {
 }
 
 /**
+ * What turning cleanup on starts, asked before it does. The host's first pass
+ * comes 30 seconds after the setting changes and counts the days already
+ * passed, and a clean Git status says nothing about files Git ignores.
+ */
+export function autoCleanupTurnOnExplanation(inactivityDays: number): string {
+  const days =
+    inactivityDays === 1 ? "1 day" : `${String(inactivityDays)} days`;
+  return `Starting about 30 seconds after you turn this on, Traycer can delete worktrees on this host that have been unused for ${days}, without asking you. It skips any that are in use, have uncommitted changes, or have work that isn't merged or pushed. Files Git ignores, such as .env, are deleted with the worktree. This can't be undone.`;
+}
+
+/**
  * The inactivity threshold a draft would send, or the reason it cannot be sent.
  * Pure so the bounds rule is testable without rendering the control — and the
  * bounds come from the HOST's response, never a constant here, so a host that

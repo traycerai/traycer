@@ -456,11 +456,7 @@ describe("overlay cap and scroll classes", () => {
     browserHostOptionsState.hosts = pickableHosts();
     render(
       withTooltip(
-        <BrowserOfflineFilter
-          epicId="epic-1"
-          tabId="view-tab-1"
-          mobile={false}
-        />,
+        <BrowserOfflineFilter epicId="epic-1" tabId="view-tab-1" mobile />,
       ),
     );
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));

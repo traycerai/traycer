@@ -213,11 +213,46 @@ function DrillInHeader(props: {
   );
 }
 
+/** Mark all as read, on a phone, then Reset view while there is one to reset. */
+function FilterMenuEnd(props: {
+  readonly mobile: boolean;
+  readonly active: boolean;
+  readonly onMarkAllRead: (() => void) | null;
+  readonly onReset: () => void;
+}) {
+  const { active, mobile, onMarkAllRead, onReset } = props;
+  if (!mobile && !active) return null;
+  return (
+    <>
+      <DropdownMenuSeparator />
+      {mobile ? (
+        <DropdownMenuItem
+          disabledReason={onMarkAllRead === null ? "Nothing unread" : null}
+          onSelect={onMarkAllRead ?? undefined}
+        >
+          Mark all as read
+        </DropdownMenuItem>
+      ) : null}
+      {active ? (
+        <DropdownMenuItem
+          onSelect={(event) => {
+            event.preventDefault();
+            onReset();
+          }}
+        >
+          <RotateCcw className="size-4" />
+          Reset view
+        </DropdownMenuItem>
+      ) : null}
+    </>
+  );
+}
+
 export function ArtifactFilterMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly onMarkAllRead: () => void;
-  readonly markAllReadDisabled: boolean;
+  /** The phone's row; the desktop has it in "…". `null`: nothing is unread. */
+  readonly onMarkAllRead: (() => void) | null;
 }) {
   const { epicId } = props;
   const filter = useArtifactFilter(epicId);
@@ -359,26 +394,12 @@ export function ArtifactFilterMenu(props: {
             >
               <ArtifactDetailContent detail="read" {...detailProps} />
             </ViewDetailEntry>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabledReason={
-                props.markAllReadDisabled ? "Nothing unread" : null
-              }
-              onSelect={props.onMarkAllRead}
-            >
-              Mark all as read
-            </DropdownMenuItem>
-            {active ? (
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault();
-                  resetArtifactView(epicId);
-                }}
-              >
-                <RotateCcw className="size-4" />
-                Reset view
-              </DropdownMenuItem>
-            ) : null}
+            <FilterMenuEnd
+              mobile={mobile}
+              active={active}
+              onMarkAllRead={props.onMarkAllRead}
+              onReset={() => resetArtifactView(epicId)}
+            />
           </>
         )}
       </DropdownMenuContent>

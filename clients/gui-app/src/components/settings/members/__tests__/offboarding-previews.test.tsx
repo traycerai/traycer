@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { DemotionPreviewDialog } from "@/components/settings/members/demotion-preview";
+import { RoleChangeDialog } from "@/components/settings/members/role-change-dialog";
 import { RemovePreviewDialog } from "@/components/settings/members/remove-preview";
 import type {
   RemovePreviewModel,
@@ -138,7 +138,7 @@ describe("RemovePreviewDialog", () => {
   });
 });
 
-describe("DemotionPreviewDialog", () => {
+describe("RoleChangeDialog", () => {
   function renderDemotion(options: {
     readonly currentRole: TeamRole;
     readonly nextRole: TeamRole;
@@ -146,12 +146,13 @@ describe("DemotionPreviewDialog", () => {
     readonly blockedReason: string | null;
   }): void {
     render(
-      <DemotionPreviewDialog
+      <RoleChangeDialog
         open
         memberName="Priya"
         teamName="Acme"
         currentRole={options.currentRole}
         nextRole={options.nextRole}
+        sending={false}
         busy={options.busy}
         blockedReason={options.blockedReason}
         onOpenChange={() => undefined}
@@ -168,7 +169,7 @@ describe("DemotionPreviewDialog", () => {
       blockedReason: null,
     });
 
-    const dialog = screen.getByTestId("members-demotion-preview");
+    const dialog = screen.getByTestId("members-role-change");
     const describedBy = dialog.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
@@ -192,7 +193,7 @@ describe("DemotionPreviewDialog", () => {
     });
     expect(confirm.disabled).toBe(false);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.queryByTestId("members-demotion-preview-table")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("asks the Viewer question with what the editor loses and enables Change to viewer", () => {
@@ -206,7 +207,7 @@ describe("DemotionPreviewDialog", () => {
     expect(
       screen.getByText("Change Priya's role in Acme to viewer?"),
     ).toBeTruthy();
-    expect(screen.getByTestId("members-demotion-loss").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-effect").textContent).toBe(
       "Priya can no longer change Acme's settings. They can still see them.",
     );
     expect(
@@ -229,7 +230,7 @@ describe("DemotionPreviewDialog", () => {
         name: "Change to editor",
       }).disabled,
     ).toBe(true);
-    expect(screen.getByTestId("members-demotion-confirm-busy")).toBeTruthy();
+    expect(screen.getByTestId("members-role-change-confirm-busy")).toBeTruthy();
   });
 
   it("shows a refusal and disables the role change", () => {
@@ -240,7 +241,7 @@ describe("DemotionPreviewDialog", () => {
       blockedReason: "Promote another admin first.",
     });
 
-    expect(screen.getByTestId("members-demotion-refusal").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-refusal").textContent).toBe(
       "Promote another admin first.",
     );
     expect(

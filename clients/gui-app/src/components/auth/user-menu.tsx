@@ -1,4 +1,5 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,6 +65,11 @@ export function UserMenuAvatar(props: {
 
 export function UserMenu(props: UserMenuProps) {
   const placement = useColumnOverlayPlacement("foot");
+  // The desktop sidebar has its own Drafts button. Elsewhere the row stays:
+  // this menu opens downwards there, so without it Sign out would sit where
+  // Manage subscription was.
+  const phoneStrip = useMobileStripForm() !== null;
+  const draftsInSidebar = placement !== null && !phoneStrip;
   const openLink = useOpenLink();
   const [open, setOpen] = useState<boolean>(false);
   const settingsChord = useShownChord("app.settings.open");
@@ -121,15 +127,17 @@ export function UserMenu(props: UserMenuProps) {
           <DropdownMenuSeparator />
         </div>
         <div className="shrink-0" data-testid="user-menu-account-actions">
-          <DropdownMenuItem
-            onSelect={() => {
-              setOpen(false);
-              useDesktopDialogStore.getState().openDrafts("menu");
-            }}
-          >
-            <LayersPlus className="size-3.5" />
-            Drafts
-          </DropdownMenuItem>
+          {draftsInSidebar ? null : (
+            <DropdownMenuItem
+              onSelect={() => {
+                setOpen(false);
+                useDesktopDialogStore.getState().openDrafts("menu");
+              }}
+            >
+              <LayersPlus className="size-3.5" />
+              Drafts
+            </DropdownMenuItem>
+          )}
           {props.showAppSettings ? (
             <DropdownMenuItem
               data-testid="user-menu-manage-hosts"

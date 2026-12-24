@@ -12,6 +12,7 @@ import type {
   ProvidersPluginsMutateAction,
 } from "@traycer/protocol/host/provider-native-schemas";
 import { Package, Plus, Trash2 } from "lucide-react";
+import { SETTINGS_STICKY_TOOLBAR } from "@/components/settings/settings-row-layout";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -388,41 +389,43 @@ function ProviderPluginsTabBody({
         localError={localError}
       />
 
-      <PluginsScopeToolbar
-        multiScope={multiScope}
-        effectiveScope={effectiveScope}
-        targets={targets}
-        workspaceRoot={workspaceRoot}
-        workspacesLoading={workspacesLoading}
-        browsePending={browsePending}
-        canAdd={canAddHere}
-        projectNeedsWorkspace={projectNeedsWorkspace}
-        isMutating={isMutating}
-        onBrowse={canEdit ? handleBrowse : null}
-        onScopeChange={setScope}
-        onWorkspaceRootChange={setWorkspaceRoot}
-        onToggleAdd={() => {
-          setAddOpen((v) => !v);
-        }}
-      />
-
-      {addOpen && showAdd ? (
-        <PluginAddFromSource
-          sourceDraft={sourceDraft}
-          setSourceDraft={setSourceDraft}
-          pendingIds={pendingIds}
-          runMutation={runMutation}
+      <div {...SETTINGS_STICKY_TOOLBAR}>
+        <PluginsScopeToolbar
+          multiScope={multiScope}
+          effectiveScope={effectiveScope}
+          targets={targets}
+          workspaceRoot={workspaceRoot}
+          workspacesLoading={workspacesLoading}
+          browsePending={browsePending}
+          canAdd={canAddHere}
+          projectNeedsWorkspace={projectNeedsWorkspace}
+          isMutating={isMutating}
+          onBrowse={canEdit ? handleBrowse : null}
+          onScopeChange={setScope}
+          onWorkspaceRootChange={setWorkspaceRoot}
+          onToggleAdd={() => {
+            setAddOpen((v) => !v);
+          }}
         />
-      ) : null}
 
-      {!projectNeedsWorkspace ? (
-        <ProviderListSearch
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          resultCount={filteredPlugins.length}
-          resourceLabel="plugins"
-        />
-      ) : null}
+        {addOpen && showAdd ? (
+          <PluginAddFromSource
+            sourceDraft={sourceDraft}
+            setSourceDraft={setSourceDraft}
+            pendingIds={pendingIds}
+            runMutation={runMutation}
+          />
+        ) : null}
+
+        {!projectNeedsWorkspace ? (
+          <ProviderListSearch
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            resultCount={filteredPlugins.length}
+            resourceLabel="plugins"
+          />
+        ) : null}
+      </div>
 
       <PluginsListBody
         providerId={providerId}

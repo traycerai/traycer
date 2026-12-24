@@ -1154,7 +1154,7 @@ describe("PoolComposerActions", () => {
     },
   );
 
-  it("preserves a New agent sandbox picked while a chat start reloads the catalogue", async () => {
+  it("preserves a New agent sandbox picked during a chat start that first had to load the price", async () => {
     const destination = newConversationSurfaceKey("chat-start");
     const read = Promise.withResolvers<{ data: SandboxCatalogue }>();
     harness.catalogue = null;
@@ -1167,14 +1167,23 @@ describe("PoolComposerActions", () => {
     const button = await pressStart();
     expect(harness.refetchCatalogue).toHaveBeenCalledOnce();
 
+    await changeFixture(() => {
+      const catalogue = readinessCatalogue({
+        warm: 0,
+        coldCreateMeasuredMs: 60_000,
+      });
+      harness.catalogue = catalogue;
+      read.resolve({ data: catalogue });
+    });
+    expect(harness.createSandbox).not.toHaveBeenCalled();
+    // The price counts once it has been on screen for half a second.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 501);
+    await pressStart();
+    vi.useRealTimers();
     await useStagedSandboxStore
       .getState()
       .pick(destination, STAGED_NEW_TARGET, null);
-    await changeFixture(() =>
-      read.resolve({
-        data: readinessCatalogue({ warm: 0, coldCreateMeasuredMs: 60_000 }),
-      }),
-    );
     await waitFor(() =>
       expect(harness.openTransport).toHaveBeenCalledWith(NEW_HOST_ID),
     );

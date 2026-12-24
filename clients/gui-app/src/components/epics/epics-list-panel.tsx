@@ -308,8 +308,7 @@ export function PickerEpicsListPanel(
   const update = useCallback((patch: HistorySearchPatch) => {
     setSearch((previous) => patchHistorySearch(previous, patch));
   }, []);
-  const clear = useCallback(() => setSearch(DEFAULT_HISTORY_SEARCH), []);
-  const historySearch: HistorySearchController = { search, update, clear };
+  const historySearch: HistorySearchController = { search, update };
   return (
     <EpicsListPanelBody
       {...props}
@@ -458,11 +457,30 @@ function useHistoryDeleteConfirmation(
 }
 
 /**
- * Not for a query alone, which its field clears, nor beside the same thing
- * under "No tasks match". Neither of those resets a sort the person chose, so
- * with one there is still something left for this to clear.
+ * "Clear": the query with the filters. The sort stays, as its own menu shows
+ * it; the filter menu's own Clear filters keeps the query too. Not for a query
+ * alone, which its field clears, nor beside the same thing under "No tasks
+ * match". The phone's puts the sort back as well, and is offered for that.
  */
-function offersClearAll(
+function historyClear(input: {
+  readonly search: HistorySearchState;
+  readonly noMatchClears: HistoryNoMatchClear;
+  readonly phone: boolean;
+}): { readonly active: boolean; readonly patch: HistorySearchPatch } {
+  const { search, noMatchClears, phone } = input;
+  if (phone) {
+    return {
+      active: offersPhoneClear(search, noMatchClears),
+      patch: DEFAULT_HISTORY_SEARCH,
+    };
+  }
+  return {
+    active: noMatchClears !== "filters" && hasActiveHistoryTaskFilters(search),
+    patch: { ...NO_HISTORY_FILTERS, query: "" },
+  };
+}
+
+function offersPhoneClear(
   search: HistorySearchState,
   noMatchClears: HistoryNoMatchClear,
 ): boolean {
@@ -479,14 +497,15 @@ function offersClearAll(
 
 function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const { variant, onSelectEpic, onOpenItem, historySearch } = props;
-  // Destructure the stable `update`/`clear` functions (the hook returns a fresh
+  // Destructure the stable `update` function (the hook returns a fresh
   // wrapper object each render, so closing over `historySearch.update` would
   // give the compiler an unstable dependency and re-create every handler each
   // render -> the whole chrome re-renders on each list update). Holding the
-  // stable functions directly lets the compiler memoize the handlers, so
+  // stable function directly lets the compiler memoize the handlers, so
   // PanelChromeBar / PanelSearchInput / EpicsSortMenu bail unless their own
   // data actually changes.
-  const { search, update: updateSearch, clear: clearSearch } = historySearch;
+  const { search, update: updateSearch } = historySearch;
+  const phone = useIsMobileViewport();
   const openInNewWindowFlow = useHistoryOpenInNewWindowFlow();
   const openEpicIds = useEpicCanvasStore(
     useShallow((state) =>
@@ -1251,12 +1270,19 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
       ariaLabel="Search tasks"
     />
   ) : null;
+  const clear = historyClear({
+    search: { ...search, sort },
+    noMatchClears,
+    phone,
+  });
   const controls: HistoryTaskControlsProps = {
-    // The whole search: the query and the sort with the filters. The filter
-    // menu's own Clear filters is the one that keeps them.
     filters: {
-      active: offersClearAll({ ...search, sort }, noMatchClears),
-      onClear: clearSearch,
+      active: clear.active,
+      onClear: () => {
+        updateSearch(clear.patch);
+        // The button goes with what it cleared.
+        if (!phone) searchInputRef.current?.focus();
+      },
     },
     showSelection: selectionEnabled,
     selection: selectionMode

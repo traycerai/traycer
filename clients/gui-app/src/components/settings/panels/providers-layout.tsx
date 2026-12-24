@@ -14,6 +14,7 @@ import {
   PROVIDER_DESCRIPTIONS,
   type ProviderTabKey,
 } from "./provider-settings-tabs";
+import { SETTINGS_STICKY_TOOLBAR_CLEARANCE } from "@/components/settings/settings-row-layout";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   SettingsDetailHeader,
@@ -465,6 +466,7 @@ export function ProviderSections(props: {
               }
               className={cn(
                 "-mx-5 mt-0 px-5 pt-4 pb-5 transition-opacity duration-150 md:min-h-0 md:overflow-y-auto",
+                SETTINGS_STICKY_TOOLBAR_CLEARANCE,
                 inertTabs.has(tab) && "pointer-events-none opacity-50",
               )}
               {...(inertTabs.has(tab) ? { inert: true } : {})}

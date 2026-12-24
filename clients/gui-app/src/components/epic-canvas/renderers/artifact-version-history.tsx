@@ -2,11 +2,20 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { use, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
+  ChevronRightIcon,
   HistoryIcon,
   InfoIcon,
   Maximize2Icon,
@@ -746,7 +755,7 @@ function ArtifactVersionHistoryPanel(props: {
               </p>
             ) : null}
             <VersionObservationList
-              entries={availableEntries}
+              entries={entries}
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
@@ -994,15 +1003,29 @@ function phoneFormatChanged(
   );
 }
 
-function startsVersionDay(
-  day: string,
+/**
+ * The rows of the version list. On the desktop, consecutive autosaves share a
+ * row, across midnight too; every other version has its own, and so does the
+ * newest, whatever saved it. A version that can no longer be opened is not
+ * listed, and still ends the run it was saved in unless it was an autosave.
+ */
+function groupVersions(
   entries: readonly ArtifactVersionObservationEntry[],
-  index: number,
-): boolean {
-  const previousEntry = index === 0 ? undefined : entries.at(index - 1);
-  return (
-    previousEntry === undefined || day !== dayLabel(previousEntry.capturedAt)
-  );
+  phone: boolean,
+): readonly (readonly ArtifactVersionObservationEntry[])[] {
+  const groups: ArtifactVersionObservationEntry[][] = [];
+  let inRun = false;
+  for (const entry of entries) {
+    const autosave = entry.provenance.kind === "system";
+    if (!entry.available) {
+      inRun = inRun && autosave;
+      continue;
+    }
+    if (inRun && autosave) groups.at(-1)?.push(entry);
+    else groups.push([entry]);
+    inRun = !phone && autosave && groups.length > 1;
+  }
+  return groups;
 }
 
 function VersionObservationList(props: {
@@ -1012,107 +1035,242 @@ function VersionObservationList(props: {
   readonly onSelect: (observationId: string) => void;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  const labelOf = useProvenanceLabel();
   const phone = useIsMobileViewport();
-  return props.entries.map((entry, index) => {
-    const olderEntry = props.entries.at(index + 1);
-    const badges: {
-      text: string;
-      variant: "info" | "destructive" | "success";
-    }[] = [];
-    const formatChanged = phoneFormatChanged(phone, entry, olderEntry);
-    if (entry.degraded) {
+  // Every version of each open run, so a run stays open when a refresh or an
+  // older page changes where it starts or ends.
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
+  // The version whose row has the focus, for the run that folds it away.
+  const focusedId = useRef<string | null>(null);
+  const groups = groupVersions(props.entries, phone);
+  let shownDay: string | null = null;
+  // Every row is a direct child, keyed by its version, so a row keeps its
+  // element, and the focus in it, as the runs around it change.
+  return groups.flatMap((group, index) => {
+    const folds = group.length > 1;
+    const open = group.some((entry) => openIds.has(entry.observationId));
+    const rows: ReactElement[] = [];
+    const startDay = (entry: ArtifactVersionObservationEntry): void => {
+      const day = new Date(entry.capturedAt).toDateString();
+      if (day === shownDay) return;
+      shownDay = day;
+      rows.push(
+        <p
+          key={`day-${entry.observationId}`}
+          className="sticky top-0 z-1 border-b bg-background px-3 py-1.5 text-ui-xs font-medium text-muted-foreground"
+        >
+          {dayLabel(entry.capturedAt)}
+        </p>,
+      );
+    };
+    startDay(group[0]);
+    if (folds) {
+      rows.push(
+        <AutosaveRunRow
+          key={`run-${group[group.length - 1].observationId}`}
+          run={group}
+          open={open}
+          selected={group.some(
+            (entry) => entry.observationId === props.selectedId,
+          )}
+          focusedId={focusedId}
+          onToggle={() => {
+            setOpenIds((current) => {
+              const next = new Set(current);
+              for (const entry of group) {
+                if (open) next.delete(entry.observationId);
+                else next.add(entry.observationId);
+              }
+              return next;
+            });
+          }}
+        />,
+      );
+    }
+    for (const entry of !folds || open ? group : []) {
+      startDay(entry);
+      rows.push(
+        <VersionObservationRow
+          key={entry.observationId}
+          entry={entry}
+          phone={phone}
+          nested={folds}
+          formatChanged={phoneFormatChanged(
+            phone,
+            entry,
+            groups.at(index + 1)?.[0],
+          )}
+          selected={props.selectedId === entry.observationId}
+          outcome={
+            props.outcome?.observationId === entry.observationId
+              ? props.outcome.status
+              : null
+          }
+          onSelect={props.onSelect}
+          onFocusChange={(focused) => {
+            focusedId.current = focused ? entry.observationId : null;
+          }}
+          onOpenChat={props.onOpenChat}
+        />,
+      );
+    }
+    return phone ? [<div key={group[0].observationId}>{rows}</div>] : rows;
+  });
+}
+
+function AutosaveRunRow(props: {
+  readonly run: readonly ArtifactVersionObservationEntry[];
+  readonly open: boolean;
+  /** Holds the version shown beside the list. */
+  readonly selected: boolean;
+  readonly focusedId: RefObject<string | null>;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const { focusedId, open, run } = props;
+  const button = useRef<HTMLButtonElement>(null);
+  // A version can join a closed run while its row has the focus, as the newest
+  // one does when a newer one arrives. The focus goes to the run it is in.
+  useLayoutEffect(() => {
+    if (open || document.activeElement !== document.body) return;
+    if (!run.some((entry) => entry.observationId === focusedId.current)) return;
+    button.current?.focus({ preventScroll: true });
+  }, [focusedId, open, run]);
+  const { capturedAt: newest } = run[0];
+  const { capturedAt: oldest } = run[run.length - 1];
+  const oneDay =
+    new Date(oldest).toDateString() === new Date(newest).toDateString();
+  const from = oneDay ? formatCapturedTime(oldest) : formatCapturedAt(oldest);
+  const to = formatCapturedTime(newest);
+  const selected = props.selected && !open;
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-expanded={open}
+      aria-current={selected ? "true" : undefined}
+      data-testid="artifact-version-autosave-run"
+      onClick={props.onToggle}
+      className={cn(
+        "flex w-full items-center justify-between gap-2 border-b px-3 py-2.5 text-left transition-colors hover:bg-foreground/5",
+        selected && "bg-foreground/8",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1.5 text-ui-sm font-medium">
+        <ChevronRightIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
+        <span className="whitespace-nowrap">{run.length} autosaves</span>
+      </span>
+      <span className="text-right text-ui-xs text-muted-foreground tabular-nums">
+        {from === to ? to : `${from} – ${to}`}
+      </span>
+    </button>
+  );
+}
+
+function VersionObservationRow(props: {
+  readonly entry: ArtifactVersionObservationEntry;
+  readonly phone: boolean;
+  /** One of an open run's versions. */
+  readonly nested: boolean;
+  readonly formatChanged: boolean;
+  readonly selected: boolean;
+  readonly outcome: OutcomeNotice["status"] | null;
+  readonly onSelect: (observationId: string) => void;
+  readonly onFocusChange: (focused: boolean) => void;
+  readonly onOpenChat: (chatId: string) => void;
+}): ReactNode {
+  const { entry, phone, formatChanged } = props;
+  const provenanceLabel = useProvenanceLabel()(entry.provenance);
+  const badges: {
+    text: string;
+    variant: "info" | "destructive" | "success";
+  }[] = [];
+  if (entry.degraded) {
+    badges.push({
+      text: "Body only — images missing",
+      variant: "destructive",
+    });
+  }
+  switch (props.outcome) {
+    case "clean":
+      badges.push({ text: "Restored", variant: "success" });
+      break;
+    case "renormalized":
       badges.push({
-        text: "Body only — images missing",
+        text: "re-normalized by a newer editor version — review",
+        variant: "info",
+      });
+      break;
+    case "degraded":
+      badges.push({
+        text: "Restored with missing image content",
         variant: "destructive",
       });
-    }
-    if (props.outcome?.observationId === entry.observationId) {
-      switch (props.outcome.status) {
-        case "clean":
-          badges.push({ text: "Restored", variant: "success" });
-          break;
-        case "renormalized":
-          badges.push({
-            text: "re-normalized by a newer editor version — review",
-            variant: "info",
-          });
-          break;
-        case "degraded":
-          badges.push({
-            text: "Restored with missing image content",
-            variant: "destructive",
-          });
-          break;
-      }
-    }
-    const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(
-      entry.capturedAt,
-    );
-    const label = labelOf(entry.provenance);
-    const versionName = [
-      label,
-      formatCapturedTime(entry.capturedAt),
-      ...(formatChanged ? ["Saved in a different format"] : []),
-      ...badges.map((badge) => badge.text),
-      capturedAt,
-    ].join(", ");
-    const chatName =
-      entry.provenance.kind === "agent"
-        ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
-        : undefined;
-    const day = dayLabel(entry.capturedAt);
-    const showDay = startsVersionDay(day, props.entries, index);
-    return (
-      <div key={entry.observationId}>
-        {showDay ? (
-          <p className="sticky top-0 z-1 border-b bg-background px-3 py-1.5 text-ui-xs font-medium text-muted-foreground">
-            {day}
-          </p>
+      break;
+    case null:
+      break;
+  }
+  const capturedAt = ACCESSIBLE_CAPTURED_AT_FORMATTER.format(entry.capturedAt);
+  const versionName = [
+    provenanceLabel,
+    formatCapturedTime(entry.capturedAt),
+    ...(formatChanged ? ["Saved in a different format"] : []),
+    ...badges.map((badge) => badge.text),
+    capturedAt,
+  ].join(", ");
+  const chatName =
+    entry.provenance.kind === "agent"
+      ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
+      : undefined;
+  return (
+    <div
+      className={cn(
+        "border-b border-l-2 border-l-transparent transition-colors hover:bg-foreground/5",
+        props.nested && "ml-4",
+        props.selected && "border-l-primary bg-foreground/8",
+      )}
+    >
+      <button
+        type="button"
+        aria-label={versionName}
+        aria-current={props.selected ? "true" : undefined}
+        data-testid={`artifact-version-observation-${entry.observationId}`}
+        onClick={() => props.onSelect(entry.observationId)}
+        onFocus={() => props.onFocusChange(true)}
+        onBlur={() => props.onFocusChange(false)}
+        className="w-full px-3 py-2.5 text-left"
+      >
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="text-ui-sm font-medium">{provenanceLabel}</span>
+          <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+            {formatCapturedTime(entry.capturedAt)}
+          </span>
+        </span>
+        {formatChanged ? (
+          <span className="mt-1 block truncate text-ui-xs text-muted-foreground">
+            Saved in a different format
+          </span>
         ) : null}
-        <div
-          className={cn(
-            "border-b border-l-2 border-l-transparent transition-colors hover:bg-foreground/5",
-            props.selectedId === entry.observationId &&
-              "border-l-primary bg-foreground/8",
-          )}
-        >
-          <button
-            type="button"
-            aria-label={versionName}
-            data-testid={`artifact-version-observation-${entry.observationId}`}
-            onClick={() => props.onSelect(entry.observationId)}
-            className="w-full px-3 py-2.5 text-left"
-          >
-            <span className="flex items-baseline justify-between gap-2">
-              <span className="text-ui-sm font-medium">{label}</span>
-              <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
-                {formatCapturedTime(entry.capturedAt)}
-              </span>
-            </span>
-            {formatChanged ? (
-              <span className="mt-1 block truncate text-ui-xs text-muted-foreground">
-                Saved in a different format
-              </span>
-            ) : null}
-            <span className="mt-1.5 flex flex-wrap gap-1 empty:hidden">
-              {badges.map((badge) => (
-                <Badge key={badge.text} variant={badge.variant}>
-                  {badge.text}
-                </Badge>
-              ))}
-            </span>
-          </button>
-          <ObservationProvenanceDetail
-            chatAccessibleName={chatName}
-            provenance={entry.provenance}
-            onOpenChat={props.onOpenChat}
-            phone={phone}
-          />
-        </div>
-      </div>
-    );
-  });
+        <span className="mt-1.5 flex flex-wrap gap-1 empty:hidden">
+          {badges.map((badge) => (
+            <Badge key={badge.text} variant={badge.variant}>
+              {badge.text}
+            </Badge>
+          ))}
+        </span>
+      </button>
+      <ObservationProvenanceDetail
+        chatAccessibleName={chatName}
+        provenance={entry.provenance}
+        onOpenChat={props.onOpenChat}
+        phone={phone}
+      />
+    </div>
+  );
 }
 
 function VersionDiffView(props: {

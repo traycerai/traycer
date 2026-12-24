@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { ArtifactFilterMenu } from "../epic-sidebar-filter-menu";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 
@@ -23,8 +24,7 @@ describe("<ArtifactFilterMenu />", () => {
       <ArtifactFilterMenu
         epicId={EPIC_ID}
         tabId={TAB_ID}
-        onMarkAllRead={() => undefined}
-        markAllReadDisabled={false}
+        onMarkAllRead={null}
       />,
     );
   }
@@ -56,6 +56,7 @@ describe("<ArtifactFilterMenu />", () => {
     expect(screen.getByText("Type")).toBeTruthy();
     expect(screen.getByText("Read state")).toBeTruthy();
     expect(screen.queryByText("Collapse all")).toBeNull();
+    expect(screen.queryByText("Mark all as read")).toBeNull();
 
     const orderingRow = screen
       .getByText("Ordering")
@@ -77,6 +78,23 @@ describe("<ArtifactFilterMenu />", () => {
     expect(statusItems).toEqual(
       expect.arrayContaining(["Todo", "In progress", "Done"]),
     );
+  });
+
+  it("keeps Mark all as read on a phone, off while nothing is unread", () => {
+    setPhoneLayoutOnly(true);
+    onTestFinished(() => setPhoneLayoutOnly(false));
+    renderMenu();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Filter artifacts" }),
+      { button: 0 },
+    );
+
+    expect(
+      screen.getByRole("menuitem", {
+        name: "Mark all as read",
+        description: "Nothing unread",
+      }),
+    ).toBeTruthy();
   });
 
   // HTML, Canvas and File are not in the create menu (they need a source file),

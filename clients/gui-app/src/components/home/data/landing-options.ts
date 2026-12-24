@@ -87,16 +87,15 @@ const FULL_ACCESS_PERMISSION_OPTION: SelectablePermissionOption = {
 };
 
 // The modes a person can pick, in safety order, most restrictive first (the
-// Settings mode cards). Auto's compatibility fallback for a host from before
-// Auto is declared in PERMISSION_FALLBACK_MODE. Picker presentation has its
-// own order below.
+// Settings mode cards and the composer's picker). Auto's compatibility fallback
+// for a host from before Auto is declared in PERMISSION_FALLBACK_MODE.
 export const PERMISSION_OPTIONS: ReadonlyArray<SelectablePermissionOption> = [
   AUTO_PERMISSION_OPTION,
   FULL_ACCESS_PERMISSION_OPTION,
 ];
 
-// Experimental Auto is last in the pickers, independent of its safety rank.
-export const PERMISSION_PICKER_OPTIONS: ReadonlyArray<SelectablePermissionOption> =
+// The phone's options sheet keeps experimental Auto last.
+export const PHONE_PERMISSION_OPTIONS: ReadonlyArray<SelectablePermissionOption> =
   [FULL_ACCESS_PERMISSION_OPTION, AUTO_PERMISSION_OPTION];
 
 /**

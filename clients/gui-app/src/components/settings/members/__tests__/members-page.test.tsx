@@ -316,15 +316,15 @@ describe("MembersPage members read", () => {
     expect(
       await screen.findByText("Change Priya's role in Acme to viewer?"),
     ).toBeTruthy();
-    expect(screen.getByTestId("members-demotion-loss").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-effect").textContent).toBe(
       "Priya can no longer change Acme's settings. They can still see them.",
     );
-    expect(screen.getByTestId("members-demotion-confirm").textContent).toBe(
+    expect(screen.getByTestId("members-role-change-confirm").textContent).toBe(
       "Change to viewer",
     );
     expect(harness.paramsOf("environment.members.setRole")).toHaveLength(0);
 
-    await userEvent.click(screen.getByTestId("members-demotion-confirm"));
+    await userEvent.click(screen.getByTestId("members-role-change-confirm"));
     await vi.waitFor(() =>
       expect(harness.paramsOf("environment.members.setRole")).toEqual([
         { environmentId: "env-a", userId: "u-priya", role: "viewer" },

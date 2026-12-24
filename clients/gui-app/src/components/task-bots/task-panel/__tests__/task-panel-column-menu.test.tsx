@@ -5,8 +5,8 @@ import {
   cleanup,
   render,
   screen,
-  within,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -150,12 +150,13 @@ vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
 }));
 
 vi.mock("@/components/soundtrack/soundtrack-playback-controls", async () => {
-  const { DropdownMenuGroup, DropdownMenuSeparator } =
+  const { DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator } =
     await import("@/components/ui/dropdown-menu");
   return {
     SoundtrackMenuItems: () => (
       <DropdownMenuGroup data-testid="soundtrack-menu-items">
         <DropdownMenuSeparator />
+        <DropdownMenuItem>Next track</DropdownMenuItem>
       </DropdownMenuGroup>
     ),
   };
@@ -207,7 +208,11 @@ function renderMenu(drawer: boolean): RenderResult {
   const tree = (
     <TooltipProvider>
       <EpicSessionContext value={handle}>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <TaskPanelMoreMenu
+          epicId="epic-1"
+          tabId="tab-1"
+          renderTaskItems={null}
+        />
       </EpicSessionContext>
     </TooltipProvider>
   );
@@ -270,6 +275,51 @@ describe("the task menu in the desktop column's header", () => {
     ]) {
       expect(within(menu).queryByText(name)).toBeNull();
     }
+  });
+
+  it("leads with the task's own rows, and runs one that moves the focus once the menu has closed", async () => {
+    const rename = vi.fn<() => void>(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+    render(
+      <TooltipProvider>
+        <EpicSessionContext value={ensureSessionHandle()}>
+          <TaskPanelMoreMenu
+            epicId="epic-1"
+            tabId="tab-1"
+            renderTaskItems={(afterClose) => (
+              <DropdownMenuItem onSelect={() => afterClose(rename)}>
+                Rename
+              </DropdownMenuItem>
+            )}
+          />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    const menu = await openMenu();
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      "Rename",
+      "Dashboard",
+      "Usage",
+      "Worker office",
+      "Next track",
+      "Clean up worktrees",
+    ]);
+
+    await userEvent
+      .setup()
+      .click(within(menu).getByRole("menuitem", { name: "Rename" }));
+
+    await waitFor(() => expect(rename).toHaveBeenCalledOnce());
+    expect(rename).toHaveReturned();
+    // The closing menu leaves the focus to the row's own action.
+    expect(document.activeElement).not.toBe(
+      screen.getByTestId("task-panel-more"),
+    );
   });
 
   it("puts Pending changes and the paused Export under the status line while they apply", async () => {
@@ -415,7 +465,11 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu
+            epicId="epic-1"
+            tabId="tab-1"
+            renderTaskItems={null}
+          />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -428,7 +482,11 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu
+            epicId="epic-1"
+            tabId="tab-1"
+            renderTaskItems={null}
+          />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -441,7 +499,11 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu
+            epicId="epic-1"
+            tabId="tab-1"
+            renderTaskItems={null}
+          />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -483,7 +545,11 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu
+            epicId="epic-1"
+            tabId="tab-1"
+            renderTaskItems={null}
+          />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -628,7 +694,11 @@ describe("the phone drawer's menu", () => {
         >
           <TooltipProvider>
             <EpicSessionContext value={handle}>
-              <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+              <TaskPanelMoreMenu
+                epicId="epic-1"
+                tabId="tab-1"
+                renderTaskItems={null}
+              />
             </EpicSessionContext>
           </TooltipProvider>
         </TaskPanelDrawerFrontItemsContext>

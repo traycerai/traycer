@@ -19,27 +19,33 @@ import {
   boundFeedbackEvent,
   FEEDBACK_EVENT_BUDGET_BYTES,
 } from "./support-report-size-guard";
+import { withoutDiagnostics } from "./support-report-without-diagnostics";
 
 export { isSentryEnabled } from "./crash-reporter-state";
 
 /**
- * Keeps a support report's `feedback` event under Relay's event size limit,
- * which `beforeSend` cannot do: core applies it to error events only. An
- * event processor on the global scope runs for every event type from every
- * scope, inside `prepareEvent`, before the SDK reads `hint.attachments` for
- * the envelope - so the guard can move an oversize report text into an
- * attachment on the same hint. (The bare `addEventProcessor` export registers
- * on the current isolation scope instead; that is the same thing only as
- * long as nothing forks one.) See `support-report-size-guard.ts` for why the
- * drop it prevents is invisible to the client otherwise.
+ * Takes the SDK's own diagnostics out of a report sent with its Diagnostics
+ * switch off (`withoutDiagnostics`), then keeps the report's `feedback` event
+ * under Relay's event size limit. `beforeSend` can do neither: core applies it
+ * to error events only. An event processor on the global scope runs for every
+ * event type from every scope, inside `prepareEvent`, before the SDK reads
+ * `hint.attachments` for the envelope - so the guard can move an oversize
+ * report text into an attachment on the same hint. (The bare
+ * `addEventProcessor` export registers on the current isolation scope instead;
+ * that is the same thing only as long as nothing forks one.) See
+ * `support-report-size-guard.ts` for why the drop it prevents is invisible to
+ * the client otherwise.
  *
  * A guard that throws would make the SDK drop the report, which is the one
  * outcome worse than an unbounded one, so a failure inside it is logged and
  * the event goes out as it was.
  */
-function installSupportReportSizeGuard(): void {
-  SentryElectron.getGlobalScope().addEventProcessor((event, hint) => {
-    if (event.type !== "feedback") return event;
+function installSupportReportProcessor(): void {
+  SentryElectron.getGlobalScope().addEventProcessor((sdkEvent, hint) => {
+    if (sdkEvent.type !== "feedback") return sdkEvent;
+    // Before the size guard, and outside its `catch`: a report never falls
+    // back to the diagnostics its switch withheld.
+    const event = withoutDiagnostics(sdkEvent, hint);
     const reportId = event.tags?.reportId ?? null;
     try {
       const bounded = boundFeedbackEvent(event, hint);
@@ -175,7 +181,7 @@ export function initCrashReporter(): void {
       return span;
     },
   });
-  installSupportReportSizeGuard();
+  installSupportReportProcessor();
   installSentryRateLimitObserver();
   markSentryEnabled();
   log.info("[crash-reporter] sentry initialized", { environment });

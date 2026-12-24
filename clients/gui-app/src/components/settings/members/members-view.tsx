@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConfigurationRemovalPreview } from "@traycer-clients/shared/environment/configuration-members";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { DemotionPreviewDialog } from "@/components/settings/members/demotion-preview";
+import { RoleChangeDialog } from "@/components/settings/members/role-change-dialog";
 import { InviteDialog } from "@/components/settings/members/invite-dialog";
 import { InviteSeatLine } from "@/components/settings/members/invite-seat-line";
 import { LegacyRoleNotice } from "@/components/settings/members/legacy-notice";
@@ -23,7 +23,7 @@ import {
   RETRY_LABEL,
   acceptedPeopleCount,
   addPlanOnDashboardLabel,
-  isRoleDemotion,
+  roleChangeAsksFirst,
   memberDisplayName,
   memberFirstName,
   memberRemovedToastBody,
@@ -61,24 +61,32 @@ type PendingRemove =
   | { readonly kind: "accepted"; readonly member: MembersListMember }
   | { readonly kind: "pending-invite"; readonly member: MembersListMember };
 
-type PendingDemotion = {
+type PendingRoleChange = {
   readonly member: MembersListMember;
   readonly nextRole: TeamRole;
+  /** Its write is on its way, which nothing here can call back. */
+  readonly sending: boolean;
+  readonly refusal: string | null;
 };
 
 /**
- * The two roles the demotion confirm asks about. A closed dialog asks about
- * nothing, and the member it last named is already gone from the state, so it
- * reads the lowest role rather than claiming one it cannot see.
+ * The change as its dialog shows it. A closed dialog asks about nothing, and
+ * the member it last named is already gone from the state, so it reads the
+ * lowest role rather than claiming one it cannot see.
  */
-function demotionRoles(demotion: PendingDemotion | null): {
+function askedRoleChange(roleChange: PendingRoleChange | null): {
+  readonly memberName: string;
   readonly currentRole: TeamRole;
   readonly nextRole: TeamRole;
+  readonly sending: boolean;
+  readonly blockedReason: string | null;
 } {
-  if (demotion === null) return { currentRole: "viewer", nextRole: "viewer" };
   return {
-    currentRole: demotion.member.effectiveRole,
-    nextRole: demotion.nextRole,
+    memberName: targetName(roleChange === null ? null : roleChange.member),
+    currentRole: roleChange?.member.effectiveRole ?? "viewer",
+    nextRole: roleChange?.nextRole ?? "viewer",
+    sending: roleChange?.sending ?? false,
+    blockedReason: roleChange?.refusal ?? null,
   };
 }
 
@@ -265,7 +273,7 @@ function MembersBanner(props: {
 
 /**
  * Settings ▸ Members body: header, seats link, invite, legacy notice, the
- * list, and the invite / remove / demotion dialogs. E4's stub wraps this.
+ * list, and the invite / remove / role change dialogs.
  * Until the members read succeeds the list, Invite and the notice wait: a read
  * in flight shows loading, a failed one says so with Retry. The removal
  * confirm's preview is read for the member it names.
@@ -328,13 +336,10 @@ export function MembersView(props: {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<PendingRemove | null>(null);
   const [removeRefusal, setRemoveRefusal] = useState<string | null>(null);
-  const [demotion, setDemotion] = useState<PendingDemotion | null>(null);
-  const [demotionRefusal, setDemotionRefusal] = useState<string | null>(null);
+  const [roleChange, setRoleChange] = useState<PendingRoleChange | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const removing = removeTargetOfKind(removeTarget, "accepted");
   const revoking = removeTargetOfKind(removeTarget, "pending-invite");
-  const demoting = demotion === null ? null : demotion.member;
-  const demotionRoleChange = demotionRoles(demotion);
   const removeQuery = useEnvironmentMembersRemovalPreviewQuery(
     environmentId,
     targetUserId(removing),
@@ -372,11 +377,6 @@ export function MembersView(props: {
     setRemoveRefusal(null);
   };
 
-  const closeDemotion = (): void => {
-    setDemotion(null);
-    setDemotionRefusal(null);
-  };
-
   const openRemove = (member: MembersListMember): void => {
     setRemoveRefusal(null);
     setRemoveTarget({
@@ -390,8 +390,8 @@ export function MembersView(props: {
   };
 
   /**
-   * One role write for both paths, the promotion written straight through and
-   * the confirmed demotion: a refusal is said in the banner and handed back,
+   * One role write for both paths, the change written straight through and the
+   * confirmed one: a refusal is said in the banner and handed back,
    * so a dialog that asked for the change stays open on it.
    */
   const writeRole = (
@@ -412,10 +412,13 @@ export function MembersView(props: {
 
   const openRoleChange = (member: MembersListMember, role: TeamRole): void => {
     if (role === member.effectiveRole) return;
-    // Every demotion is confirmed, because it takes something away; a
-    // promotion gives, so it is written straight through.
-    if (isRoleDemotion(member.effectiveRole, role)) {
-      setDemotion({ member, nextRole: role });
+    if (roleChangeAsksFirst(member.effectiveRole, role)) {
+      setRoleChange({
+        member,
+        nextRole: role,
+        sending: false,
+        refusal: null,
+      });
       return;
     }
     writeRole(
@@ -440,12 +443,14 @@ export function MembersView(props: {
     });
   };
 
-  const confirmDemotion = (): void => {
-    if (demotion === null) return;
+  const confirmRoleChange = (): void => {
+    if (roleChange === null || roleChange.sending) return;
+    const sent = { ...roleChange, sending: true };
+    setRoleChange(sent);
     writeRole(
-      { userId: demotion.member.userId, role: demotion.nextRole },
-      setDemotionRefusal,
-      closeDemotion,
+      { userId: sent.member.userId, role: sent.nextRole },
+      (refusal) => setRoleChange({ ...sent, sending: false, refusal }),
+      () => setRoleChange(null),
     );
   };
 
@@ -547,18 +552,15 @@ export function MembersView(props: {
         }}
         onConfirm={confirmRemove}
       />
-      <DemotionPreviewDialog
-        open={demotion !== null}
-        memberName={targetName(demoting)}
+      <RoleChangeDialog
+        {...askedRoleChange(roleChange)}
+        open={roleChange !== null}
         teamName={teamName}
-        currentRole={demotionRoleChange.currentRole}
-        nextRole={demotionRoleChange.nextRole}
         busy={setRolePending}
-        blockedReason={demotionRefusal}
         onOpenChange={(open) => {
-          if (!open) closeDemotion();
+          if (!open) setRoleChange(null);
         }}
-        onConfirm={confirmDemotion}
+        onConfirm={confirmRoleChange}
       />
       <RevokeInviteDialog
         open={revoking !== null}

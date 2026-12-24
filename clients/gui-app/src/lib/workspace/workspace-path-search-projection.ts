@@ -10,10 +10,13 @@
  * tree adapter - treats as "this row is a directory".
  */
 import type { WorkspaceSearchPathResult } from "@traycer/protocol/host/workspace/unary-schemas";
-import { ancestorDirectoryPathsOf } from "@/lib/workspace/workspace-file-list-tree";
+import {
+  ancestorDirectoryPathsOf,
+  isGitInternalPath,
+} from "@/lib/workspace/workspace-file-list-tree";
 
 export interface WorkspaceSearchPathsProjection {
-  /** Flat path list for the tree adapter: one row per ranked result. */
+  /** Flat path list for the tree adapter: one row per result outside a `.git` folder. */
   readonly paths: ReadonlyArray<string>;
   /** File results only - a path absent here is a directory row, not openable. */
   readonly fileNameByPath: ReadonlyMap<string, string>;
@@ -31,6 +34,7 @@ export function projectWorkspaceSearchPaths(
   for (const result of results) {
     const path =
       result.kind === "folder" ? `${result.relPath}/` : result.relPath;
+    if (isGitInternalPath(path)) continue;
     paths.push(path);
     // A matched FOLDER is a destination, not a container to open: its children
     // are not in the result set, so expanding it would only show an empty row.

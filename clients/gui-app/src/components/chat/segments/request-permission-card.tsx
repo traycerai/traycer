@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -66,6 +67,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   allowRuleDraftSettings,
   autoModeRuleDisplayName,
@@ -596,7 +598,9 @@ function LinkedRequestLine(props: {
 
 /**
  * The owner's answers, as the request's scopes allow them. "Allow in this
- * chat" says what it covers before it is sent, and a denial may carry a note.
+ * chat" says what it covers before it is sent. "Deny" is sent at once, and
+ * "Deny with a reason…" asks for the reason first; a phone has the one button,
+ * which asks.
  * On a phone "Allow once" leads, full width, and every target is 44px tall.
  */
 function PermissionActions(props: {
@@ -619,16 +623,16 @@ function PermissionActions(props: {
   // Each step unmounts the one before it, and the button pressed with it: the
   // step that mounts takes focus, and going back to the choice returns it to
   // the button that left it.
-  const returnTo = useRef<"chat" | "deny" | null>(null);
+  const returnTo = useRef<"chat" | "reason" | null>(null);
   const takeFocus = useCallback((node: HTMLElement | null) => {
     node?.focus({ preventScroll: true });
   }, []);
-  const returnFocus = (to: "chat" | "deny") => (node: HTMLElement | null) => {
+  const returnFocus = (to: "chat" | "reason") => (node: HTMLElement | null) => {
     if (node === null || returnTo.current !== to) return;
     returnTo.current = null;
     node.focus({ preventScroll: true });
   };
-  const backToChoice = (from: "chat" | "deny"): void => {
+  const backToChoice = (from: "chat" | "reason"): void => {
     returnTo.current = from;
     setStep("choose");
   };
@@ -718,6 +722,14 @@ function PermissionActions(props: {
   }
   if (step === "denyNote") {
     const trimmed = note.trim();
+    // Escape leaves the note, from any of its controls, and nothing around the
+    // card sees it.
+    const leaveOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      backToChoice("reason");
+    };
     return (
       <form
         className="flex w-full min-w-0 flex-col gap-2"
@@ -738,13 +750,7 @@ function PermissionActions(props: {
           value={note}
           disabled={session.busy}
           onChange={(event) => setNote(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            // Escape leaves the note, and nothing around the card sees it.
-            event.preventDefault();
-            event.stopPropagation();
-            backToChoice("deny");
-          }}
+          onKeyDown={leaveOnEscape}
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -753,6 +759,7 @@ function PermissionActions(props: {
             variant="destructive"
             className={REQUEST_PRIMARY_TARGET}
             disabled={session.busy}
+            onKeyDown={leaveOnEscape}
           >
             Deny
             {spinner("deny")}
@@ -763,7 +770,8 @@ function PermissionActions(props: {
             variant="ghost"
             className={REQUEST_END_TARGET}
             disabled={session.busy}
-            onClick={() => backToChoice("deny")}
+            onClick={() => backToChoice("reason")}
+            onKeyDown={leaveOnEscape}
           >
             Cancel
           </Button>
@@ -781,9 +789,10 @@ function PermissionActions(props: {
         onAllowOnce: () => decide("allowOnce", null),
         onChooseChat: () => setStep("confirmChat"),
         onAllowAlways: allowAlways,
-        onChooseDeny: () => setStep("denyNote"),
+        onDeny: () => decide("deny", null),
+        onAskReason: () => setStep("denyNote"),
         chatRef: returnFocus("chat"),
-        denyRef: returnFocus("deny"),
+        reasonRef: returnFocus("reason"),
         forChild,
       }}
     />
@@ -800,9 +809,10 @@ interface PermissionChoiceActions {
   readonly onAllowOnce: () => void;
   readonly onChooseChat: () => void;
   readonly onAllowAlways: () => void;
-  readonly onChooseDeny: () => void;
+  readonly onDeny: () => void;
+  readonly onAskReason: () => void;
   readonly chatRef: (node: HTMLElement | null) => void;
-  readonly denyRef: (node: HTMLElement | null) => void;
+  readonly reasonRef: (node: HTMLElement | null) => void;
   readonly forChild: ChildAgentLink | null;
 }
 
@@ -817,7 +827,11 @@ function PermissionChoices(props: {
   readonly chosen: RequestDecision | null;
 }): ReactNode {
   const { scopes, actions, chosen } = props;
+  const phone = useIsMobileViewport();
   const disabled = actions === null || actions.busy;
+  // The two buttons a step returns focus to when it goes back to the choice.
+  const chatRef = actions?.chatRef;
+  const reasonRef = actions?.reasonRef;
   const allows = ALLOW_CHOICES.filter(
     (choice) => scopes.includes(choice.scope) || chosen === choice.decision,
   );
@@ -830,7 +844,9 @@ function PermissionChoices(props: {
           label={choice.label}
           chosen={chosen}
           disabled={disabled}
-          actions={actions}
+          buttonRef={choice.decision === "allowInChat" ? chatRef : undefined}
+          onClick={actions === null ? undefined : choice.press(actions)}
+          spinner={actions?.spinner(choice.decision)}
         />
       ))}
       {actions === null || actions.forChild === null ? null : (
@@ -846,23 +862,60 @@ function PermissionChoices(props: {
       )}
       <PermissionChoice
         decision="deny"
-        label={chosen === "deny" ? "Denied" : "Deny…"}
+        label={denyLabel(chosen, phone)}
         chosen={chosen}
         disabled={disabled}
-        actions={actions}
+        buttonRef={phone ? reasonRef : undefined}
+        onClick={phone ? actions?.onAskReason : actions?.onDeny}
+        spinner={actions?.spinner("deny")}
       />
+      {actions === null || phone ? null : (
+        <Button
+          ref={reasonRef}
+          type="button"
+          size="sm"
+          variant="muted"
+          className={REQUEST_TARGET}
+          disabled={disabled}
+          onClick={actions.onAskReason}
+        >
+          Deny with a reason…
+        </Button>
+      )}
     </>
   );
+}
+
+function denyLabel(chosen: RequestDecision | null, phone: boolean): string {
+  if (chosen === "deny") return "Denied";
+  return phone ? "Deny…" : "Deny";
 }
 
 const ALLOW_CHOICES: ReadonlyArray<{
   readonly scope: AllowScope;
   readonly decision: RequestDecision;
   readonly label: string;
+  /** What its button does on the open card. */
+  readonly press: (actions: PermissionChoiceActions) => () => void;
 }> = [
-  { scope: "once", decision: "allowOnce", label: "Allow once" },
-  { scope: "chat", decision: "allowInChat", label: "Allow in this chat" },
-  { scope: "always", decision: "allowAlways", label: "Always allow" },
+  {
+    scope: "once",
+    decision: "allowOnce",
+    label: "Allow once",
+    press: (actions) => actions.onAllowOnce,
+  },
+  {
+    scope: "chat",
+    decision: "allowInChat",
+    label: "Allow in this chat",
+    press: (actions) => actions.onChooseChat,
+  },
+  {
+    scope: "always",
+    decision: "allowAlways",
+    label: "Always allow",
+    press: (actions) => actions.onAllowAlways,
+  },
 ];
 
 /** Each answer's look and place in the footer. */
@@ -876,45 +929,32 @@ const CHOICE_PLACE: Record<
   deny: { variant: "ghost", place: REQUEST_END_TARGET },
 };
 
-/** What each answer's button does on the open card. */
-const CHOICE_ACTION: Record<
-  RequestDecision,
-  (actions: PermissionChoiceActions) => () => void
-> = {
-  allowOnce: (actions) => actions.onAllowOnce,
-  allowInChat: (actions) => actions.onChooseChat,
-  allowAlways: (actions) => actions.onAllowAlways,
-  deny: (actions) => actions.onChooseDeny,
-};
-
 /** One answer's button; the chosen one on a frozen card keeps its weight. */
 function PermissionChoice(props: {
   readonly decision: RequestDecision;
   readonly label: string;
   readonly chosen: RequestDecision | null;
   readonly disabled: boolean;
-  readonly actions: PermissionChoiceActions | null;
+  readonly buttonRef: ((node: HTMLElement | null) => void) | undefined;
+  readonly onClick: (() => void) | undefined;
+  readonly spinner: ReactNode;
 }): ReactNode {
-  const { decision, actions } = props;
+  const { decision, buttonRef, disabled, label, onClick, spinner } = props;
   const isChosen = props.chosen === decision;
   const { variant, place } = CHOICE_PLACE[decision];
-  // The two buttons a step returns focus to when it goes back to the choice.
-  let ref: ((node: HTMLElement | null) => void) | undefined;
-  if (decision === "allowInChat") ref = actions?.chatRef;
-  if (decision === "deny") ref = actions?.denyRef;
   return (
     <Button
-      ref={ref}
+      ref={buttonRef}
       type="button"
       size="sm"
       variant={variant}
       className={cn(place, isChosen && "disabled:opacity-100")}
-      disabled={props.disabled}
-      onClick={actions === null ? undefined : CHOICE_ACTION[decision](actions)}
+      disabled={disabled}
+      onClick={onClick}
     >
       {isChosen ? <Check aria-hidden /> : null}
-      {props.label}
-      {actions?.spinner(decision)}
+      {label}
+      {spinner}
     </Button>
   );
 }

@@ -261,29 +261,24 @@ test("the offline filter opens from the keyboard and returns focus on Escape", a
     menu.getByRole("menuitemcheckbox", { name: "Show offline hosts" }),
   ).toBeVisible();
   await settleAnimations(page);
-  // Each label sits on one line: a single-line item is one row high.
+  // The label sits on one line: a single-line item is one row high.
   const checkbox = menu.getByRole("menuitemcheckbox", {
     name: "Show offline hosts",
   });
-  const submenu = menu.getByRole("menuitem", {
-    name: /^Open links on(?: .+)?$/,
-  });
-  await expect(submenu).toContainText("Default");
   expect((await boxOf(checkbox)).height).toBeLessThan(40);
-  expect((await boxOf(submenu)).height).toBeLessThan(40);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(filter).toBeFocused();
 });
 
-test("shows the link host value within the filter at large text", async ({
+test("shows the link host value within the … menu at large text", async ({
   page,
 }) => {
   await openList(page, { width: 280, mobile: false });
   await page.evaluate(() => {
     document.documentElement.style.fontSize = "20px";
   });
-  await page.getByTestId("epic-browsers-panel-filter").click();
+  await page.getByTestId("epic-browsers-panel-more").click();
   const item = page.getByRole("menuitem", { name: "Open links on Default" });
   await expect(item).toBeVisible();
   for (const theme of ["light", "dark"] as const) {

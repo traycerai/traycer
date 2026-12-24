@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BrowserViewportHandles } from "@/components/browser-tile/browser-viewport-handles";
 import { BrowserViewportToolbar } from "@/components/browser-tile/browser-viewport-toolbar";
 import type { BrowserViewportController } from "@/components/browser-tile/use-browser-viewport";
@@ -26,7 +26,7 @@ import {
   makeController,
   viewportState,
 } from "@/components/browser-tile/__tests__/browser-viewport-fixture";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 
 function renderToolbar(controller: BrowserViewportController): void {
   render(<BrowserViewportToolbar controller={controller} />);
@@ -188,6 +188,73 @@ describe("BrowserViewportToolbar", () => {
     await act(() => Promise.resolve());
     expect(resize).toHaveBeenCalledWith(1440, 900, null);
     expect(resize).not.toHaveBeenCalledWith(700, 844, null);
+  });
+
+  it("lists its actions in the size menu only while their buttons are folded away", () => {
+    render(<BrowserViewportToolbar controller={makeController({})} />);
+    const trigger = screen.getByRole("button", { name: "Viewport dimensions" });
+    const actions = () =>
+      screen.getAllByRole("menuitem").map((item) => item.textContent.trim());
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(
+      screen.getByRole("menuitemradio", { name: "Fit to pane" }),
+    ).toBeTruthy();
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    const beside = screen.getByRole("button", { name: "Rotate" }).parentElement;
+    if (beside === null) throw new Error("the buttons have no group");
+    beside.style.display = "none";
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(actions()).toEqual(["Preview scale", "Lock aspect ratio", "Rotate"]);
+  });
+
+  it("lists its actions on a phone at any width", () => {
+    setPhoneLayoutOnly(true);
+    onTestFinished(() => setPhoneLayoutOnly(false));
+    render(<BrowserViewportToolbar controller={makeController({})} />);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "Viewport dimensions" }),
+      { key: "Enter" },
+    );
+    expect(screen.getByRole("menuitem", { name: "Rotate" })).toBeTruthy();
+  });
+
+  it("closes the size menu when a resize brings its buttons back or folds them", () => {
+    const reports = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly report: () => void) {}
+        observe(element: Element): void {
+          reports.set(element, this.report);
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    render(<BrowserViewportToolbar controller={makeController({})} />);
+    const beside = screen.getByRole("button", { name: "Rotate" }).parentElement;
+    if (beside === null) throw new Error("the buttons have no group");
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "Viewport dimensions" }),
+      { key: "Enter" },
+    );
+    const resize = () => {
+      act(() => {
+        reports.get(beside)?.();
+      });
+    };
+
+    resize();
+    expect(screen.queryByRole("menu")).not.toBeNull();
+    beside.style.display = "none";
+    resize();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("latches ratio edits and rotates from the current host size", async () => {

@@ -81,7 +81,13 @@ vi.mock("@/lib/registries/terminal-session-registry", () => ({
     getTerminalSessionHandleHostIdMock(handle),
 }));
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -439,6 +445,33 @@ describe("HostRestartSessions — terminal eligibility", () => {
     expect(
       screen.getByRole("button", { name: "Terminal term-untitled" }),
     ).not.toBeNull();
+  });
+});
+
+describe("HostRestartSessions — what the window knows", () => {
+  it("says it knows of none, and lists a terminal once it starts running", () => {
+    const handle = makeTerminalHandle({
+      epicId: "epic-a",
+      sessionId: "term-1",
+      registryHostId: HOST_ID,
+      status: "creating",
+      title: "My Shell",
+    });
+    seedTileForHandle(handle, { hostId: HOST_ID });
+    registryHandles.current = [handle];
+    renderSessions({});
+    expect(
+      screen.getByText(
+        "None that this window knows of. Sessions open elsewhere may also be interrupted.",
+      ),
+    ).not.toBeNull();
+
+    act(() => {
+      handle.store.setState({ status: "running" });
+    });
+
+    expect(screen.getByRole("button", { name: "My Shell" })).not.toBeNull();
+    expect(screen.queryByText(/None that this window knows of/)).toBeNull();
   });
 });
 

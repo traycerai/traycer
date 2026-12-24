@@ -66,8 +66,8 @@ const terminalSessions = vi.hoisted<{
   >;
 }>(() => ({ value: [] }));
 
-vi.mock("@/components/epic-canvas/sidebar/new-terminal-picker", () => ({
-  NewTerminalPicker: () => <button type="button">New terminal</button>,
+vi.mock("@/components/epic-canvas/sidebar/new-terminal-button", () => ({
+  NewTerminalButton: () => <button type="button">New terminal</button>,
 }));
 
 vi.mock("@/lib/host", () => ({

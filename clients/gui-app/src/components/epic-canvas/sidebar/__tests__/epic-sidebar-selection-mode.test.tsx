@@ -10,7 +10,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -329,19 +338,11 @@ vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
 
 vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-filter-menu", () => ({
   ArtifactFilterMenu: (props: {
-    readonly onMarkAllRead: () => void;
-    readonly markAllReadDisabled: boolean;
+    readonly onMarkAllRead: (() => void) | null;
   }) => (
-    <>
-      <button type="button">Artifact filter</button>
-      <button
-        type="button"
-        disabled={props.markAllReadDisabled}
-        onClick={props.onMarkAllRead}
-      >
-        Mark all unread artifacts as read
-      </button>
-    </>
+    <button type="button" onClick={props.onMarkAllRead ?? undefined}>
+      Artifact filter
+    </button>
   ),
 }));
 
@@ -1681,56 +1682,56 @@ describe("epic sidebar selection mode", () => {
     ).toHaveLength(2);
   });
 
-  it("disables mark-all-read when no artifacts are unread", () => {
+  it("offers Mark all as read last in the artifact menu, apart from the rest, and only while something is unread", async () => {
+    dropdownMenuMode.real = true;
     seedArtifactTree();
-
+    const user = userEvent.setup();
     const { rerender } = render(
       <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
     );
-
-    const markAllReadButton = screen.getByRole("button", {
-      name: "Mark all unread artifacts as read",
-    });
-
-    expect(markAllReadButton.matches(":disabled")).toBe(true);
-
-    testState.unreadArtifactIds = new Set(["ticket-child"]);
-    rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Mark all unread artifacts as read",
-        })
-        .matches(":disabled"),
-    ).toBe(false);
-
-    testState.unreadArtifactIds = new Set<string>();
-    rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    expect(
-      screen
-        .getByRole("button", {
-          name: "Mark all unread artifacts as read",
-        })
-        .matches(":disabled"),
-    ).toBe(true);
-  });
-
-  it("marks every unread artifact read from the artifact header action", () => {
-    seedArtifactTree();
-    testState.unreadArtifactIds = new Set(["spec-root", "ticket-child"]);
-
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Mark all unread artifacts as read",
-      }),
+    await user.click(
+      screen.getByRole("button", { name: "More artifact actions" }),
     );
+    expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: /^Mark all as read/ }),
+    ).toBeNull();
 
+    testState.unreadArtifactIds = new Set(["spec-root", "ticket-child"]);
+    rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const items = screen.getAllByRole("menuitem");
+    expect(items.at(-1)?.textContent).toBe("Mark all as read (2)");
+    expect(items.at(-1)?.previousElementSibling?.role).toBe("separator");
+    // The first row, which Enter picks as the menu opens, can be taken back.
+    expect(items[0].textContent).toBe("Select artifacts");
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Mark all as read (2)" }),
+    );
     expect(markRead).toHaveBeenCalledWith(EPIC_ID, "spec-root", 2);
     expect(markRead).toHaveBeenCalledWith(EPIC_ID, "ticket-child", 2);
+  });
+
+  it("has no Mark all as read in the artifact menu on a phone, whose filter menu has it", async () => {
+    dropdownMenuMode.real = true;
+    setPhoneLayoutOnly(true);
+    onTestFinished(() => setPhoneLayoutOnly(false));
+    seedArtifactTree();
+    testState.unreadArtifactIds = new Set(["spec-root"]);
+    const user = userEvent.setup();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    await user.click(
+      screen.getByRole("button", { name: "More artifact actions" }),
+    );
+    expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: /^Mark all as read/ }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Artifact filter" }));
+    expect(markRead).toHaveBeenCalledWith(EPIC_ID, "spec-root", 2);
   });
 
   it("exports one artifact from its row actions without a role", () => {

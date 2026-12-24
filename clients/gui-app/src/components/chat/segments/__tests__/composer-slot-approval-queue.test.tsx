@@ -303,7 +303,7 @@ describe("<ComposerSlotApprovalQueue />", () => {
     ]);
   });
 
-  it("tabs to Deny before Allow on each row, and to Deny both before Allow both", async () => {
+  it("tabs to Deny both and Allow both first, then to Deny before Allow on each row", async () => {
     render(
       <ComposerSlotApprovalQueue
         approvals={[
@@ -325,12 +325,12 @@ describe("<ComposerSlotApprovalQueue />", () => {
       stops.push(document.activeElement?.textContent ?? "");
     }
     expect(stops).toEqual([
-      "Deny",
-      "Allow",
-      "Deny",
-      "Allow",
       "Deny both",
       "Allow both",
+      "Deny",
+      "Allow",
+      "Deny",
+      "Allow",
     ]);
   });
 

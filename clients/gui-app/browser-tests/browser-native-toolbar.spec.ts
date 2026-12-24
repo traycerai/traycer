@@ -38,7 +38,6 @@ test("native browser controls stay reachable down to 150px", async ({
     "Back",
     "Forward",
     "Reload",
-    "Open in default browser",
     "Responsive viewport",
     "Annotate page",
     "Convert to picture-in-picture",
@@ -110,7 +109,8 @@ test("native browser controls stay reachable down to 150px", async ({
       const occurrences = [...row, ...items].filter((label) => label === name);
       expect(occurrences, `${name} at ${context}`).toHaveLength(1);
     }
-    if (width === 160) expect(items).toContain("Open in default browser");
+    // More has this one at every width: its button shows only on hover.
+    expect(items, context).toContain("Open in default browser");
     if (width === 240)
       expect(items).toEqual(
         expect.arrayContaining([

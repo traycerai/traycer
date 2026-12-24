@@ -8,8 +8,11 @@ import {
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import {
   DEFAULT_TASK_LIST_GROUP_BY,
+  DEFAULT_TASK_LIST_SORT_BY,
   TASK_LIST_GROUPINGS,
+  TASK_LIST_SORTS,
   type TaskListGroupBy,
+  type TaskListSortBy,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import {
   steerStripFold,
@@ -54,6 +57,8 @@ export interface SideTabStripState {
   readonly collapsed: boolean;
   /** How the task list is grouped on this device; "none", one flat list, is the default. */
   readonly groupBy: TaskListGroupBy;
+  /** The order of the task list's unpinned rows on this device. */
+  readonly sortBy: TaskListSortBy;
   /**
    * The task list's folded sections, by section key (e.g. `"factories"`,
    * `"tasks"`, an environment's id, `"shared"`, or an ownership's key). A
@@ -73,6 +78,7 @@ export interface SideTabStripState {
    */
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
+  readonly setSortBy: (sortBy: TaskListSortBy) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
   readonly setSectionOrder: (
     groupBy: TaskListGroupBy,
@@ -169,6 +175,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       groupBy: DEFAULT_TASK_LIST_GROUP_BY,
+      sortBy: DEFAULT_TASK_LIST_SORT_BY,
       foldedSectionKeys: [],
       sectionOrderByGroup: DEFAULT_SECTION_ORDER_BY_GROUP,
       sectionWeightsByKey: DEFAULT_SECTION_WEIGHTS_BY_KEY,
@@ -182,6 +189,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       },
       setGroupBy: (groupBy) => {
         set({ groupBy });
+      },
+      setSortBy: (sortBy) => {
+        set({ sortBy });
       },
       setSectionFolded: (key, folded) => {
         withPreferenceOperation(
@@ -247,6 +257,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
         widthPx: state.widthPx,
         collapsed: state.collapsed,
         groupBy: state.groupBy,
+        sortBy: state.sortBy,
         foldedSectionKeys: state.foldedSectionKeys,
         sectionOrderByGroup: state.sectionOrderByGroup,
         sectionWeightsByKey: state.sectionWeightsByKey,
@@ -265,6 +276,10 @@ export const useSideTabStripStore = create<SideTabStripState>()(
               : SIDE_STRIP_DEFAULT_WIDTH_PX,
           collapsed: collapsed === true,
           groupBy: persistedGroupBy(persistedField(persistedState, "groupBy")),
+          sortBy:
+            TASK_LIST_SORTS.find(
+              (sortBy) => sortBy === persistedField(persistedState, "sortBy"),
+            ) ?? DEFAULT_TASK_LIST_SORT_BY,
           foldedSectionKeys: persistedIdList(
             persistedField(persistedState, "foldedSectionKeys"),
           ),

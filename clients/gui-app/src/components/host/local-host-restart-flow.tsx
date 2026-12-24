@@ -1,5 +1,4 @@
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
-import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { useRef, useState, type ReactNode } from "react";
 import {
   useMutation,
@@ -11,12 +10,14 @@ import type {
   HostRestartRequestResult,
   HostServiceRestartResult,
 } from "@traycer-clients/shared/platform/runner-host";
-import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
+import {
+  RestartHostConfirmDialog,
+  type RestartHostAnswer,
+} from "@/components/host/restart-host-confirm-dialog";
 import {
   looksDialable,
   resolveLocalEntry,
 } from "@/components/host/local-host-entry";
-import { HostBusyForceDeferDialog } from "@/components/host/host-busy-force-defer-dialog";
 import {
   busyRestartMessage,
   HOST_CHANGED_DESCRIPTION,
@@ -37,13 +38,15 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
 /**
- * A pending "force restart?" offer, bound to the host whose answer produced
- * it. The binding is load-bearing rather than informational: the force leg
- * respawns whatever local host exists when it runs, so an offer must never be
- * acted on once it stops describing that process.
+ * What came of asking a host that did not restart, bound to that host. The
+ * binding is load-bearing rather than informational: the force leg respawns
+ * whatever local host exists when it runs, so an answer must never be acted on
+ * once it stops describing that process.
  */
-interface ForceOffer {
+interface UnrestartedHost {
   readonly hostId: string;
+  /** Only a host that said it is busy may be forced from here. */
+  readonly kind: "busy" | "unanswered";
   readonly message: string;
 }
 
@@ -58,15 +61,15 @@ interface ArmedRestartId {
 }
 
 /** What a confirm click resolves to, from values re-read AT click time. */
-type ConfirmAction = "host-changed" | "cooperative" | "offer-force" | "force";
+type ConfirmAction = "host-changed" | "cooperative" | "unreachable" | "force";
 
 /**
  * The confirm decision, as data rather than nested branches in the handler.
  *
  * Ordering is the invariant: a host that changed under the dialog is refused
  * before anything is dispatched; a client we can ask is always asked; a host
- * that looks reachable but has no client turns into an EXPLICIT force offer
- * rather than a silent kill; and only a host with no dialable route left falls
+ * that looks reachable but has no client is said to be so rather than killed
+ * silently; and only a host with no dialable route left falls
  * straight through to the respawn, which is how a stopped host comes back.
  */
 function decideConfirmAction(
@@ -83,19 +86,23 @@ function decideConfirmAction(
     return "host-changed";
   }
   if (hasCooperativeClient) return "cooperative";
-  if (localHostLooksDialable) return "offer-force";
+  if (localHostLooksDialable) return "unreachable";
   return "force";
 }
 
 /**
- * Whether a pending force offer has stopped describing the host it would kill,
- * because this machine's local host was replaced while the offer sat open.
+ * Whether what was said of `askedHostId` stopped describing the host a respawn
+ * would hit, because this machine's local host was replaced meanwhile. No
+ * local host at all is "cannot tell", not a replacement: a busy host can drop
+ * off the list for a moment.
  */
-function isOfferStale(
-  offer: ForceOffer | null,
+function isAnotherHost(
+  askedHostId: string | null,
   localHostId: string | null,
 ): boolean {
-  return offer !== null && offer.hostId !== localHostId;
+  return (
+    askedHostId !== null && localHostId !== null && askedHostId !== localHostId
+  );
 }
 
 /**
@@ -122,14 +129,14 @@ interface LocalHostRestartFlowProps {
 /**
  * The cooperative RPC failed rather than answering busy. For the menu/tray
  * surfaces this is most often the exact host state the restart action exists
- * to fix - a hung process whose handshake completed long ago - so the failure
- * must offer force rather than dead-ending in an error toast the user cannot
- * act on.
+ * to fix - a hung process whose handshake completed long ago - so the window
+ * leaves a way on from it. Force restart is not that way: the host never said
+ * it is busy.
  */
 const UNANSWERED_RESTART_MESSAGE =
   "This host didn't complete the restart request. It may be stuck, still " +
-  "starting up, or too old to stop cleanly on its own. Force restart kills " +
-  "the host process and relaunches it.";
+  "starting up, or too old to stop cleanly on its own. Restarting without " +
+  "asking ends whatever it is running.";
 
 /**
  * The host is dialable but no client could be built for it - the renderer has
@@ -139,9 +146,27 @@ const UNANSWERED_RESTART_MESSAGE =
  * of the flow taking it on their behalf.
  */
 const UNREACHABLE_CLIENT_MESSAGE =
-  "Traycer couldn't open a connection to ask this host to stop cleanly - you " +
-  "may be signed out, or its credentials may be refreshing. Force restart " +
-  "kills the host process and relaunches it, ending whatever it is running.";
+  "Traycer couldn't open a connection to ask this host to restart. You may " +
+  "be signed out, or its credentials may be refreshing. Restarting without " +
+  "asking ends whatever it is running.";
+
+/** The answer as the window draws it, with what each of its buttons does. */
+function shownAnswer(
+  answer: UnrestartedHost | null,
+  isForcing: boolean,
+  respawn: (hostId: string) => void,
+  dontAsk: (hostId: string) => void,
+): RestartHostAnswer | null {
+  if (answer === null) return null;
+  const { hostId, message } = answer;
+  return answer.kind === "busy"
+    ? {
+        kind: "busy",
+        message,
+        force: { isForcing, onForce: () => respawn(hostId) },
+      }
+    : { kind: "unanswered", message, onDontAsk: () => dontAsk(hostId) };
+}
 
 /**
  * The forced bridge respawn, shared by both arms of the flow.
@@ -295,6 +320,7 @@ function UnboundServiceRestartFlow(
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      answer={null}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -327,6 +353,7 @@ function ForceOnlyRestartFlow(props: LocalHostRestartFlowProps): ReactNode {
   return (
     <RestartHostConfirmDialog
       hostId={null}
+      answer={null}
       open={props.requested}
       onOpenChange={(open) => {
         if (!open) props.onClose();
@@ -410,25 +437,30 @@ function CooperativeFirstRestartFlow(
   // outlives a local host identity change would put A's session count above a
   // button that kills B, whose claim was never asked and whose sessions were
   // never counted.
-  const [forceOffer, setForceOffer] = useState<ForceOffer | null>(null);
+  const [answer, setAnswer] = useState<UnrestartedHost | null>(null);
+  // The host the person chose to restart without asking it first. The question
+  // is shown again for that, and its confirm goes to the respawn.
+  const [unaskedHostId, setUnaskedHostId] = useState<string | null>(null);
   // A dismissed-mid-flight cooperative attempt settles AFTER close and parks
   // its verdict here, where the NEXT invocation would render it as a stale
-  // force offer that skipped confirm. Reset on the closed→requested
+  // answer that skipped confirm. Reset on the closed→requested
   // transition so every invocation starts at the confirm step;
   // adjust-during-render (the same pattern the Settings restart confirm uses
   // for its stale-open window) so the reset lands in the opening commit.
   const [prevRequested, setPrevRequested] = useState(props.requested);
   if (prevRequested !== props.requested) {
     setPrevRequested(props.requested);
-    if (props.requested) setForceOffer(null);
+    if (props.requested) {
+      setAnswer(null);
+      setUnaskedHostId(null);
+    }
   }
   // Same discipline for the other way this offer goes stale: the host it
   // describes was replaced while it sat open. Drop it and fall back to the
   // confirm step, which re-asks the NEW host cooperatively instead of
   // presenting the old one's verdict over a kill.
-  if (isOfferStale(forceOffer, localHostId)) {
-    setForceOffer(null);
-  }
+  if (isAnotherHost(answer?.hostId ?? null, localHostId)) setAnswer(null);
+  if (isAnotherHost(unaskedHostId, localHostId)) setUnaskedHostId(null);
   // The claim-adoption contract `host.restart` documents: minted when the
   // action is armed, REUSED for a retry after an ambiguous transport failure
   // (the host may already hold the claim under it), cleared on every
@@ -442,7 +474,8 @@ function CooperativeFirstRestartFlow(
   const armedRestartIdRef = useRef<ArmedRestartId | null>(null);
 
   const close = (): void => {
-    setForceOffer(null);
+    setAnswer(null);
+    setUnaskedHostId(null);
     props.onClose();
   };
   // Both click handlers re-read the LIVE local host rather than trusting the
@@ -474,7 +507,7 @@ function CooperativeFirstRestartFlow(
 
   // The service leg, against THIS machine's host id and no other: main
   // refuses it if that is no longer the local host, and a busy host keeps
-  // running and comes back as the same force offer the cooperative leg's
+  // running and comes back as the same busy answer the cooperative leg's
   // busy verdict opens.
   const dispatchService = (hostId: string): void => {
     serviceRestart.mutate(
@@ -483,7 +516,11 @@ function CooperativeFirstRestartFlow(
         onSuccess: (result) => {
           switch (result.kind) {
             case "host-busy":
-              setForceOffer({ hostId, message: SERVICE_RESTART_BUSY_MESSAGE });
+              setAnswer({
+                hostId,
+                kind: "busy",
+                message: SERVICE_RESTART_BUSY_MESSAGE,
+              });
               return;
             case "declined":
               close();
@@ -522,10 +559,11 @@ function CooperativeFirstRestartFlow(
           // confirm is a NEW action and must not adopt this id.
           armedRestartIdRef.current = null;
           if (response.outcome === "busy") {
-            setForceOffer({
+            setAnswer({
               hostId,
-              // Always `true` on this arm: the offer IS the dialog this sets,
-              // and its Force button is the control the sentence promises.
+              kind: "busy",
+              // Always `true` on this arm: the window this sets draws the Force
+              // button the sentence promises.
               message: busyRestartMessage(response.verdict, true),
             });
             return;
@@ -537,91 +575,88 @@ function CooperativeFirstRestartFlow(
           // Deliberately NOT cleared: a transport failure says nothing about
           // whether the host granted the claim, so the id stays armed for the
           // retry that adopts it.
-          setForceOffer({ hostId, message: UNANSWERED_RESTART_MESSAGE });
+          setAnswer({
+            hostId,
+            kind: "unanswered",
+            message: UNANSWERED_RESTART_MESSAGE,
+          });
         },
       },
     );
   };
 
-  const confirmOpen = props.requested && forceOffer === null;
-  const busyOpen = props.requested && forceOffer !== null;
+  const askPending = restart.isPending || serviceRestart.isPending;
+  const respawn = (askedHostId: string): void => {
+    if (isAnotherHost(askedHostId, liveHostIdNow())) {
+      refuseForHostChange();
+      return;
+    }
+    forceRestart.mutate();
+  };
   return (
-    <>
-      <RestartHostConfirmDialog
-        hostId={localHostId}
-        open={confirmOpen}
-        onOpenChange={(open) => {
-          if (!open) close();
-        }}
-        isPending={
-          restart.isPending ||
-          forceRestart.isPending ||
-          serviceRestart.isPending
+    <RestartHostConfirmDialog
+      hostId={localHostId}
+      open={props.requested}
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+      answer={shownAnswer(
+        answer,
+        // The service ask runs under the respawn's mutation key too.
+        (forceRestart.isPending || respawnInFlight) && !askPending,
+        respawn,
+        (askedHostId) => {
+          setAnswer(null);
+          setUnaskedHostId(askedHostId);
+        },
+      )}
+      isPending={askPending || (answer === null && forceRestart.isPending)}
+      onConfirm={() => {
+        if (unaskedHostId !== null) {
+          respawn(unaskedHostId);
+          return;
         }
-        onConfirm={() => {
-          const action = decideConfirmAction(
-            liveHostIdNow(),
-            localHostId,
-            cooperativeClient !== null,
-            looksDialable(localEntry),
-          );
-          if (action === "host-changed") {
-            refuseForHostChange();
+        const action = decideConfirmAction(
+          liveHostIdNow(),
+          localHostId,
+          cooperativeClient !== null,
+          looksDialable(localEntry),
+        );
+        if (action === "host-changed") {
+          refuseForHostChange();
+          return;
+        }
+        if (props.firstLeg === "service") {
+          // Never the force fallback below: with no id to fence to, the
+          // service leg refuses rather than kill an unasked host.
+          if (localHostId === null) {
+            close();
+            toastHostRestartDeclined(SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE);
             return;
           }
-          if (props.firstLeg === "service") {
-            // Never the force fallback below: with no id to fence to, the
-            // service leg refuses rather than kill an unasked host.
-            if (localHostId === null) {
-              close();
-              toastHostRestartDeclined(SERVICE_RESTART_NO_LOCAL_HOST_MESSAGE);
-              return;
-            }
-            dispatchService(localHostId);
-            return;
-          }
-          if (action === "cooperative" && localHostId !== null) {
-            dispatchCooperative(localHostId);
-            return;
-          }
-          if (action === "offer-force" && localHostId !== null) {
-            setForceOffer({
-              hostId: localHostId,
-              message: UNREACHABLE_CLIENT_MESSAGE,
-            });
-            return;
-          }
-          forceRestart.mutate();
-        }}
-      />
-      <HostBusyForceDeferDialog
-        purpose="restart"
-        detail={null}
-        idleAction={null}
-        open={busyOpen}
-        title="Host is busy"
-        message={forceOffer?.message ?? ""}
-        isForcing={forceRestart.isPending || respawnInFlight}
-        forceLabel="Force restart"
-        forceDestructive
-        onForce={() => {
-          const liveHostId = liveHostIdNow();
-          if (liveHostId !== null && isOfferStale(forceOffer, liveHostId)) {
-            refuseForHostChange();
-            return;
-          }
-          forceRestart.mutate();
-        }}
-        onDefer={close}
-      >
-        {busyOpen ? (
-          <HostRestartSessions
-            hostId={forceOffer.hostId}
-            disabled={forceRestart.isPending || respawnInFlight}
-            onNavigate={close}
-          />
-        ) : null}
-      </HostBusyForceDeferDialog>
-    </>
+          dispatchService(localHostId);
+          return;
+        }
+        if (action === "cooperative" && localHostId !== null) {
+          dispatchCooperative(localHostId);
+          return;
+        }
+        // Asking again never falls through to the respawn: only the buttons
+        // that say so may end work.
+        const askedHostId = localHostId ?? answer?.hostId ?? null;
+        if (
+          (action === "unreachable" || answer !== null) &&
+          askedHostId !== null
+        ) {
+          setAnswer({
+            hostId: askedHostId,
+            kind: "unanswered",
+            message: UNREACHABLE_CLIENT_MESSAGE,
+          });
+          return;
+        }
+        forceRestart.mutate();
+      }}
+    />
   );
 }

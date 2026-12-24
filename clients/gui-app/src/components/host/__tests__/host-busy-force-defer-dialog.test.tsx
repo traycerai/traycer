@@ -16,7 +16,6 @@ function renderDialog(isForcing: boolean): Handlers {
   const handlers: Handlers = { onForce: vi.fn(), onDefer: vi.fn() };
   render(
     <HostBusyForceDeferDialog
-      purpose="restart"
       open
       title="Host is busy"
       message="Another surface holds the mutation lane."

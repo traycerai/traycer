@@ -330,7 +330,7 @@ describe("useCloseTabFlow", () => {
   });
 
   it("closes the route-backed tab when a split focuses its fillable half", () => {
-    // "Add tab to new split view" lands focus on the EMPTY half, so the split
+    // "Split with…" lands focus on the EMPTY half, so the split
     // keeps `focusedSide: "right"` with `routeBackingSide: "left"` - the one
     // state where the two diverge, because a side that holds no tab can never
     // back the route. `selectHostFocusedRef` reads null there, so gating the
