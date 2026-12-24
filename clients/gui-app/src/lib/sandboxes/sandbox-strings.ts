@@ -151,8 +151,22 @@ export function sandboxShapeLabel(cpus: number, memoryMb: number): string {
 }
 
 /**
- * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`. A fixed shape (`grows` `null`),
- * or a start already at what it grows to, reads as its size alone.
+ * `grows to 16 vCPU · 64 GB`; `null` for a fixed shape (`grows` `null`) or a
+ * start already at what it grows to.
+ */
+export function sandboxGrowthLabel(
+  cpus: number,
+  memoryMb: number,
+  grows: SandboxGrowth | null,
+): string | null {
+  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
+    ? null
+    : `grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+}
+
+/**
+ * `2 vCPU · 4 GB, grows to 16 vCPU · 64 GB`, or the size alone where it does
+ * not grow.
  */
 export function sandboxSizeLabel(
   cpus: number,
@@ -160,9 +174,8 @@ export function sandboxSizeLabel(
   grows: SandboxGrowth | null,
 ): string {
   const start = sandboxShapeLabel(cpus, memoryMb);
-  return grows === null || (grows.cpus === cpus && grows.memoryMb === memoryMb)
-    ? start
-    : `${start}, grows to ${sandboxShapeLabel(grows.cpus, grows.memoryMb)}`;
+  const growth = sandboxGrowthLabel(cpus, memoryMb, grows);
+  return growth === null ? start : `${start}, ${growth}`;
 }
 
 /**
