@@ -44,6 +44,7 @@ function build(
     costMillicredits: 0,
     payer: null,
     state: "built",
+    stage: "ready",
     failedStep: null,
     failureKind: null,
   };
